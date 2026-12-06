@@ -23,7 +23,7 @@ from ..domain.guided_student_calculations import asserted_arithmetic_errors
 from ..domain.guided_quantity_scope import storage_quantity_findings, storage_quantity_issue
 from ..domain.guided_disclosure import (
     PublicOperationIdentifier, check_authored_wording, checked_disclosure, checked_teacher_draft, disclosure_evidence,
-    is_substantive_question_quote, question_premise_choices,
+    is_substantive_question_quote, question_premise_choices, reviewer_echoed_authored_bridge,
 )
 
 
@@ -504,7 +504,12 @@ def author_next_disclosure(request, source, attempt, retained, findings, disclos
                                         for c in approved["citations"]):
                     raise ValueError("review_needs_a_specific_verbatim_task_premise")
                 if approved["bridge"] != bridge:
-                    raise ValueError("reviewer_changed_the_authored_bridge")
+                    if not reviewer_echoed_authored_bridge(approved["bridge"], bridge, hint):
+                        raise ValueError("reviewer_changed_the_authored_bridge")
+                    # Release approves the author's wording; the reviewer's joined copy is not
+                    # published. This keeps the reviewed text identical to the author's draft.
+                    approved["bridge"] = bridge
+                    approved["text"] = bridge + "\n" + candidate["text"]
                 if paired:
                     if approved["text"] != entry["public_text"]:
                         raise ValueError("approved_text_differs_from_reviewed_disclosure")

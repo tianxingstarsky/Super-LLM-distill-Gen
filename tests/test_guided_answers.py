@@ -43,6 +43,70 @@ def test_tutor_retries_a_paraphrased_premise_by_selecting_from_the_actual_questi
     assert observation["review_observation"]["verdict"]["keep"] is False
 
 
+def test_reviewer_release_publishes_the_authored_bridge_even_when_the_echo_appends_the_hint():
+    """A reviewer release approves the author's wording; a joined copy must not block publication."""
+    from lib.contexts.workflows.application.review_guided_disclosure import author_next_disclosure
+
+    question = ("Jean has 30 lollipops. Jean eats 2 of the lollipops. With the remaining lollipops, "
+                "Jean wants to package 2 lollipops in one bag. How many bags can Jean fill?")
+    source = {"question": question, "gold": {"kind": "number", "value": "14"}}
+    attempt = {"attempt": 1, "check": {"format_ok": True, "answer_matches": False},
+               "student": {"content": "8"}, "derivation_available": False}
+    authored = {"decision": "offer", "question_quote": "Jean eats 2 of the lollipops",
+                "bridge": "You sent back 8, and no working is visible.",
+                "hint": "Work out how many lollipops remain after Jean eats 2.",
+                "reason": "One grounded step, with the grouping left for later."}
+
+    def request(role, index, messages, schema):
+        if role == "disclosure_draft":
+            return {"content": json.dumps(authored), "finish_reason": "stop"}
+        assert role == "disclosure"
+        assessment = {"decision": "release",
+                      "citations": [{"evidence_id": "question", "quote": "Jean eats 2 of the lollipops"}],
+                      "bridge": authored["bridge"] + "\n" + authored["hint"],
+                      "reason": "The step is grounded in the quoted premise.",
+                      "pairing": {"student_fit": True, "evidence_support": True, "history_fit": "first"}}
+        return {"content": json.dumps(assessment), "finish_reason": "stop"}
+
+    published, issue = author_next_disclosure(
+        request, source, attempt, [], {}, [], {"kind": "idea", "text": "", "replaces_from": "final_answer"},
+        "", grounded=True, paired=True)
+    assert issue is None
+    assert published["bridge"] == authored["bridge"]
+    assert published["text"] == authored["bridge"] + "\n" + authored["hint"]
+    assert published["candidate_text"] == authored["hint"]
+
+
+def test_reviewer_release_still_rejects_a_rewritten_bridge():
+    from lib.contexts.workflows.application.review_guided_disclosure import author_next_disclosure
+
+    source = {"question": "Jean has 30 lollipops. Jean eats 2 of the lollipops. How many remain?",
+              "gold": {"kind": "number", "value": "28"}}
+    attempt = {"attempt": 1, "check": {"format_ok": True, "answer_matches": False},
+               "student": {"content": "8"}, "derivation_available": False}
+    authored = {"decision": "offer", "question_quote": "Jean eats 2 of the lollipops",
+                "bridge": "You sent back 8.", "hint": "Subtract the eaten lollipops.", "reason": "One step."}
+    roles = []
+
+    def request(role, index, messages, schema):
+        roles.append(role)
+        if role in ("disclosure_draft", "disclosure_rewrite"):
+            return {"content": json.dumps(authored), "finish_reason": "stop"}
+        assessment = {"decision": "release",
+                      "citations": [{"evidence_id": "question", "quote": "Jean eats 2 of the lollipops"}],
+                      "bridge": "A different public bridge the reviewer wrote.",
+                      "reason": "Released.",
+                      "pairing": {"student_fit": True, "evidence_support": True, "history_fit": "first"}}
+        return {"content": json.dumps(assessment), "finish_reason": "stop"}
+
+    published, issue = author_next_disclosure(
+        request, source, attempt, [], {}, [], {"kind": "idea", "text": "", "replaces_from": "final_answer"},
+        "", grounded=True, paired=True)
+    assert published is None
+    assert issue == "reviewer_changed_the_authored_bridge"
+    assert roles == ["disclosure_draft", "disclosure", "disclosure_rewrite", "disclosure_recheck"]
+
+
 def test_list_numbers_stay_attached_and_never_become_evidence():
     text = "1. 连续的 1 最多有两个。\n2. 总数应为 1 模 3。\nFinal answer: 99"
     pieces, _ = draft_fragment(text, 1)

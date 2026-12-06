@@ -163,6 +163,25 @@ def check_authored_wording(bridge, hint, question, operation_ids, gold, answer_s
         raise ValueError("teacher_public_text_names_complete_target_selection")
 
 
+def reviewer_echoed_authored_bridge(reviewed, bridge, hint):
+    """Accept a release whose bridge echo only appended the reviewed hint.
+
+    Some reviewer models return bridge and hint joined together instead of the
+    bridge alone. The program publishes the author's bridge on release, so this
+    copy artifact is tolerated; a genuinely different bridge is still rejected.
+    """
+    if not isinstance(reviewed, str) or not isinstance(bridge, str) or not isinstance(hint, str):
+        return False
+    authored = bridge.strip()
+    if not authored or not hint.strip():
+        return False
+    echo = reviewed.strip()
+    if echo == authored:
+        return True
+    return echo in {authored + "\n" + hint.strip(), authored + "\n\n" + hint.strip(),
+                    authored + " " + hint.strip()}
+
+
 def checked_disclosure(review, evidence, previous_id, candidate, gold, *, quoted_premises=False, authored_bridge=None):
     """Return auditable citations and publishable wording for a released disclosure."""
     fields = {"decision", "citations", "reason"}
