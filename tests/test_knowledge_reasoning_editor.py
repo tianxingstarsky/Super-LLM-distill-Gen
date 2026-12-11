@@ -145,6 +145,28 @@ def test_segment_ids_edit_repeated_paragraphs_while_host_preserves_all_separator
     assert unchanged == original and not receipt["changed"]
 
 
+def test_compact_paragraph_deletions_keep_proof_text_and_existing_spacing():
+    original = ("\r\n开头旁白\r\n\r\n适用条件\r\n  - 保留缩进\r\n \t\r\n重复一\r\n\r\n重复二"
+                "\r\n\r\n中间公式 x = 2\n\n\n独立验算\n\n结尾旁白\r\n")
+    segments = reasoning_segments(original)
+    assistant = segment_submission("edited", [
+        {"segment_id": segments[index]["segment_id"], "new_text": replacement}
+        for index, replacement in ((0, ""), (2, ""), (3, " \n"), (6, ""))
+    ])
+    old_layout, previous = apply_segment_edits(original, assistant, final_answer="固定答案。")
+    edited, receipt = apply_segment_edits(original, assistant, final_answer="固定答案。", compact_deleted_paragraphs=True)
+
+    assert edited == "\r\n适用条件\r\n  - 保留缩进\r\n \t\r\n中间公式 x = 2\n\n\n独立验算\r\n"
+    assert [line for line in old_layout.splitlines() if line.strip()] == [line for line in edited.splitlines() if line.strip()]
+    assert previous["version"] == 2 and receipt["version"] == 4
+    assert receipt["edits"] == previous["edits"] and receipt["status"] == previous["status"]
+    assert receipt["fixed_answer_sha256"] == previous["fixed_answer_sha256"]
+    assert receipt["derived_sha256"] == sha256(edited.encode("utf-8")).hexdigest()
+    assert receipt["semantic_status"] == "not_assessed"
+    unchanged, receipt = apply_segment_edits(original, segment_submission("unchanged"), compact_deleted_paragraphs=True)
+    assert unchanged == original and not receipt["changed"]
+
+
 def test_duplicate_unknown_and_stale_segment_ids_cannot_partially_apply():
     original = "第一段。\n\n第二段。"
     first = reasoning_segments(original)[0]["segment_id"]

@@ -86,7 +86,8 @@ def _check_issues(issues, original, final_answer):
             raise ValueError("knowledge_reasoning_editor_unbound_issue")
 
 
-def _receipt(original, derived, patch, final_answer, *, version=1):
+def _receipt(original, derived, patch, final_answer, *, version=1,
+             application="atomic_replacements_in_original"):
     if not derived.strip():
         raise ValueError("knowledge_reasoning_editor_empty_reasoning")
     if patch["edits"] and derived == original:
@@ -96,7 +97,7 @@ def _receipt(original, derived, patch, final_answer, *, version=1):
         "original_sha256": sha256(original.encode("utf-8")).hexdigest(),
         "derived_sha256": sha256(derived.encode("utf-8")).hexdigest(), "text_hash_scope": "raw_utf8",
         "changed": derived != original, "content_repair_required": patch["status"] == "needs_content_repair",
-        "semantic_status": "not_assessed", "application": "atomic_replacements_in_original"}
+        "semantic_status": "not_assessed", "application": application}
     if final_answer is not None:
         receipt["fixed_answer_sha256"] = sha256(final_answer.encode("utf-8")).hexdigest()
     return derived, {**receipt, "sha256": dialogue_digest(receipt)}
@@ -151,7 +152,7 @@ def apply_local_edits(original, assistant, *, final_answer=None):
 
 
 def reasoning_segments(original):
-    """Number nonblank paragraphs; original gaps retain all separator bytes."""
+    """Number nonblank paragraphs and locate them in the original text."""
     _text(original, nonblank=True)
     fingerprint = sha256(original.encode("utf-8")).hexdigest()[:12]
     pattern = r"[^\r\n]*[^\s\r\n][^\r\n]*(?:(?:\r\n|\r|\n)(?=[^\r\n]*[^\s\r\n])[^\r\n]*)*"
@@ -172,16 +173,35 @@ def _segment_schema(segments):
     return schema
 
 
-def knowledge_reasoning_segment_editor_tool(segments):
+def knowledge_reasoning_segment_editor_tool(segments, *, compact_deleted_paragraphs=False):
+    paragraph_spacing = (
+        "the program removes surplus separators at deleted paragraphs and keeps existing spacing elsewhere. "
+        if compact_deleted_paragraphs else "the program keeps all other paragraphs and separators unchanged. "
+    )
     return {"type": "function", "function": {"name": EDIT_KNOWLEDGE_REASONING_SEGMENTS, "strict": True,
-        "description": "Edit only supplied paragraph IDs. Submit complete replacement text for each changed "
-            "paragraph; the program keeps all other paragraphs and separators unchanged. Report unresolved "
-            "content problems without claiming quality approval.",
+        "description": ("Edit only supplied paragraph IDs. Submit complete replacement text for each changed "
+            f"paragraph; {paragraph_spacing}Report unresolved content problems without claiming quality approval."),
         "parameters": strict_tool_schema(_segment_schema(segments))}}
 
 
-def apply_segment_edits(original, assistant, *, final_answer=None):
-    """Resolve program-owned paragraph IDs, without model copies of old text."""
+def _join_retained_segments(original, segments, replacements):
+    """Keep one original gap between retained paragraphs and preserve outer spacing."""
+    parts = [original[:segments[0]["start"]]]
+    previous_index = None
+    for index, segment in enumerate(segments):
+        text = replacements.get(segment["segment_id"], segment["text"])
+        if not text.strip():
+            continue
+        if previous_index is not None:
+            parts.append(original[segments[previous_index]["end"]:segments[previous_index + 1]["start"]])
+        parts.append(text)
+        previous_index = index
+    parts.append(original[segments[-1]["end"]:])
+    return "".join(parts)
+
+
+def apply_segment_edits(original, assistant, *, final_answer=None, compact_deleted_paragraphs=False):
+    """Apply paragraph edits with the frozen v2 or compact-deletion v4 spacing contract."""
     segments = reasoning_segments(original)
     if final_answer is not None:
         _text(final_answer, nonblank=True)
@@ -191,18 +211,25 @@ def apply_segment_edits(original, assistant, *, final_answer=None):
     if len(set(identities)) != len(identities):
         raise ValueError("knowledge_reasoning_editor_duplicate_segment")
     by_id = {segment["segment_id"]: segment for segment in segments}
-    replacements, filled = [], []
+    replacements, filled = {}, []
     for edit in patch["edits"]:
         segment = by_id[edit["segment_id"]]
         new = _text(edit["new_text"])
         if new == segment["text"]:
             raise ValueError("knowledge_reasoning_editor_unchanged_edit")
-        replacements.append((segment["start"], segment["end"], new))
+        replacements[segment["segment_id"]] = new
         filled.append({"segment_id": edit["segment_id"], "old_text": segment["text"], "new_text": new})
+    applied_patch = {**patch, "edits": filled}
+    if compact_deleted_paragraphs:
+        derived = _join_retained_segments(original, segments, replacements)
+        return _receipt(original, derived, applied_patch, final_answer, version=4,
+                        application="atomic_segment_replacements")
     derived = original
-    for start, end, replacement in sorted(replacements, reverse=True):
-        derived = derived[:start] + replacement + derived[end:]
-    return _receipt(original, derived, {**patch, "edits": filled}, final_answer, version=2)
+    for segment in reversed(segments):
+        identifier = segment["segment_id"]
+        if identifier in replacements:
+            derived = derived[:segment["start"]] + replacements[identifier] + derived[segment["end"]:]
+    return _receipt(original, derived, applied_patch, final_answer, version=2)
 
 
 def prepare_self_edit_messages(original_messages, original_assistant, instruction):

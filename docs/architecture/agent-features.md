@@ -64,6 +64,8 @@ python -m lib.guided_answers @common --output eval/candidate --experience candid
 
 知识问答推理的保真表述编辑由 `workflow_knowledge_reasoning.py` 的 `knowledge_reasoning_editor` 和 workflows 域 `knowledge_reasoning_editor.py` 的纯工具／补丁合同持有。1.1 使用程序生成的原稿段落 ID，1.0 的逐字定位保留；问题和答案不改，完整原生推理保留，整理正文标记为派生解释，编辑状态不代表质量通过。[真实验证与剩余问题](knowledge-reasoning-editor-2026-11-02.md) 单独记录；尚未自动接入生产节点、默认导出或另一套评审循环。
 
+新的段落编辑宿主可显式选择 v4。工具说明和补丁应用同时启用 `compact_deleted_paragraphs=True`，由程序移除删段遗留的额外空行，保留其余段落的换行、留白和缩进。完整原稿及历史回放继续按冻结版本读取。语义质量仍需比对原题、推导和固定答案。[段落合同与验证](../../lib/contexts/workflows/domain/README.md)
+
 原作者自行编辑由同模块 `knowledge_reasoning_self_edit` 提供操作说明，`prepare_self_edit_messages` 保留实际原请求、真实助手的答案及原生推理，再追加应用 system 要求。它不伪造用户发言或工具历史，也不补填缺失的历史推理；纯构造器不认证账号身份或保证缓存。一次 A 实测已经命中缓存，但重复编辑思考使本次总费用高于另开编辑上下文，详见上述验证记录。
 
 自编辑 1.1 要求新宿主使用 `apply_local_edits` v3，程序拒绝整篇单块及拆块覆盖全部实质原文的提交，不把正式输出当作另一篇完整 CoT。不能安全局部修复时保留原稿待处理，不自动重答或追加评审；v1/v2 仅用于历史重放。当前独立验证入口已按新冻结任务的合同版本选择应用函数，旧记录不改。两份既有真实响应离线回放分别被阻止全文替换、保留四处局部补丁；这不是新版提示词的付费实测，生产节点尚未自动接入。
