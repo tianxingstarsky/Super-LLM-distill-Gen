@@ -34,7 +34,7 @@ def test_return_to_responsible_author_and_recheck_current_pair(tmp_path):
                         reply("units missing"), reply("show units\nREVISE_STUDENT"),
                         reply("complete"), reply("correct signs and units\nPASS"))
     out = tmp_path / "run"
-    assert run_tutor_batch(endpoint, source, out, prefix, 8) == {"a": "review_passed"}
+    assert run_tutor_batch(endpoint, source, out, prefix, 8, review_mode="full") == {"a": "review_passed"}
     requests = endpoint.sent
     assert "private_key" not in json.dumps(requests)
     assert requests[3]["messages"][-2]["content"] == "bad derivation"
@@ -59,6 +59,25 @@ def test_return_to_responsible_author_and_recheck_current_pair(tmp_path):
     assert len(requests) == 8
 
 
+def test_answer_review_keeps_the_work_without_revising_an_explanation(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    work = "Check: $720 - 720 + 3*48 = 576$"
+    student = "A multiple of 4 is divisible by 25. The answer is 100."
+    source.write_text(json.dumps(dict(case_id="a", question="What is 4 times 25?", teacher_work=work,
+                                      student_answer=student, answer="held out")))
+    endpoint = Endpoint(reply("附注有误，但不影响末答，4 × 25 = 100。\nPASS"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 8) == {"a": "review_passed"}
+    assert json.loads(endpoint.sent[0]["messages"][-1]["content"]) == {
+        "question": "What is 4 times 25?", "student_answer": student}
+    saved = json.loads((tmp_path / "a/outcome.json").read_bytes())
+    assert saved["teacher_work"] == work and saved["student_answer"] == student
+    assert saved["calls"] == 1 and "附注有误" in saved["reviews"][0]["feedback"]
+    run_tutor_batch(endpoint, source, tmp_path, None, 8)
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(endpoint, source, tmp_path, None, 8, review_mode="full")
+    assert len(endpoint.sent) == 1
+
+
 def test_tool_turn_counts_and_a_rejected_draft_never_passes_at_limit(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"c","question":"What is half?"}')
@@ -80,7 +99,7 @@ def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(t
     endpoint = Endpoint(request, reply("The label does not match, but this is minor.\nPASS"),
                         reply("wrong label\nREVISE_STUDENT"), reply("First row is a,b"),
                         reply("corrected\nPASS"))
-    assert run_tutor_batch(endpoint, source, tmp_path, None, 5) == {"c": "review_passed"}
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 5, review_mode="full") == {"c": "review_passed"}
     material = json.loads(endpoint.sent[0]["messages"][-1]["content"])
     assert material["distinct_claims"]["student"] == [{"line": 1, "quote": "**First column:** a,b"}]
     assert "tools" not in endpoint.sent[1]
@@ -97,7 +116,7 @@ def test_disputed_release_cannot_loop_or_silently_pass(tmp_path, feedback):
     source.write_text('{"case_id":"a","question":"q","teacher_work":"t","student_answer":"s"}')
     disputed = reply(feedback + "\nPASS")
     endpoint = Endpoint(disputed, disputed)
-    assert run_tutor_batch(endpoint, source, tmp_path, None, 8) == {"a": "review_conflict"}
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 8, review_mode="full") == {"a": "review_conflict"}
     assert len(endpoint.sent) == 2
 
 
@@ -107,7 +126,7 @@ def test_unfinished_product_returns_to_its_author_before_model_review(tmp_path):
     source.write_text(json.dumps(dict(case_id="p", question="Explain", teacher_work="Check: " + fragment,
                                       student_answer="old answer")))
     endpoint = Endpoint(reply(r"$a\cdot b$"), reply(r"$a\times b$"), reply("verified\nPASS"))
-    assert run_tutor_batch(endpoint, source, tmp_path, None, 4) == {"p": "review_passed"}
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 4, review_mode="full") == {"p": "review_passed"}
     actual = json.loads((tmp_path / "p/outcome.json").read_bytes())
     assert actual["reviews"][0]["errors"] == [{"offset": 7, "text": fragment}]
     assert "tools" not in endpoint.sent[0]
@@ -131,7 +150,7 @@ def test_calculator_checks_what_was_written_even_when_final_count_is_right(tmp_p
     prefix = tmp_path / "prefix.json"
     prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "old lesson"},
                                                {"role": "assistant", "content": "used run_python"}]}))
-    run_tutor_batch(endpoint, source, tmp_path, prefix, 3)
+    run_tutor_batch(endpoint, source, tmp_path, prefix, 3, review_mode="full")
     result = json.loads((tmp_path / "c/outcome.json").read_bytes())
     assert result["status"] == "review_passed" and result["calls"] == 3
     assert result["reviews"][0]["errors"][0]["values"] == ["144", "576"]

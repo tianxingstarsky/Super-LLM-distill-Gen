@@ -4,7 +4,7 @@ import re
 from typing import Protocol
 
 from lib.prompts.workflow_tutor_dialogue import (
-    FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
+    ANSWER_REVIEWER, FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
 )
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
@@ -107,9 +107,10 @@ def _calculation_feedback(question, teacher_work, student_answer):
 class RunTutorDialogue:
     """A new teacher draft always invalidates the old delivery and its verdict."""
 
-    def __init__(self, port: DialoguePort, *, max_calls=8):
+    def __init__(self, port: DialoguePort, *, max_calls=8, answer_only=True):
         self.port = port
         self.max_calls = max_calls
+        self.answer_only = answer_only
 
     def run(self, question, *, lessons=(), teacher_work="", student_answer=""):
         if self.max_calls < 3 or not question.strip() or (student_answer and not teacher_work):
@@ -149,6 +150,9 @@ class RunTutorDialogue:
                     work.update(previous_delivery=student_answer, reviewer_feedback=correction)
                 messages = [{"role": "system", "content": STUDENT + "\n" + _material(**work)},
                             {"role": "user", "content": question}]
+            elif self.answer_only:
+                messages = [{"role": "system", "content": ANSWER_REVIEWER},
+                            {"role": "user", "content": _material(question=question, student_answer=student_answer)}]
             else:
                 issue = _calculation_feedback(question, teacher_work, student_answer)
                 if issue:
@@ -176,6 +180,7 @@ class RunTutorDialogue:
             if role == "teacher" and not tools and teacher_work:
                 messages = _text_delivery(messages, len(lessons), observations, TEXT_DELIVERY)
             tool_round = 0
+            observation_start = len(observations) if self.answer_only and role == "reviewer" else 0
             recovered = False
             while True:
                 calls += 1
@@ -196,7 +201,7 @@ class RunTutorDialogue:
                         recovered = True
                         tools = []
                         messages = _text_delivery(
-                            messages, len(lessons) if role == "teacher" else 0, observations, FINISH_TEXT)
+                            messages, len(lessons) if role == "teacher" else 0, observations[observation_start:], FINISH_TEXT)
                         continue
                     break
                 if (not tools or choice.get("finish_reason") not in ("tool_calls", "stop")
@@ -235,7 +240,7 @@ class RunTutorDialogue:
                 review = _review(text)
                 if review is None:
                     return finish("invalid_review")
-                if _disputed_pass(review):
+                if not self.answer_only and _disputed_pass(review):
                     reviews.append(dict(call=calls, provisional=True, **review))
                     if pending_verdict:
                         return finish("review_conflict")

@@ -9,7 +9,7 @@ import time
 from filelock import FileLock
 
 from lib.io_utils import atomic_json
-from lib.prompts.workflow_tutor_dialogue import VERSION
+from lib.prompts.workflow_tutor_dialogue import ANSWER_VERSION, VERSION as FULL_VERSION
 from ..application.tutor_dialogue import RunTutorDialogue
 from .guided_llama import GuidedAdmissionTimeout
 
@@ -117,18 +117,24 @@ class RecordedDialogue:
         return response["choices"][0]
 
 
-def run_tutor_batch(endpoint, input_path, output, prefix, max_calls):
+def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_mode=None):
     if max_calls < 3:
         raise ValueError("Need at least three calls for a complete dialogue")
     cases, lessons = _prepare(input_path, prefix)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    manifest = dict(version=VERSION, cases=cases, lessons=lessons, model=endpoint.model,
-                    max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
     with FileLock(output / "batch.lock", timeout=0):
         frozen = output / "manifest.json"
-        if frozen.exists():
-            previous = _read(frozen)
+        resuming = frozen.exists()
+        previous = _read(frozen) if resuming else {}
+        if review_mode is None:
+            review_mode = "full" if previous.get("version") == FULL_VERSION else "answer"
+        if review_mode not in ("answer", "full"):
+            raise ValueError("Unknown review mode")
+        answer_only = review_mode == "answer"
+        manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
+                        model=endpoint.model, max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
+        if resuming:
             started = previous.pop("started")
             if previous != manifest:
                 raise ValueError("Cannot change a frozen dialogue batch")
@@ -142,7 +148,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls):
         for case in cases:
             key = case["case_id"]
             port = RecordedDialogue(output / key, endpoint)
-            outcome = RunTutorDialogue(port, max_calls=max_calls).run(
+            outcome = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only).run(
                 lessons=lessons, **{k: v for k, v in case.items() if k != "case_id"})
             outcome["receipts"] = port.chain
             target = port.directory / "outcome.json"

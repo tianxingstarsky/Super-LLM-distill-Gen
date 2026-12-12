@@ -14,6 +14,8 @@ def main():
     cli.add_argument("--model", required=True)
     cli.add_argument("--local-url", default="http://127.0.0.1:8080")
     cli.add_argument("--runtime-root", type=Path)
+    cli.add_argument("--review-mode", choices=("answer", "full"),
+                     help="Check the student's final answer (default for new runs) or both solutions in full")
     cli.add_argument("--max-calls", type=int, default=8, help="Total model requests per case, including tools and review")
     statuses = tutor_dialogue(**vars(cli.parse_args()))
     return 0 if all(value == "review_passed" for value in statuses.values()) else 2
