@@ -10,8 +10,9 @@ from filelock import FileLock
 
 from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_dialogue import (
-    ANSWER_VERSION, ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
-    INITIAL_ELECTION_VERSION, TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
+    ANSWER_VERSION, CUMULATIVE_COMPARISON_VERSION, ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
+    INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION, TEACHER_COMPARISON_VERSION,
+    TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import RunTutorDialogue, validate_answer_count
@@ -121,8 +122,39 @@ class RecordedDialogue:
         return response["choices"][0]
 
 
+def _record_checks(port, notebook):
+    """Reuse a confirmed calculation only within its original question and protocol."""
+    def check(code):
+        key = _digest(code)
+        path = port.directory / f"notebook-{key}.json"
+        if path.exists():
+            try:
+                receipt = _read(path)
+                entry = receipt["observation"]
+                intact = entry["code"] == code and _digest(entry) == receipt["digest"]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError("Invalid notebook receipt") from exc
+            if not intact:
+                raise RuntimeError("Notebook result changed during replay")
+        else:
+            # A subsequent request has already consumed this observation.
+            # Never recompute it or report a replay fault as a model tool error.
+            if len(port.chain) < len(port.previous) or (port.directory / "outcome.json").exists():
+                raise RuntimeError("Missing notebook receipt during replay")
+            entry = {"code": code}
+            try:
+                entry["value"] = notebook(code)
+            except ValueError as error:
+                entry["error"] = str(error)
+            atomic_json(path, dict(observation=entry, digest=_digest(entry)))
+        if "error" in entry:
+            raise ValueError(entry["error"])
+        return entry["value"]
+    return check
+
+
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_mode=None, answers=None,
-                    teacher_drafts=None):
+                    teacher_drafts=None, notebook=None):
     cases, lessons = _prepare(input_path, prefix)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -139,13 +171,24 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
             teacher_drafts = previous.get("teacher_drafts")
         if teacher_drafts is not None and (answers is not None or not answer_only):
             raise ValueError("Use teacher drafts without student answers or full review mode")
+        comparison_version = None
+        if teacher_drafts == 1 and previous.get("version") != TEACHER_ELECTION_VERSION:
+            comparison_version = previous.get("version", TEACHER_COMPARISON_VERSION)
+            if comparison_version not in (INITIAL_COMPARISON_VERSION, CUMULATIVE_COMPARISON_VERSION,
+                                           TEACHER_COMPARISON_VERSION):
+                raise ValueError("Unknown single-teacher comparison protocol")
+        if notebook is not None and not comparison_version:
+            raise ValueError("A calculation notebook requires a new single-teacher protocol")
         if answers is None:
             answers = previous.get("answers", 1)
         manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
                         model=endpoint.model, max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
         election_reviewer = ELECTION_REVIEWER
         if teacher_drafts is not None:
-            manifest.update(version=TEACHER_ELECTION_VERSION, teacher_drafts=teacher_drafts)
+            manifest.update(version=comparison_version or TEACHER_ELECTION_VERSION,
+                            teacher_drafts=teacher_drafts)
+            if notebook is not None:
+                manifest["notebook"] = "monty/1.7.0"
         elif answers != 1:
             manifest["answers"] = answers
             if answer_only:
@@ -174,7 +217,9 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
             key = case["case_id"]
             port = RecordedDialogue(output / key, endpoint)
             if teacher_drafts is not None:
-                election = RunTeacherElection(port, drafts=teacher_drafts, max_calls=max_calls)
+                check = _record_checks(port, notebook) if notebook is not None else None
+                election = RunTeacherElection(port, drafts=teacher_drafts, max_calls=max_calls,
+                                              comparison_version=comparison_version, notebook=check)
                 outcome = election.run(case["question"], lessons=lessons)
             else:
                 dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,

@@ -7,6 +7,7 @@
 - `lib/prompts/workflow_tutor_dialogue.py` 持有教师、学生和审查员的消息及协议版本。教师接收已完成的多题对话。学生只处理本题，审查员每稿新开上下文。
 - `RunTutorDialogue` 决定退给谁、哪些稿件失效、是否还够一次完整交付和复审。`tutor_calculation.py` 只计算受限数学表达式。历史消息中的 Python 调用只作为对话记录。
 - `--teacher-drafts` 进入 `application/teacher_election.py` 的 `RunTeacherElection`。教师从共同教学前缀分别求解，审查员从完整解稿里直接选取或退回一份。它与常规流程共享 `submit_turn`、工具回执和匿名选稿协议。不要把这一模式与同一教师稿下的学生多答 `--answers` 混用。
+- 单路教师使用 `domain/tutor_comparison.py` 展开题面符号并检查放行引文出处。1.12 加入原题与解稿并列核查，1.13 让历次验算按调用序号和角色随本题修稿传递，1.14 在复审时单独对照末答条件并定位转义过的公式引文。退修时原作者接收本题上稿、审查反馈和验算记录，复审对照新旧稿。数学正确性仍需独立核验。可选 `--notebook` 由组合根装配 `infrastructure/tutor_notebook.py`，计算收据与模型调用分开保存。不启用时无需安装可选依赖。
 - `lib/bootstrap/tutor_dialogue.py` 复用本机槽位和模型身份校验。`tutor_dialogue_records.py` 落盘提交、完整响应和上游收据摘要。模型参数、题目或教学内容有变动时，用新的输出目录。原有披露协议和已冻结任务保持原状。
 
 ## 披露式推理链怎样生成

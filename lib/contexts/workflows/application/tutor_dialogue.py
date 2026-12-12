@@ -2,7 +2,7 @@
 import json
 import re
 from hashlib import sha256
-from typing import Protocol
+from typing import Literal, Protocol
 
 from lib.prompts.workflow_tutor_dialogue import (
     ALTERNATIVE_ANGLES, ANSWER_REVIEWER, ELECTION_REVIEWER, FINISH_TEXT, RESOLVE_CONFLICT,
@@ -23,10 +23,16 @@ CALCULATOR = {"type": "function", "function": {
 }}
 
 
-def _observe(call):
+def _observe(call, notebook=None):
     try:
         function = call["function"]
         args = json.loads(function["arguments"])
+        if (notebook is not None and function["name"] == "check_python"
+                and isinstance(args, dict) and set(args) == {"code"} and isinstance(args["code"], str)):
+            try:
+                return {"code": args["code"], "value": notebook(args["code"])}
+            except ValueError as error:
+                return {"code": args["code"], "error": str(error)}
         if function["name"] != "calculate" or not isinstance(args, dict) or set(args) != {"expression"}:
             raise ValueError("Use calculate with one expression")
         return {"expression": args["expression"], "value": calculate(args["expression"])}
@@ -146,7 +152,8 @@ def _calculation_feedback(question, teacher_work, student_answer):
 
 
 def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
-                lesson_count=0, observation_start=0, reserve=0, recover_tags=True):
+                lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None,
+                tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note=""):
     """Run a model turn, charging tool continuations while reserving downstream requests."""
     tool_round = 0
     recovered = False
@@ -178,17 +185,24 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
                 or len({item["id"] for item in requests}) != len(requests)):
             return calls, None, "invalid_tool_request"
         messages.append(message)
-        results = [_observe(item) for item in requests]
+        results = [_observe(item, notebook) for item in requests]
         tool_round += 1
-        retry = (tool_round == 1 and max_calls - calls > required + reserve
-                 and (role == "reviewer" or any("error" in result for result in results)))
+        # A notebook can run successfully yet reveal a flaw in the author's calculation.
+        # Leave one opportunity for a corrected cell, still reserving delivery and review.
+        retry = tool_round == 1 and max_calls - calls > required + reserve
+        if tool_retry == "default":
+            retry = retry and (role == "reviewer" or any("error" in result for result in results))
+        elif tool_retry == "off":
+            retry = False
         for item, observation in zip(requests, results):
             observations.append(dict(call=calls, role=role, **observation))
             notice = {}
-            if role == "reviewer" or "error" in observation or tool_round > 1:
+            if role == "reviewer" or "error" in observation or tool_round > 1 or tool_retry == "recheck":
                 notice = {"more_tools_available": retry}
                 if not retry:
                     notice["status"] = "Tool phase complete. Deliver the requested text now."
+                    if delivery_note and item is requests[-1]:
+                        notice["status"] += " " + delivery_note
             messages.append({"role": "tool", "tool_call_id": item["id"],
                              "content": _material(**observation, **notice)})
         if not retry:

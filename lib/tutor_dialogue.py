@@ -21,7 +21,9 @@ def main():
                            help="Student answers per question before the first review. New runs default to 1. "
                                 "Use answer mode for 2 or 3. Resumes keep the original count.")
     selection.add_argument("--teacher-drafts", type=int, choices=(1, 2, 3),
-                           help="Review independent teacher solutions directly. Use 1 for the single-solve control.")
+                           help="Review teacher solutions directly. Use 1 for source comparison and continued repair.")
+    cli.add_argument("--notebook", action="store_true",
+                     help="Enable isolated calculations for single-teacher review and repair. Requires requirements-tutor.txt.")
     cli.add_argument("--max-calls", type=int, default=8, help="Total model requests per case, including tools and review")
     statuses = tutor_dialogue(**vars(cli.parse_args()))
     return 0 if all(value == "review_passed" for value in statuses.values()) else 2

@@ -13,13 +13,17 @@ class TutorEndpoint(GuidedChatEndpoint):
 
 
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, runtime_root=None,
-                   review_mode=None, answers=None, teacher_drafts=None):
+                   review_mode=None, answers=None, teacher_drafts=None, notebook=False):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")
+    check = None
+    if notebook:
+        from lib.contexts.workflows.infrastructure.tutor_notebook import make_notebook
+        check = make_notebook()
     url = local_url.rstrip("/").removesuffix("/v1")
     root = Path(runtime_root or Path.cwd())
     endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
                              pool=_native_slot_pool(root, url, slots=1))
     endpoint.validate()
     return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode,
-                           answers=answers, teacher_drafts=teacher_drafts)
+                           answers=answers, teacher_drafts=teacher_drafts, notebook=check)

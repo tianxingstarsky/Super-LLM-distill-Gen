@@ -171,6 +171,95 @@ def test_single_teacher_cannot_skip_review_or_spend_the_last_call_on_a_revision(
     assert len(endpoint.sent) == 2
 
 
+def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    question = "抛硬币，正反正正或反正正反先出现，写出对应符号。"
+    source.write_text(json.dumps(dict(case_id="a", question=question, answer="secret-key")))
+    prefix = tmp_path / "prefix.json"
+    prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "unrelated lesson"},
+                                               {"role": "assistant", "content": "old work"}]}))
+    old, new = "HH 与 THTH", "正为 H，反为 T，结果为 HTHH 与 THHT。"
+    check = reply(None, finish="tool_calls", tool_calls=[{
+        "id": "calc", "type": "function",
+        "function": {"name": "check_python", "arguments": json.dumps({"code": "len('HH')"})}}])
+    endpoint = Endpoint(reply(old), check, reply("第一个序列丢了两个位置。\nREVISE_TEACHER A"),
+                        reply(new), reply("题面「正反正正」与稿中「正为 H」一致，末答「HTHH 与 THHT」完整。\nPASS A"))
+    executed = []
+
+    def notebook(code):
+        executed.append(code)
+        return "2"
+
+    assert run_tutor_batch(endpoint, source, tmp_path, prefix, 5, teacher_drafts=1,
+                           notebook=notebook) == {"a": "review_passed"}
+    first, review, continuation, repair, final = [r["messages"] for r in endpoint.sent]
+    assert "unrelated lesson" in str(first) and "unrelated lesson" not in str(endpoint.sent[1:])
+    assert "secret-key" not in str(endpoint.sent)
+    assert [s["heads_tails"] for s in json.loads(review[1]["content"])["symbols"]] == ["HTHH", "THHT"]
+    assert json.loads(continuation[-1]["content"])["value"] == "2"
+    assert repair[1:3] == [{"role": "user", "content": question}, {"role": "assistant", "content": old}]
+    assert repair[3]["name"] == "reviewer"
+    assert json.loads(repair[3]["content"])["reviewer_checks"][0]["value"] == "2"
+    material = json.loads(final[1]["content"])
+    assert material["candidate_answers"] == {"A": new} and material["previous"]["draft"] == old
+    run_tutor_batch(endpoint, source, tmp_path, prefix, 5, notebook=notebook)
+    assert len(endpoint.sent) == 5 and executed == ["len('HH')"]
+    receipt = next((tmp_path / "a").glob("notebook-*.json"))
+    receipt.unlink()
+    with pytest.raises(RuntimeError, match="Missing notebook receipt"):
+        run_tutor_batch(endpoint, source, tmp_path, prefix, 5, notebook=notebook)
+    assert executed == ["len('HH')"]
+
+
+def test_repeated_teacher_repairs_keep_checks_attributed_without_repeating_them(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text(json.dumps(dict(case_id="a", question="比较HTHH和THHT的长度。")))
+    endpoint = Endpoint(calculation("teacher", "2+1"), reply("3"),
+                        calculation("reviewer", "2+2"), reply("漏掉一位\nREVISE_TEACHER A"),
+                        reply("HTHH 长度 4"), reply("第二串呢\nREVISE_TEACHER A"),
+                        reply("HTHH 和 THHT 长度都是 4"),
+                        reply("题面「HTHH」稿中「THHT」末答「长度都是 4」\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 8, teacher_drafts=1) == {"a": "review_passed"}
+    for call in endpoint.sent[4:]:
+        material = json.loads(call["messages"][-1]["content"])
+        assert [s["literal"] for s in material["symbols"]] == ["HTHH", "THHT"]
+        assert [(c["call"], c["value"]) for c in material["teacher_checks"]] == [(1, "3")]
+        assert [(c["call"], c["value"]) for c in material["reviewer_checks"]] == [(3, "4")]
+    assert endpoint.sent[6]["messages"][-2]["content"] == "HTHH 长度 4"
+    assert "不要代写解稿" in endpoint.sent[7]["messages"][0]["content"]
+
+
+def test_single_teacher_cannot_pass_using_reviewers_own_conclusion(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"Compute 3+4"}')
+    endpoint = Endpoint(reply("3+4 gives 6"), reply("题面「3+4」稿中「3+4」末答「7」。\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 2, teacher_drafts=1) == {"a": "invalid_review"}
+    assert json.loads((tmp_path / "a/outcome.json").read_bytes())["election"]["selected"] is None
+
+
+def test_review_cites_original_display_math_without_accepting_a_different_equation():
+    from lib.contexts.workflows.domain.tutor_comparison import check_comparison
+
+    original = r"$$\#\{\text{锐角三角形}\}=1140-968=\boxed{172}.$$"
+    feedback = r"题面「计数」稿中「$\#\\{\\text{锐角三角形}\\}=1140-968=\\boxed{172}$」末答「172」"
+    assert check_comparison(feedback, "计数", original)["稿中"] == [original]
+    assert check_comparison(feedback.replace("-968", "+968"), "计数", original) is None
+    assert check_comparison("题面「计数」稿中「$72$」末答「172」", "计数", original) is None
+
+
+def test_teacher_can_correct_a_running_but_wrong_check_before_final_review(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"Compute 3+4"}')
+    endpoint = Endpoint(reply("3-4=-1"), reply("Wrong sign\nREVISE_TEACHER A"),
+                        calculation("wrong", "3-4"), calculation("fixed", "3+4"),
+                        reply("3+4=7"), reply("题面「3+4」稿中「3+4」末答「7」\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 6, teacher_drafts=1) == {"a": "review_passed"}
+    assert json.loads(endpoint.sent[3]["messages"][-1]["content"])["more_tools_available"]
+    assert not any("tools" in req for req in endpoint.sent[4:])
+    final = json.loads(endpoint.sent[-1]["messages"][-1]["content"])
+    assert [c["value"] for c in final["teacher_checks"]] == ["-1", "7"]
+
+
 def test_election_reuses_answer_and_delivers_exact_pick_without_rewriting(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question="How many?", teacher_work="working draft",
