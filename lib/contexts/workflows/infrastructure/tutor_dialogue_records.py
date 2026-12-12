@@ -10,7 +10,8 @@ from filelock import FileLock
 
 from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_dialogue import (
-    ANSWER_VERSION, CUMULATIVE_COMPARISON_VERSION, ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
+    ANSWER_VERSION, CUMULATIVE_COMPARISON_VERSION, DISPLAY_COMPARISON_VERSION,
+    ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
     INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION, TEACHER_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
@@ -175,7 +176,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
         if teacher_drafts == 1 and previous.get("version") != TEACHER_ELECTION_VERSION:
             comparison_version = previous.get("version", TEACHER_COMPARISON_VERSION)
             if comparison_version not in (INITIAL_COMPARISON_VERSION, CUMULATIVE_COMPARISON_VERSION,
-                                           TEACHER_COMPARISON_VERSION):
+                                           DISPLAY_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION):
                 raise ValueError("Unknown single-teacher comparison protocol")
         if notebook is not None and not comparison_version:
             raise ValueError("A calculation notebook requires a new single-teacher protocol")

@@ -17,7 +17,13 @@ def question_symbols(question, *, mixed_script=True):
     return symbols
 
 
-def _source_quote(fragment, source, locate_math):
+def _fraction_tokens(body):
+    # TeX takes exactly one unbraced digit as the denominator. Never treat
+    # a run of digits as one argument or normalize arbitrary grouping.
+    return re.sub(r"(\\[dt]?frac\{[0-9]+\})([0-9])(?![0-9])", r"\1{\2}", body)
+
+
+def _source_quote(fragment, source, locate_math, inline_math):
     if not fragment.strip():
         return None
     if fragment in source:
@@ -25,22 +31,29 @@ def _source_quote(fragment, source, locate_math):
     if locate_math:
         # Fall back only for a whole math citation. Require the entire expression
         # to exist in the source, preserving signs, operands and internal spacing.
-        match = re.fullmatch(r"(\${1,2})([^$]+)\1", fragment)
+        match = re.fullmatch(r"([^$]*)(\${1,2})([^$]+)\2([^$]*)", fragment)
         if match:
-            body = match[2]
+            prefix, _, body, suffix = match.groups()
+            if (prefix or suffix) and not inline_math:
+                return None
             unescaped = re.sub(r"\\\\(?=[a-zA-Z{}])", lambda _: "\\", body)
+            forms = (body, unescaped, body + ".", unescaped + ".")
+            if inline_math:
+                forms = tuple(_fraction_tokens(item) for item in forms)
             for formula in re.finditer(r"(?<!\$)(\${1,2})([^$]+)\1(?!\$)", source):
-                if formula[2] in (body, unescaped, body + ".", unescaped + "."):
-                    return formula[0]
+                literal = _fraction_tokens(formula[2]) if inline_math else formula[2]
+                if (literal in forms and source.endswith(prefix, 0, formula.start())
+                        and source.startswith(suffix, formula.end())):
+                    return prefix + formula[0] + suffix
     return None
 
 
-def check_comparison(feedback, question, draft, *, locate_math=True):
+def check_comparison(feedback, question, draft, *, locate_math=True, inline_math=True):
     """Validate attribution only. Reviewers remain responsible for mathematical equivalence."""
     quotes = {}
     for label, source in (("题面", question), ("稿中", draft), ("末答", draft)):
         matches = re.findall(label + r"[*：:\s]*「([^」]+)」", feedback)
-        located = [_source_quote(fragment, source, locate_math) for fragment in matches]
+        located = [_source_quote(fragment, source, locate_math, inline_math) for fragment in matches]
         if not located or not all(located):
             return None
         quotes[label] = located

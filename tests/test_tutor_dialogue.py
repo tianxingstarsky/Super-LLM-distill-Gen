@@ -245,6 +245,11 @@ def test_review_cites_original_display_math_without_accepting_a_different_equati
     assert check_comparison(feedback, "计数", original)["稿中"] == [original]
     assert check_comparison(feedback.replace("-968", "+968"), "计数", original) is None
     assert check_comparison("题面「计数」稿中「$72$」末答「172」", "计数", original) is None
+    original = r"$$\tfrac{62}{9}.$$ 答案：$\dfrac{256}{21}$"
+    review = r"题面「期望」稿中「$\\tfrac{62}9$」末答「答案：$\\dfrac{256}{21}$」"
+    assert check_comparison(review, "期望", original)["稿中"] == [r"$$\tfrac{62}{9}.$$"]
+    assert check_comparison(review.replace("62}9", "62}91"), "期望", original) is None
+    assert check_comparison(review.replace("答案", "反例"), "期望", original) is None
 
 
 def test_teacher_can_correct_a_running_but_wrong_check_before_final_review(tmp_path):

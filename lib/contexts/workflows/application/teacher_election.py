@@ -2,7 +2,7 @@
 
 from lib.prompts.workflow_tutor_dialogue import (
     COMPARE_SYMBOLS, COMPARISON_REVIEWER, CONTINUE_TEACHER, DELIVER_SYMBOLS,
-    FINISH_REVIEW, INITIAL_COMPARISON_VERSION, NO_MORE_TOOLS, PRIOR_CHECKS,
+    DISPLAY_COMPARISON_VERSION, FINISH_REVIEW, INITIAL_COMPARISON_VERSION, NO_MORE_TOOLS, PRIOR_CHECKS,
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from ..domain.tutor_comparison import check_comparison, question_symbols
@@ -39,7 +39,8 @@ class RunTeacherElection:
         self.max_calls = max_calls
         self.compare = comparison_version is not None
         self.initial_comparison = comparison_version == INITIAL_COMPARISON_VERSION
-        self.source_delivery = comparison_version == TEACHER_COMPARISON_VERSION
+        self.source_delivery = comparison_version in (DISPLAY_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION)
+        self.inline_math = comparison_version == TEACHER_COMPARISON_VERSION
         self.notebook = notebook
 
     def run(self, question, *, lessons=()):
@@ -133,7 +134,7 @@ class RunTeacherElection:
             accepted = review["decision"] == "PASS"
             if self.compare and accepted:
                 review["evidence"] = check_comparison(review["feedback"], question, work,
-                                                      locate_math=self.source_delivery)
+                                                      locate_math=self.source_delivery, inline_math=self.inline_math)
                 if not review["evidence"]:
                     reviews.append(dict(call=calls, provisional=True, **review))
                     return finish("invalid_review")
