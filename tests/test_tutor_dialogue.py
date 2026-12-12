@@ -30,9 +30,9 @@ def test_return_to_responsible_author_and_recheck_current_pair(tmp_path):
     prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "lesson"},
                                                {"role": "assistant", "content": "worked"}]}))
     endpoint = Endpoint(reply("bad derivation"), reply("wrong answer"),
-                        reply("**REVISE_TEACHER**\ncheck signs"), reply("fixed derivation"),
-                        reply("units missing"), reply("REVISE_STUDENT\nshow units"),
-                        reply("complete"), reply("PASS\ncorrect signs and units"))
+                        reply("check signs\n**REVISE_TEACHER**"), reply("fixed derivation"),
+                        reply("units missing"), reply("show units\nREVISE_STUDENT"),
+                        reply("complete"), reply("correct signs and units\nPASS"))
     out = tmp_path / "run"
     assert run_tutor_batch(endpoint, source, out, prefix, 8) == {"a": "review_passed"}
     requests = endpoint.sent
@@ -64,15 +64,43 @@ def test_tool_turn_counts_and_a_rejected_draft_never_passes_at_limit(tmp_path):
     source.write_text('{"case_id":"c","question":"What is half?"}')
     endpoint = Endpoint(reply("", finish="tool_calls", tool_calls=[{
         "id": "q", "type": "function", "function": {"name": "calculate", "arguments": '{"expression":"1/2"}'}}]),
-        reply("a half"), reply("two"), reply("REVISE_STUDENT\nwrong number"))
+        reply("a half"), reply("two"), reply("wrong number\nREVISE_STUDENT"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 4) == {"c": "budget_exhausted"}
     observation = endpoint.sent[1]["messages"][-1]
     assert observation["role"] == "tool" and json.loads(observation["content"])["value"] == "1/2"
     assert len(endpoint.sent) == 4
 
 
-@pytest.mark.parametrize("verdict", [reply("PASS\nunsure", finish="length"), reply("PASS"), reply("NOT PASS\nerror"),
-                                     reply("PASS\nREVISE_TEACHER\nwrong proof"), reply("PASS\nok", role="user")])
+def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(tmp_path):
+    source = tmp_path / "tasks.jsonl"
+    source.write_text(json.dumps(dict(case_id="c", question="Find M", teacher_work="**Top row:** a,b",
+                                      student_answer="**First column:** a,b")))
+    request = reply(None, finish="tool_calls", tool_calls=[{"id": "x", "type": "function",
+                    "function": {"name": "calculate", "arguments": '{"expression":"1+1"}'}}])
+    endpoint = Endpoint(request, reply("The label does not match, but this is minor.\nPASS"),
+                        reply("wrong label\nREVISE_STUDENT"), reply("First row is a,b"),
+                        reply("corrected\nPASS"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 5) == {"c": "review_passed"}
+    material = json.loads(endpoint.sent[0]["messages"][-1]["content"])
+    assert material["distinct_claims"]["student"] == [{"line": 1, "quote": "**First column:** a,b"}]
+    assert "tools" not in endpoint.sent[1]
+    assert "tools" not in endpoint.sent[2]
+    assert endpoint.sent[2]["messages"][-2]["role"] == "assistant"
+    assert "wrong label" in endpoint.sent[3]["messages"][0]["content"]
+    assert "First column" not in json.dumps(endpoint.sent[-1])
+
+
+def test_disputed_release_cannot_loop_or_silently_pass(tmp_path):
+    source = tmp_path / "tasks.jsonl"
+    source.write_text('{"case_id":"a","question":"q","teacher_work":"t","student_answer":"s"}')
+    disputed = reply("称呼与定义不符，但只是措辞问题。\nPASS")
+    endpoint = Endpoint(disputed, disputed)
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 8) == {"a": "review_conflict"}
+    assert len(endpoint.sent) == 2
+
+
+@pytest.mark.parametrize("verdict", [reply("unsure\nPASS", finish="length"), reply("PASS"), reply("error\nNOT PASS"), reply("PASS\nwrong proof"),
+                                     reply("PASS\nwrong proof\nREVISE_TEACHER"), reply("ok\nPASS", role="user")])
 def test_incomplete_or_ambiguous_verdict_cannot_release(tmp_path, verdict):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"q","question":"a","teacher_work":"b","student_answer":"c"}')
@@ -84,12 +112,17 @@ def test_calculator_checks_what_was_written_even_when_final_count_is_right(tmp_p
     source = tmp_path / "tasks.jsonl"
     wrong = r"$$720 - 720 + 3\cdot 48 = 576 \text{ bad},\qquad 720 - 576 = 144.$$"
     source.write_text(json.dumps(dict(case_id="c", question="How many?", teacher_work=wrong, student_answer="144")))
-    endpoint = Endpoint(reply("720 - 3*48 = 576 bad"), reply("720 - 576 = 144"), reply("PASS\ncounts agree"))
-    run_tutor_batch(endpoint, source, tmp_path, None, 3)
+    endpoint = Endpoint(reply("720 - 3*48 = 576 bad"), reply("720 - 576 = 144"), reply("counts agree\nPASS"))
+    prefix = tmp_path / "prefix.json"
+    prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "old lesson"},
+                                               {"role": "assistant", "content": "used run_python"}]}))
+    run_tutor_batch(endpoint, source, tmp_path, prefix, 3)
     result = json.loads((tmp_path / "c/outcome.json").read_bytes())
     assert result["status"] == "review_passed" and result["calls"] == 3
     assert result["reviews"][0]["errors"][0]["values"] == ["144", "576"]
     assert endpoint.sent[0]["messages"][-1]["name"] == "calculator"
+    assert "tools" not in endpoint.sent[0] and "run_python" not in json.dumps(endpoint.sent[0])
+    assert [m["content"] for m in endpoint.sent[0]["messages"][1:-1]] == ["How many?", wrong]
 
 
 def test_recover_from_an_unsupported_calculator_request_in_the_same_review(tmp_path):
@@ -98,7 +131,7 @@ def test_recover_from_an_unsupported_calculator_request_in_the_same_review(tmp_p
     def request(index, expr):
         return reply(None, finish="tool_calls", tool_calls=[{"id": index, "type": "function",
                      "function": {"name": "calculate", "arguments": json.dumps(dict(expression=expr))}}])
-    endpoint = Endpoint(request("x", "((0,1),(1,0))"), request("y", "12**2"), reply("PASS\narea fits"))
+    endpoint = Endpoint(request("x", "((0,1),(1,0))"), request("y", "12**2"), reply("area fits\nPASS"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 3) == {"d": "review_passed"}
     assert "tools" in endpoint.sent[1]
     assert "tools" not in endpoint.sent[2]
@@ -109,7 +142,7 @@ def test_textual_tool_markup_is_archived_but_never_executed_or_delivered(tmp_pat
     source = tmp_path / "tasks.jsonl"
     source.write_text('{"case_id":"m","question":"How many?"}')
     endpoint = Endpoint(reply("<tool_call>run_python</tool_call>"), reply("3 + 4 = 7"),
-                        reply("seven"), reply("PASS\nsum agrees"))
+                        reply("seven"), reply("sum agrees\nPASS"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 4) == {"m": "review_passed"}
     assert "tools" not in endpoint.sent[1]
     assert "run_python" not in json.dumps(endpoint.sent[1:])

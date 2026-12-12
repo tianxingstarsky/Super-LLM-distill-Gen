@@ -1,8 +1,11 @@
 """Bounded, per-question feedback between a tutor, an answer writer and a reviewer."""
 import json
+import re
 from typing import Protocol
 
-from lib.prompts.workflow_tutor_dialogue import FINISH_TEXT, REVIEWER, STUDENT, TEACHER
+from lib.prompts.workflow_tutor_dialogue import (
+    FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY,
+)
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations
 
 
@@ -33,6 +36,35 @@ def _material(**fields):
     return json.dumps(fields, ensure_ascii=False)
 
 
+def _text_delivery(messages, lesson_count, observations, instruction):
+    """Keep the current drafts and evidence, without demonstrations of unavailable tools."""
+    records = _material(calculator_receipts=observations)
+    system = "\n".join((messages[0]["content"], instruction, records))
+    return [{"role": "system", "content": system}] + [
+        m for m in messages[1 + lesson_count:] if m["role"] != "tool" and not m.get("tool_calls")]
+
+
+_ASSERTION = re.compile(
+    r"^\s*(?:[-*]\s+)?\*\*[^*\n]+[:：]\*\*|\b(?:impossible|always|never|only|must|cannot|for all)\b"
+    r"|不可能|一定|仅有|唯一|必然|任意|总是", re.IGNORECASE)
+
+
+def _review_excerpts(teacher_work, student_answer):
+    """Locate differing labels and scope claims. These are pointers, not findings."""
+    def extract(text):
+        return {line.strip(): n for n, line in enumerate(text.splitlines(), 1) if _ASSERTION.search(line)}
+
+    teacher, student = extract(teacher_work), extract(student_answer)
+    excerpts = {}
+    for author, lines, other in (("teacher", teacher, student), ("student", student, teacher)):
+        remaining = 1400
+        for line, number in lines.items():
+            if line not in other and len(line) <= remaining:
+                excerpts.setdefault(author, []).append({"line": number, "quote": line})
+                remaining -= len(line)
+    return excerpts
+
+
 def _decision(line):
     decision = line.strip().removeprefix("决定：").strip()
     if decision.startswith("**") and decision.endswith("**"):
@@ -41,11 +73,21 @@ def _decision(line):
 
 
 def _review(text):
-    heading, _, feedback = text.strip().partition("\n")
-    decision = _decision(heading)
+    feedback, _, verdict = text.strip().rpartition("\n")
+    decision = _decision(verdict)
     if not decision or not feedback.strip() or any(_decision(line) for line in feedback.splitlines()):
         return None
     return {"decision": decision, "feedback": feedback.strip()}
+
+
+def _disputed_pass(review):
+    """Detect a possible conflict, never route a revision based only on keywords."""
+    evidence = review["feedback"]
+    return (review["decision"] == "PASS"
+            and re.search(r"不符|有误|按字面不成立|误称|误标|写反|mislabel|does not match|literally false",
+                          evidence, re.I) is not None
+            and re.search(r"不影响|不改变|用词|措辞|自行改正|不作为|does not affect|minor|wording",
+                          evidence, re.I) is not None)
 
 
 def _calculation_feedback(question, teacher_work, student_answer):
@@ -76,6 +118,7 @@ class RunTutorDialogue:
             teacher.append({"role": "assistant", "content": teacher_work})
         role = "reviewer" if student_answer else "student" if teacher_work else "teacher"
         correction = None
+        pending_verdict = None
 
         def finish(status):
             return dict(status=status, calls=calls, reviews=reviews, observations=observations,
@@ -111,10 +154,21 @@ class RunTutorDialogue:
                 material = dict(question=question, teacher_work=teacher_work, student_answer=student_answer)
                 if observations:
                     material["calculator_receipts"] = observations
+                excerpts = _review_excerpts(teacher_work, student_answer)
+                if excerpts:
+                    material["distinct_claims"] = excerpts
                 messages = [{"role": "system", "content": REVIEWER},
                             {"role": "user", "content": _material(**material)}]
+                if pending_verdict:
+                    messages.extend([{"role": "assistant", "content": pending_verdict},
+                                     {"role": "user", "name": "workflow", "content": RESOLVE_CONFLICT}])
 
-            tools = [CALCULATOR] if role != "student" and self.max_calls - calls > required else []
+            # Keep a complete correction cycle available when starting a review with room for one.
+            reserve = 3 if role == "reviewer" and self.max_calls - calls >= 4 else 0
+            tools = ([CALCULATOR] if not pending_verdict and role != "student"
+                     and self.max_calls - calls > required + reserve else [])
+            if role == "teacher" and not tools and teacher_work:
+                messages = _text_delivery(messages, len(lessons), observations, TEXT_DELIVERY)
             tool_round = 0
             recovered = False
             while True:
@@ -130,17 +184,13 @@ class RunTutorDialogue:
                 if not requests:
                     # A model may emit a literal tool tag after the tool phase closes.
                     # Keep the raw response but never interpret text as an invocation.
-                    if (not recovered and choice.get("finish_reason") == "stop"
+                    if (not recovered and not pending_verdict and choice.get("finish_reason") == "stop"
                             and "<tool_call>" in (message.get("content") or "")
                             and self.max_calls - calls >= required):
                         recovered = True
                         tools = []
-                        records = _material(verified_tool_returns=observations)
-                        system = messages[0]["content"] + "\n" + FINISH_TEXT + "\n" + records
-                        # The retry needs the current exchange, not past demonstrations of other tools.
-                        start = 1 + len(lessons) if role == "teacher" else 1
-                        messages = [{"role": "system", "content": system}] + [
-                            m for m in messages[start:] if m["role"] != "tool" and not m.get("tool_calls")]
+                        messages = _text_delivery(
+                            messages, len(lessons) if role == "teacher" else 0, observations, FINISH_TEXT)
                         continue
                     break
                 if (not tools or choice.get("finish_reason") not in ("tool_calls", "stop")
@@ -151,7 +201,7 @@ class RunTutorDialogue:
                 messages.append(message)
                 results = [_observe(item) for item in requests]
                 tool_round += 1
-                retry = (tool_round == 1 and self.max_calls - calls > required
+                retry = (tool_round == 1 and self.max_calls - calls > required + reserve
                          and (role == "reviewer" or any("error" in result for result in results)))
                 for item, observation in zip(requests, results):
                     observations.append(dict(call=calls, role=role, **observation))
@@ -179,6 +229,13 @@ class RunTutorDialogue:
                 review = _review(text)
                 if review is None:
                     return finish("invalid_review")
+                if _disputed_pass(review):
+                    reviews.append(dict(call=calls, provisional=True, **review))
+                    if pending_verdict:
+                        return finish("review_conflict")
+                    pending_verdict = text
+                    continue
+                pending_verdict = None
                 reviews.append(dict(call=calls, **review))
                 if review["decision"] == "PASS":
                     return finish("review_passed")
