@@ -2,6 +2,8 @@
 
 ## 多轮教学与自动审查
 
+[题图、视觉返工与交付](../../lib/contexts/workflows/README.md#看图验收和返工)由任务配置指定作者与审查职责。工作流域的 `tutor_images.py` 和 `tutor_dialogue_records.py` 冻结输入并核对父稿，`teacher_election.py` 只把检查反馈附给原作者。`tutor_deliveries.py` 复算收据，通过组合根 `lib/bootstrap/tutor_export.py` 接上数据集域的 `tutor_release.py`，分别保存训练、评测和审计记录。
+
 本机实验入口是 `python -m lib.tutor_dialogue`。[运行方法与断点](../../lib/contexts/workflows/README.md#本机师生对话与自动审查) 中有输入示例。
 
 本地多轮教学默认使用 `tutor-dialogue/1.19.1-model-review`。`lib/prompts/workflow_tutor_review.py` 持有版本、审查员指令和各模式的多轮审查示例。`lib/prompts/workflow_tutor_dialogue.py` 保留教师与学生的消息和历史协议。

@@ -9,7 +9,8 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
-from lib.prompts.workflow_tutor_task import author_instruction
+from lib.prompts.workflow_tutor_task import author_instruction, revision_request
+from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
@@ -66,7 +67,7 @@ class RunTeacherElection:
         self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
 
-    def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=()):
+    def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None):
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
@@ -77,6 +78,11 @@ class RunTeacherElection:
         author = author_instruction(self.task) if self.task else TEACHER
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
+        if revision:
+            preview = revision.get("preview")
+            draft, notes = revision_request(revision["draft"], revision["feedback"], preview)
+            notes["content"] = exercise_material(notes["content"], preview)
+            initial.extend([draft, notes])
         revisions = []
 
         def finish(status):

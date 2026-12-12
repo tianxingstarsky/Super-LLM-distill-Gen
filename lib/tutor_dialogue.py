@@ -12,9 +12,11 @@ from lib.bootstrap.tutor_dialogue import build_tutor_prefix, tutor_dialogue
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--input", dest="input_path", type=Path, required=True,
-                     help="JSONL with case_id, question and optional teacher_work and student_answer")
+                     help="JSONL with case_id, question, optional relative PNG/JPEG image, teacher_work and student_answer")
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
+    cli.add_argument("--revise-from", type=Path, help="Parent single-teacher run. Supply case_id, original question, "
+                     "feedback, and optionally a relative render_report in the new input file.")
     cli.add_argument("--model", required=True)
     cli.add_argument("--local-url", default="http://127.0.0.1:8080")
     cli.add_argument("--runtime-root", type=Path)

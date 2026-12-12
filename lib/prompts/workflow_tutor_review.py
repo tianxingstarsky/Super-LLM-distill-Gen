@@ -125,7 +125,13 @@ def direct_delivery(messages, instruction):
     updated = list(messages)
     at = -1 if messages[-1].get("name") == "workflow" else 0
     current = messages[at]
-    updated[at] = dict(current, content=current["content"] + "\n" + instruction)
+    content = current["content"]
+    if isinstance(content, list):
+        text, *attachments = content
+        content = [dict(text, text=text["text"] + "\n" + instruction), *attachments]
+    else:
+        content += "\n" + instruction
+    updated[at] = dict(current, content=content)
     return updated
 
 

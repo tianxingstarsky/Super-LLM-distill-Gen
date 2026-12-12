@@ -45,11 +45,75 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-notic
 | --- | --- |
 | `id`、`version` | 标识任务和修订版本。内容随批次冻结。更新配置后使用新目录，恢复旧批次可省略配置。 |
 | `teacher`、`student` | 分别定义起草和交付的职责。学生只处理当前任务。 |
+| `teacher_thinking` | 可选布尔值。默认开启，设为 false 仅让起草教师直接交付，审查仍使用高强度思考。 |
 | `review` | 说明本任务哪些差错会影响使用。审查员独立判断，程序保留原判。 |
 | `examples` | 其他任务实例的 `question`、`draft`、`feedback` 和 `verdict`。判定填 `pass` 或 `revise`，程序按审查对象写入决定。可以留空。当前题原文相同的示范不会发送。 |
 | `tools` | 默认示例为 `[]`。可列出 `calculate`、`check_python`。后者还要求单教师模式和显式 `--notebook`。无权使用的工具请求不执行。 |
 
 带配置的学习版本使用 `tutor-lessons/2`。下一批用相同的 `--task-profile` 和 `--prefix`，全量配置需一致。切换任务请先不带前缀。只含教师解答的版本也能用于师生流程，含教师审查对话的版本不能混入学生审查。
+
+### 看图、验收和返工
+
+这些入口运行在本地。用 `configs/tutor-code.json` 处理小型 Python 纯函数，用 `configs/tutor-design.json` 制作桌面 SVG，用 `configs/tutor-olympiad.json` 解读数学题图。建议在独立目录试一小批，保持题目、参考答案、渲染结果与运行目录分开。示例中的 MODEL_ID 取本机实际模型 ID。
+
+#### 原卷题图
+
+可选字段 `image` 指向输入文件所在目录内的单张静态 PNG 或 JPEG，安装 Pillow。服务需在 `/props` 声明 `modalities.vision=true`。图片随批次冻结，正文仍是用户原话。教师、学生、审查员与后续修改看到同一张题图。原图改变后请开新批次。同一句作答要求配不同的图可以组成示范，已在示范里用过的图不能再当新题。只按图片原始字节识别重复，跨分辨率和重绘版本仍需另查。
+
+```json
+{"case_id":"polygon","question":"求阴影面积，并说明理由。","image":"figures/polygon.png"}
+```
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-olympiad.json --teacher-drafts 1 --input exercises.jsonl --output .dataforge/polygons
+```
+
+独立核对读图、假设、关键等式、单位和结论。官方解答与隐藏用例不要放进输入或前缀。仅返回选项、没有有效审查决定时保留 `invalid_review`。若只需补审，保留原题和图片，把原稿完整填入 `teacher_work`，在新目录用 `--teacher-drafts 1 --max-calls 1`。这次只记录补审的用量，统计成本要加上前序批次。
+
+#### 代码与设计
+
+代码题的隐藏用例按题号保存为 JSON。签名顺序取自任务约定，`question_sha256` 使用原始题目 UTF-8 字节。准备正常输入、边界输入和能区分常见错误的反例。
+
+```json
+{"pick":{"question_sha256":"QUESTION_SHA256","function":"pick","parameters":["items"],"tests":[{"args":[[0,9]],"expected":0}]}}
+```
+
+```sh
+python -m lib.tutor_code_check --run .dataforge/code --checks checks.json --output .dataforge/checks-report.json
+```
+
+该命令复用 `requirements-tutor.txt` 中的独立 Monty 运行器。检查单个函数、参数、返回值与类型和调用前后的输入状态。源码和调用合计不超过 4096 字节，输出连同输入状态不超过 2048 字节，单例 0.5 秒。执行出错与答案不符分别报告。通过只覆盖已列输入，仍须阅读实现，检查边界、命名和复杂度。不要将不受支持的 Python 功能判为数学或业务错误。
+
+设计任务默认直接制作，审查仍可思考。使用[离线 SVG 检查](../../../scripts/design/README.md)生成 `inspection.json` 与 `render.png`。审查模型初次看到的是源码。请再看真实画面，尤其检查暗部轮廓、文字遮挡、数据比例及阅读顺序。像素可见不能证明设计优秀。
+
+```sh
+node scripts/design/inspect_svg.cjs --input .dataforge/art/poster/outcome.json --field teacher_work --spec poster-spec.json --output proof/poster
+```
+
+#### 检查发现问题后
+
+新建输入文件，保留题号、原题、原图，另写 `feedback`。若有实际渲染图，将 `render_report` 指向上一步的检查报告，路径相对新输入文件。不要在该行再填 `teacher_work`。
+
+```json
+{"case_id":"poster","question":"设计一张放映海报。","feedback":"投影机与夜空颜色过于接近，缩小后难以识别。","render_report":"proof/poster/inspection.json"}
+```
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-design.json --teacher-drafts 1 --input revisions.jsonl --revise-from .dataforge/art --output .dataforge/art-edited
+```
+
+先重放原批次收据，核对任务归属、原题及可选的作品与渲染摘要。只有作者收到旧稿、反馈和预览。审查新作品时不回灌旧稿或外部意见。原目录保留，修订后的作品需要重新检查。下一批学习可用 `lib.tutor_lessons --select` 选已核准示范，用 `--false-pass` 单独纠正误放行的评审，避免把带错作品当成教师答案。
+
+#### 导出
+
+```sh
+python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks-report.json --run .dataforge/art-edited --render-report proof/edited/inspection.json --run .dataforge/polygons --inspect .dataforge/decisions.jsonl
+python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks-report.json --run .dataforge/art-edited --render-report proof/edited/inspection.json --run .dataforge/polygons --decisions .dataforge/decisions.jsonl --output .dataforge/release
+```
+
+两个命令之间逐条填写 `split` 与 `evidence`。未核实保持 `hold`，自有训练样本用 `train`，隔离评测题用 `evaluation`。证据应写明实际核对了什么及限制。检查单是操作者的确认记录，不能替代独立验算。输入、稿件、收据或检查报告改变后重新生成检查单。一个题号的多版可以一起核对，同一题只选一版。代码须有对应批次的完整通过报告，设计须有对应 SVG 和 PNG 的无错误报告。重复参数可附多批。
+
+交付目录 `tutor-release/1` 中的 `train.jsonl`、`evaluation.jsonl` 沿用 messages 和可选 images 相对路径。只选原问题与终稿，数学解答正文保留推导。旧稿、原生推理、审查记录和内部反馈仍在本地收据。若要训练原生推理，先独立验证该部分。来源、判定和行号见 `audit.jsonl`，汇总见 `manifest.json`。耗时区分排队在内的请求耗时和引擎报告的预填充加解码时间。导出不会训练模型或发布样本。
 
 ### 离线对比审查版本
 

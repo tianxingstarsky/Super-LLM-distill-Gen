@@ -1,4 +1,5 @@
 """Freeze the input and replay exactly matching local turns before sending any new ones."""
+from base64 import b64decode
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -21,7 +22,9 @@ from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTO
 from lib.prompts.workflow_tutor_task import TASK_LESSON_VERSION, TASK_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
+from ..domain.tutor_material import attach_exercise, unpack
 from .guided_llama import GuidedAdmissionTimeout
+from .tutor_images import freeze_image, local_file
 from .tutor_task_profile import validate_profile
 
 
@@ -37,12 +40,43 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _prepare(input_path, prefix, task=None):
+def _revision(input_path, row, case, revise_from, parent, parent_digest, original):
+    """Authenticate the previous draft and its optional rendered preview before scheduling any turns."""
+    key = case["case_id"]
+    if (not original or case["question"] != original["question"] or case.get("image") != original.get("image")
+            or "teacher_work" in case or not isinstance(row.get("feedback"), str) or not row["feedback"].strip()):
+        raise ValueError(f"Use the original exercise and supply separate inspection feedback: {key}")
+    outcome, _ = replay_teacher_case(Path(revise_from), parent, original)
+    draft = outcome["teacher_work"]
+    if not draft.strip():
+        raise ValueError(f"No completed parent draft: {key}")
+    revision = dict(parent=parent_digest, receipts=outcome["receipts"], draft=draft, feedback=row["feedback"])
+    if "render_report" in row:
+        root = Path(input_path).parent
+        file = local_file(root, row["render_report"])
+        inspection = _read(file)
+        preview = freeze_image(root, file.with_name("render.png").relative_to(root.resolve()).as_posix())
+        if (sha256(draft.encode()).hexdigest() != inspection["sha256"]
+                or sha256(b64decode(preview.split(",", 1)[1])).hexdigest() != inspection["png_sha256"]):
+            raise ValueError("Render does not belong to the parent draft")
+        revision.update(preview=preview, inspection=_digest(inspection))
+    return revision
+
+
+def _prepare(input_path, prefix, task=None, revise_from=None, model=None):
     cases, seen = [], set()
     document = _read(prefix) if prefix else {"messages": []}
     history = document["messages"]
     edition = {}
     review_questions = set()
+    if revise_from:
+        parent = _read(Path(revise_from) / "manifest.json")
+        if not task or (parent.get("task_profile") or {}).get("id") != task["id"]:
+            raise ValueError("Use the same task family for revisions")
+        if parent["model"] != model:
+            raise ValueError("Revise with the original author model")
+        parent_digest = _digest(parent)
+        originals = {case["case_id"]: case for case in parent["cases"]}
     if prefix and document.get("task_profile") != task:
         raise ValueError("Teaching history belongs to a different task profile")
     if task and prefix and document.get("format") != TASK_LESSON_VERSION:
@@ -54,10 +88,12 @@ def _prepare(input_path, prefix, task=None):
             raise ValueError("Unknown or changed tutor lesson edition")
         examples = document["review_lessons"]
         if len(examples) % 2 or any(m.get("role") != ("user", "assistant")[i % 2]
-                                   or set(m) != {"role", "content"} or not isinstance(m["content"], str)
+                                   or set(m) != {"role", "content"} or i % 2 and not isinstance(m["content"], str)
                                    for i, m in enumerate(examples)):
             raise ValueError("Expected complete review demonstrations")
-        review_questions = {json.loads(m["content"])["question"].strip() for m in examples[::2]}
+        for example in examples[::2]:
+            text, image = unpack(example["content"])
+            review_questions.add(image or json.loads(text)["question"].strip())
         edition = dict(lesson_edition=identity, review_lessons=examples)
         if "observed_lessons" in document:
             for pair in document["observed_lessons"]:
@@ -77,6 +113,7 @@ def _prepare(input_path, prefix, task=None):
         raise ValueError("Unexpected lesson role")
     lessons = [{k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id")}
                for m in history]
+    lesson_images = {unpack(m["content"])[1] for m in lessons if m["role"] == "user"}
     for line in Path(input_path).read_text(encoding="utf-8-sig").splitlines():
         if not line.strip():
             continue
@@ -93,9 +130,20 @@ def _prepare(input_path, prefix, task=None):
             raise ValueError(f"Empty or invalid input for {key}")
         if "student_answer" in case and "teacher_work" not in case:
             raise ValueError(f"Existing student delivery needs a worked solution for {key}")
-        if (case["question"].strip() in review_questions
-                or any(case["question"] in (m.get("content") or "") for m in lessons)):
+        if "image" in row:
+            if not task:
+                raise ValueError("Image exercises require a task profile")
+            case["image"] = freeze_image(Path(input_path).parent, row["image"])
+            repeated = case["image"] in lesson_images or case["image"] in review_questions
+        else:
+            repeated = (case["question"].strip() in review_questions
+                        or any(case["question"] in (m.get("content") or "") for m in lessons))
+        if repeated:
             raise ValueError(f"Question {key} also appears in teaching history")
+        if revise_from:
+            case["revision"] = _revision(input_path, row, case, revise_from, parent, parent_digest, originals.get(key))
+        elif "feedback" in row or "render_report" in row:
+            raise ValueError("Supply --revise-from to use inspection feedback")
         cases.append(case)
     if not cases:
         raise ValueError("Empty dialogue batch")
@@ -103,7 +151,9 @@ def _prepare(input_path, prefix, task=None):
 
 
 class RecordedDialogue:
-    def __init__(self, directory, endpoint, *, replay_only=False):
+    def __init__(self, directory, endpoint, *, replay_only=False, image=None, task=None):
+        self.teacher_thinking = (task or {}).get("teacher_thinking", True)
+        self.image = image
         self.directory, self.endpoint = directory, endpoint
         self.replay_only = replay_only
         self.chain = []
@@ -119,9 +169,11 @@ class RecordedDialogue:
 
     def submit(self, index, role, messages, tools):
         path = self.directory / f"{index:02}-{role}.json"
+        messages = attach_exercise(messages, self.image)
+        direct = role == "student" or (role == "teacher" and not self.teacher_thinking)
         body = dict(model=self.endpoint.model, messages=messages, max_tokens=self.endpoint.cap,
                     stream=False, chat_template_kwargs=(
-                        {"enable_thinking": False} if role == "student" else {"reasoning_effort": "high"}))
+                        {"enable_thinking": False} if direct else {"reasoning_effort": "high"}))
         if tools:
             body.update(tools=tools, tool_choice="auto")
         send = True
@@ -197,6 +249,7 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                                   comparison_version=comparison_version, notebook=check,
                                   review_version=review_version, task=manifest.get("task_profile"))
     return election.run(case["question"], lessons=manifest["lessons"], teacher_work=case.get("teacher_work", ""),
+                        revision=case.get("revision"),
                         review_lessons=manifest.get("review_lessons", ()),
                         observed_lessons=manifest.get("observed_lessons", ()))
 
@@ -213,7 +266,8 @@ def replay_teacher_case(directory, manifest, case):
     path = directory / key
     saved = _read(path / "outcome.json")
     identity = SimpleNamespace(model=manifest["model"], cap=manifest["max_tokens"])
-    port = RecordedDialogue(path, identity, replay_only=True)
+    port = RecordedDialogue(path, identity, replay_only=True, image=case.get("image"),
+                            task=manifest.get("task_profile"))
     # Only the presence of the notebook matters. _record_checks must find every receipt on disk.
     replay = _teacher_case(port, manifest, case, None if modern else version, version if modern else None,
                            manifest.get("notebook"))
@@ -226,7 +280,7 @@ def replay_teacher_case(directory, manifest, case):
 
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
-                    teacher_drafts=None, notebook=None, task_profile=None):
+                    teacher_drafts=None, notebook=None, task_profile=None, revise_from=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -241,7 +295,9 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         protocol = previous["version"] if resuming else (TASK_VERSION if task else MODEL_REVIEW_VERSION)
         if (protocol == TASK_VERSION) != bool(task):
             raise ValueError("Cannot change the task of a frozen dialogue batch")
-        cases, lessons, edition = _prepare(input_path, prefix, task)
+        if revise_from and (teacher_drafts if teacher_drafts is not None else previous.get("teacher_drafts")) != 1:
+            raise ValueError("Revise with a single teacher")
+        cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model)
         model_review = protocol in MODEL_REVIEW_PROTOCOLS
         if max_calls is None:
             max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
@@ -302,6 +358,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             for case in cases:
                 validate_answer_count(answers, answer_only, max_calls, teacher_work=case.get("teacher_work", ""),
                                       student_answer=case.get("student_answer", ""))
+        if (any("image" in case or case.get("revision", {}).get("preview") for case in cases)
+                or any(isinstance(m.get("content"), list) for m in lessons + edition.get("review_lessons", []))):
+            if endpoint.http(endpoint.root + "/props").get("modalities", {}).get("vision") is not True:
+                raise ValueError("Enable vision on the local tutor server before using image exercises")
         if not resuming:
             started = _now()
             atomic_json(frozen, {**manifest, "started": started})
@@ -311,7 +371,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             raise ValueError("Missing outcome in a completed batch")
         for case in cases:
             key = case["case_id"]
-            port = RecordedDialogue(output / key, endpoint)
+            port = RecordedDialogue(output / key, endpoint, image=case.get("image"), task=task)
             if teacher_drafts is not None:
                 outcome = _teacher_case(port, manifest, case, comparison_version,
                                         protocol if model_review else None, notebook)

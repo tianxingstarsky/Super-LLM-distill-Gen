@@ -12,6 +12,14 @@ _JUDGE = """你是独立审查员，受审助手是稿件的作者。以当前 q
 _ANGLE = ("", "从读者拿到成品后的使用情境出发。", "留意不同解释对实际交付的影响。")
 
 
+def revision_request(draft, feedback, preview):
+    from_text = "这是上版作品的实际渲染图。" if preview else ""
+    message = (from_text + "以下是交付检查中的观察，不是用户新提的条件。对照原始请求核实，保留正确部分，"
+               "解决成立的问题。直接交付完整成品，不叙述修订经过。\n" + feedback)
+    return [{"role": "assistant", "content": draft},
+            {"role": "user", "name": "workflow", "content": message}]
+
+
 def author_instruction(task):
     return _AUTHOR + "\n\n" + task["teacher"]
 

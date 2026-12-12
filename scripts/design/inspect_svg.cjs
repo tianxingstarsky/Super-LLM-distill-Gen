@@ -1,0 +1,181 @@
+// Offline proof of a static SVG. Never load the submitted document in a browser.
+"use strict";
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { parseArgs } = require("node:util");
+const { SaxesParser } = require("saxes");
+const sharp = require("sharp");
+
+const SVG = "http://www.w3.org/2000/svg";
+const elements = new Set("svg g rect circle ellipse polygon polyline line path text tspan title desc".split(" "));
+const properties = new Set((
+  "id x y x1 x2 y1 y2 cx cy r rx ry width height d points transform " +
+  "fill fill-opacity fill-rule stroke stroke-width stroke-linejoin stroke-linecap stroke-miterlimit " +
+  "stroke-opacity stroke-dasharray stroke-dashoffset opacity color " +
+  "font-family font-size font-weight font-style letter-spacing word-spacing text-anchor dx dy " +
+  "dominant-baseline alignment-baseline baseline-shift textLength lengthAdjust xml:space"
+).split(" "));
+const pixelLength = value => /^\d+(?:\.\d+)?(?:px)?$/.test(value) ? parseFloat(value) : NaN;
+
+function checkSpec(spec) {
+  const positive = n => Number.isFinite(n) && n > 0;
+  const checks = {
+    width: positive, height: positive, minFontSize: positive,
+    matchViewBox: value => typeof value === "boolean",
+    fontFamily: value => typeof value === "string" && value.trim(),
+    texts: value => Array.isArray(value) && value.every(text => typeof text === "string"),
+  };
+  if (!spec || Array.isArray(spec) || typeof spec !== "object") throw new Error("Expected an object for --spec");
+  for (const [key, value] of Object.entries(spec)) {
+    if (!Object.hasOwn(checks, key) || !checks[key](value)) throw new Error("Invalid inspection setting: " + key);
+  }
+}
+
+function parse(source) {
+  if (typeof source !== "string" || Buffer.byteLength(source) > 256 * 1024 || !/^\s*<svg[\s>]/.test(source)) {
+    throw new Error("Expected one raw SVG up to 256 KiB");
+  }
+  const parser = new SaxesParser();
+  for (const event of ["doctype", "processinginstruction", "cdata"]) {
+    parser.on(event, () => { throw new Error("Unsupported XML markup"); });
+  }
+  const stack = [];
+  const texts = [];
+  const rectangles = [];
+  let root, count = 0;
+  parser.on("opentag", ({ name, attributes }) => {
+    const parent = stack.at(-1);
+    if (++count > 1024 || stack.length >= 24 || !elements.has(name) ||
+        (!parent && (root || name !== "svg")) || (parent && name === "svg")) {
+      throw new Error("Unsupported element or document complexity");
+    }
+    for (const [key, value] of Object.entries(attributes)) {
+      if (!parent && (key === "viewBox" || key === "xmlns" && value === SVG ||
+          key === "version" && ["1.0", "1.1", "2.0"].includes(value))) continue;
+      // No events, style sheets, CSS escapes, references, links or embedded resources.
+      if (!properties.has(key) || /url\s*\(|[^\p{L}\d\s#%.,()+\-_'"]/iu.test(value)) {
+        throw new Error("Unsupported SVG attribute or value: " + key);
+      }
+    }
+    const node = { name, attributes, children: [] };
+    if (parent) parent.children.push(node);
+    else root = node;
+    if (name === "text") {
+      const inherited = Object.assign({}, ...stack.map(entry => entry.attributes), attributes);
+      texts.push({ node, size: pixelLength(inherited["font-size"]), font: inherited["font-family"] });
+      if (texts.length > 48) throw new Error("Too many text runs");
+    }
+    if (name === "rect") rectangles.push({ ...attributes, groups: stack.map(n => n.attributes.transform).filter(Boolean) });
+    stack.push(node);
+  });
+  parser.on("closetag", () => stack.pop());
+  parser.on("text", value => {
+    if (stack.length) stack.at(-1).children.push(value);
+    else if (value.trim()) throw new Error("Unexpected text outside SVG");
+  });
+  parser.write(source).close();
+  const { width, height, viewBox, xmlns } = root.attributes;
+  const w = pixelLength(width), h = pixelLength(height);
+  if (xmlns !== SVG || !Number.isInteger(w) || !Number.isInteger(h) ||
+      Math.min(w, h) < 1 || Math.max(w, h) > 4096 || w * h > 5000000) {
+    throw new Error("Expected SVG namespace and bounded integer pixel dimensions");
+  }
+  const box = viewBox?.trim().split(/[\s,]+/).map(Number);
+  if (box && (box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0)) {
+    throw new Error("Invalid viewBox");
+  }
+  return { root, texts, rectangles, width: w, height: h, viewBox: box };
+}
+
+// Rebuild XML exclusively from the accepted tree. The optional omission isolates
+// the actual contribution of a text element, including any later occlusion.
+const escape = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+function serialize(node, omit) {
+  if (node === omit) return "";
+  if (typeof node === "string") return escape(node);
+  const attrs = Object.entries(node.attributes).map(([key, value]) => ` ${key}="${escape(value)}"`).join("");
+  return `<${node.name}${attrs}>${node.children.map(n => serialize(n, omit)).join("")}</${node.name}>`;
+}
+function content(node) {
+  return typeof node === "string" ? node : node.children.map(content).join("");
+}
+function bounds(full, without, width, height) {
+  let x0 = width, y0 = height, x1 = -1, y1 = -1, pixels = 0;
+  for (let i = 0; i < full.length; i += 4) {
+    if (full.readUInt32LE(i) === without.readUInt32LE(i)) continue;
+    const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+    pixels++;
+  }
+  return { pixels, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
+}
+
+async function inspect(source, spec = {}) {
+  checkSpec(spec);
+  const { root, texts, rectangles, width, height, viewBox } = parse(source);
+  const issues = [], warnings = [], labels = [];
+  if (spec.width !== undefined && width !== spec.width || spec.height !== undefined && height !== spec.height) {
+    issues.push("Canvas size differs from the brief");
+  }
+  if (spec.matchViewBox && viewBox?.join() !== [0, 0, width, height].join()) issues.push("viewBox mismatch");
+  const raster = omit => sharp(Buffer.from(serialize(root, omit)), { limitInputPixels: 5000000 })
+    .timeout({ seconds: 8 }).ensureAlpha().raw().toBuffer();
+  const full = await raster();
+  if (full.length !== width * height * 4) throw new Error("Unexpected raster size");
+  for (const { node, size, font } of texts) {
+    const text = content(node).trim();
+    const { pixels, box } = bounds(full, await raster(node), width, height);
+    if (!pixels) issues.push(`No visible pixels: ${text}`);
+    if (spec.minFontSize && !(size >= spec.minFontSize)) issues.push(`Check font size: ${text}`);
+    if (spec.fontFamily && font?.split(",")[0].trim().replaceAll(/['"]/g, "") !== spec.fontFamily) {
+      issues.push(`Check font family: ${text}`);
+    }
+    if (box) {
+      const [l, t, r, b] = box;
+      if (!l || !t || r === width || b === height) warnings.push(`Touches canvas edge: ${text}`);
+      for (const prior of labels) {
+        if (!prior.box) continue;
+        const [pl, pt, pr, pb] = prior.box;
+        if (l < pr && r > pl && t < pb && b > pt) warnings.push(`Overlapping bounds: ${prior.text} / ${text}`);
+      }
+    }
+    labels.push({ text, size, font, pixels, box });
+  }
+  if (spec.texts) {
+    const remaining = [...spec.texts];
+    for (const { text } of labels) {
+      const index = remaining.indexOf(text);
+      if (index === -1) issues.push(`Unexpected text: ${text}`);
+      else remaining.splice(index, 1);
+    }
+    for (const missing of remaining) issues.push(`Missing text: ${missing}`);
+  }
+  const png = await sharp(full, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  return { png, report: { sha256: digest(source), png_sha256: digest(png), renderer: sharp.versions.rsvg, width, height, viewBox,
+    labels, rectangles, issues, warnings } };
+}
+
+async function main() {
+  const { values } = parseArgs({ options: Object.fromEntries(
+    ["input", "field", "output", "spec"].map(key => [key, { type: "string" }])) });
+  if (!values.input || !values.output) throw new Error("Expected --input and --output");
+  const input = fs.readFileSync(values.input, "utf8");
+  if (values.field && !["teacher_work", "student_answer"].includes(values.field)) throw new Error("Unexpected field");
+  const source = values.field ? JSON.parse(input)[values.field] : input;
+  const spec = values.spec ? JSON.parse(fs.readFileSync(values.spec, "utf8")) : {};
+  const { png, report } = await inspect(source, spec);
+  fs.mkdirSync(path.dirname(values.output), { recursive: true });
+  fs.mkdirSync(values.output);
+  fs.writeFileSync(path.join(values.output, "render.png"), png, { flag: "wx" });
+  fs.writeFileSync(path.join(values.output, "inspection.json"), JSON.stringify(report, null, 2), { flag: "wx" });
+  console.log(`${report.labels.length} labels, ${report.issues.length} issues, ${report.warnings.length} warnings`);
+  if (report.issues.length) process.exitCode = 2;
+}
+
+module.exports = { inspect };
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

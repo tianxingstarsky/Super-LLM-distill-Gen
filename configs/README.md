@@ -1,5 +1,7 @@
 # 配置与模板
 
+本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。
+
 `tutor-notice.json` 是本地多轮教学的通知整理示例。复制后可以独立设置起草、交付、审查、示范和工具权限。见[切换任务类型](../lib/contexts/workflows/README.md#切换任务类型)。
 
 保存模型连接模板、生成偏好、训练风格和命令管线配置。`recipes/` 为配方模板，`pipelines/` 为 CLI 管线定义。

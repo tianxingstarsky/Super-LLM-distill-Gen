@@ -3,6 +3,7 @@ import json
 from itertools import pairwise
 
 from .tutor_comparison import numbered_source
+from .tutor_material import unpack
 
 
 def notebook_examples(receipts, question, answer):
@@ -22,14 +23,15 @@ def notebook_examples(receipts, question, answer):
             continue
         messages = receipt["request"]["messages"]
         if role == "reviewer":
-            material = json.loads(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
+            text, _ = unpack(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
+            material = json.loads(text)
             if (material.get("question"), material.get("candidate_answers")) not in sources:
                 continue
         else:
             # A computation made for a superseded draft cannot validate its replacement.
             prompt = next(m for m in reversed(messages) if m["role"] == "user" and not m.get("name"))
             delivered = continuation["response"]["choices"][0]
-            if (prompt["content"] != question or delivered.get("finish_reason") != "stop"
+            if (unpack(prompt["content"])[0] != question or delivered.get("finish_reason") != "stop"
                     or delivered["message"].get("content") != answer):
                 continue
 

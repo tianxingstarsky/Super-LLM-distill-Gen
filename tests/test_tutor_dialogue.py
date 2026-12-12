@@ -807,3 +807,135 @@ def test_textual_tool_markup_is_archived_but_never_executed_or_delivered(tmp_pat
     assert "run_python" not in json.dumps(endpoint.sent[1:])
     assert "run_python" in (tmp_path / "m/01-teacher.json").read_text(encoding="utf-8")
     assert not json.loads((tmp_path / "m/outcome.json").read_bytes())["observations"]
+
+
+def test_illustrated_exercises_follow_the_current_turn_and_survive_lesson_replay(tmp_path):
+    from pathlib import Path
+    from PIL import Image
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+
+    profile = Path(__file__).parents[1] / "configs/tutor-olympiad.json"
+    source, batch, lessons = tmp_path / "in.jsonl", tmp_path / "run", tmp_path / "lessons.json"
+    diagram = tmp_path / "diagram.png"
+    Image.new("RGB", (18, 9), "blue").save(diagram)
+    source.write_text(json.dumps(dict(case_id="one", question="Name the color", image=diagram.name)))
+    author = Endpoint(reply("Red"), reply("Blue, not red\nREVISE_TEACHER A"), reply("Blue"), reply("Matches\nPASS A"))
+    author.http = lambda url: {"modalities": {"vision": True}}
+    run_tutor_batch(author, source, batch, None, teacher_drafts=1, task_profile=profile)
+    image = author.sent[0]["messages"][-1]["content"][1]
+    assert image["image_url"]["url"].startswith("data:image/png;base64,")
+    for request in author.sent:
+        pictures = [turn for turn in request["messages"] if isinstance(turn["content"], list)]
+        assert len(pictures) == 1 and pictures[0]["content"][1] == image
+        assert "name" not in pictures[0] and pictures[0]["role"] == "user"
+    build_tutor_prefix(batch, lessons, selected=["one"], reviews=["one"])
+    with pytest.raises(ValueError, match="history"):
+        run_tutor_batch(author, source, tmp_path / "copy", lessons, task_profile=profile, teacher_drafts=1)
+    Image.new("RGB", (18, 9), "red").save(diagram)
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(author, source, batch, None)
+    another = Endpoint(reply("Red"), reply("Matches\nPASS A"))
+    another.http = author.http
+    run_tutor_batch(another, source, tmp_path / "two", lessons, task_profile=profile, teacher_drafts=1)
+    teacher, reviewer = another.sent
+    assert teacher["messages"][1]["content"][1] == image
+    assert any(isinstance(turn["content"], list) and turn["content"][1] == image
+               for turn in reviewer["messages"][:-1])
+    assert teacher["messages"][-1]["content"][1] != image
+
+
+def test_tutor_release_replays_and_separates_final_delivery_from_inspection(tmp_path):
+    from pathlib import Path
+    from PIL import Image
+    from lib.bootstrap.tutor_export import export_tutor, inspect_tutor
+
+    profile = Path(__file__).parents[1] / "configs/tutor-olympiad.json"
+    source, batch = tmp_path / "in.jsonl", tmp_path / "run"
+    diagram = tmp_path / "exercise.png"
+    Image.new("RGB", (9, 9), "white").save(diagram)
+    source.write_text(json.dumps(dict(case_id="one", question="color?", image=diagram.name)))
+    endpoint = Endpoint(reply("White", reasoning_content="unreviewed scratch"), reply("Independent check\nPASS A"))
+    endpoint.http = lambda url: {"modalities": {"vision": False}}
+    with pytest.raises(ValueError, match="vision"):
+        run_tutor_batch(endpoint, source, batch, None, task_profile=profile, teacher_drafts=1)
+    endpoint.http = lambda url: {"modalities": {"vision": True}}
+    run_tutor_batch(endpoint, source, batch, None, task_profile=profile, teacher_drafts=1)
+    decision, = inspect_tutor([batch], [])
+    assert decision["split"] == "hold"
+    sheet, output = tmp_path / "sheet.jsonl", tmp_path / "export"
+    sheet.write_text(json.dumps(dict(decision, split="evaluation", evidence="pixel inspection", fingerprint="stale")))
+    with pytest.raises(ValueError, match="Stale"):
+        export_tutor([batch], [], sheet, output)
+    assert not output.exists()
+    sheet.write_text(json.dumps(dict(decision, split="evaluation", evidence="pixel inspection")))
+    export_tutor([batch], [], sheet, output)
+    assert not (output / "train.jsonl").read_bytes()
+    row = json.loads((output / "evaluation.jsonl").read_bytes())
+    assert row["messages"] == [dict(role="user", content="color?"), dict(role="assistant", content="White")]
+    assert (output / row["images"][0]).read_bytes() == diagram.read_bytes()
+    assert "unreviewed scratch" in (batch / "one/01-teacher.json").read_text()
+
+
+def test_design_review_keeps_thinking_and_requires_the_rendered_draft(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_export import export_tutor, inspect_tutor
+
+    profile = Path(__file__).parents[1] / "configs/tutor-design.json"
+    source, batch = tmp_path / "in.jsonl", tmp_path / "run"
+    source.write_text(json.dumps(dict(case_id="poster", question="draw")))
+    endpoint = Endpoint(reply("<svg/>"), reply("Looks good\nPASS A"))
+    run_tutor_batch(endpoint, source, batch, None, task_profile=profile, teacher_drafts=1)
+    author, review = endpoint.sent
+    assert author["chat_template_kwargs"] == {"enable_thinking": False}
+    assert review["chat_template_kwargs"] == {"reasoning_effort": "high"}
+    decision, = inspect_tutor([batch], [])
+    sheet = tmp_path / "sheet.jsonl"
+    sheet.write_text(json.dumps(dict(decision, split="train", evidence="model accepted it")))
+    with pytest.raises(ValueError, match="render inspection"):
+        export_tutor([batch], [], sheet, tmp_path / "export")
+
+
+def test_checked_visual_revision_returns_to_author_only_and_replaces_the_parent(tmp_path):
+    from hashlib import sha256
+    from pathlib import Path
+    from PIL import Image
+    from lib.bootstrap.tutor_export import export_tutor, inspect_tutor
+
+    profile = Path(__file__).parents[1] / "configs/tutor-design.json"
+    source, batch, fixed = tmp_path / "in.jsonl", tmp_path / "run", tmp_path / "fixed"
+    case = dict(case_id="poster", question="draw")
+    source.write_text(json.dumps(case))
+    author = Endpoint(reply("old art"), reply("Original\nPASS A"))
+    run_tutor_batch(author, source, batch, None, task_profile=profile, teacher_drafts=1)
+    report = tmp_path / "inspection.json"
+    png = tmp_path / "render.png"
+    Image.new("RGB", (4, 4), "gray").save(png)
+    observed = dict(png_sha256=sha256(png.read_bytes()).hexdigest(), issues=[], warnings=[])
+    report.write_text(json.dumps(dict(observed, sha256=sha256(b"old art").hexdigest())))
+    source.write_text(json.dumps(dict(case, feedback="check contrast", render_report=report.name)))
+    editor = Endpoint(reply("new art"), reply("Final\nPASS A"))
+    editor.http = lambda url: {"modalities": {"vision": True}}
+    editor.model = "unrelated"
+    with pytest.raises(ValueError, match="original author"):
+        run_tutor_batch(editor, source, fixed, None, task_profile=profile, teacher_drafts=1, revise_from=batch)
+    editor.model = author.model
+    run_tutor_batch(editor, source, fixed, None, task_profile=profile, teacher_drafts=1, revise_from=batch)
+    work, blind = editor.sent
+    assert work["messages"][-1]["name"] == "workflow"
+    assert work["messages"][-1]["content"][1]["type"] == "image_url"
+    assert "check contrast" in str(work) and "old art" in str(work)
+    assert "old art" not in str(blind) and "check contrast" not in str(blind) and "new art" in str(blind)
+    report.write_text(json.dumps(dict(observed, sha256=sha256(b"new art").hexdigest())))
+    from lib.bootstrap.tutor_export import prepare_inspection
+    incomplete = tmp_path / "no-partial-sheet.jsonl"
+    with pytest.raises(ValueError, match="Unmatched"):
+        prepare_inspection([batch], [], [report], incomplete)
+    assert not incomplete.exists()
+    old, new = inspect_tutor([batch, fixed], [], [report])
+    new.update(split="train", evidence="inspected the revised graphic")
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(json.dumps(old) + "\n" + json.dumps(new))
+    dest = tmp_path / "release"
+    assert export_tutor([batch, fixed], [], decisions, dest, [report]) == {"train": 1, "evaluation": 0, "hold": 1}
+    assert json.loads((dest / "train.jsonl").read_bytes()) == {
+        "messages": [dict(role="user", content="draw"), dict(role="assistant", content="new art")]}

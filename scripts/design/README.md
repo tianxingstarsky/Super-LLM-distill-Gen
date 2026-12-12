@@ -1,0 +1,34 @@
+# 静态 SVG 离线验收
+
+`inspect_svg.cjs` 为 [视觉设计教学配置](../../configs/tutor-design.json) 生成可复核的 PNG 和几何记录。它只读取指定的本地成品，不请求模型、不启动浏览器，也不修改教学收据、选稿或判定。纯文本审查与实际渲染的结论分开保存。
+
+## 使用
+
+使用仓库支持的 Node.js 版本，另需本机可用的 `saxes`、`sharp` 和设计所用字体。通过 `NODE_PATH` 可复用已有模块。若缺少模块，可在独立目录中安装，产品启动和教学流程不依赖它们。
+
+```powershell
+npm install --prefix .dataforge/design-tools --no-save saxes@6.0.0 sharp@0.35.6
+$env:NODE_PATH = (Resolve-Path .dataforge/design-tools/node_modules).Path
+node --test scripts/design/inspect_svg.test.cjs
+```
+
+将成品与该题的验收约定配对。示例约定 `.dataforge/sign.json` 只用于一块入口指示牌。
+
+```json
+{"width":400,"height":120,"matchViewBox":true,"texts":["东门入口"],"minFontSize":32,"fontFamily":"Microsoft YaHei"}
+```
+
+```powershell
+node scripts/design/inspect_svg.cjs --input .dataforge/run/sign/outcome.json --field teacher_work --spec .dataforge/sign.json --output .dataforge/sign-proof
+```
+
+学生成品用 `--field student_answer`。输入是独立 SVG 文件时省略 `--field`。约定文件和其中每个字段均可省略。每次用新的输出目录，避免混用不同版本的证据。
+
+## 范围与判断
+
+- 仅接受带 SVG 命名空间和整像素尺寸的单个静态 SVG，允许基本图形、路径、分组、文字和属性式排版。脚本、事件、外部资源、样式表、引用和不支持的 XML 标记不会交给渲染器。只将白名单重建的内容传给本机 `sharp` 内的 librsvg。源文件上限为 256 KiB，画布最长边 4096 像素、面积不超过 500 万像素，最多 1024 个元素、24 层、48 个 `text` 元素。此工具不提供处理任意不可信文件的进程隔离。
+- `render.png` 为原尺寸栅格图。`inspection.json` 的 `sha256` 对应成品正文的 UTF-8 字节，`png_sha256` 对应 PNG 文件原始字节。报告还记录渲染器版本、画布、各条文案与可见像素、矩形原始属性和组变换。每次移除一条文字再重绘，比较图像变化。边界框按左、上、右、下记录，右边和下边不包含在内。完全遮挡、同色或画布外的文字可能没有可见像素。
+- `texts` 逐项匹配 `text` 元素内去除首尾空白后的文案与出现次数，顺序不限。`matchViewBox` 要求 `0 0 宽 高`。`minFontSize` 和 `fontFamily` 检查文字或其父组声明的像素字号与首选字体。子元素覆盖、缩放、字体回退及实际字形需查看实图。文字框相交或触边只记警告。
+- 退出码 0 表示已执行的检查未发现硬性问题，2 表示已生成实图且有核对项未满足，1 表示输入不支持或执行失败。仍须看实图检查视觉层级、清晰度和题意。图表的数值映射、标签归属与比例根据各题原始数据单独核对。渲染成功不能作为入库依据。
+
+定向验证用上方 `node --test` 命令。它复用配置内图层顺序相反的两个示范，并检查文案、字号、尺寸与不支持的输入。

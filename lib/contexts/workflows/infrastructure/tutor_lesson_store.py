@@ -28,7 +28,7 @@ def build_tutor_prefix(run, output, *, selected=(), reviews=(), checks=None, sco
 
     def evidence(case):
         original = by_id.get(case["case_id"])
-        if not original or original["question"] != case["question"]:
+        if not original or original["question"] != case["question"] or original.get("image") != case.get("image"):
             return {}, []
         return replay_teacher_case(checks, archive, original)
 

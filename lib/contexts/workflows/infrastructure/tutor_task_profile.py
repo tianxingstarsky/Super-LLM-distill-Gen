@@ -15,6 +15,7 @@ _PROFILE = Draft202012Validator({
     "properties": {
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
+        "teacher_thinking": {"type": "boolean"},
         "tools": {"type": "array", "uniqueItems": True,
                   "items": {"enum": ["calculate", "check_python"]}},
         "examples": {"type": "array", "items": _EXAMPLE},

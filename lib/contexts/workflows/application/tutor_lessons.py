@@ -4,6 +4,7 @@ import json
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, notebook_lesson, observed_result
 from lib.prompts.workflow_tutor_task import TASK_LESSON_VERSION
 from ..domain.tutor_evidence import notebook_examples
+from ..domain.tutor_material import material, unpack
 from .tutor_dialogue import _review
 
 
@@ -13,7 +14,11 @@ def compose_lessons(manifest, *, selected, reviews, scopes, false_passes, load, 
     reviewer = list(manifest.get("review_lessons", ()))
     sources, used_checks = [], set()
     observations = list(manifest.get("observed_lessons", ()))
-    seen = {m["content"].strip() for m in teacher if m["role"] == "user"}
+    seen = set()
+    for turn in teacher:
+        if turn["role"] == "user":
+            text, image = unpack(turn["content"])
+            seen.add(image or text.strip())
     cases = manifest["cases"]
     ids = {case["case_id"] for case in cases}
     if len(ids) != len(cases) or selected - ids or reviews - ids or set(false_passes) - ids:
@@ -32,9 +37,10 @@ def compose_lessons(manifest, *, selected, reviews, scopes, false_passes, load, 
             if explicit:
                 raise ValueError(f"Not a released teacher solution: {key}")
             continue
-        if question.strip() in seen:
+        identity = case.get("image") or question.strip()
+        if identity in seen:
             raise ValueError(f"Repeated lesson question: {key}")
-        seen.add(question.strip())
+        seen.add(identity)
         entry = dict(case_id=key, receipts=outcome["receipts"], checks=[], reviews=[])
         sources.append(entry)
         if key in false_passes:
@@ -48,16 +54,19 @@ def compose_lessons(manifest, *, selected, reviews, scopes, false_passes, load, 
             entry.update(adjudication="external_false_pass", original_review=call)
             continue
         answer = outcome["teacher_work"]
-        teacher.extend([{"role": "user", "content": question}, {"role": "assistant", "content": answer}])
+        teacher.extend([{"role": "user", "content": material(question, case.get("image"))},
+                        {"role": "assistant", "content": answer}])
         if key in reviews:
             for decision in outcome["reviews"]:
                 receipt = receipts[decision["call"] - 1]
-                material = receipt["request"]["messages"][-1]
-                if json.loads(material["content"])["question"] != question or receipt["role"] != "reviewer":
+                exercise = receipt["request"]["messages"][-1]
+                text, image = unpack(exercise["content"])
+                if (json.loads(text)["question"] != question or receipt["role"] != "reviewer"
+                        or image != case.get("image")):
                     raise ValueError("Review example belongs to another question or role")
                 # Pair each draft with its actual verdict, including the turn that identified the mistake.
                 reply = receipt["response"]["choices"][0]["message"]["content"]
-                reviewer.extend([material, {"role": "assistant", "content": reply}])
+                reviewer.extend([exercise, {"role": "assistant", "content": reply}])
                 entry["reviews"].append(decision["call"])
         if scopes:
             checks, trace = evidence(case) if evidence else (outcome, receipts)
