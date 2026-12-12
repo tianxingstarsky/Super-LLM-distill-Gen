@@ -9,8 +9,11 @@ import time
 from filelock import FileLock
 
 from lib.io_utils import atomic_json
-from lib.prompts.workflow_tutor_dialogue import ANSWER_VERSION, VERSION as FULL_VERSION
-from ..application.tutor_dialogue import RunTutorDialogue
+from lib.prompts.workflow_tutor_dialogue import (
+    ANSWER_VERSION, ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
+    INITIAL_ELECTION_VERSION, VERSION as FULL_VERSION,
+)
+from ..application.tutor_dialogue import RunTutorDialogue, validate_answer_count
 from .guided_llama import GuidedAdmissionTimeout
 
 
@@ -117,9 +120,7 @@ class RecordedDialogue:
         return response["choices"][0]
 
 
-def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_mode=None):
-    if max_calls < 3:
-        raise ValueError("Need at least three calls for a complete dialogue")
+def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_mode=None, answers=None):
     cases, lessons = _prepare(input_path, prefix)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -132,13 +133,26 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
         if review_mode not in ("answer", "full"):
             raise ValueError("Unknown review mode")
         answer_only = review_mode == "answer"
+        if answers is None:
+            answers = previous.get("answers", 1)
         manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
                         model=endpoint.model, max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
+        election_reviewer = ELECTION_REVIEWER
+        if answers != 1:
+            manifest["answers"] = answers
+            if answer_only:
+                manifest["version"] = ELECTION_VERSION
+                if previous.get("version") == INITIAL_ELECTION_VERSION:
+                    manifest["version"] = INITIAL_ELECTION_VERSION
+                    election_reviewer = INITIAL_ELECTION_REVIEWER
         if resuming:
             started = previous.pop("started")
             if previous != manifest:
                 raise ValueError("Cannot change a frozen dialogue batch")
-        else:
+        for case in cases:
+            validate_answer_count(answers, answer_only, max_calls, teacher_work=case.get("teacher_work", ""),
+                                  student_answer=case.get("student_answer", ""))
+        if not resuming:
             started = _now()
             atomic_json(frozen, {**manifest, "started": started})
         statuses = {}
@@ -148,8 +162,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
         for case in cases:
             key = case["case_id"]
             port = RecordedDialogue(output / key, endpoint)
-            outcome = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only).run(
-                lessons=lessons, **{k: v for k, v in case.items() if k != "case_id"})
+            dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,
+                                        election_reviewer=election_reviewer)
+            outcome = dialogue.run(case["question"], lessons=lessons, teacher_work=case.get("teacher_work", ""),
+                                   student_answer=case.get("student_answer", ""))
             outcome["receipts"] = port.chain
             target = port.directory / "outcome.json"
             if target.exists():

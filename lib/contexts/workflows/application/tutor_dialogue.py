@@ -1,10 +1,12 @@
 """Bounded, per-question feedback between a tutor, an answer writer and a reviewer."""
 import json
 import re
+from hashlib import sha256
 from typing import Protocol
 
 from lib.prompts.workflow_tutor_dialogue import (
-    ANSWER_REVIEWER, FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
+    ALTERNATIVE_ANGLES, ANSWER_REVIEWER, ELECTION_REVIEWER, FINISH_TEXT, RESOLVE_CONFLICT,
+    REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
 )
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
@@ -72,12 +74,51 @@ def _decision(line):
     return decision if decision in {"PASS", "REVISE_TEACHER", "REVISE_STUDENT"} else None
 
 
-def _review(text):
+def validate_answer_count(answers, answer_only, max_calls, *, teacher_work="", student_answer=""):
+    if type(answers) is not int or answers not in (1, 2, 3):
+        raise ValueError("Choose one, two or three student answers")
+    if answers > 1 and not answer_only:
+        raise ValueError("Multiple answers require answer review mode")
+    if answers > 1 and "<tool_call>" in student_answer:
+        raise ValueError("An unexecuted tool request is not a completed student answer")
+    minimum = answers + 2 - bool(teacher_work) - bool(student_answer)
+    if max_calls < max(3, minimum):
+        raise ValueError("Too few calls for all requested answers and review")
+
+
+def _blind_order(question, candidates):
+    """Map blind labels to original indexes, with stable replay and one entry per distinct text."""
+    unique = {}
+    for index, candidate in enumerate(candidates):
+        unique.setdefault(candidate["answer"], index)
+    ordered = sorted(unique, key=lambda text: sha256((question + "\0" + text).encode()).digest())
+    return {letter: unique[text] for letter, text in zip("ABC", ordered)}
+
+
+_PICK = re.compile(r"(PASS|REVISE_TEACHER|REVISE_STUDENT)\s+([A-Z])")
+
+
+def _pick(line):
+    line = line.strip().removeprefix("决定：").strip()
+    if line.startswith("**") and line.endswith("**"):
+        line = line[2:-2]
+    return _PICK.fullmatch(line)
+
+
+def _review(text, labels=None):
     feedback, _, verdict = text.strip().rpartition("\n")
+    if labels:
+        pick = _pick(verdict)
+        if not pick or pick[2] not in labels or any(_pick(line) for line in feedback.splitlines()):
+            return None
+        verdict = pick[1]
     decision = _decision(verdict)
     if not decision or not feedback.strip() or any(_decision(line) for line in feedback.splitlines()):
         return None
-    return {"decision": decision, "feedback": feedback.strip()}
+    review = {"decision": decision, "feedback": feedback.strip()}
+    if labels:
+        review["label"] = pick[2]
+    return review
 
 
 def _disputed_pass(review):
@@ -107,27 +148,36 @@ def _calculation_feedback(question, teacher_work, student_answer):
 class RunTutorDialogue:
     """A new teacher draft always invalidates the old delivery and its verdict."""
 
-    def __init__(self, port: DialoguePort, *, max_calls=8, answer_only=True):
+    def __init__(self, port: DialoguePort, *, max_calls=8, answer_only=True, answers=1,
+                 election_reviewer=ELECTION_REVIEWER):
         self.port = port
         self.max_calls = max_calls
         self.answer_only = answer_only
+        self.answers = answers
+        self.election_reviewer = election_reviewer
 
     def run(self, question, *, lessons=(), teacher_work="", student_answer=""):
         if self.max_calls < 3 or not question.strip() or (student_answer and not teacher_work):
             raise ValueError("Need a question, at least three calls and a source for any existing delivery")
         calls = 0
         reviews, observations = [], []
+        electing = self.answers > 1
+        candidates = [{"call": 0, "answer": student_answer}] if electing and student_answer else []
+        election = {"candidates": candidates, "order": {}, "selected": None}
         teacher = [{"role": "system", "content": TEACHER}, *lessons,
                    {"role": "user", "content": question}]
         if teacher_work:
             teacher.append({"role": "assistant", "content": teacher_work})
-        role = "reviewer" if student_answer else "student" if teacher_work else "teacher"
+        role = "reviewer" if student_answer and not electing else "student" if teacher_work else "teacher"
         correction = None
         pending_verdict = None
 
         def finish(status):
-            return dict(status=status, calls=calls, reviews=reviews, observations=observations,
-                        teacher_work=teacher_work, student_answer=student_answer)
+            outcome = dict(status=status, calls=calls, reviews=reviews, observations=observations,
+                           teacher_work=teacher_work, student_answer=student_answer)
+            if self.answers > 1:
+                outcome["election"] = election
+            return outcome
 
         def route_back(review):
             sender = review.get("source", "reviewer")
@@ -140,6 +190,8 @@ class RunTutorDialogue:
         while calls < self.max_calls:
             # Never spend the last requests on an answer we cannot submit for review.
             required = {"teacher": 3, "student": 2, "reviewer": 1}[role]
+            if electing and role != "reviewer":
+                required += self.answers - len(candidates) - 1
             if self.max_calls - calls < required:
                 break
             if role == "teacher":
@@ -148,8 +200,18 @@ class RunTutorDialogue:
                 work = {"teacher_work": teacher_work}
                 if correction:
                     work.update(previous_delivery=student_answer, reviewer_feedback=correction)
-                messages = [{"role": "system", "content": STUDENT + "\n" + _material(**work)},
+                angle = ALTERNATIVE_ANGLES[len(candidates)] if electing else ""
+                instruction = STUDENT + "\n" + _material(**work)
+                if angle:
+                    instruction += "\n" + angle
+                messages = [{"role": "system", "content": instruction},
                             {"role": "user", "content": question}]
+            elif electing:
+                order = _blind_order(question, candidates)
+                election["order"] = order
+                anonymous = {label: candidates[index]["answer"] for label, index in order.items()}
+                messages = [{"role": "system", "content": self.election_reviewer},
+                            {"role": "user", "content": _material(question=question, candidate_answers=anonymous)}]
             elif self.answer_only:
                 messages = [{"role": "system", "content": ANSWER_REVIEWER},
                             {"role": "user", "content": _material(question=question, student_answer=student_answer)}]
@@ -180,7 +242,8 @@ class RunTutorDialogue:
             if role == "teacher" and not tools and teacher_work:
                 messages = _text_delivery(messages, len(lessons), observations, TEXT_DELIVERY)
             tool_round = 0
-            observation_start = len(observations) if self.answer_only and role == "reviewer" else 0
+            isolated = (self.answer_only and role == "reviewer") or (self.answers > 1 and role == "student")
+            observation_start = len(observations) if isolated else 0
             recovered = False
             while True:
                 calls += 1
@@ -234,12 +297,26 @@ class RunTutorDialogue:
                 teacher_work, student_answer, correction = text, "", None
                 role = "student"
             elif role == "student":
-                student_answer = text
+                if electing:
+                    candidates.append({"call": calls, "answer": message["content"]})
+                    if len(candidates) < self.answers:
+                        continue
+                else:
+                    student_answer = text
                 role = "reviewer"
             else:
-                review = _review(text)
+                review = _review(text, election["order"] if electing else None)
                 if review is None:
                     return finish("invalid_review")
+                if electing:
+                    electing = False
+                    index = election["order"][review["label"]]
+                    student_answer = candidates[index]["answer"]
+                    election["call"] = calls
+                    if review["decision"] == "PASS":
+                        election["selected"] = index
+                    else:
+                        election["repair_base"] = index
                 if not self.answer_only and _disputed_pass(review):
                     reviews.append(dict(call=calls, provisional=True, **review))
                     if pending_verdict:

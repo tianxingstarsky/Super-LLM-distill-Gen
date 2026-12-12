@@ -90,6 +90,65 @@ def test_tool_turn_counts_and_a_rejected_draft_never_passes_at_limit(tmp_path):
     assert len(endpoint.sent) == 4
 
 
+def test_election_reuses_answer_and_delivers_exact_pick_without_rewriting(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text(json.dumps(dict(case_id="a", question="How many?", teacher_work="working draft",
+                                      student_answer="prior delivery", answer="hidden key")))
+    endpoint = Endpoint(reply("    new draft\n"), reply("other draft"), reply("verified\nPASS B"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 3, answers=3) == {"a": "review_passed"}
+    assert all("prior delivery" not in str(req) for req in endpoint.sent[:2])
+    assert "new draft" not in str(endpoint.sent[1])
+    question = json.loads(endpoint.sent[-1]["messages"][-1]["content"])
+    assert set(question) == {"question", "candidate_answers"}
+    assert set(question["candidate_answers"].values()) == {"prior delivery", "    new draft\n", "other draft"}
+    outcome = json.loads((tmp_path / "a/outcome.json").read_bytes())
+    assert outcome["student_answer"] == question["candidate_answers"]["B"]
+    assert outcome["election"]["selected"] == outcome["election"]["order"]["B"]
+    assert [c["call"] for c in outcome["election"]["candidates"]] == [0, 1, 2]
+    run_tutor_batch(endpoint, source, tmp_path, None, 3)
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(endpoint, source, tmp_path, None, 3, answers=2)
+    assert len(endpoint.sent) == 3
+
+
+def test_no_winner_fixes_only_the_returned_draft_then_reviews_once(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"3+4?"}')
+    endpoint = Endpoint(reply("sum"), reply("5"), reply("6"), reply("recheck\nREVISE_STUDENT A"),
+                        reply("7"), reply("correct\nPASS"))
+    run_tutor_batch(endpoint, source, tmp_path, None, 6, answers=2)
+    outcome = json.loads((tmp_path / "a/outcome.json").read_bytes())
+    assert outcome["student_answer"] == "7" and outcome["status"] == "review_passed"
+    assert outcome["election"]["selected"] is None
+    assert outcome["election"]["repair_base"] == outcome["election"]["order"]["A"]
+    assert json.loads(endpoint.sent[-1]["messages"][-1]["content"]) == {"question": "3+4?", "student_answer": "7"}
+
+
+@pytest.mark.parametrize("verdict", ["verified\nPASS B", "verified\nPASS", "PASS A\nreason\nPASS A"])
+def test_duplicate_candidates_cannot_win_under_an_absent_or_ambiguous_label(tmp_path, verdict):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"3+4?"}')
+    endpoint = Endpoint(reply("sum"), reply("7"), reply("7"), reply(verdict))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 4, answers=2) == {"a": "invalid_review"}
+    assert "tools" not in endpoint.sent[0]
+    assert json.loads(endpoint.sent[3]["messages"][-1]["content"])["candidate_answers"] == {"A": "7"}
+
+
+def test_election_checks_entire_batch_capacity_and_mode_before_dispatch(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"1","teacher_work":"w"}\n{"case_id":"b","question":"2"}')
+    endpoint = Endpoint()
+    with pytest.raises(ValueError, match="Too few"):
+        run_tutor_batch(endpoint, source, tmp_path, None, 4, answers=3)
+    with pytest.raises(ValueError, match="answer review"):
+        run_tutor_batch(endpoint, source, tmp_path, None, 8, answers=2, review_mode="full")
+    source.write_text(json.dumps(dict(case_id="t", question="q", teacher_work="w",
+                                      student_answer="<tool_call>calculate(0)</tool_call>")))
+    with pytest.raises(ValueError, match="unexecuted tool"):
+        run_tutor_batch(endpoint, source, tmp_path, None, 8, answers=2)
+    assert endpoint.sent == [] and not (tmp_path / "manifest.json").exists()
+
+
 def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(tmp_path):
     source = tmp_path / "tasks.jsonl"
     source.write_text(json.dumps(dict(case_id="c", question="Find M", teacher_work="**Top row:** a,b",

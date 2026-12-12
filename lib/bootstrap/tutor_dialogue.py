@@ -12,7 +12,8 @@ class TutorEndpoint(GuidedChatEndpoint):
         return self._generate("/v1/chat/completions", body)
 
 
-def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, runtime_root=None, review_mode=None):
+def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, runtime_root=None,
+                   review_mode=None, answers=None):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")
     url = local_url.rstrip("/").removesuffix("/v1")
@@ -20,4 +21,4 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, r
     endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
                              pool=_native_slot_pool(root, url, slots=1))
     endpoint.validate()
-    return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode)
+    return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode, answers=answers)
