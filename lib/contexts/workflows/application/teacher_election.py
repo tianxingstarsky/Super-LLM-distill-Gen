@@ -1,11 +1,16 @@
 """Select complete, independently authored solutions without a second answer writer."""
 
 from lib.prompts.workflow_tutor_dialogue import (
-    COMPARE_SYMBOLS, COMPARISON_REVIEWER, CONTINUE_TEACHER, DELIVER_SYMBOLS,
-    DISPLAY_COMPARISON_VERSION, FINISH_REVIEW, INITIAL_COMPARISON_VERSION, NO_MORE_TOOLS, PRIOR_CHECKS,
-    INLINE_COMPARISON_VERSION, TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
+    CHECK_TRANSITIONS, COMPARE_SYMBOLS, COMPARISON_REVIEWER, CONTINUE_TEACHER, DELIVER_SYMBOLS,
+    DISPLAY_COMPARISON_VERSION, FINISH_REVIEW, HANDOFF_COMPARISON_VERSION, HISTORY_COMPARISON_VERSION,
+    INDEXED_COMPARISON_REVIEWER,
+    INDEXED_COMPARISON_VERSION, INITIAL_COMPARISON_VERSION, INLINE_COMPARISON_VERSION, NO_MORE_TOOLS,
+    PRIOR_CHECKS, REPAIR_DELIVERY, TRANSITION_COMPARISON_VERSION,
+    TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
-from ..domain.tutor_comparison import check_comparison, question_symbols
+from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
+from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
+from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
 from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, submit_turn
 
 
@@ -39,7 +44,16 @@ class RunTeacherElection:
         self.max_calls = max_calls
         self.compare = comparison_version is not None
         self.initial_comparison = comparison_version == INITIAL_COMPARISON_VERSION
-        self.keep_history = comparison_version == TEACHER_COMPARISON_VERSION
+        self.citations = {
+            INDEXED_COMPARISON_VERSION: CitationFormat.LINE_IDS,
+            TRANSITION_COMPARISON_VERSION: CitationFormat.LABELED_IDS,
+            HANDOFF_COMPARISON_VERSION: CitationFormat.RANGES,
+            TEACHER_COMPARISON_VERSION: CitationFormat.NORMALIZED_LABELS,
+        }.get(comparison_version, CitationFormat.QUOTES)
+        self.check_handoff = comparison_version in (HANDOFF_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION)
+        self.check_derivation = self.check_handoff or comparison_version == TRANSITION_COMPARISON_VERSION
+        self.indexed = self.check_derivation or comparison_version == INDEXED_COMPARISON_VERSION
+        self.keep_history = self.indexed or comparison_version == HISTORY_COMPARISON_VERSION
         self.inline_math = self.keep_history or comparison_version == INLINE_COMPARISON_VERSION
         self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
@@ -78,6 +92,8 @@ class RunTeacherElection:
             if comparing:
                 tool_retry = "recheck" if role == "teacher" and not self.initial_comparison else "off"
                 instructions = [messages[0]["content"]]
+                if self.indexed and role == "teacher":
+                    instructions.append(REPAIR_DELIVERY)
                 prior_checks = previous is not None if role == "reviewer" else len(reviews) > 1
                 if not self.initial_comparison and prior_checks:
                     instructions.append(PRIOR_CHECKS)
@@ -117,13 +133,31 @@ class RunTeacherElection:
         anonymous = {label: candidates[i]["answer"] for label, i in order.items()}
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            reviewer = COMPARISON_REVIEWER if self.compare else TEACHER_ELECTION_REVIEWER
+            issues = []
             if self.compare:
                 material.update(symbols=symbols, previous=previous)
                 if not self.initial_comparison and previous:
                     material.update(comparison_checks())
                 else:
                     material["teacher_checks"] = observations[author_start:]
-            messages = [{"role": "system", "content": COMPARISON_REVIEWER if self.compare else TEACHER_ELECTION_REVIEWER},
+            if self.indexed:
+                reviewer = INDEXED_COMPARISON_REVIEWER
+                current = anonymous["A"]
+                issues = delivery_issues(question, current, material["teacher_checks"])
+                check_equations = refuted_chain_equations if self.check_derivation else refuted_equations
+                for error in check_equations(question, current):
+                    issues.append(f"请核对等式 {error['equation']}，各边复算结果为 {error['values']}。")
+                if self.check_derivation:
+                    issues.extend(unfinished_relations(current))
+                    transitions = transition_claims(current)
+                    if transitions:
+                        material["verify_transitions"] = transitions
+                        reviewer += "\n" + CHECK_TRANSITIONS
+                material.update(question=numbered_source(question, "Q"),
+                                candidate_answers={"A": numbered_source(current, "D")},
+                                delivery_issues=issues)
+            messages = [{"role": "system", "content": reviewer},
                         {"role": "user", "content": _material(**material)}]
             review_start = len(observations)
             message, failure = turn("reviewer", messages, 1)
@@ -134,10 +168,19 @@ class RunTeacherElection:
                 return finish("invalid_review")
             label = review["label"]
             work = anonymous[label]
+            if self.check_handoff:
+                issues.extend(disputed_delivery(question, work, material["teacher_checks"], review["feedback"]))
+            if issues:
+                # The reviewer's own successful computations cannot certify the author's claims.
+                review["delivery_issues"] = issues
+                if review["decision"] == "PASS":
+                    review.update(model_decision="PASS", model_feedback=review["feedback"],
+                                  decision="REVISE_TEACHER", feedback="\n".join(issues))
             accepted = review["decision"] == "PASS"
             if self.compare and accepted:
                 review["evidence"] = check_comparison(review["feedback"], question, work,
-                                                      locate_math=self.source_delivery, inline_math=self.inline_math)
+                                                      locate_math=self.source_delivery, inline_math=self.inline_math,
+                                                      citations=self.citations)
                 if not review["evidence"]:
                     reviews.append(dict(call=calls, provisional=True, **review))
                     return finish("invalid_review")
@@ -152,9 +195,15 @@ class RunTeacherElection:
 
             # Feedback belongs to the selected author. Discard the other branches.
             context = initial
-            notes = dict(sender="reviewer", feedback=review["feedback"])
+            sender = "delivery_check" if review.get("model_decision") else "reviewer"
+            comment = dict(sender=sender, feedback=review["feedback"])
+            if issues and sender == "reviewer":
+                comment["delivery_issues"] = issues
+            notes = dict(comment)
             if self.compare:
                 previous = dict(draft=work, feedback=review["feedback"])
+                if self.indexed:
+                    previous.update(comment)
                 notes["symbols"] = symbols
                 if not self.initial_comparison and len(reviews) > 1:
                     notes.update(comparison_checks())
@@ -168,12 +217,11 @@ class RunTeacherElection:
                     context.append(initial[-1])
                 author_start = len(observations)
             draft = {"role": "assistant", "content": work}
-            feedback = {"role": "user", "name": "reviewer", "content": _material(**notes)}
+            feedback = {"role": "user", "name": sender, "content": _material(**notes)}
             repair = [*context, draft, feedback]
             if self.keep_history:
                 # The latest feedback carries all checks and symbol indices once.
-                comment = _material(sender="reviewer", feedback=review["feedback"])
-                revisions.extend([draft, dict(feedback, content=comment)])
+                revisions.extend([draft, dict(feedback, content=_material(**comment))])
             message, failure = turn("teacher", repair, 2)
             if failure:
                 return finish(failure)

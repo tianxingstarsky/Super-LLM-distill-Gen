@@ -1,5 +1,15 @@
 """Source checks for a reviewer comparing an authored solution with the original question."""
 import re
+from enum import IntEnum
+
+
+class CitationFormat(IntEnum):
+    """Each new reader can still resolve citations produced by earlier reviewers."""
+    QUOTES = 0
+    LINE_IDS = 1
+    LABELED_IDS = 2
+    RANGES = 3
+    NORMALIZED_LABELS = 4
 
 
 def question_symbols(question, *, mixed_script=True):
@@ -48,12 +58,79 @@ def _source_quote(fragment, source, locate_math, inline_math):
     return None
 
 
-def check_comparison(feedback, question, draft, *, locate_math=True, inline_math=True):
+def _source_lines(source, prefix):
+    for number, line in enumerate(source.splitlines(), 1):
+        yield f"{prefix}{number}", line
+
+
+def numbered_source(source, prefix):
+    """Expose positions only to the reviewer, leaving the actual teaching transcript intact."""
+    return "\n".join(f"[{key}] {line}" if line.strip() else line
+                     for key, line in _source_lines(source, prefix))
+
+
+_LABELED_IDS = re.compile(
+    r"(?:本题条件|题目条件|题面条件|题面)\s*（(Q[0-9]+)）\s*"
+    r"(?:关键推导|稿中)\s*（(D[0-9]+)）\s*"
+    r"(?:明确答案|末答)\s*（(D[0-9]+)）[。.]?"
+)
+
+
+_REFERENCE = r"[QD][0-9]+(?:[-–—][QD][0-9]+)?"
+_REFERENCE_LIST = re.compile(
+    rf"(?:核对依据[：:]\s*)?(?:题面|条件|题目条件)\s*({_REFERENCE})[；;]\s*"
+    rf"(?:关键推导|稿中)\s*({_REFERENCE}(?:\s*(?:、|及[\u4e00-\u9fff]*)\s*{_REFERENCE})*)[；;]\s*"
+    rf"(?:明确答案|末答)\s*({_REFERENCE})[。.]?"
+)
+
+
+def _reference_span(fragment, lines):
+    start, *end = re.split("[-–—]", fragment)
+    if start not in lines or not re.search(r"\w", lines[start]):
+        return None
+    if not end:
+        return lines[start]
+    if end[0] not in lines or not re.search(r"\w", lines[end[0]]):
+        return None
+    lo, hi = int(start[1:]), int(end[0][1:])
+    if lo <= hi:
+        return "\n".join(lines[f"{start[0]}{n}"] for n in range(lo, hi + 1))
+    return None
+
+
+def _citation_block(block, citations):
+    if citations >= CitationFormat.NORMALIZED_LABELS:
+        # Normalize only the labels and delimiters of the closing reference block.
+        block = block.translate(str.maketrans("()【】", "（）（）"))
+        block = re.sub(r"^(?:本题|题目|题面)?条件(?=\s*（)", "题面", block)
+    refs = _LABELED_IDS.fullmatch(block)
+    if not refs and citations >= CitationFormat.RANGES:
+        refs = _REFERENCE_LIST.fullmatch(block)
+    if not refs:
+        return {}
+    return {label: re.findall(_REFERENCE, section)
+            for label, section in zip(("题面", "稿中", "末答"), refs.groups())}
+
+
+def check_comparison(feedback, question, draft, *, locate_math=True, inline_math=True,
+                     citations=CitationFormat.QUOTES):
     """Validate attribution only. Reviewers remain responsible for mathematical equivalence."""
+    indexed = citations >= CitationFormat.LINE_IDS
+    ref = _REFERENCE if citations >= CitationFormat.RANGES else r"[QD][0-9]+"
+    block = {}
+    if citations >= CitationFormat.LABELED_IDS:
+        block = _citation_block(feedback.strip().rsplit("\n", 1)[-1].strip(), citations)
     quotes = {}
-    for label, source in (("题面", question), ("稿中", draft), ("末答", draft)):
+    for label, source, prefix in (("题面", question, "Q"), ("稿中", draft, "D"), ("末答", draft, "D")):
         matches = re.findall(label + r"[*：:\s]*「([^」]+)」", feedback)
-        located = [_source_quote(fragment, source, locate_math, inline_math) for fragment in matches]
+        matches.extend(block.get(label, ()))
+        lines = dict(_source_lines(source, prefix)) if indexed else {}
+        located = []
+        for fragment in matches:
+            if indexed and re.fullmatch(rf"\s*(?:{ref}|\[{ref}\])\s*", fragment):
+                located.append(_reference_span(fragment.strip().strip("[]"), lines))
+            else:
+                located.append(_source_quote(fragment, source, locate_math, inline_math))
         if not located or not all(located):
             return None
         quotes[label] = located

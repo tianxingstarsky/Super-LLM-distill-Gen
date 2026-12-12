@@ -11,8 +11,9 @@ from filelock import FileLock
 from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_dialogue import (
     ANSWER_VERSION, CUMULATIVE_COMPARISON_VERSION, DISPLAY_COMPARISON_VERSION,
-    ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
-    INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION, INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION,
+    ELECTION_REVIEWER, ELECTION_VERSION, HANDOFF_COMPARISON_VERSION, HISTORY_COMPARISON_VERSION, INITIAL_ELECTION_REVIEWER,
+    INDEXED_COMPARISON_VERSION, INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION,
+    INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION, TRANSITION_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
@@ -179,6 +180,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             comparison_version = previous.get("version", TEACHER_COMPARISON_VERSION)
             if comparison_version not in (INITIAL_COMPARISON_VERSION, CUMULATIVE_COMPARISON_VERSION,
                                            DISPLAY_COMPARISON_VERSION, INLINE_COMPARISON_VERSION,
+                                           HISTORY_COMPARISON_VERSION, INDEXED_COMPARISON_VERSION,
+                                           TRANSITION_COMPARISON_VERSION, HANDOFF_COMPARISON_VERSION,
                                            TEACHER_COMPARISON_VERSION):
                 raise ValueError("Unknown single-teacher comparison protocol")
         if notebook is not None and not comparison_version:

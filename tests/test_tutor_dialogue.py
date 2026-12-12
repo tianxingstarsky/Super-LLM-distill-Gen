@@ -221,7 +221,7 @@ def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(
     assert repair[-1]["name"] == "reviewer"
     assert json.loads(repair[-1]["content"])["reviewer_checks"][0]["value"] == "2"
     material = json.loads(final[1]["content"])
-    assert material["candidate_answers"] == {"A": new} and material["previous"]["draft"] == old
+    assert material["candidate_answers"] == {"A": "[D1] " + new} and material["previous"]["draft"] == old
     run_tutor_batch(endpoint, source, tmp_path, prefix, 5, notebook=notebook)
     assert len(endpoint.sent) == 5 and executed == ["len('HH')"]
     receipt = next((tmp_path / "a").glob("notebook-*.json"))
@@ -259,6 +259,84 @@ def test_single_teacher_cannot_pass_using_reviewers_own_conclusion(tmp_path):
     endpoint = Endpoint(reply("3+4 gives 6"), reply("题面「3+4」稿中「3+4」末答「7」。\nPASS A"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 2, teacher_drafts=1) == {"a": "invalid_review"}
     assert json.loads((tmp_path / "a/outcome.json").read_bytes())["election"]["selected"] is None
+
+
+def test_teacher_repairs_delivery_despite_reviewer_calculating_a_correct_total(tmp_path):
+    question = "共有多少个整数对？请给出递推方法，并证明没有遗漏和重复。"
+    source = tmp_path / "cases.jsonl"
+    source.write_text(json.dumps(dict(case_id="a", question=question)))
+    old = "The answer is 30 pairs. The two chains have fifteen terms each. Tool checks confirm the largest ones."
+    new = "两条链各有十五项。\n\n" + r"$$15+15=\boxed{30}.$$"
+    endpoint = Endpoint(reply(old), calculation("review", "15+15"),
+                        reply("题面「Q1」稿中「D1」末答「D1」\nPASS A"), reply(new),
+                        reply("题面「Q1」稿中「D1」末答「D3」\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 5, teacher_drafts=1) == {"a": "review_passed"}
+    outcome = json.loads((tmp_path / "a/outcome.json").read_bytes())
+    first, last = outcome["reviews"]
+    assert first["model_decision"] == "PASS" and first["decision"] == "REVISE_TEACHER"
+    assert "中文" in first["feedback"] and "工具" in first["feedback"]
+    feedback = json.loads(endpoint.sent[3]["messages"][-1]["content"])
+    assert feedback["sender"] == "delivery_check" and feedback["teacher_checks"] == []
+    assert feedback["reviewer_checks"][0]["value"] == "30"
+    assert last["evidence"] == {"题面": [question], "稿中": [new.splitlines()[0]], "末答": [new.splitlines()[2]]}
+    assert outcome["teacher_work"] == new and outcome["calls"] == 5
+
+
+def test_indexed_comparison_cannot_cite_another_source_or_missing_line():
+    from lib.contexts.workflows.domain.tutor_comparison import CitationFormat, check_comparison
+
+    policy = dict(citations=CitationFormat.NORMALIZED_LABELS)
+    for bad in ("Q1", "D2", "D4", "D0"):
+        assert check_comparison(f"题面「Q1」稿中「{bad}」末答「D3」", "求和", "1+1\n\n2", **policy) is None
+    assert check_comparison("题面「Q1」稿中「D1」末答「D3」", "求和", "1+1\n\n2") is None
+    refs = "核对依据：条件 Q1；关键推导 D1–D2 及列举计数 D3–D4；末答 D5。"
+    source = "定义\n递推\n首项\n计数\n结论"
+    assert check_comparison("条件（Q1） 关键推导（D2） 末答（D5）", "题目", source, **policy) == {
+        "题面": ["题目"], "稿中": ["递推"], "末答": ["结论"]}
+    assert check_comparison(refs, "题目", source, **policy)["稿中"] == ["定义\n递推", "首项\n计数"]
+    for bad in ("D2–D1", "D1–D6", "D1–Q1"):
+        assert check_comparison(refs.replace("D1–D2", bad), "题目", source, **policy) is None
+
+
+def test_calculator_value_does_not_establish_membership_in_a_sequence():
+    from lib.contexts.workflows.domain.tutor_delivery import disputed_delivery
+
+    question = "列出数列中的数。"
+    verification = "抽查 $4×6−1=23$，与所列项吻合。"
+    receipt = [{"value": "23"}]
+    dispute = "验算正确，但 23 并不出现在所列项中。"
+    assert disputed_delivery(question, verification, receipt, dispute)
+    assert not disputed_delivery(question, "1,6,23\n" + verification, receipt, dispute)
+    assert not disputed_delivery(question, verification, receipt, "答案正确。")
+    assert disputed_delivery(question, "修正旧稿中的问题。", [], "")
+    assert not disputed_delivery("请修正旧稿。", "修正旧稿中的问题。", [], "")
+
+
+def test_review_cannot_substitute_its_own_corrected_arithmetic_for_a_failed_bound(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text(json.dumps({"case_id": "a", "question": "正数的下界是多少？"}))
+    draft = r"由 $k_n=2y_{n-1}$ … 换个方法。$k'<$ 且 $3y^2-44\ge 4\cdot16-44=4>0$"
+    fixed = "当整数 y 不小于 4 时，\n" + r"$3y^2-44\ge 3\cdot16-44=4>0$。" + "\n下界是 4。"
+    endpoint = Endpoint(reply(draft), reply("代入得 4\n题面「Q1」稿中「D1」末答「D1」\nPASS A"),
+                        reply(fixed), reply("有界且可取到。\n本题条件（Q1） 关键推导（D2） 明确答案（D3）\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 4, teacher_drafts=1) == {"a": "review_passed"}
+    material = json.loads(endpoint.sent[1]["messages"][1]["content"])
+    assert material["verify_transitions"] == ["$k_n=2y_{n-1}$"]
+    assert len(material["delivery_issues"]) == 2
+    first, last = json.loads((tmp_path / "a/outcome.json").read_bytes())["reviews"]
+    assert first["decision"] == "REVISE_TEACHER" and r"4\cdot16-44=4" in first["feedback"]
+    assert "$k'<$" in first["feedback"] and "20" in first["feedback"]
+    assert last["evidence"]["稿中"] == [fixed.splitlines()[1]]
+
+
+def test_delivery_checks_respect_requested_language_and_distinguish_tool_proposals():
+    from lib.contexts.workflows.domain.tutor_delivery import delivery_issues
+
+    q = "请用英文说明为什么两条链不相交。"
+    assert not delivery_issues(q, "The predecessor is unique. I did not run Python.", [])
+    assert not delivery_issues("请用中文回答。", r"$x=2$。可用 Python 验证。", [])
+    assert not delivery_issues(q, "I ran Python and the remainder is zero.", [{"value": 0}])
+    assert delivery_issues(q, "I ran Python and the remainder is zero.", [{"error": "timeout"}])
 
 
 def test_review_cites_original_display_math_without_accepting_a_different_equation():

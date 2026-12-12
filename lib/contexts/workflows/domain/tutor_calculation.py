@@ -26,6 +26,24 @@ def refuted_equations(question, work):
     return asserted_arithmetic_errors(surface, question=question)
 
 
+def refuted_chain_equations(question, work):
+    """Isolate exact numeric equalities between order signs without losing source offsets."""
+    def normalize(match):
+        token = match[0]
+        if token.startswith(("\\cdot", "\\times", "\\div")):
+            return ("÷" if token == "\\div" else "×").ljust(len(token))
+        return "，".ljust(len(token))
+
+    # Keep the original sentence for attribution checks. In TeX a digit ends a
+    # command, so e.g. \cdot16 is multiplication even without a separating space.
+    surface = re.sub(r"\\(?:cdot|times|div)(?=\d)|\\(?:geq?|leq?)(?![a-zA-Z])|[<>≤≥]", normalize, work)
+    errors = refuted_equations(question, surface)
+    for error in errors:
+        start, end = error["span"]
+        error["equation"] = work[start:end]
+    return errors
+
+
 _OPERATORS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
