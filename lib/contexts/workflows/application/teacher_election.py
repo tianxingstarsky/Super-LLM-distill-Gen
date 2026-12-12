@@ -3,7 +3,7 @@
 from lib.prompts.workflow_tutor_dialogue import (
     COMPARE_SYMBOLS, COMPARISON_REVIEWER, CONTINUE_TEACHER, DELIVER_SYMBOLS,
     DISPLAY_COMPARISON_VERSION, FINISH_REVIEW, INITIAL_COMPARISON_VERSION, NO_MORE_TOOLS, PRIOR_CHECKS,
-    TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
+    INLINE_COMPARISON_VERSION, TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from ..domain.tutor_comparison import check_comparison, question_symbols
 from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, submit_turn
@@ -39,8 +39,9 @@ class RunTeacherElection:
         self.max_calls = max_calls
         self.compare = comparison_version is not None
         self.initial_comparison = comparison_version == INITIAL_COMPARISON_VERSION
-        self.source_delivery = comparison_version in (DISPLAY_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION)
-        self.inline_math = comparison_version == TEACHER_COMPARISON_VERSION
+        self.keep_history = comparison_version == TEACHER_COMPARISON_VERSION
+        self.inline_math = self.keep_history or comparison_version == INLINE_COMPARISON_VERSION
+        self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
 
     def run(self, question, *, lessons=()):
@@ -53,6 +54,7 @@ class RunTeacherElection:
         author_start = 0
         initial = [{"role": "system", "content": TEACHER}, *lessons,
                    {"role": "user", "content": question}]
+        revisions = []
 
         def finish(status):
             return dict(status=status, calls=calls, reviews=reviews, observations=observations,
@@ -92,6 +94,7 @@ class RunTeacherElection:
             calls, message, failure = submit_turn(
                 self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
                 required=required, lesson_count=len(lessons) if role == "teacher" and not comparing else 0,
+                preserve_history=self.keep_history and role == "teacher",
                 observation_start=len(observations), reserve=reserve,
                 notebook=self.notebook if comparing else None, tool_retry=tool_retry, delivery_note=delivery_note)
             return message, failure
@@ -158,11 +161,19 @@ class RunTeacherElection:
                 else:
                     notes.update(reviewer_checks=observations[review_start:],
                                  teacher_checks=observations[author_start:review_start])
-                context = [{"role": "system", "content": CONTINUE_TEACHER}, initial[-1]]
+                context = [{"role": "system", "content": CONTINUE_TEACHER}]
+                if self.keep_history:
+                    context.extend([*lessons, initial[-1], *revisions])
+                else:
+                    context.append(initial[-1])
                 author_start = len(observations)
-            feedback = _material(**notes)
-            repair = [*context, {"role": "assistant", "content": work},
-                      {"role": "user", "name": "reviewer", "content": feedback}]
+            draft = {"role": "assistant", "content": work}
+            feedback = {"role": "user", "name": "reviewer", "content": _material(**notes)}
+            repair = [*context, draft, feedback]
+            if self.keep_history:
+                # The latest feedback carries all checks and symbol indices once.
+                comment = _material(sender="reviewer", feedback=review["feedback"])
+                revisions.extend([draft, dict(feedback, content=comment)])
             message, failure = turn("teacher", repair, 2)
             if failure:
                 return finish(failure)

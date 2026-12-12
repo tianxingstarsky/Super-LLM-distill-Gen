@@ -11,6 +11,9 @@ from lib.prompts.workflow_tutor_dialogue import (
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
 
+DEFAULT_MAX_CALLS = 10
+
+
 class DialoguePort(Protocol):
     def submit(self, index: int, role: str, messages: list, tools: list) -> dict:
         """Persist a completion before returning its OpenAI-compatible choice."""
@@ -152,7 +155,7 @@ def _calculation_feedback(question, teacher_work, student_answer):
 
 
 def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
-                lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None,
+                lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None, preserve_history=False,
                 tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note=""):
     """Run a model turn, charging tool continuations while reserving downstream requests."""
     tool_round = 0
@@ -175,8 +178,12 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
                     and max_calls - calls >= required):
                 recovered = True
                 tools = []
-                messages = _text_delivery(
-                    messages, lesson_count, observations[observation_start:], FINISH_TEXT)
+                if preserve_history:
+                    # Close tool access for the retry without erasing completed exchanges.
+                    messages[0] = dict(messages[0], content=messages[0]["content"] + "\n" + FINISH_TEXT)
+                else:
+                    messages = _text_delivery(
+                        messages, lesson_count, observations[observation_start:], FINISH_TEXT)
                 continue
             break
         if (not tools or choice.get("finish_reason") not in ("tool_calls", "stop")
@@ -217,7 +224,7 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
 class RunTutorDialogue:
     """A new teacher draft always invalidates the old delivery and its verdict."""
 
-    def __init__(self, port: DialoguePort, *, max_calls=8, answer_only=True, answers=1,
+    def __init__(self, port: DialoguePort, *, max_calls=DEFAULT_MAX_CALLS, answer_only=True, answers=1,
                  election_reviewer=ELECTION_REVIEWER):
         self.port = port
         self.max_calls = max_calls

@@ -28,6 +28,25 @@ class Endpoint:
         return {"model": self.model, "choices": [next(self.choices)]}
 
 
+def test_default_ten_calls_allow_one_more_repair_but_resumes_keep_original_limit(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    source.write_text('{"case_id":"a","question":"Compute 3+4"}')
+    attempts = [reply("wrong"), reply("Check the sum\nREVISE_TEACHER A")] * 4
+    attempts += [reply("3+4=7"), reply("题面「3+4」稿中「3+4」末答「7」\nPASS A")]
+    current = Endpoint(*attempts)
+    assert run_tutor_batch(current, source, tmp_path / "new", None,
+                           teacher_drafts=1) == {"a": "review_passed"}
+    assert len(current.sent) == 10
+
+    original = Endpoint(*attempts)
+    old = tmp_path / "old"
+    assert run_tutor_batch(original, source, old, None, 8, teacher_drafts=1) == {"a": "budget_exhausted"}
+    assert run_tutor_batch(original, source, old, None) == {"a": "budget_exhausted"}
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(original, source, old, None, 10)
+    assert len(original.sent) == 8
+
+
 def test_return_to_responsible_author_and_recheck_current_pair(tmp_path):
     source = tmp_path / "tasks.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question="Solve", answer="private_key")))
@@ -193,13 +212,14 @@ def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(
     assert run_tutor_batch(endpoint, source, tmp_path, prefix, 5, teacher_drafts=1,
                            notebook=notebook) == {"a": "review_passed"}
     first, review, continuation, repair, final = [r["messages"] for r in endpoint.sent]
-    assert "unrelated lesson" in str(first) and "unrelated lesson" not in str(endpoint.sent[1:])
+    assert "unrelated lesson" in str(first) and repair[1:-2] == first[1:]
+    assert "unrelated lesson" not in str([review, continuation, final])
     assert "secret-key" not in str(endpoint.sent)
     assert [s["heads_tails"] for s in json.loads(review[1]["content"])["symbols"]] == ["HTHH", "THHT"]
     assert json.loads(continuation[-1]["content"])["value"] == "2"
-    assert repair[1:3] == [{"role": "user", "content": question}, {"role": "assistant", "content": old}]
-    assert repair[3]["name"] == "reviewer"
-    assert json.loads(repair[3]["content"])["reviewer_checks"][0]["value"] == "2"
+    assert repair[-3:-1] == [{"role": "user", "content": question}, {"role": "assistant", "content": old}]
+    assert repair[-1]["name"] == "reviewer"
+    assert json.loads(repair[-1]["content"])["reviewer_checks"][0]["value"] == "2"
     material = json.loads(final[1]["content"])
     assert material["candidate_answers"] == {"A": new} and material["previous"]["draft"] == old
     run_tutor_batch(endpoint, source, tmp_path, prefix, 5, notebook=notebook)
@@ -225,7 +245,11 @@ def test_repeated_teacher_repairs_keep_checks_attributed_without_repeating_them(
         assert [s["literal"] for s in material["symbols"]] == ["HTHH", "THHT"]
         assert [(c["call"], c["value"]) for c in material["teacher_checks"]] == [(1, "3")]
         assert [(c["call"], c["value"]) for c in material["reviewer_checks"]] == [(3, "4")]
-    assert endpoint.sent[6]["messages"][-2]["content"] == "HTHH 长度 4"
+    second_repair = endpoint.sent[6]["messages"]
+    assert [m["content"] for m in second_repair if m["role"] == "assistant"] == ["3", "HTHH 长度 4"]
+    assert [json.loads(m["content"])["feedback"] for m in second_repair
+            if m.get("name") == "reviewer"] == ["漏掉一位", "第二串呢"]
+    assert sum("teacher_checks" in m["content"] for m in second_repair) == 1
     assert "不要代写解稿" in endpoint.sent[7]["messages"][0]["content"]
 
 

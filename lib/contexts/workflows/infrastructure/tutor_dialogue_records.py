@@ -12,11 +12,11 @@ from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_dialogue import (
     ANSWER_VERSION, CUMULATIVE_COMPARISON_VERSION, DISPLAY_COMPARISON_VERSION,
     ELECTION_REVIEWER, ELECTION_VERSION, INITIAL_ELECTION_REVIEWER,
-    INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION, TEACHER_COMPARISON_VERSION,
+    INITIAL_COMPARISON_VERSION, INITIAL_ELECTION_VERSION, INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
-from ..application.tutor_dialogue import RunTutorDialogue, validate_answer_count
+from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from .guided_llama import GuidedAdmissionTimeout
 
 
@@ -154,7 +154,7 @@ def _record_checks(port, notebook):
     return check
 
 
-def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_mode=None, answers=None,
+def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None):
     cases, lessons = _prepare(input_path, prefix)
     output = Path(output)
@@ -163,6 +163,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
         frozen = output / "manifest.json"
         resuming = frozen.exists()
         previous = _read(frozen) if resuming else {}
+        if max_calls is None:
+            max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
         if review_mode is None:
             review_mode = "full" if previous.get("version") == FULL_VERSION else "answer"
         if review_mode not in ("answer", "full"):
@@ -176,7 +178,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls, *, review_m
         if teacher_drafts == 1 and previous.get("version") != TEACHER_ELECTION_VERSION:
             comparison_version = previous.get("version", TEACHER_COMPARISON_VERSION)
             if comparison_version not in (INITIAL_COMPARISON_VERSION, CUMULATIVE_COMPARISON_VERSION,
-                                           DISPLAY_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION):
+                                           DISPLAY_COMPARISON_VERSION, INLINE_COMPARISON_VERSION,
+                                           TEACHER_COMPARISON_VERSION):
                 raise ValueError("Unknown single-teacher comparison protocol")
         if notebook is not None and not comparison_version:
             raise ValueError("A calculation notebook requires a new single-teacher protocol")

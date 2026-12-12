@@ -12,7 +12,7 @@ class TutorEndpoint(GuidedChatEndpoint):
         return self._generate("/v1/chat/completions", body)
 
 
-def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, runtime_root=None,
+def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")

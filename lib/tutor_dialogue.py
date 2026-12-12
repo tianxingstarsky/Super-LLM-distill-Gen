@@ -24,7 +24,9 @@ def main():
                            help="Review teacher solutions directly. Use 1 for source comparison and continued repair.")
     cli.add_argument("--notebook", action="store_true",
                      help="Enable isolated calculations for single-teacher review and repair. Requires requirements-tutor.txt.")
-    cli.add_argument("--max-calls", type=int, default=8, help="Total model requests per case, including tools and review")
+    cli.add_argument("--max-calls", type=int,
+                     help="Per-case limit including tools and reviews. New runs default to 10. "
+                          "Resumes use the original limit unless explicitly supplied.")
     statuses = tutor_dialogue(**vars(cli.parse_args()))
     return 0 if all(value == "review_passed" for value in statuses.values()) else 2
 
