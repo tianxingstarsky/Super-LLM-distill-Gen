@@ -4,7 +4,7 @@
 
 ## 本机师生对话与自动审查
 
-使用支持聊天、工具调用和 `/slots` 的本机服务。一个槽位至少有 90,000 上下文，每次输出上限 32,768。默认连接本机 8080 端口。`--model` 填服务实际提供的模型 ID。先将题目保存为 UTF-8 JSONL，例如 `questions.jsonl` 的一行可以是
+使用支持聊天、工具调用和 `/slots` 的本机服务。一个槽位至少有 90,000 上下文。新批次默认每次请求最多输出 250,000 tokens，受单槽容量和服务声明的输出上限约束。可用 `--max-tokens` 调整，最低 32,768。输入、思考和交付共用同一窗口。262,144 的窗口想输出满 250,000，输入与模板合计最多占 12,144。程序不会为此截掉历史。若遇容量不足需自行调配引擎上下文，截断回复不算通过。恢复旧批次时省略该参数会沿用冻结值。默认连接本机 8080 端口。`--model` 填服务实际提供的模型 ID。先将题目保存为 UTF-8 JSONL，例如 `questions.jsonl` 的一行可以是
 
 ```json
 {"case_id":"area-01","question":"一个立方体的体积是 1 立方英尺。它的表面积是多少平方英寸？请说明。"}
@@ -14,7 +14,7 @@
 python -m lib.tutor_dialogue --input questions.jsonl --model MODEL_ID --output .dataforge/tutor-run
 ```
 
-所有新批次都使用 `tutor-dialogue/1.19.1-model-review`。先按要交付的稿件选择模式。
+未指定任务配置时沿用 `tutor-dialogue/1.19.1-model-review`。带 `--task-profile` 时使用 `tutor-dialogue/1.20-task`。先按要交付的稿件选择模式。
 
 | 要交付的稿件 | 选项 | 审查范围 |
 | --- | --- | --- |
@@ -26,6 +26,40 @@ python -m lib.tutor_dialogue --input questions.jsonl --model MODEL_ID --output .
 每次审查都在新的上下文中进行。审查员只看独立的多轮审查示例、原题和当前模式下的完整稿件。每份单稿、每组候选或每次双稿审查各用一次模型请求。审查员不用工具，也看不到教师前缀、本题旧稿、本题历史意见、原生推理或工具记录。可单独加入已核实的其他题审查示范。稿中写出的验算仍是待核查的内容。
 
 数学判断由模型作出。程序只检查回复协议，包括非空意见、末行唯一有效决定和选稿所需的候选字母。格式不合格记为 `invalid_review`，不会默认选第一稿。程序不另行复算、按措辞改判或要求行号引文。
+
+### 切换任务类型
+
+以 [通知整理配置](../../../configs/tutor-notice.json) 为例。程序读取任务配置，按角色组装消息，继续使用原来的起草、送审、退回和断点机制。新建任务时可以复制这一个文件，换一组指令和示范。
+
+```json
+{"case_id":"meeting","question":"整理成参会提醒。周二会议从线上改到一楼，时间仍是下午三点。"}
+```
+
+将该行保存成 `notice.jsonl`，运行以下命令。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-notice.json --input notice.jsonl --output .dataforge/notice --teacher-drafts 1 --next-prefix .dataforge/notice-trial.json
+```
+
+| 字段 | 归属 |
+| --- | --- |
+| `id`、`version` | 标识任务和修订版本。内容随批次冻结。更新配置后使用新目录，恢复旧批次可省略配置。 |
+| `teacher`、`student` | 分别定义起草和交付的职责。学生只处理当前任务。 |
+| `review` | 说明本任务哪些差错会影响使用。审查员独立判断，程序保留原判。 |
+| `examples` | 其他任务实例的 `question`、`draft`、`feedback` 和 `verdict`。判定填 `pass` 或 `revise`，程序按审查对象写入决定。可以留空。当前题原文相同的示范不会发送。 |
+| `tools` | 默认示例为 `[]`。可列出 `calculate`、`check_python`。后者还要求单教师模式和显式 `--notebook`。无权使用的工具请求不执行。 |
+
+带配置的学习版本使用 `tutor-lessons/2`。下一批用相同的 `--task-profile` 和 `--prefix`，全量配置需一致。切换任务请先不带前缀。只含教师解答的版本也能用于师生流程，含教师审查对话的版本不能混入学生审查。
+
+### 离线对比审查版本
+
+先把相同的待审稿分别交给两个版本。每行包含 `case_id`、`question` 和相同的 `teacher_work`。两批都用 `--teacher-drafts 1 --max-calls 1`。不要把答案标签写进题目或经验。独立核实后将标签保存为单独的 JSON 对象，例如 `{"correct":"PASS","wrong":"REVISE_TEACHER"}`，键对应实际题号。
+
+```sh
+python -m lib.tutor_compare --baseline .dataforge/control --candidate .dataforge/trial --labels expected.json
+```
+
+该命令只重放收据，比较模型决定与外部标签。检查两批的题目、稿件、模型、接口、任务类别和输出上限。若有误放行、误退回等新增退步，或两版持平、样本只覆盖一种标签、决定不完整，则建议保留原版。只有出现改进且没有退步时才建议扩大验证。没有自动发布或更改模型权重。
 
 ### 学生交付
 

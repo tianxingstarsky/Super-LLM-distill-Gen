@@ -9,8 +9,9 @@ from lib.prompts.workflow_tutor_dialogue import (
     REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
 )
 from lib.prompts.workflow_tutor_review import (
-    MODEL_REVIEW_VERSION, direct_delivery, resume_work, review_messages, working_copy,
+    DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages, working_copy,
 )
+from lib.prompts.workflow_tutor_task import author_instruction, writer_instruction
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
 
@@ -27,6 +28,16 @@ CALCULATOR = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {"expression": {"type": "string"}},
                    "required": ["expression"], "additionalProperties": False},
 }}
+
+
+def lesson_view(lessons, observations):
+    if not observations:
+        return lessons
+    visible = list(lessons)
+    for pair in observations:
+        start = pair["offset"]
+        visible[start:start + 2] = pair["messages"]
+    return visible
 
 
 def _observe(call, notebook=None):
@@ -159,7 +170,8 @@ def _calculation_feedback(question, teacher_work, student_answer):
 
 def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
                 lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None, preserve_history=False,
-                tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note=""):
+                tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note="",
+                declared_only=False):
     """Run a model turn, charging tool continuations while reserving downstream requests."""
     tool_round = 0
     recovered = False
@@ -194,6 +206,12 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
                     isinstance(item.get("id"), str) and item["id"].strip() for item in requests)
                 or len({item["id"] for item in requests}) != len(requests)):
             return calls, None, "invalid_tool_request"
+        if declared_only:
+            offered = {tool["function"]["name"] for tool in tools}
+            if any(not isinstance(item.get("function"), dict)
+                   or not isinstance(item["function"].get("name"), str)
+                   or item["function"]["name"] not in offered for item in requests):
+                return calls, None, "invalid_tool_request"
         messages.append(message)
         results = [_observe(item, notebook) for item in requests]
         tool_round += 1
@@ -228,7 +246,8 @@ class RunTutorDialogue:
     """A new teacher draft always invalidates the old delivery and its verdict."""
 
     def __init__(self, port: DialoguePort, *, max_calls=DEFAULT_MAX_CALLS, answer_only=True, answers=1,
-                 election_reviewer=ELECTION_REVIEWER, review_version=None):
+                 election_reviewer=ELECTION_REVIEWER, review_version=None, task=None):
+        self.task = task
         self.port = port
         self.max_calls = max_calls
         self.answer_only = answer_only
@@ -236,7 +255,7 @@ class RunTutorDialogue:
         self.election_reviewer = election_reviewer
         self.review_version = review_version
 
-    def run(self, question, *, lessons=(), teacher_work="", student_answer=""):
+    def run(self, question, *, lessons=(), teacher_work="", student_answer="", observed_lessons=()):
         if self.max_calls < 3 or not question.strip() or (student_answer and not teacher_work):
             raise ValueError("Need a question, at least three calls and a source for any existing delivery")
         calls = 0
@@ -244,7 +263,10 @@ class RunTutorDialogue:
         electing = self.answers > 1
         candidates = [{"call": 0, "answer": student_answer}] if electing and student_answer else []
         election = {"candidates": candidates, "order": {}, "selected": None}
-        teacher = [{"role": "system", "content": TEACHER}, *lessons,
+        author = author_instruction(self.task) if self.task else TEACHER
+        # The student path never exposes a Python notebook, including in author demonstrations.
+        lessons = lesson_view(lessons, observed_lessons)
+        teacher = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
         if teacher_work:
             teacher.append({"role": "assistant", "content": teacher_work})
@@ -281,14 +303,18 @@ class RunTutorDialogue:
                 messages = teacher
             elif role == "student":
                 work = {"teacher_work": teacher_work}
-                if correction and self.review_version == MODEL_REVIEW_VERSION:
+                if correction and self.review_version in DIRECT_DELIVERY_PROTOCOLS:
                     work["previous_delivery"] = working_copy(student_answer, correction)
                 elif correction:
                     work.update(previous_delivery=student_answer, reviewer_feedback=correction)
-                angle = ALTERNATIVE_ANGLES[len(candidates)] if electing else ""
-                instruction = STUDENT + "\n" + _material(**work)
-                if angle:
-                    instruction += "\n" + angle
+                if self.task:
+                    writer = writer_instruction(self.task, len(candidates) if electing else 0)
+                    instruction = writer + "\n" + _material(**work)
+                else:
+                    angle = ALTERNATIVE_ANGLES[len(candidates)] if electing else ""
+                    instruction = STUDENT + "\n" + _material(**work)
+                    if angle:
+                        instruction += "\n" + angle
                 messages = [{"role": "system", "content": instruction},
                             {"role": "user", "content": question}]
             elif electing:
@@ -296,18 +322,18 @@ class RunTutorDialogue:
                 election["order"] = order
                 anonymous = {label: candidates[index]["answer"] for label, index in order.items()}
                 if self.review_version:
-                    messages = review_messages("answer", version=self.review_version, question=question,
+                    messages = review_messages("answer", version=self.review_version, task=self.task, question=question,
                                                candidate_answers=anonymous)
                 else:
                     messages = [{"role": "system", "content": self.election_reviewer},
                                 {"role": "user", "content": _material(question=question, candidate_answers=anonymous)}]
             elif self.review_version:
                 if self.answer_only:
-                    messages = review_messages("answer", version=self.review_version, question=question,
+                    messages = review_messages("answer", version=self.review_version, task=self.task, question=question,
                                                student_answer=student_answer)
                 else:
-                    messages = review_messages("full", version=self.review_version, question=question, teacher_work=teacher_work,
-                                               student_answer=student_answer)
+                    messages = review_messages("full", version=self.review_version, task=self.task, question=question,
+                                               teacher_work=teacher_work, student_answer=student_answer)
             elif self.answer_only:
                 messages = [{"role": "system", "content": ANSWER_REVIEWER},
                             {"role": "user", "content": _material(question=question, student_answer=student_answer)}]
@@ -334,11 +360,11 @@ class RunTutorDialogue:
             tools = ([CALCULATOR] if not pending_verdict and role != "student"
                      and self.max_calls - calls > required + reserve else [])
             model_verdict = self.review_version is not None and role == "reviewer"
-            if model_verdict:
+            if model_verdict or (self.task and "calculate" not in self.task["tools"]):
                 tools = []
             if role == "teacher" and reviews and reviews[-1].get("source") == "math_format":
                 tools = []
-            closing = role == "teacher" and self.review_version == MODEL_REVIEW_VERSION
+            closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
             if closing and not tools:
                 messages = direct_delivery(teacher, NO_MORE_TOOLS)
             if role == "teacher" and not tools and teacher_work and not self.review_version:
@@ -351,11 +377,11 @@ class RunTutorDialogue:
                 recover_tags=not pending_verdict and not model_verdict,
                 preserve_history=bool(self.review_version) and role == "teacher",
                 tool_retry="off" if self.review_version else "default",
-                delivery_note=NO_MORE_TOOLS if closing else "")
+                delivery_note=NO_MORE_TOOLS if closing else "", declared_only=bool(self.task))
             if failure:
                 return finish(failure)
             # Keep formatting such as a leading indented code block in the reviewed copy.
-            text = message["content"] if self.review_version == MODEL_REVIEW_VERSION else message["content"].strip()
+            text = message["content"] if self.review_version in DIRECT_DELIVERY_PROTOCOLS else message["content"].strip()
             if role == "teacher":
                 teacher.append({"role": "assistant", "content": text})
                 teacher_work, student_answer, correction = text, "", None

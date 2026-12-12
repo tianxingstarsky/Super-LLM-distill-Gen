@@ -105,6 +105,7 @@ class GuidedChatEndpoint:
         self.requested_sampling = sampling
         self.protocol_version = None
         self.single_served_model = None
+        self.served_metadata = {}
         self.sampling_profile = None
         self.sampling_parameters = {"temperature": 0}
         self.context = context
@@ -170,6 +171,7 @@ class GuidedChatEndpoint:
             if self.model not in served_ids:
                 raise ValueError("configured model is not served by llama-server")
             self.single_served_model = self.model if served_ids == {self.model} else None
+            self.served_metadata = next(entry for entry in models["data"] if entry["id"] == self.model)
             if self.context < MIN_CONTEXT:
                 raise ValueError("native context per parallel slot is below 90000")
         if self.context <= self.cap:

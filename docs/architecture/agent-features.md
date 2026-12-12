@@ -4,8 +4,10 @@
 
 本机实验入口是 `python -m lib.tutor_dialogue`。[运行方法与断点](../../lib/contexts/workflows/README.md#本机师生对话与自动审查) 中有输入示例。
 
-新批次各模式统一使用 `tutor-dialogue/1.19.1-model-review`。`lib/prompts/workflow_tutor_review.py` 持有版本、审查员指令和各模式的多轮审查示例。`lib/prompts/workflow_tutor_dialogue.py` 保留教师与学生的消息和历史协议。
+本地多轮教学默认使用 `tutor-dialogue/1.19.1-model-review`。`lib/prompts/workflow_tutor_review.py` 持有版本、审查员指令和各模式的多轮审查示例。`lib/prompts/workflow_tutor_dialogue.py` 保留教师与学生的消息和历史协议。
 
+- [可移植任务配置](../../lib/contexts/workflows/README.md#切换任务类型) 采用 `tutor-dialogue/1.20-task`。`infrastructure/tutor_task_profile.py` 检验外部配置，`lib/prompts/workflow_tutor_task.py` 分离起草、交付与审查示范。配置快照跟随批次与学习版本。已有数学配置和旧请求保持不变。
+- `infrastructure/tutor_endpoint.py` 处理本地新请求的输出上限和旧批次恢复。`lib.tutor_compare` 通过 `infrastructure/tutor_lesson_store.py` 重放同稿审查，`domain/tutor_comparison_decisions.py` 对照独立标签给出是否继续验证的建议。
 - `application/tutor_dialogue.py` 的 `RunTutorDialogue` 负责学生交付。默认 `answer` 只判原题所求的末答，证明题以证明为答案。`--answers 2` 或 `3` 在此范围内匿名选稿。`full` 同时审查教师解稿和一份学生交付稿。
 - `application/teacher_election.py` 的 `RunTeacherElection` 负责 `--teacher-drafts 1`、`2`、`3`。审查覆盖教师全文，包括推导、验算和最终交付。单稿可从已有 `teacher_work` 直接送审，多稿由教师各自从原题求解。该路径跳过学生环节。
 - `lib.tutor_lessons` 与 `--next-prefix` 生成 `tutor-lessons/1`。工作流域的 `application/tutor_lessons.py` 分开选择教师解答、审查对话和验算示范。明确标注的误放行仅用于审查员对照，保留原判收据。`domain/tutor_evidence.py` 对照题面、解答、代码与紧随调用的工具回执。`infrastructure/tutor_lesson_store.py` 通过 `tutor_dialogue_records.py` 离线重放已冻结的单教师记录，写入独立版本。[生成与回退](../../lib/contexts/workflows/README.md#让下一批从已完成的题里学习)。

@@ -17,10 +17,12 @@ from lib.prompts.workflow_tutor_dialogue import (
     INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION, TRANSITION_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
-from lib.prompts.workflow_tutor_review import INITIAL_MODEL_REVIEW_VERSION, LESSON_VERSION, MODEL_REVIEW_VERSION
+from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
+from lib.prompts.workflow_tutor_task import TASK_LESSON_VERSION, TASK_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from .guided_llama import GuidedAdmissionTimeout
+from .tutor_task_profile import validate_profile
 
 
 def _read(path):
@@ -35,15 +37,20 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _prepare(input_path, prefix):
+def _prepare(input_path, prefix, task=None):
     cases, seen = [], set()
     document = _read(prefix) if prefix else {"messages": []}
     history = document["messages"]
     edition = {}
     review_questions = set()
-    if "review_lessons" in document or document.get("format") == LESSON_VERSION:
+    if prefix and document.get("task_profile") != task:
+        raise ValueError("Teaching history belongs to a different task profile")
+    if task and prefix and document.get("format") != TASK_LESSON_VERSION:
+        raise ValueError("Use a task-scoped edition for this task profile")
+    if "review_lessons" in document or document.get("format") in (LESSON_VERSION, TASK_LESSON_VERSION):
         identity = document.pop("sha256", None)
-        if document.get("format") != LESSON_VERSION or identity != _digest(document):
+        expected = TASK_LESSON_VERSION if task else LESSON_VERSION
+        if document.get("format") != expected or identity != _digest(document):
             raise ValueError("Unknown or changed tutor lesson edition")
         examples = document["review_lessons"]
         if len(examples) % 2 or any(m.get("role") != ("user", "assistant")[i % 2]
@@ -188,7 +195,7 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
     check = _record_checks(port, notebook) if notebook is not None else None
     election = RunTeacherElection(port, drafts=manifest["teacher_drafts"], max_calls=manifest["max_calls"],
                                   comparison_version=comparison_version, notebook=check,
-                                  review_version=review_version)
+                                  review_version=review_version, task=manifest.get("task_profile"))
     return election.run(case["question"], lessons=manifest["lessons"], teacher_work=case.get("teacher_work", ""),
                         review_lessons=manifest.get("review_lessons", ()),
                         observed_lessons=manifest.get("observed_lessons", ()))
@@ -197,7 +204,7 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
 def replay_teacher_case(directory, manifest, case):
     """Verify one completed case without dispatching inference or executing archived code."""
     version = manifest["version"]
-    modern = version in (INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION)
+    modern = version in MODEL_REVIEW_PROTOCOLS
     if manifest.get("teacher_drafts") != 1 or not (modern or version == TEACHER_COMPARISON_VERSION):
         raise ValueError("Expected a single-teacher model review or recorded comparison")
     key = case["case_id"]
@@ -219,16 +226,23 @@ def replay_teacher_case(directory, manifest, case):
 
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
-                    teacher_drafts=None, notebook=None):
-    cases, lessons, edition = _prepare(input_path, prefix)
+                    teacher_drafts=None, notebook=None, task_profile=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
         frozen = output / "manifest.json"
         resuming = frozen.exists()
         previous = _read(frozen) if resuming else {}
-        protocol = previous.get("version") if resuming else MODEL_REVIEW_VERSION
-        model_review = protocol in (INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION)
+        task = _read(Path(task_profile)) if task_profile is not None else previous.get("task_profile")
+        if task_profile is not None or task is not None:
+            validate_profile(task)
+            if notebook is not None and "check_python" not in task["tools"]:
+                raise ValueError("This task profile does not allow the calculation notebook")
+        protocol = previous["version"] if resuming else (TASK_VERSION if task else MODEL_REVIEW_VERSION)
+        if (protocol == TASK_VERSION) != bool(task):
+            raise ValueError("Cannot change the task of a frozen dialogue batch")
+        cases, lessons, edition = _prepare(input_path, prefix, task)
+        model_review = protocol in MODEL_REVIEW_PROTOCOLS
         if max_calls is None:
             max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
         if review_mode is None:
@@ -270,9 +284,13 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                     election_reviewer = INITIAL_ELECTION_REVIEWER
         if model_review:
             manifest.update(version=protocol, review_mode=review_mode)
+        if task:
+            manifest["task_profile"] = task
         if edition:
-            if not model_review or teacher_drafts != 1:
+            if not task and (not model_review or teacher_drafts != 1):
                 raise ValueError("Paired tutor lessons require --teacher-drafts 1 with model review")
+            if teacher_drafts is None and edition["review_lessons"]:
+                raise ValueError("Teacher review examples cannot be used for student review. Select solutions only.")
             manifest.update(edition)
         if resuming:
             started = previous.pop("started")
@@ -300,9 +318,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             else:
                 dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,
                                             election_reviewer=election_reviewer,
-                                            review_version=protocol if model_review else None)
+                                            review_version=protocol if model_review else None, task=task)
                 outcome = dialogue.run(case["question"], lessons=lessons, teacher_work=case.get("teacher_work", ""),
-                                       student_answer=case.get("student_answer", ""))
+                                       student_answer=case.get("student_answer", ""),
+                                       observed_lessons=manifest.get("observed_lessons", ()))
             outcome["receipts"] = port.chain
             target = port.directory / "outcome.json"
             if target.exists():

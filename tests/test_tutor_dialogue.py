@@ -56,6 +56,83 @@ def assert_teacher_feedback(messages, draft, feedback):
     assert instruction["role"] == "user" and instruction["name"] == "workflow"
 
 
+def test_local_tutor_limit_uses_slot_and_preserves_frozen_requests(tmp_path, monkeypatch):
+    from lib.bootstrap.tutor_dialogue import TutorEndpoint
+
+    endpoint = TutorEndpoint("http://localhost", "local", None, 32768, local=True, context=90000, pool=None)
+    served = {"id": "local", "meta": {"llamaswap": {"max_output_tokens": 262136}}}
+    monkeypatch.setattr(endpoint, "http", lambda url: [{"n_ctx": 262144}] if url.endswith("/slots") else {"data": [served]})
+    endpoint.validate()
+    endpoint.configure_output(tmp_path)
+    assert endpoint.cap == 250_000
+    served["meta"]["llamaswap"]["max_output_tokens"] = 65000
+    endpoint.validate()
+    endpoint.configure_output(tmp_path)
+    assert endpoint.cap == 65000
+    (tmp_path / "manifest.json").write_text(json.dumps({"max_tokens": 32768}))
+    endpoint.configure_output(tmp_path)
+    assert endpoint.cap == 32768
+    with pytest.raises(ValueError, match="frozen"):
+        endpoint.configure_output(tmp_path, 64000)
+
+
+def test_task_roles_freeze_and_keep_examples_out_of_other_tasks(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+
+    task = json.loads((Path(__file__).parents[1] / "configs/tutor-notice.json").read_bytes())
+    profile, source = tmp_path / "task.json", tmp_path / "items.jsonl"
+    profile.write_text(json.dumps(task))
+    question = task["examples"][0]["question"]
+    source.write_text(json.dumps(dict(case_id="a", question=question)))
+    endpoint = Endpoint(reply("暂停取件，咨询照常。"), reply("一致\nPASS A"))
+    batch = tmp_path / "batch"
+    run_tutor_batch(endpoint, source, batch, None, teacher_drafts=1, task_profile=profile)
+    author, review = endpoint.sent
+    assert task["teacher"] in author["messages"][0]["content"] and "tools" not in author
+    assert task["review"] in review["messages"][0]["content"]
+    assert len(review["messages"]) == 2  # same-question examples excluded
+    assert "长方形" not in str(review)
+    prefix = tmp_path / "lesson.json"
+    build_tutor_prefix(batch, prefix)
+    profile.write_text(json.dumps({**task, "teacher": "replacement"}))
+    run_tutor_batch(Endpoint(), source, batch, None)
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(Endpoint(), source, batch, None, task_profile=profile)
+    source.write_text(json.dumps(dict(case_id="b", question="周五延迟一小时开馆。写通知。")))
+    with pytest.raises(ValueError, match="different task profile"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "changed", prefix, task_profile=profile)
+    profile.write_text(json.dumps(task))
+    followup = Endpoint(reply("周五晚开一小时。"), reply("周五延迟一小时开放。"), reply("已核对\nPASS"))
+    run_tutor_batch(followup, source, tmp_path / "new", prefix, task_profile=profile, review_mode="full")
+    teach, writer, judge = followup.sent
+    assert "暂停取件，咨询照常。" in str(teach) and "暂停取件，咨询照常。" not in str(writer)
+    assert task["student"] in writer["messages"][0]["content"]
+    assert task["teacher"] not in str(judge) and all("tools" not in request for request in followup.sent)
+    profile.write_text(json.dumps({**task, "tools": ["check_python"]}))
+    restricted = Endpoint(calculation("not-offered", "1+1"))
+    status = run_tutor_batch(restricted, source, tmp_path / "limited", None, teacher_drafts=1,
+                             task_profile=profile, notebook=lambda code: pytest.fail("unexpected invocation"))
+    assert status == {"b": "invalid_tool_request"}
+
+
+def test_held_out_reviews_replay_the_same_drafts_and_detect_false_passes(tmp_path):
+    from lib.bootstrap.tutor_dialogue import compare_tutor_reviews
+
+    labels, source = tmp_path / "labels.json", tmp_path / "cases.jsonl"
+    labels.write_text(json.dumps(dict(a="PASS", b="REVISE_TEACHER")))
+    source.write_text("\n".join(json.dumps(dict(case_id=k, question="Compute 3+4?", teacher_work=solution))
+                                for k, solution in [("a", "7"), ("b", "8")]))
+    for name, verdict in [("base", "REVISE_TEACHER"), ("trial", "PASS")]:
+        engine = Endpoint(reply("Correct\nPASS A"), reply("Review\n" + verdict + " A"))
+        run_tutor_batch(engine, source, tmp_path / name, None, 1, teacher_drafts=1)
+    report = compare_tutor_reviews(tmp_path / "base", tmp_path / "trial", labels)
+    assert report["regressions"] == ["b"] and report["recommendation"] == "keep_baseline"
+    labels.write_text(json.dumps(dict(a="PASS")))
+    with pytest.raises(ValueError, match="same cases"):
+        compare_tutor_reviews(tmp_path / "base", tmp_path / "trial", labels)
+
+
 def test_default_ten_calls_allow_one_more_repair_but_resumes_keep_original_limit(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"Compute 3+4"}')

@@ -8,11 +8,12 @@ from lib.prompts.workflow_tutor_dialogue import (
     PRIOR_CHECKS, REPAIR_DELIVERY, TRANSITION_COMPARISON_VERSION,
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
-from lib.prompts.workflow_tutor_review import MODEL_REVIEW_VERSION, direct_delivery, resume_work, review_messages
+from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
+from lib.prompts.workflow_tutor_task import author_instruction
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
-from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, submit_turn
+from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, lesson_view, submit_turn
 
 
 NOTEBOOK = {"type": "function", "function": {
@@ -43,7 +44,8 @@ class RunTeacherElection:
     """The first solution and each challenger start with the same lessons and question."""
 
     def __init__(self, port: DialoguePort, *, drafts, max_calls, comparison_version=None, notebook=None,
-                 review_version=None):
+                 review_version=None, task=None):
+        self.task = task
         self.port = port
         self.drafts = drafts
         self.max_calls = max_calls
@@ -72,7 +74,8 @@ class RunTeacherElection:
         previous = None
         symbols = question_symbols(question, mixed_script=not self.initial_comparison) if self.compare else []
         author_start = 0
-        initial = [{"role": "system", "content": TEACHER}, *lessons,
+        author = author_instruction(self.task) if self.task else TEACHER
+        initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
         revisions = []
 
@@ -91,18 +94,19 @@ class RunTeacherElection:
                 tools = []
                 if role == "teacher" and remaining > required:
                     tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
-                closing = role == "teacher" and self.review_version == MODEL_REVIEW_VERSION
+                    if self.task:
+                        tools = [tool for tool in tools if tool["function"]["name"] in self.task["tools"]]
+                closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
                 if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
                     messages = list(messages)
-                    for pair in observed_lessons:
-                        start = pair["offset"] + 1  # initial system message
-                        messages[start:start + 2] = pair["messages"]
+                    messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
                     self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
                     required=required, notebook=self.notebook, tool_retry="off", preserve_history=True,
-                    recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "")
+                    recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "",
+                    declared_only=bool(self.task))
                 return message, failure
             # A review may use a calculator, but keep room for a repair and its verdict.
             reserve = 2 if role == "reviewer" and remaining >= 3 else 0
@@ -186,7 +190,7 @@ class RunTeacherElection:
                                 delivery_issues=issues)
             if self.review_version:
                 messages = review_messages("teacher", version=self.review_version,
-                                           demonstrations=review_lessons, **material)
+                                           demonstrations=review_lessons, task=self.task, **material)
             else:
                 messages = [{"role": "system", "content": reviewer},
                             {"role": "user", "content": _material(**material)}]

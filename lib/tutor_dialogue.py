@@ -1,6 +1,6 @@
 """Run a local, resumable dialogue with model review of student answers or teacher drafts.
 
-New runs use tutor-dialogue/1.19.1-model-review. Each review checks the current delivery
+With --task-profile, runs use tutor-dialogue/1.20-task. Each review checks the current delivery
 in one request without tools. Resumed runs keep their original protocol and settings.
 """
 import argparse
@@ -18,6 +18,11 @@ def main():
     cli.add_argument("--model", required=True)
     cli.add_argument("--local-url", default="http://127.0.0.1:8080")
     cli.add_argument("--runtime-root", type=Path)
+    cli.add_argument("--max-tokens", type=int,
+                     help="Local output ceiling per request. Default 250000 within server capacity. "
+                          "Input and output share the slot. Resume uses the frozen value.")
+    cli.add_argument("--task-profile", type=Path,
+                     help="Versioned JSON task instructions, review examples and allowed teacher tools")
     cli.add_argument("--review-mode", choices=("answer", "full"),
                      help="Use answer (default) to check only the requested result, including any required proof. "
                           "Use full to review both the teacher and student drafts in full.")

@@ -2,6 +2,7 @@
 import json
 
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, notebook_lesson, observed_result
+from lib.prompts.workflow_tutor_task import TASK_LESSON_VERSION
 from ..domain.tutor_evidence import notebook_examples
 from .tutor_dialogue import _review
 
@@ -75,6 +76,9 @@ def compose_lessons(manifest, *, selected, reviews, scopes, false_passes, load, 
         raise ValueError("Notebook evidence does not match the selected question and final draft")
     if not sources:
         raise ValueError("No completed teacher lessons")
-    return dict(format=LESSON_VERSION, parent=manifest.get("lesson_edition"), sources=sources,
-                observed_lessons=observations, selection="explicit" if explicit else "trial",
-                messages=teacher, review_lessons=reviewer)
+    edition = dict(format=LESSON_VERSION, parent=manifest.get("lesson_edition"), sources=sources,
+                   observed_lessons=observations, selection="explicit" if explicit else "trial",
+                   messages=teacher, review_lessons=reviewer)
+    if "task_profile" in manifest:
+        edition.update(format=TASK_LESSON_VERSION, task_profile=manifest["task_profile"])
+    return edition

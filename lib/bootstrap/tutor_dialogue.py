@@ -2,21 +2,17 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from lib.contexts.workflows.infrastructure.guided_llama import GuidedChatEndpoint, MIN_OUTPUT, MIN_CONTEXT
+from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_CONTEXT
+from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
-from lib.contexts.workflows.infrastructure.tutor_lesson_store import build_tutor_prefix
+from lib.contexts.workflows.infrastructure.tutor_lesson_store import build_tutor_prefix, compare_tutor_reviews
 from .guided_answers import _native_slot_pool
 
-__all__ = ["tutor_dialogue", "build_tutor_prefix", "TutorEndpoint"]
-
-
-class TutorEndpoint(GuidedChatEndpoint):
-    def request(self, body):
-        return self._generate("/v1/chat/completions", body)
+__all__ = ["tutor_dialogue", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint"]
 
 
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
-                   review_mode=None, answers=None, teacher_drafts=None, notebook=False):
+                   review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None, task_profile=None):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")
     check = None
@@ -28,5 +24,7 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
     endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
                              pool=_native_slot_pool(root, url, slots=1))
     endpoint.validate()
+    endpoint.configure_output(output, max_tokens)
     return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode,
-                           answers=answers, teacher_drafts=teacher_drafts, notebook=check)
+                           answers=answers, teacher_drafts=teacher_drafts, notebook=check,
+                           task_profile=task_profile)
