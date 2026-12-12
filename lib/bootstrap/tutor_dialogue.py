@@ -1,0 +1,23 @@
+"""Local Strata chat on the same slot scheduler as guided answers."""
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from lib.contexts.workflows.infrastructure.guided_llama import GuidedChatEndpoint, MIN_OUTPUT, MIN_CONTEXT
+from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
+from .guided_answers import _native_slot_pool
+
+
+class TutorEndpoint(GuidedChatEndpoint):
+    def request(self, body):
+        return self._generate("/v1/chat/completions", body)
+
+
+def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls, runtime_root=None):
+    if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("The tutor dialogue runs on a local server only")
+    url = local_url.rstrip("/").removesuffix("/v1")
+    root = Path(runtime_root or Path.cwd())
+    endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
+                             pool=_native_slot_pool(root, url, slots=1))
+    endpoint.validate()
+    return run_tutor_batch(endpoint, input_path, output, prefix, max_calls)

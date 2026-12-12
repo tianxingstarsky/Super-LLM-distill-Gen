@@ -1,0 +1,162 @@
+"""Freeze the input and replay exactly matching local turns before sending any new ones."""
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import time
+
+from filelock import FileLock
+
+from lib.io_utils import atomic_json
+from lib.prompts.workflow_tutor_dialogue import VERSION
+from ..application.tutor_dialogue import RunTutorDialogue
+from .guided_llama import GuidedAdmissionTimeout
+
+
+def _read(path):
+    return json.loads(path.read_bytes())
+
+
+def _digest(value):
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _prepare(input_path, prefix):
+    cases, seen = [], set()
+    history = _read(prefix)["messages"] if prefix else []
+    if history and history[0]["role"] == "system":
+        history = history[1:]
+    if history and (history[-1]["role"] != "assistant" or not history[-1].get("content")
+                    or history[-1].get("tool_calls")):
+        raise ValueError("Lessons must end with a completed answer")
+    if any(m["role"] not in ("user", "assistant", "tool") for m in history):
+        raise ValueError("Unexpected lesson role")
+    lessons = [{k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id")}
+               for m in history]
+    for line in Path(input_path).read_text(encoding="utf-8-sig").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        key = row["case_id"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key) or key.lower() in seen:
+            raise ValueError("Expected unique portable case IDs")
+        seen.add(key.lower())
+        case = {"case_id": key, "question": row["question"]}
+        for field in ("teacher_work", "student_answer"):
+            if field in row:
+                case[field] = row[field]
+        if any(not isinstance(v, str) or not v.strip() for v in case.values()):
+            raise ValueError(f"Empty or invalid input for {key}")
+        if "student_answer" in case and "teacher_work" not in case:
+            raise ValueError(f"Existing student delivery needs a worked solution for {key}")
+        if any(case["question"] in (m.get("content") or "") for m in lessons):
+            raise ValueError(f"Question {key} also appears in teaching history")
+        cases.append(case)
+    if not cases:
+        raise ValueError("Empty dialogue batch")
+    return cases, lessons
+
+
+class RecordedDialogue:
+    def __init__(self, directory, endpoint):
+        self.directory, self.endpoint = directory, endpoint
+        self.chain = []
+        self.previous = sorted(directory.glob("[0-9]*-*.json"), key=lambda p: int(p.stem.split("-")[0]))
+        if any(not path.name.startswith(f"{i:02}-") for i, path in enumerate(self.previous, 1)):
+            raise ValueError("Missing or duplicate dialogue receipt")
+        outcome = directory / "outcome.json"
+        if outcome.exists():
+            saved = _read(outcome)
+            if (saved["calls"] != len(self.previous)
+                    or saved["receipts"] != [_digest(_read(p)) for p in self.previous]):
+                raise ValueError("Missing or changed receipt in a completed dialogue")
+
+    def submit(self, index, role, messages, tools):
+        path = self.directory / f"{index:02}-{role}.json"
+        body = dict(model=self.endpoint.model, messages=messages, max_tokens=self.endpoint.cap,
+                    stream=False, chat_template_kwargs=(
+                        {"enable_thinking": False} if role == "student" else {"reasoning_effort": "high"}))
+        if tools:
+            body.update(tools=tools, tool_choice="auto")
+        send = True
+        if index <= len(self.previous):
+            if path != self.previous[index - 1]:
+                raise ValueError("Dialogue role changed during resume")
+            receipt = _read(path)
+            send = receipt.get("status") == "awaiting_capacity" and index == len(self.previous)
+            if (receipt.get("role") != role
+                    or receipt.get("request") != body or receipt.get("parents") != self.chain
+                    or not send and (receipt.get("status") != "complete"
+                                     or receipt.get("response_digest") != _digest(receipt.get("response")))):
+                raise ValueError(f"Unconfirmed or changed receipt: {path.name}")
+        if send:
+            receipt = dict(status="submitted", role=role, request=body, parents=list(self.chain), started=_now())
+            atomic_json(path, receipt)
+            start = time.monotonic()
+            try:
+                response = self.endpoint.request(body)
+                receipt.update(status="complete", response=response, response_digest=_digest(response))
+            except GuidedAdmissionTimeout:
+                receipt.update(status="awaiting_capacity")
+                raise
+            except Exception as exc:
+                receipt.update(status="unconfirmed", error_type=type(exc).__name__)
+                raise
+            finally:
+                receipt["elapsed_seconds"] = round(time.monotonic() - start, 3)
+                atomic_json(path, receipt)
+        self.chain.append(_digest(receipt))
+        response = receipt["response"]
+        if response.get("model") != self.endpoint.model or len(response.get("choices", [])) != 1:
+            raise ValueError("Unconfirmed model or ambiguous response")
+        return response["choices"][0]
+
+
+def run_tutor_batch(endpoint, input_path, output, prefix, max_calls):
+    if max_calls < 3:
+        raise ValueError("Need at least three calls for a complete dialogue")
+    cases, lessons = _prepare(input_path, prefix)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = dict(version=VERSION, cases=cases, lessons=lessons, model=endpoint.model,
+                    max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
+    with FileLock(output / "batch.lock", timeout=0):
+        frozen = output / "manifest.json"
+        if frozen.exists():
+            previous = _read(frozen)
+            started = previous.pop("started")
+            if previous != manifest:
+                raise ValueError("Cannot change a frozen dialogue batch")
+        else:
+            started = _now()
+            atomic_json(frozen, {**manifest, "started": started})
+        statuses = {}
+        summary = output / "summary.json"
+        if summary.exists() and any(not (output / c["case_id"] / "outcome.json").exists() for c in cases):
+            raise ValueError("Missing outcome in a completed batch")
+        for case in cases:
+            key = case["case_id"]
+            port = RecordedDialogue(output / key, endpoint)
+            outcome = RunTutorDialogue(port, max_calls=max_calls).run(
+                lessons=lessons, **{k: v for k, v in case.items() if k != "case_id"})
+            outcome["receipts"] = port.chain
+            target = port.directory / "outcome.json"
+            if target.exists():
+                if _read(target) != outcome:
+                    raise ValueError(f"Outcome changed during replay: {key}")
+            else:
+                atomic_json(target, outcome)
+            statuses[key] = outcome["status"]
+            print(key, outcome["status"], outcome["calls"], flush=True)
+        if summary.exists():
+            if _read(summary)["statuses"] != statuses:
+                raise ValueError("Batch status changed during replay")
+        else:
+            elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(started)).total_seconds()
+            atomic_json(summary, dict(statuses=statuses, wall_seconds=round(elapsed, 3)))
+        return statuses
