@@ -145,6 +145,61 @@ def _calculation_feedback(question, teacher_work, student_answer):
     return None
 
 
+def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
+                lesson_count=0, observation_start=0, reserve=0, recover_tags=True):
+    """Run a model turn, charging tool continuations while reserving downstream requests."""
+    tool_round = 0
+    recovered = False
+    while True:
+        calls += 1
+        choice = port.submit(calls, role, list(messages), tools)
+        message = choice.get("message")
+        if (not isinstance(message, dict) or message.get("role") != "assistant"
+                or not isinstance(message.get("content"), (str, type(None)))):
+            return calls, None, "incomplete_output"
+        requests = message.get("tool_calls")
+        if requests is not None and not isinstance(requests, list):
+            return calls, None, "invalid_tool_request"
+        if not requests:
+            # A model may emit a literal tool tag after the tool phase closes.
+            # Keep the raw response but never interpret text as an invocation.
+            if (not recovered and recover_tags and choice.get("finish_reason") == "stop"
+                    and "<tool_call>" in (message.get("content") or "")
+                    and max_calls - calls >= required):
+                recovered = True
+                tools = []
+                messages = _text_delivery(
+                    messages, lesson_count, observations[observation_start:], FINISH_TEXT)
+                continue
+            break
+        if (not tools or choice.get("finish_reason") not in ("tool_calls", "stop")
+                or len(requests) > 16 or not all(isinstance(item, dict) and
+                    isinstance(item.get("id"), str) and item["id"].strip() for item in requests)
+                or len({item["id"] for item in requests}) != len(requests)):
+            return calls, None, "invalid_tool_request"
+        messages.append(message)
+        results = [_observe(item) for item in requests]
+        tool_round += 1
+        retry = (tool_round == 1 and max_calls - calls > required + reserve
+                 and (role == "reviewer" or any("error" in result for result in results)))
+        for item, observation in zip(requests, results):
+            observations.append(dict(call=calls, role=role, **observation))
+            notice = {}
+            if role == "reviewer" or "error" in observation or tool_round > 1:
+                notice = {"more_tools_available": retry}
+                if not retry:
+                    notice["status"] = "Tool phase complete. Deliver the requested text now."
+            messages.append({"role": "tool", "tool_call_id": item["id"],
+                             "content": _material(**observation, **notice)})
+        if not retry:
+            tools = []
+
+    text = (message.get("content") or "").strip()
+    if choice.get("finish_reason") != "stop" or not text or "<tool_call>" in text:
+        return calls, None, "incomplete_output"
+    return calls, message, None
+
+
 class RunTutorDialogue:
     """A new teacher draft always invalidates the old delivery and its verdict."""
 
@@ -241,57 +296,15 @@ class RunTutorDialogue:
                 tools = []
             if role == "teacher" and not tools and teacher_work:
                 messages = _text_delivery(messages, len(lessons), observations, TEXT_DELIVERY)
-            tool_round = 0
             isolated = (self.answer_only and role == "reviewer") or (self.answers > 1 and role == "student")
-            observation_start = len(observations) if isolated else 0
-            recovered = False
-            while True:
-                calls += 1
-                choice = self.port.submit(calls, role, list(messages), tools)
-                message = choice.get("message")
-                if (not isinstance(message, dict) or message.get("role") != "assistant"
-                        or not isinstance(message.get("content"), (str, type(None)))):
-                    return finish("incomplete_output")
-                requests = message.get("tool_calls")
-                if requests is not None and not isinstance(requests, list):
-                    return finish("invalid_tool_request")
-                if not requests:
-                    # A model may emit a literal tool tag after the tool phase closes.
-                    # Keep the raw response but never interpret text as an invocation.
-                    if (not recovered and not pending_verdict and choice.get("finish_reason") == "stop"
-                            and "<tool_call>" in (message.get("content") or "")
-                            and self.max_calls - calls >= required):
-                        recovered = True
-                        tools = []
-                        messages = _text_delivery(
-                            messages, len(lessons) if role == "teacher" else 0, observations[observation_start:], FINISH_TEXT)
-                        continue
-                    break
-                if (not tools or choice.get("finish_reason") not in ("tool_calls", "stop")
-                        or len(requests) > 16 or not all(isinstance(item, dict) and
-                            isinstance(item.get("id"), str) and item["id"].strip() for item in requests)
-                        or len({item["id"] for item in requests}) != len(requests)):
-                    return finish("invalid_tool_request")
-                messages.append(message)
-                results = [_observe(item) for item in requests]
-                tool_round += 1
-                retry = (tool_round == 1 and self.max_calls - calls > required + reserve
-                         and (role == "reviewer" or any("error" in result for result in results)))
-                for item, observation in zip(requests, results):
-                    observations.append(dict(call=calls, role=role, **observation))
-                    notice = {}
-                    if role == "reviewer" or "error" in observation or tool_round > 1:
-                        notice = {"more_tools_available": retry}
-                        if not retry:
-                            notice["status"] = "Tool phase complete. Deliver the requested text now."
-                    messages.append({"role": "tool", "tool_call_id": item["id"],
-                                     "content": _material(**observation, **notice)})
-                if not retry:
-                    tools = []
-
-            text = (message.get("content") or "").strip()
-            if choice.get("finish_reason") != "stop" or not text or "<tool_call>" in text:
-                return finish("incomplete_output")
+            calls, message, failure = submit_turn(
+                self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
+                required=required, lesson_count=len(lessons) if role == "teacher" else 0,
+                observation_start=len(observations) if isolated else 0, reserve=reserve,
+                recover_tags=not pending_verdict)
+            if failure:
+                return finish(failure)
+            text = message["content"].strip()
             if role == "teacher":
                 teacher.append({"role": "assistant", "content": text})
                 teacher_work, student_answer, correction = text, "", None

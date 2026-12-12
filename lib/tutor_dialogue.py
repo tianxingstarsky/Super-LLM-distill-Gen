@@ -16,9 +16,12 @@ def main():
     cli.add_argument("--runtime-root", type=Path)
     cli.add_argument("--review-mode", choices=("answer", "full"),
                      help="Check the student's final answer (default for new runs) or both solutions in full")
-    cli.add_argument("--answers", type=int, choices=(1, 2, 3),
-                     help="Student answers per question before the first review. New runs default to 1. "
-                          "Use answer mode for 2 or 3. Resumes keep the original count.")
+    selection = cli.add_mutually_exclusive_group()
+    selection.add_argument("--answers", type=int, choices=(1, 2, 3),
+                           help="Student answers per question before the first review. New runs default to 1. "
+                                "Use answer mode for 2 or 3. Resumes keep the original count.")
+    selection.add_argument("--teacher-drafts", type=int, choices=(1, 2, 3),
+                           help="Review independent teacher solutions directly. Use 1 for the single-solve control.")
     cli.add_argument("--max-calls", type=int, default=8, help="Total model requests per case, including tools and review")
     statuses = tutor_dialogue(**vars(cli.parse_args()))
     return 0 if all(value == "review_passed" for value in statuses.values()) else 2
