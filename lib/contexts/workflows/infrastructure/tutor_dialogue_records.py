@@ -16,6 +16,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION, TRANSITION_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
+from lib.prompts.workflow_tutor_review import INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from .guided_llama import GuidedAdmissionTimeout
@@ -164,10 +165,12 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         frozen = output / "manifest.json"
         resuming = frozen.exists()
         previous = _read(frozen) if resuming else {}
+        protocol = previous.get("version") if resuming else MODEL_REVIEW_VERSION
+        model_review = protocol in (INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION)
         if max_calls is None:
             max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
         if review_mode is None:
-            review_mode = "full" if previous.get("version") == FULL_VERSION else "answer"
+            review_mode = previous.get("review_mode", "full" if previous.get("version") == FULL_VERSION else "answer")
         if review_mode not in ("answer", "full"):
             raise ValueError("Unknown review mode")
         answer_only = review_mode == "answer"
@@ -176,7 +179,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         if teacher_drafts is not None and (answers is not None or not answer_only):
             raise ValueError("Use teacher drafts without student answers or full review mode")
         comparison_version = None
-        if teacher_drafts == 1 and previous.get("version") != TEACHER_ELECTION_VERSION:
+        if not model_review and teacher_drafts == 1 and previous.get("version") != TEACHER_ELECTION_VERSION:
             comparison_version = previous.get("version", TEACHER_COMPARISON_VERSION)
             if comparison_version not in (INITIAL_COMPARISON_VERSION, CUMULATIVE_COMPARISON_VERSION,
                                            DISPLAY_COMPARISON_VERSION, INLINE_COMPARISON_VERSION,
@@ -184,8 +187,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                                            TRANSITION_COMPARISON_VERSION, HANDOFF_COMPARISON_VERSION,
                                            TEACHER_COMPARISON_VERSION):
                 raise ValueError("Unknown single-teacher comparison protocol")
-        if notebook is not None and not comparison_version:
-            raise ValueError("A calculation notebook requires a new single-teacher protocol")
+        if notebook is not None and not (comparison_version or model_review and teacher_drafts == 1):
+            raise ValueError("A calculation notebook requires a single-teacher protocol")
         if answers is None:
             answers = previous.get("answers", 1)
         manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
@@ -203,12 +206,14 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                 if previous.get("version") == INITIAL_ELECTION_VERSION:
                     manifest["version"] = INITIAL_ELECTION_VERSION
                     election_reviewer = INITIAL_ELECTION_REVIEWER
+        if model_review:
+            manifest.update(version=protocol, review_mode=review_mode)
         if resuming:
             started = previous.pop("started")
             if previous != manifest:
                 raise ValueError("Cannot change a frozen dialogue batch")
         if teacher_drafts is not None:
-            validate_teacher_election(teacher_drafts, max_calls, cases)
+            validate_teacher_election(teacher_drafts, max_calls, cases, model_review=model_review)
         else:
             for case in cases:
                 validate_answer_count(answers, answer_only, max_calls, teacher_work=case.get("teacher_work", ""),
@@ -226,11 +231,13 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             if teacher_drafts is not None:
                 check = _record_checks(port, notebook) if notebook is not None else None
                 election = RunTeacherElection(port, drafts=teacher_drafts, max_calls=max_calls,
-                                              comparison_version=comparison_version, notebook=check)
-                outcome = election.run(case["question"], lessons=lessons)
+                                              comparison_version=comparison_version, notebook=check,
+                                              review_version=protocol if model_review else None)
+                outcome = election.run(case["question"], lessons=lessons, teacher_work=case.get("teacher_work", ""))
             else:
                 dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,
-                                            election_reviewer=election_reviewer)
+                                            election_reviewer=election_reviewer,
+                                            review_version=protocol if model_review else None)
                 outcome = dialogue.run(case["question"], lessons=lessons, teacher_work=case.get("teacher_work", ""),
                                        student_answer=case.get("student_answer", ""))
             outcome["receipts"] = port.chain

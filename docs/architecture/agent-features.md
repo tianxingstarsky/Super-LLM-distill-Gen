@@ -4,12 +4,16 @@
 
 本机实验入口是 `python -m lib.tutor_dialogue`。[运行方法与断点](../../lib/contexts/workflows/README.md#本机师生对话与自动审查) 中有输入示例。
 
-- `lib/prompts/workflow_tutor_dialogue.py` 持有教师、学生和审查员的消息及协议版本。教师接收已完成的多题对话。学生只处理本题，审查员每稿新开上下文。
-- `RunTutorDialogue` 决定退给谁、哪些稿件失效、是否还够一次完整交付和复审。`tutor_calculation.py` 只计算受限数学表达式。历史消息中的 Python 调用只作为对话记录。
-- `--teacher-drafts` 进入 `application/teacher_election.py` 的 `RunTeacherElection`。教师从共同教学前缀分别求解，审查员从完整解稿里直接选取或退回一份。它与常规流程共享 `submit_turn`、工具回执和匿名选稿协议。不要把这一模式与同一教师稿下的学生多答 `--answers` 混用。
-- 单路教师使用 `domain/tutor_comparison.py` 展开题面符号并检查放行引文出处。1.12 加入原题与解稿并列核查，1.13 让历次验算按调用序号和角色随本题修稿传递，1.14 在复审时单独对照末答条件并定位转义过的公式引文。退修时原作者接收本题上稿、审查反馈和验算记录，复审对照新旧稿。数学正确性仍需独立核验。可选 `--notebook` 由组合根装配 `infrastructure/tutor_notebook.py`，计算收据与模型调用分开保存。不启用时无需安装可选依赖。
-- 单路 1.15 在修稿时保留完整教学对话。1.16 起由 `domain/tutor_comparison.py` 为审查视图编号、按出处回填原文，`domain/tutor_delivery.py` 核对回答语言与教师工具声明。1.17 由 `domain/tutor_calculation.py` 复算连写不等式中的数值等式，审查员同时核对转向处的原式。模型建议与程序实际退修决定分别留存。
-- `lib/bootstrap/tutor_dialogue.py` 复用本机槽位和模型身份校验。`tutor_dialogue_records.py` 落盘提交、完整响应和上游收据摘要。模型参数、题目或教学内容有变动时，用新的输出目录。原有披露协议和已冻结任务保持原状。
+新批次各模式统一使用 `tutor-dialogue/1.19.1-model-review`。`lib/prompts/workflow_tutor_review.py` 持有版本、审查员指令和各模式的多轮审查示例。`lib/prompts/workflow_tutor_dialogue.py` 保留教师与学生的消息和历史协议。
+
+- `application/tutor_dialogue.py` 的 `RunTutorDialogue` 负责学生交付。默认 `answer` 只判原题所求的末答，证明题以证明为答案。`--answers 2` 或 `3` 在此范围内匿名选稿。`full` 同时审查教师解稿和一份学生交付稿。
+- `application/teacher_election.py` 的 `RunTeacherElection` 负责 `--teacher-drafts 1`、`2`、`3`。审查覆盖教师全文，包括推导、验算和最终交付。单稿可从已有 `teacher_work` 直接送审，多稿由教师各自从原题求解。该路径跳过学生环节。
+- `review_messages` 为每次审查或选稿构造一次模型请求。审查员在新上下文中依据独立示例、原题与当前交付判断，不接收教学前缀、前次稿件、历史审查意见或工具记录，也不能调用工具。程序校验非空意见、唯一有效决定和所需的候选标签，不做数学判定或行号引文核验。
+- 用例把退修意见交给对应作者，为新稿预留交付和复审次数。教师返修时，`workflow_tutor_review.py` 的 `resume_work` 在工作稿末尾接上审查员以第一人称提出的疑点。该拼接仅用于教师续写，原稿和独立审查收据分别保留。疑点不写入原生推理字段，正式交付只包含新解答。
+- 教师保留完整教学前缀，可按需集中一轮调用 `domain/tutor_calculation.py` 的受限计算器。`--notebook` 仅供单路教师使用，由组合根装配 `infrastructure/tutor_notebook.py`。计算收据与模型调用分开保存。历史消息中的代码不会重放。
+- `lib/bootstrap/tutor_dialogue.py` 复用本机槽位和模型身份校验。`infrastructure/tutor_dialogue_records.py` 冻结批次清单，保存实际请求、完整响应和上游收据摘要。模型、输入或协议有变动时使用新输出目录。
+
+旧批次按原清单恢复。1.7 的双稿复算、1.8 至 1.11 的末答审查和选稿按各自协议执行。单路教师 1.12 至 1.18.1 的题面索引、引文定位、交付检查与复算依版本使用 `domain/tutor_comparison.py`、`domain/tutor_delivery.py` 和 `domain/tutor_calculation.py`。详见[旧批次的审查与恢复](../../lib/contexts/workflows/README.md#旧批次的审查与恢复)。下文的披露式推理属于独立用例。
 
 ## 披露式推理链怎样生成
 

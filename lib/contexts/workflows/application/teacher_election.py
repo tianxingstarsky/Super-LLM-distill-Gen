@@ -8,6 +8,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     PRIOR_CHECKS, REPAIR_DELIVERY, TRANSITION_COMPARISON_VERSION,
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
+from lib.prompts.workflow_tutor_review import MODEL_REVIEW_VERSION, direct_delivery, resume_work, review_messages
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
@@ -26,22 +27,27 @@ NOTEBOOK = {"type": "function", "function": {
 }}
 
 
-def validate_teacher_election(drafts, max_calls, cases):
+def validate_teacher_election(drafts, max_calls, cases, *, model_review=False):
     if type(drafts) is not int or drafts not in (1, 2, 3):
         raise ValueError("Choose one, two or three teacher drafts")
-    if max_calls < drafts + 1:
+    allow_existing = model_review and drafts == 1
+    if max_calls < (1 if allow_existing and all("teacher_work" in case for case in cases) else drafts + 1):
         raise ValueError("Too few calls for independent drafts and their review")
-    if any("teacher_work" in case or "student_answer" in case for case in cases):
+    if any(("teacher_work" in case and not allow_existing) or "student_answer" in case for case in cases):
         raise ValueError("Teacher elections start from questions without existing solutions")
+    if any("<tool_call>" in case.get("teacher_work", "") for case in cases):
+        raise ValueError("An unexecuted tool request is not a completed teacher solution")
 
 
 class RunTeacherElection:
     """The first solution and each challenger start with the same lessons and question."""
 
-    def __init__(self, port: DialoguePort, *, drafts, max_calls, comparison_version=None, notebook=None):
+    def __init__(self, port: DialoguePort, *, drafts, max_calls, comparison_version=None, notebook=None,
+                 review_version=None):
         self.port = port
         self.drafts = drafts
         self.max_calls = max_calls
+        self.review_version = review_version
         self.compare = comparison_version is not None
         self.initial_comparison = comparison_version == INITIAL_COMPARISON_VERSION
         self.citations = {
@@ -58,11 +64,11 @@ class RunTeacherElection:
         self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
 
-    def run(self, question, *, lessons=()):
+    def run(self, question, *, lessons=(), teacher_work=""):
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
-        work = ""
+        work = teacher_work
         previous = None
         symbols = question_symbols(question, mixed_script=not self.initial_comparison) if self.compare else []
         author_start = 0
@@ -81,6 +87,18 @@ class RunTeacherElection:
         def turn(role, messages, required):
             nonlocal calls
             remaining = self.max_calls - calls
+            if self.review_version:
+                tools = []
+                if role == "teacher" and remaining > required:
+                    tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
+                closing = role == "teacher" and self.review_version == MODEL_REVIEW_VERSION
+                if closing and not tools:
+                    messages = direct_delivery(messages, NO_MORE_TOOLS)
+                calls, message, failure = submit_turn(
+                    self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
+                    required=required, notebook=self.notebook, tool_retry="off", preserve_history=True,
+                    recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "")
+                return message, failure
             # A review may use a calculator, but keep room for a repair and its verdict.
             reserve = 2 if role == "reviewer" and remaining >= 3 else 0
             tools = [CALCULATOR] if remaining > required + reserve else []
@@ -115,7 +133,9 @@ class RunTeacherElection:
                 notebook=self.notebook if comparing else None, tool_retry=tool_retry, delivery_note=delivery_note)
             return message, failure
 
-        for index in range(self.drafts):
+        if teacher_work:
+            candidates.append(dict(start_call=0, call=0, answer=teacher_work))
+        for index in range(len(candidates), self.drafts):
             # Never share a candidate's tool observations, draft or assistant history.
             start = calls + 1
             message, failure = turn("teacher", list(initial), self.drafts - index + 1)
@@ -131,6 +151,8 @@ class RunTeacherElection:
             return finish("incomplete_output")
         order = election["order"] = _blind_order(question, candidates)
         anonymous = {label: candidates[i]["answer"] for label, i in order.items()}
+        if self.review_version and len(anonymous) == 1:
+            work = anonymous["A"]
         while True:
             material = dict(question=question, candidate_answers=anonymous)
             reviewer = COMPARISON_REVIEWER if self.compare else TEACHER_ELECTION_REVIEWER
@@ -157,8 +179,11 @@ class RunTeacherElection:
                 material.update(question=numbered_source(question, "Q"),
                                 candidate_answers={"A": numbered_source(current, "D")},
                                 delivery_issues=issues)
-            messages = [{"role": "system", "content": reviewer},
-                        {"role": "user", "content": _material(**material)}]
+            if self.review_version:
+                messages = review_messages("teacher", version=self.review_version, **material)
+            else:
+                messages = [{"role": "system", "content": reviewer},
+                            {"role": "user", "content": _material(**material)}]
             review_start = len(observations)
             message, failure = turn("reviewer", messages, 1)
             if failure:
@@ -218,7 +243,11 @@ class RunTeacherElection:
                 author_start = len(observations)
             draft = {"role": "assistant", "content": work}
             feedback = {"role": "user", "name": sender, "content": _material(**notes)}
-            repair = [*context, draft, feedback]
+            if self.review_version:
+                revisions.extend(resume_work(work, review["feedback"]))
+                repair = [*initial, *revisions]
+            else:
+                repair = [*context, draft, feedback]
             if self.keep_history:
                 # The latest feedback carries all checks and symbol indices once.
                 revisions.extend([draft, dict(feedback, content=_material(**comment))])

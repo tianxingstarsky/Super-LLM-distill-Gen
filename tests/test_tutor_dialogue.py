@@ -28,6 +28,34 @@ class Endpoint:
         return {"model": self.model, "choices": [next(self.choices)]}
 
 
+def freeze_legacy_case(source, version, max_calls, *, prefix=None, **options):
+    """Resume a single case frozen before the first model request."""
+    case = json.loads(source.read_bytes())
+    case.pop("answer", None)
+    lessons = json.loads(prefix.read_bytes())["messages"] if prefix else []
+    manifest = dict(version=f"tutor-dialogue/{version}", cases=[case], lessons=lessons,
+                    model=Endpoint.model, endpoint=Endpoint.root, max_tokens=Endpoint.cap,
+                    max_calls=max_calls, started="2026-11-01T00:00:00+00:00", **options)
+    (source.parent / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def assert_demonstrated_review(request):
+    assert "tools" not in request and "tool_choice" not in request
+    messages = request["messages"]
+    assert all(set(m) == {"role", "content"} for m in messages)
+    roles = [m["role"] for m in messages]
+    examples = roles.count("assistant")
+    assert examples >= 2
+    assert roles == ["system", *(["user", "assistant"] * examples), "user"]
+
+
+def assert_teacher_feedback(messages, draft, feedback):
+    prior, instruction = messages[-2:]
+    assert prior["role"] == "assistant" and prior["content"].startswith(draft + "\n\n")
+    assert feedback in prior["content"][len(draft):]
+    assert instruction["role"] == "user" and instruction["name"] == "workflow"
+
+
 def test_default_ten_calls_allow_one_more_repair_but_resumes_keep_original_limit(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"Compute 3+4"}')
@@ -47,29 +75,40 @@ def test_default_ten_calls_allow_one_more_repair_but_resumes_keep_original_limit
     assert len(original.sent) == 8
 
 
-def test_return_to_responsible_author_and_recheck_current_pair(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_return_to_responsible_author_and_recheck_current_pair(tmp_path, legacy):
     source = tmp_path / "tasks.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question="Solve", answer="private_key")))
     prefix = tmp_path / "prefix.json"
     prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "lesson"},
                                                {"role": "assistant", "content": "worked"}]}))
+    delivery = "complete" if legacy else "    complete\n"
     endpoint = Endpoint(reply("bad derivation"), reply("wrong answer"),
                         reply("check signs\n**REVISE_TEACHER**"), reply("fixed derivation"),
                         reply("units missing"), reply("show units\nREVISE_STUDENT"),
-                        reply("complete"), reply("correct signs and units\nPASS"))
-    out = tmp_path / "run"
+                        reply(delivery), reply("correct signs and units\nPASS"))
+    out = tmp_path
+    if legacy:
+        freeze_legacy_case(source, "1.7", 8, prefix=prefix)
     assert run_tutor_batch(endpoint, source, out, prefix, 8, review_mode="full") == {"a": "review_passed"}
     requests = endpoint.sent
     assert "private_key" not in json.dumps(requests)
-    assert requests[3]["messages"][-2]["content"] == "bad derivation"
-    assert requests[3]["messages"][-1]["name"] == "reviewer"
-    assert "check signs" in requests[3]["messages"][-1]["content"]
+    if legacy:
+        assert requests[3]["messages"][-2]["content"] == "bad derivation"
+        assert requests[3]["messages"][-1]["name"] == "reviewer"
+        assert "check signs" in requests[3]["messages"][-1]["content"]
+    else:
+        for review in (requests[2], requests[5], requests[7]):
+            assert_demonstrated_review(review)
+        assert_teacher_feedback(requests[3]["messages"], "bad derivation", "check signs")
+        assert "wrong answer" in str(requests[3]["messages"])
+        assert "reviewer_feedback" not in requests[6]["messages"][0]["content"]
     assert "lesson" not in json.dumps(requests[4]["messages"])
     assert "wrong answer" not in json.dumps(requests[4]["messages"])
     assert "show units" in requests[6]["messages"][0]["content"]
     assert requests[6]["messages"][-1] == {"role": "user", "content": "Solve"}
     assert json.loads(requests[7]["messages"][-1]["content"]) == {
-        "question": "Solve", "teacher_work": "fixed derivation", "student_answer": "complete"}
+        "question": "Solve", "teacher_work": "fixed derivation", "student_answer": delivery}
     # A restart replays the same receipts, and a modified predecessor cannot drive a new revision.
     run_tutor_batch(endpoint, source, out, prefix, 8)
     assert len(requests) == 8
@@ -91,6 +130,7 @@ def test_answer_review_keeps_the_work_without_revising_an_explanation(tmp_path):
                                       student_answer=student, answer="held out")))
     endpoint = Endpoint(reply("附注有误，但不影响末答，4 × 25 = 100。\nPASS"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 8) == {"a": "review_passed"}
+    assert_demonstrated_review(endpoint.sent[0])
     assert json.loads(endpoint.sent[0]["messages"][-1]["content"]) == {
         "question": "What is 4 times 25?", "student_answer": student}
     saved = json.loads((tmp_path / "a/outcome.json").read_bytes())
@@ -100,6 +140,18 @@ def test_answer_review_keeps_the_work_without_revising_an_explanation(tmp_path):
     with pytest.raises(ValueError, match="frozen"):
         run_tutor_batch(endpoint, source, tmp_path, None, 8, review_mode="full")
     assert len(endpoint.sent) == 1
+
+
+def test_full_review_pass_is_not_replaced_by_arithmetic_or_dispute_checks(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    material = dict(question="How many?", teacher_work="**Total:** $720 - 720 + 3*48 = 576$",
+                    student_answer="144")
+    source.write_text(json.dumps(dict(case_id="a", **material)))
+    endpoint = Endpoint(reply("称呼与定义不符，但只是措辞问题。\nPASS"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, review_mode="full") == {"a": "review_passed"}
+    review, = endpoint.sent
+    assert_demonstrated_review(review)
+    assert json.loads(review["messages"][-1]["content"]) == material
 
 
 def test_tool_turn_counts_and_a_rejected_draft_never_passes_at_limit(tmp_path):
@@ -114,7 +166,8 @@ def test_tool_turn_counts_and_a_rejected_draft_never_passes_at_limit(tmp_path):
     assert len(endpoint.sent) == 4
 
 
-def test_teacher_election_isolates_calculations_and_replays_the_exact_winner(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_teacher_election_isolates_calculations_and_replays_the_exact_winner(tmp_path, legacy):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"3+4?","answer":"held out"}')
     prefix = tmp_path / "prefix.json"
@@ -124,6 +177,8 @@ def test_teacher_election_isolates_calculations_and_replays_the_exact_winner(tmp
     endpoint = Endpoint(calculation("x", "4+3"), reply(drafts[0], reasoning_content="private check"),
                         calculation("y", "3+4"), reply(drafts[1]),
                         reply("both sums agree\nPASS B"))
+    if legacy:
+        freeze_legacy_case(source, "1.11-teacher", 8, prefix=prefix, teacher_drafts=2)
     assert run_tutor_batch(endpoint, source, tmp_path, prefix, 8, teacher_drafts=2) == {"a": "review_passed"}
     first, first_finish, second, second_finish, review = endpoint.sent
     assert first["messages"] == second["messages"]
@@ -134,7 +189,10 @@ def test_teacher_election_isolates_calculations_and_replays_the_exact_winner(tmp
         assert finish["messages"][-1]["tool_call_id"] == tool_id
     assert "held out" not in str(endpoint.sent)
     assert "private check" not in str(review)
-    assert [m["role"] for m in review["messages"]] == ["system", "user"]
+    if legacy:
+        assert [m["role"] for m in review["messages"]] == ["system", "user"]
+    else:
+        assert_demonstrated_review(review)
     outcome = json.loads((tmp_path / "a/outcome.json").read_bytes())
     election = outcome["election"]
     assert [(c["answer"], c["call"]) for c in election["candidates"]] == [(drafts[0], 2), (drafts[1], 4)]
@@ -161,17 +219,25 @@ def test_truncated_solution_does_not_compete_or_suppress_the_next_draw(tmp_path)
     assert election["candidates"][0]["call"] == 2
 
 
-def test_teacher_repair_returns_only_the_chosen_draft_and_rechecks_it_alone(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_teacher_repair_returns_only_the_chosen_draft_and_rechecks_it_alone(tmp_path, legacy):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"3+4?"}')
     fixed = "3+4 = 7\n"
     endpoint = Endpoint(reply("five"), reply("six"), reply("eight"), reply("check addition\nREVISE_TEACHER A"),
                         reply(fixed), reply("sum verified\nPASS A"))
+    if legacy:
+        freeze_legacy_case(source, "1.11-teacher", 8, teacher_drafts=3)
     assert run_tutor_batch(endpoint, source, tmp_path, None, 8, teacher_drafts=3) == {"a": "review_passed"}
     offered = json.loads(endpoint.sent[3]["messages"][-1]["content"])["candidate_answers"]
     repair = endpoint.sent[4]["messages"]
-    assert repair[1:-1] == [{"role": "user", "content": "3+4?"}, {"role": "assistant", "content": offered["A"]}]
-    assert repair[-1]["name"] == "reviewer" and "check addition" in repair[-1]["content"]
+    if legacy:
+        assert repair[1:-1] == [{"role": "user", "content": "3+4?"}, {"role": "assistant", "content": offered["A"]}]
+        assert repair[-1]["name"] == "reviewer" and "check addition" in repair[-1]["content"]
+    else:
+        assert repair[1:-2] == [{"role": "user", "content": "3+4?"}]
+        assert_teacher_feedback(repair, offered["A"], "check addition")
+        assert all(text not in str(repair) for key, text in offered.items() if key != "A")
     assert json.loads(endpoint.sent[5]["messages"][-1]["content"]) == {
         "question": "3+4?", "candidate_answers": {"A": fixed}}
     outcome = json.loads((tmp_path / "a/outcome.json").read_bytes())
@@ -188,6 +254,49 @@ def test_single_teacher_cannot_skip_review_or_spend_the_last_call_on_a_revision(
     endpoint = Endpoint(reply("six"), reply("check addition\n" + decision))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 3, teacher_drafts=1) == {"a": status}
     assert len(endpoint.sent) == 2
+
+
+def test_existing_teacher_work_gets_one_model_verdict_even_with_a_false_equation(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    question = "正数的下界是多少？"
+    draft = "代入得\n" + r"$3y^2-44\ge 4\cdot16-44=4>0$。" + "\n下界是 4。"
+    source.write_text(json.dumps(dict(case_id="a", question=question, teacher_work=draft)))
+    endpoint = Endpoint(reply("代入得 4。\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 1, teacher_drafts=1) == {"a": "review_passed"}
+    review, = endpoint.sent
+    assert_demonstrated_review(review)
+    assert json.loads(review["messages"][-1]["content"]) == {"question": question, "candidate_answers": {"A": draft}}
+    saved = json.loads((tmp_path / "a/outcome.json").read_bytes())
+    assert saved["calls"] == 1 and saved["teacher_work"] == draft
+    assert saved["reviews"][0]["decision"] == "PASS"
+
+
+def test_single_teacher_keeps_lessons_but_reviewer_sees_only_the_current_draft(tmp_path):
+    source = tmp_path / "cases.jsonl"
+    question = "求 3+4。\n说明理由。"
+    source.write_text(json.dumps(dict(case_id="a", question=question, answer="held out")))
+    prefix = tmp_path / "prefix.json"
+    lessons = [{"role": "user", "content": "old lesson"}, {"role": "assistant", "content": "old solution"}]
+    prefix.write_text(json.dumps({"messages": lessons}))
+    old = "作差 $3-4=-1$。\n\n答案是 -1。"
+    new = "  相加 $3+4=7$。\n\n答案是 7。\n"
+    endpoint = Endpoint(calculation("sum", "3+4"), reply(old, reasoning_content="private reasoning"),
+                        reply("我把加号看成了减号。\nREVISE_TEACHER A"), reply(new), reply("和为七。\nPASS A"))
+    assert run_tutor_batch(endpoint, source, tmp_path, prefix, 8, teacher_drafts=1) == {"a": "review_passed"}
+    first, continued, review, repair, recheck = endpoint.sent
+    assert first["tools"][0]["function"]["name"] == "calculate"
+    assert continued["messages"][-1]["tool_call_id"] == "sum"
+    assert repair["messages"][1:4] == [*lessons, {"role": "user", "content": question}]
+    assert_teacher_feedback(repair["messages"], old, "我把加号看成了减号。")
+    for request, draft in [(review, old), (recheck, new)]:
+        assert_demonstrated_review(request)
+        assert json.loads(request["messages"][-1]["content"]) == {
+            "question": question, "candidate_answers": {"A": draft}}
+    assert review["messages"][:-1] == recheck["messages"][:-1]
+    assert "held out" not in str(endpoint.sent)
+    assert "old lesson" not in str(review) and "private reasoning" not in str(review)
+    assert run_tutor_batch(endpoint, source, tmp_path, prefix) == {"a": "review_passed"}
+    assert len(endpoint.sent) == 5
 
 
 def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(tmp_path):
@@ -209,6 +318,7 @@ def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(
         executed.append(code)
         return "2"
 
+    freeze_legacy_case(source, "1.18.1-comparison", 5, prefix=prefix, teacher_drafts=1, notebook="monty/1.7.0")
     assert run_tutor_batch(endpoint, source, tmp_path, prefix, 5, teacher_drafts=1,
                            notebook=notebook) == {"a": "review_passed"}
     first, review, continuation, repair, final = [r["messages"] for r in endpoint.sent]
@@ -234,6 +344,7 @@ def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(
 def test_repeated_teacher_repairs_keep_checks_attributed_without_repeating_them(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question="比较HTHH和THHT的长度。")))
+    freeze_legacy_case(source, "1.18.1-comparison", 8, teacher_drafts=1)
     endpoint = Endpoint(calculation("teacher", "2+1"), reply("3"),
                         calculation("reviewer", "2+2"), reply("漏掉一位\nREVISE_TEACHER A"),
                         reply("HTHH 长度 4"), reply("第二串呢\nREVISE_TEACHER A"),
@@ -256,6 +367,7 @@ def test_repeated_teacher_repairs_keep_checks_attributed_without_repeating_them(
 def test_single_teacher_cannot_pass_using_reviewers_own_conclusion(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"Compute 3+4"}')
+    freeze_legacy_case(source, "1.18.1-comparison", 2, teacher_drafts=1)
     endpoint = Endpoint(reply("3+4 gives 6"), reply("题面「3+4」稿中「3+4」末答「7」。\nPASS A"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 2, teacher_drafts=1) == {"a": "invalid_review"}
     assert json.loads((tmp_path / "a/outcome.json").read_bytes())["election"]["selected"] is None
@@ -265,6 +377,7 @@ def test_teacher_repairs_delivery_despite_reviewer_calculating_a_correct_total(t
     question = "共有多少个整数对？请给出递推方法，并证明没有遗漏和重复。"
     source = tmp_path / "cases.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question=question)))
+    freeze_legacy_case(source, "1.18.1-comparison", 5, teacher_drafts=1)
     old = "The answer is 30 pairs. The two chains have fifteen terms each. Tool checks confirm the largest ones."
     new = "两条链各有十五项。\n\n" + r"$$15+15=\boxed{30}.$$"
     endpoint = Endpoint(reply(old), calculation("review", "15+15"),
@@ -315,6 +428,7 @@ def test_calculator_value_does_not_establish_membership_in_a_sequence():
 def test_review_cannot_substitute_its_own_corrected_arithmetic_for_a_failed_bound(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text(json.dumps({"case_id": "a", "question": "正数的下界是多少？"}))
+    freeze_legacy_case(source, "1.18.1-comparison", 4, teacher_drafts=1)
     draft = r"由 $k_n=2y_{n-1}$ … 换个方法。$k'<$ 且 $3y^2-44\ge 4\cdot16-44=4>0$"
     fixed = "当整数 y 不小于 4 时，\n" + r"$3y^2-44\ge 3\cdot16-44=4>0$。" + "\n下界是 4。"
     endpoint = Endpoint(reply(draft), reply("代入得 4\n题面「Q1」稿中「D1」末答「D1」\nPASS A"),
@@ -357,6 +471,7 @@ def test_review_cites_original_display_math_without_accepting_a_different_equati
 def test_teacher_can_correct_a_running_but_wrong_check_before_final_review(tmp_path):
     source = tmp_path / "cases.jsonl"
     source.write_text('{"case_id":"a","question":"Compute 3+4"}')
+    freeze_legacy_case(source, "1.18.1-comparison", 6, teacher_drafts=1)
     endpoint = Endpoint(reply("3-4=-1"), reply("Wrong sign\nREVISE_TEACHER A"),
                         calculation("wrong", "3-4"), calculation("fixed", "3+4"),
                         reply("3+4=7"), reply("题面「3+4」稿中「3+4」末答「7」\nPASS A"))
@@ -367,12 +482,19 @@ def test_teacher_can_correct_a_running_but_wrong_check_before_final_review(tmp_p
     assert [c["value"] for c in final["teacher_checks"]] == ["-1", "7"]
 
 
-def test_election_reuses_answer_and_delivers_exact_pick_without_rewriting(tmp_path):
+@pytest.mark.parametrize("legacy_version", [None, "1.9-election", "1.10-election"])
+def test_election_reuses_answer_and_delivers_exact_pick_without_rewriting(tmp_path, legacy_version):
     source = tmp_path / "cases.jsonl"
     source.write_text(json.dumps(dict(case_id="a", question="How many?", teacher_work="working draft",
                                       student_answer="prior delivery", answer="hidden key")))
     endpoint = Endpoint(reply("    new draft\n"), reply("other draft"), reply("verified\nPASS B"))
+    if legacy_version:
+        freeze_legacy_case(source, legacy_version, 3, answers=3)
     assert run_tutor_batch(endpoint, source, tmp_path, None, 3, answers=3) == {"a": "review_passed"}
+    if legacy_version:
+        assert [m["role"] for m in endpoint.sent[-1]["messages"]] == ["system", "user"]
+    else:
+        assert_demonstrated_review(endpoint.sent[-1])
     assert all("prior delivery" not in str(req) for req in endpoint.sent[:2])
     assert "new draft" not in str(endpoint.sent[1])
     question = json.loads(endpoint.sent[-1]["messages"][-1]["content"])
@@ -434,6 +556,7 @@ def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(t
     source = tmp_path / "tasks.jsonl"
     source.write_text(json.dumps(dict(case_id="c", question="Find M", teacher_work="**Top row:** a,b",
                                       student_answer="**First column:** a,b")))
+    freeze_legacy_case(source, "1.7", 5)
     endpoint = Endpoint(calculation("x", "1+1"), reply("The label does not match, but this is minor.\nPASS"),
                         reply("wrong label\nREVISE_STUDENT"), reply("First row is a,b"),
                         reply("corrected\nPASS"))
@@ -452,6 +575,7 @@ def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(t
 def test_disputed_release_cannot_loop_or_silently_pass(tmp_path, feedback):
     source = tmp_path / "tasks.jsonl"
     source.write_text('{"case_id":"a","question":"q","teacher_work":"t","student_answer":"s"}')
+    freeze_legacy_case(source, "1.7", 8)
     disputed = reply(feedback + "\nPASS")
     endpoint = Endpoint(disputed, disputed)
     assert run_tutor_batch(endpoint, source, tmp_path, None, 8, review_mode="full") == {"a": "review_conflict"}
@@ -463,6 +587,7 @@ def test_unfinished_product_returns_to_its_author_before_model_review(tmp_path):
     fragment = r"$\sin x-\sin(60-x)\cdot\!$"
     source.write_text(json.dumps(dict(case_id="p", question="Explain", teacher_work="Check: " + fragment,
                                       student_answer="old answer")))
+    freeze_legacy_case(source, "1.7", 4)
     endpoint = Endpoint(reply(r"$a\cdot b$"), reply(r"$a\times b$"), reply("verified\nPASS"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 4, review_mode="full") == {"p": "review_passed"}
     actual = json.loads((tmp_path / "p/outcome.json").read_bytes())
@@ -488,6 +613,7 @@ def test_calculator_checks_what_was_written_even_when_final_count_is_right(tmp_p
     prefix = tmp_path / "prefix.json"
     prefix.write_text(json.dumps({"messages": [{"role": "user", "content": "old lesson"},
                                                {"role": "assistant", "content": "used run_python"}]}))
+    freeze_legacy_case(source, "1.7", 3, prefix=prefix)
     run_tutor_batch(endpoint, source, tmp_path, prefix, 3, review_mode="full")
     result = json.loads((tmp_path / "c/outcome.json").read_bytes())
     assert result["status"] == "review_passed" and result["calls"] == 3
@@ -500,6 +626,7 @@ def test_calculator_checks_what_was_written_even_when_final_count_is_right(tmp_p
 def test_recover_from_an_unsupported_calculator_request_in_the_same_review(tmp_path):
     source = tmp_path / "tasks.jsonl"
     source.write_text('{"case_id":"d","question":"area","teacher_work":"12 squared","student_answer":"144"}')
+    freeze_legacy_case(source, "1.8-answer", 3)
     endpoint = Endpoint(calculation("x", "((0,1),(1,0))"), calculation("y", "12**2"), reply("area fits\nPASS"))
     assert run_tutor_batch(endpoint, source, tmp_path, None, 3) == {"d": "review_passed"}
     assert "tools" in endpoint.sent[1]
