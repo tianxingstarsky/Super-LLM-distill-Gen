@@ -63,7 +63,10 @@ function parse(source) {
     else root = node;
     if (name === "text") {
       const inherited = Object.assign({}, ...stack.map(entry => entry.attributes), attributes);
-      texts.push({ node, size: pixelLength(inherited["font-size"]), font: inherited["font-family"] });
+      // Keep the original transforms and inherited typography when measuring the
+      // lettering by itself on transparency. Siblings would contaminate its mask.
+      const isolated = stack.reduceRight((child, group) => ({ ...group, children: [child] }), node);
+      texts.push({ node, isolated, size: pixelLength(inherited["font-size"]), font: inherited["font-family"] });
       if (texts.length > 48) throw new Error("Too many text runs");
     }
     if (name === "rect") rectangles.push({ ...attributes, groups: stack.map(n => n.attributes.transform).filter(Boolean) });
@@ -100,10 +103,19 @@ function serialize(node, omit) {
 function content(node) {
   return typeof node === "string" ? node : node.children.map(content).join("");
 }
-function bounds(full, without, width, height) {
+function bounds(full, without, mask, width, height) {
   let x0 = width, y0 = height, x1 = -1, y1 = -1, pixels = 0;
+  let corePixels = 0, hiddenCorePixels = 0;
   for (let i = 0; i < full.length; i += 4) {
-    if (full.readUInt32LE(i) === without.readUInt32LE(i)) continue;
+    if (!mask[i + 3]) continue;
+    // Blending a glyph over an identical colour can still round a channel by one.
+    const changed = Math.abs(full[i] - without[i]) > 1 || Math.abs(full[i + 1] - without[i + 1]) > 1 ||
+      Math.abs(full[i + 2] - without[i + 2]) > 1 || Math.abs(full[i + 3] - without[i + 3]) > 1;
+    if (mask[i + 3] >= 128) {
+      corePixels++;
+      if (!changed) hiddenCorePixels++;
+    }
+    if (!changed) continue;
     const x = (i / 4) % width, y = Math.floor(i / 4 / width);
     x0 = Math.min(x0, x);
     y0 = Math.min(y0, y);
@@ -111,7 +123,7 @@ function bounds(full, without, width, height) {
     y1 = Math.max(y1, y);
     pixels++;
   }
-  return { pixels, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
+  return { pixels, corePixels, hiddenCorePixels, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
 }
 
 async function inspect(source, spec = {}) {
@@ -122,14 +134,16 @@ async function inspect(source, spec = {}) {
     issues.push("Canvas size differs from the brief");
   }
   if (spec.matchViewBox && viewBox?.join() !== [0, 0, width, height].join()) issues.push("viewBox mismatch");
-  const raster = omit => sharp(Buffer.from(serialize(root, omit)), { limitInputPixels: 5000000 })
+  const raster = (tree, omit) => sharp(Buffer.from(serialize(tree, omit)), { limitInputPixels: 5000000 })
     .timeout({ seconds: 8 }).ensureAlpha().raw().toBuffer();
-  const full = await raster();
+  const full = await raster(root);
   if (full.length !== width * height * 4) throw new Error("Unexpected raster size");
-  for (const { node, size, font } of texts) {
+  for (const { node, isolated, size, font } of texts) {
     const text = content(node).trim();
-    const { pixels, box } = bounds(full, await raster(node), width, height);
+    const metrics = bounds(full, await raster(root, node), await raster(isolated), width, height);
+    const { pixels, box, corePixels, hiddenCorePixels } = metrics;
     if (!pixels) issues.push(`No visible pixels: ${text}`);
+    else if (hiddenCorePixels > corePixels * 0.1) warnings.push(`Partly hidden text: ${text}`);
     if (spec.minFontSize && !(size >= spec.minFontSize)) issues.push(`Check font size: ${text}`);
     if (spec.fontFamily && font?.split(",")[0].trim().replaceAll(/['"]/g, "") !== spec.fontFamily) {
       issues.push(`Check font family: ${text}`);
@@ -143,7 +157,7 @@ async function inspect(source, spec = {}) {
         if (l < pr && r > pl && t < pb && b > pt) warnings.push(`Overlapping bounds: ${prior.text} / ${text}`);
       }
     }
-    labels.push({ text, size, font, pixels, box });
+    labels.push({ text, size, font, ...metrics });
   }
   if (spec.texts) {
     const remaining = [...spec.texts];

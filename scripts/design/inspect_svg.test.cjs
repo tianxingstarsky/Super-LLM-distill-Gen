@@ -34,3 +34,17 @@ test("only bounded local drawing primitives enter the renderer", async () => {
 test("misspelled acceptance settings cannot silently skip a requirement", async () => {
   await assert.rejects(inspect(fragment(""), { text: ["入口"] }), /Invalid inspection setting/);
 });
+
+test("same-ink title and a venue crossing a gap in its background are not clear copy", async () => {
+  const source = `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900">
+    <rect width="1440" height="900" fill="#F6EFE2"/>
+    <path d="M0 810H620V900H0Z M820 800H1440V900H820Z" fill="#1C3A2E"/>
+    <g fill="#F6EFE2" font-family="Microsoft YaHei">
+      <text x="100" y="148" font-size="96" font-weight="900" letter-spacing="8">退潮之后</text>
+      <text x="590" y="878" font-size="30" letter-spacing="1">海岸自然博物馆 · 一层</text>
+    </g>
+  </svg>`;
+  const { report } = await inspect(source);
+  assert.deepEqual(report.issues, ["No visible pixels: 退潮之后"]);
+  assert.deepEqual(report.warnings, ["Partly hidden text: 海岸自然博物馆 · 一层"]);
+});
