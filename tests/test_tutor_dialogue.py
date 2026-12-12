@@ -299,6 +299,92 @@ def test_single_teacher_keeps_lessons_but_reviewer_sees_only_the_current_draft(t
     assert len(endpoint.sent) == 5
 
 
+def test_teacher_edition_pairs_revisions_without_learning_the_rejected_solution(tmp_path):
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+
+    source, batch = tmp_path / "cases.jsonl", tmp_path / "batch"
+    source.write_text(json.dumps(dict(case_id="a", question="Compute 3+4?", answer="reference")))
+    original = Endpoint(reply("3+4=8", reasoning_content="hidden"),
+                        reply("I added one too many\nREVISE_TEACHER A"),
+                        reply("3+4=7"), reply("Sum verified\nPASS A"))
+    run_tutor_batch(original, source, batch, None, 4, teacher_drafts=1)
+    trial = build_tutor_prefix(batch, tmp_path / "trial.json")
+    assert trial["selection"] == "trial" and not trial["review_lessons"]
+    edition = tmp_path / "edition.json"
+    checked = build_tutor_prefix(batch, edition, selected=["a"], reviews=["a"])
+    assert "hidden" not in str(checked) and "reference" not in str(checked)
+    assert [m["content"] for m in checked["messages"]] == ["Compute 3+4?", "3+4=7"]
+    assert "3+4=8" in checked["review_lessons"][0]["content"]
+    assert checked["review_lessons"][1]["content"].endswith("REVISE_TEACHER A")
+    assert checked["review_lessons"][3]["content"].endswith("PASS A")
+    with pytest.raises(ValueError, match="history"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "repeat", edition, teacher_drafts=1)
+    # A separately adjudicated false pass is never a correct teacher demonstration.
+    flagged = tmp_path / "flagged.json"
+    corrected = build_tutor_prefix(batch, flagged, false_passes={"a": "The draft lacks the requested units."})
+    assert corrected["messages"] == []
+    assert corrected["review_lessons"][1]["content"].endswith("REVISE_TEACHER A")
+    assert corrected["sources"][0]["original_review"] == 4
+    with pytest.raises(ValueError, match="history"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "leak", flagged, teacher_drafts=1)
+    source.write_text(json.dumps(dict(case_id="b", question="Compute 3+5?")))
+    followup = Endpoint(reply("3+5=8"), reply("Sum correct\nPASS A"))
+    run_tutor_batch(followup, source, tmp_path / "new", edition, 2, teacher_drafts=1)
+    teach, review = followup.sent
+    assert "3+4=8" not in str(teach) and "3+4=7" in str(teach)
+    assert review["messages"][-5:-1] == checked["review_lessons"]
+    assert "tools" not in review and review["chat_template_kwargs"]["reasoning_effort"] == "high"
+    child = build_tutor_prefix(tmp_path / "new", tmp_path / "child.json")
+    assert child["parent"] == checked["sha256"] and child["review_lessons"] == checked["review_lessons"]
+    assert child["messages"][:-2] == checked["messages"]
+    edition.write_text(json.dumps({**checked, "messages": []}))
+    with pytest.raises(ValueError, match="changed tutor lesson"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "new", edition)
+    path = batch / "a" / "outcome.json"
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "teacher_work": "a changed answer"}))
+    with pytest.raises(ValueError, match="Changed lesson outcome"):
+        build_tutor_prefix(batch, tmp_path / "untrusted.json")
+
+
+def test_archived_code_lesson_requires_matching_draft_and_is_adapted_to_tool_access(tmp_path):
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+
+    source = tmp_path / "cases.jsonl"
+    source.write_text(json.dumps(dict(case_id="a", question="Compute 3+4?")))
+    check = reply(None, finish="tool_calls", tool_calls=[{
+        "id": "book", "type": "function", "function": {
+            "name": "check_python", "arguments": json.dumps({"code": "sum([3, 4])"})}}])
+    legacy = Endpoint(reply("3+4=7"), check, reply("Recomputed\nPASS A"))
+    freeze_legacy_case(source, "1.18.1-comparison", 3, teacher_drafts=1, notebook="monty/1.7.0")
+    run_tutor_batch(legacy, source, tmp_path, None, 3, teacher_drafts=1, notebook=lambda code: "7")
+    for directory, solution in [("same", "3+4=7"), ("other", "It is seven.")]:
+        endpoint = Endpoint(reply(solution), reply("Verified\nPASS A"))
+        run_tutor_batch(endpoint, source, tmp_path / directory, None, 2, teacher_drafts=1)
+    prefix = tmp_path / "lessons.json"
+    options = dict(selected=["a"], scopes={"book": "Only the sum."}, checks=tmp_path)
+    with pytest.raises(ValueError, match="does not match"):
+        build_tutor_prefix(tmp_path / "other", prefix, **options)
+    build_tutor_prefix(tmp_path / "same", prefix, **options)
+    source.write_text(json.dumps(dict(case_id="b", question="Compute 3+5?")))
+    for directory, notebook in [("on", lambda code: pytest.fail("unexpected execution")), ("off", None)]:
+        endpoint = Endpoint(reply("Eight."), reply("Verified\nPASS A"))
+        run_tutor_batch(endpoint, source, tmp_path / directory, prefix, 3, teacher_drafts=1, notebook=notebook)
+        teacher, reviewer = endpoint.sent
+        assert ("sum([3, 4])" in str(teacher)) == (notebook is not None)
+        assert "Only the sum." in str(teacher) and "Only the sum." not in str(reviewer)
+        assert "tools" not in reviewer
+    # Current teachers can contribute checks too, without importing an older reviewer batch.
+    check["message"]["tool_calls"][0]["function"]["arguments"] = json.dumps({"code": "sum([3, 5])"})
+    author = Endpoint(check, reply("3+5=8"), reply("Sum verified\nPASS A"))
+    run_tutor_batch(author, source, tmp_path / "own", None, 3, teacher_drafts=1, notebook=lambda code: "8")
+    own = build_tutor_prefix(tmp_path / "own", tmp_path / "child.json", selected=["b"],
+                             scopes={"book": "Verifies the sum."})
+    assert own["sources"][0]["checks"][0]["author"] == "teacher"
+    next((tmp_path / "a").glob("notebook-*.json")).unlink()
+    with pytest.raises(RuntimeError, match="Missing notebook receipt"):
+        build_tutor_prefix(tmp_path / "same", tmp_path / "unverified.json", **options)
+
+
 def test_single_teacher_compares_original_conditions_and_repairs_only_this_case(tmp_path):
     source = tmp_path / "cases.jsonl"
     question = "抛硬币，正反正正或反正正反先出现，写出对应符号。"

@@ -8,7 +8,8 @@
 
 - `application/tutor_dialogue.py` 的 `RunTutorDialogue` 负责学生交付。默认 `answer` 只判原题所求的末答，证明题以证明为答案。`--answers 2` 或 `3` 在此范围内匿名选稿。`full` 同时审查教师解稿和一份学生交付稿。
 - `application/teacher_election.py` 的 `RunTeacherElection` 负责 `--teacher-drafts 1`、`2`、`3`。审查覆盖教师全文，包括推导、验算和最终交付。单稿可从已有 `teacher_work` 直接送审，多稿由教师各自从原题求解。该路径跳过学生环节。
-- `review_messages` 为每次审查或选稿构造一次模型请求。审查员在新上下文中依据独立示例、原题与当前交付判断，不接收教学前缀、前次稿件、历史审查意见或工具记录，也不能调用工具。程序校验非空意见、唯一有效决定和所需的候选标签，不做数学判定或行号引文核验。
+- `lib.tutor_lessons` 与 `--next-prefix` 生成 `tutor-lessons/1`。工作流域的 `application/tutor_lessons.py` 分开选择教师解答、审查对话和验算示范。明确标注的误放行仅用于审查员对照，保留原判收据。`domain/tutor_evidence.py` 对照题面、解答、代码与紧随调用的工具回执。`infrastructure/tutor_lesson_store.py` 通过 `tutor_dialogue_records.py` 离线重放已冻结的单教师记录，写入独立版本。[生成与回退](../../lib/contexts/workflows/README.md#让下一批从已完成的题里学习)。
+- `review_messages` 为每次审查或选稿构造一次模型请求。审查员在新上下文中依据独立示例、原题与当前交付判断，不接收教师前缀、本题前次稿件、本题历史审查意见或工具记录，也不能调用工具。程序校验非空意见、唯一有效决定和所需的候选标签，不做数学判定或行号引文核验。
 - 用例把退修意见交给对应作者，为新稿预留交付和复审次数。教师返修时，`workflow_tutor_review.py` 的 `resume_work` 在工作稿末尾接上审查员以第一人称提出的疑点。该拼接仅用于教师续写，原稿和独立审查收据分别保留。疑点不写入原生推理字段，正式交付只包含新解答。
 - 教师保留完整教学前缀，可按需集中一轮调用 `domain/tutor_calculation.py` 的受限计算器。`--notebook` 仅供单路教师使用，由组合根装配 `infrastructure/tutor_notebook.py`。计算收据与模型调用分开保存。历史消息中的代码不会重放。
 - `lib/bootstrap/tutor_dialogue.py` 复用本机槽位和模型身份校验。`infrastructure/tutor_dialogue_records.py` 冻结批次清单，保存实际请求、完整响应和上游收据摘要。模型、输入或协议有变动时使用新输出目录。

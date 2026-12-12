@@ -4,7 +4,10 @@ from urllib.parse import urlsplit
 
 from lib.contexts.workflows.infrastructure.guided_llama import GuidedChatEndpoint, MIN_OUTPUT, MIN_CONTEXT
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
+from lib.contexts.workflows.infrastructure.tutor_lesson_store import build_tutor_prefix
 from .guided_answers import _native_slot_pool
+
+__all__ = ["tutor_dialogue", "build_tutor_prefix", "TutorEndpoint"]
 
 
 class TutorEndpoint(GuidedChatEndpoint):

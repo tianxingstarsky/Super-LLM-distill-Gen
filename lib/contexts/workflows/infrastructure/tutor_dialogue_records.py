@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import time
+from types import SimpleNamespace
 
 from filelock import FileLock
 
@@ -16,7 +17,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     INLINE_COMPARISON_VERSION, TEACHER_COMPARISON_VERSION, TRANSITION_COMPARISON_VERSION,
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
-from lib.prompts.workflow_tutor_review import INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION
+from lib.prompts.workflow_tutor_review import INITIAL_MODEL_REVIEW_VERSION, LESSON_VERSION, MODEL_REVIEW_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from .guided_llama import GuidedAdmissionTimeout
@@ -36,7 +37,30 @@ def _now():
 
 def _prepare(input_path, prefix):
     cases, seen = [], set()
-    history = _read(prefix)["messages"] if prefix else []
+    document = _read(prefix) if prefix else {"messages": []}
+    history = document["messages"]
+    edition = {}
+    review_questions = set()
+    if "review_lessons" in document or document.get("format") == LESSON_VERSION:
+        identity = document.pop("sha256", None)
+        if document.get("format") != LESSON_VERSION or identity != _digest(document):
+            raise ValueError("Unknown or changed tutor lesson edition")
+        examples = document["review_lessons"]
+        if len(examples) % 2 or any(m.get("role") != ("user", "assistant")[i % 2]
+                                   or set(m) != {"role", "content"} or not isinstance(m["content"], str)
+                                   for i, m in enumerate(examples)):
+            raise ValueError("Expected complete review demonstrations")
+        review_questions = {json.loads(m["content"])["question"].strip() for m in examples[::2]}
+        edition = dict(lesson_edition=identity, review_lessons=examples)
+        if "observed_lessons" in document:
+            for pair in document["observed_lessons"]:
+                offset = pair["offset"]
+                if (type(offset) is not int or not 0 <= offset <= len(history) - 2
+                        or [m["role"] for m in pair["messages"]] != ["user", "assistant"]
+                        or any(set(m) != {"role", "content"} or not isinstance(m["content"], str)
+                               for m in pair["messages"])):
+                    raise ValueError("Invalid notebook demonstration")
+            edition["observed_lessons"] = document["observed_lessons"]
     if history and history[0]["role"] == "system":
         history = history[1:]
     if history and (history[-1]["role"] != "assistant" or not history[-1].get("content")
@@ -62,17 +86,19 @@ def _prepare(input_path, prefix):
             raise ValueError(f"Empty or invalid input for {key}")
         if "student_answer" in case and "teacher_work" not in case:
             raise ValueError(f"Existing student delivery needs a worked solution for {key}")
-        if any(case["question"] in (m.get("content") or "") for m in lessons):
+        if (case["question"].strip() in review_questions
+                or any(case["question"] in (m.get("content") or "") for m in lessons)):
             raise ValueError(f"Question {key} also appears in teaching history")
         cases.append(case)
     if not cases:
         raise ValueError("Empty dialogue batch")
-    return cases, lessons
+    return cases, lessons, edition
 
 
 class RecordedDialogue:
-    def __init__(self, directory, endpoint):
+    def __init__(self, directory, endpoint, *, replay_only=False):
         self.directory, self.endpoint = directory, endpoint
+        self.replay_only = replay_only
         self.chain = []
         self.previous = sorted(directory.glob("[0-9]*-*.json"), key=lambda p: int(p.stem.split("-")[0]))
         if any(not path.name.startswith(f"{i:02}-") for i, path in enumerate(self.previous, 1)):
@@ -103,6 +129,8 @@ class RecordedDialogue:
                                      or receipt.get("response_digest") != _digest(receipt.get("response")))):
                 raise ValueError(f"Unconfirmed or changed receipt: {path.name}")
         if send:
+            if self.replay_only:
+                raise ValueError("Incomplete tutor record cannot supply a lesson")
             receipt = dict(status="submitted", role=role, request=body, parents=list(self.chain), started=_now())
             atomic_json(path, receipt)
             start = time.monotonic()
@@ -142,7 +170,7 @@ def _record_checks(port, notebook):
         else:
             # A subsequent request has already consumed this observation.
             # Never recompute it or report a replay fault as a model tool error.
-            if len(port.chain) < len(port.previous) or (port.directory / "outcome.json").exists():
+            if port.replay_only or len(port.chain) < len(port.previous) or (port.directory / "outcome.json").exists():
                 raise RuntimeError("Missing notebook receipt during replay")
             entry = {"code": code}
             try:
@@ -156,9 +184,43 @@ def _record_checks(port, notebook):
     return check
 
 
+def _teacher_case(port, manifest, case, comparison_version, review_version, notebook):
+    check = _record_checks(port, notebook) if notebook is not None else None
+    election = RunTeacherElection(port, drafts=manifest["teacher_drafts"], max_calls=manifest["max_calls"],
+                                  comparison_version=comparison_version, notebook=check,
+                                  review_version=review_version)
+    return election.run(case["question"], lessons=manifest["lessons"], teacher_work=case.get("teacher_work", ""),
+                        review_lessons=manifest.get("review_lessons", ()),
+                        observed_lessons=manifest.get("observed_lessons", ()))
+
+
+def replay_teacher_case(directory, manifest, case):
+    """Verify one completed case without dispatching inference or executing archived code."""
+    version = manifest["version"]
+    modern = version in (INITIAL_MODEL_REVIEW_VERSION, MODEL_REVIEW_VERSION)
+    if manifest.get("teacher_drafts") != 1 or not (modern or version == TEACHER_COMPARISON_VERSION):
+        raise ValueError("Expected a single-teacher model review or recorded comparison")
+    key = case["case_id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key):
+        raise ValueError("Invalid tutor case ID")
+    path = directory / key
+    saved = _read(path / "outcome.json")
+    identity = SimpleNamespace(model=manifest["model"], cap=manifest["max_tokens"])
+    port = RecordedDialogue(path, identity, replay_only=True)
+    # Only the presence of the notebook matters. _record_checks must find every receipt on disk.
+    replay = _teacher_case(port, manifest, case, None if modern else version, version if modern else None,
+                           manifest.get("notebook"))
+    if dict(replay, receipts=port.chain) != saved:
+        raise ValueError(f"Changed lesson outcome: {key}")
+    receipts = [_read(file) for file in port.previous]
+    if [_digest(receipt) for receipt in receipts] != port.chain:
+        raise ValueError(f"Changed lesson evidence: {key}")
+    return saved, receipts
+
+
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None):
-    cases, lessons = _prepare(input_path, prefix)
+    cases, lessons, edition = _prepare(input_path, prefix)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -208,6 +270,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                     election_reviewer = INITIAL_ELECTION_REVIEWER
         if model_review:
             manifest.update(version=protocol, review_mode=review_mode)
+        if edition:
+            if not model_review or teacher_drafts != 1:
+                raise ValueError("Paired tutor lessons require --teacher-drafts 1 with model review")
+            manifest.update(edition)
         if resuming:
             started = previous.pop("started")
             if previous != manifest:
@@ -229,11 +295,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             key = case["case_id"]
             port = RecordedDialogue(output / key, endpoint)
             if teacher_drafts is not None:
-                check = _record_checks(port, notebook) if notebook is not None else None
-                election = RunTeacherElection(port, drafts=teacher_drafts, max_calls=max_calls,
-                                              comparison_version=comparison_version, notebook=check,
-                                              review_version=protocol if model_review else None)
-                outcome = election.run(case["question"], lessons=lessons, teacher_work=case.get("teacher_work", ""))
+                outcome = _teacher_case(port, manifest, case, comparison_version,
+                                        protocol if model_review else None, notebook)
             else:
                 dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,
                                             election_reviewer=election_reviewer,

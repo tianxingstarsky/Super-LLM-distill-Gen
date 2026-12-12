@@ -1,12 +1,12 @@
 """Run a local, resumable dialogue with model review of student answers or teacher drafts.
 
-New runs use tutor-dialogue/1.19-model-review. Each review checks the current delivery
+New runs use tutor-dialogue/1.19.1-model-review. Each review checks the current delivery
 in one request without tools. Resumed runs keep their original protocol and settings.
 """
 import argparse
 from pathlib import Path
 
-from lib.bootstrap.tutor_dialogue import tutor_dialogue
+from lib.bootstrap.tutor_dialogue import build_tutor_prefix, tutor_dialogue
 
 
 def main():
@@ -14,7 +14,7 @@ def main():
     cli.add_argument("--input", dest="input_path", type=Path, required=True,
                      help="JSONL with case_id, question and optional teacher_work and student_answer")
     cli.add_argument("--output", type=Path, required=True)
-    cli.add_argument("--prefix", type=Path, help="Completed conversations in a messages object, shown only to teachers")
+    cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
     cli.add_argument("--model", required=True)
     cli.add_argument("--local-url", default="http://127.0.0.1:8080")
     cli.add_argument("--runtime-root", type=Path)
@@ -36,7 +36,16 @@ def main():
                      help="Per-case request limit including tool continuations, revisions and reviews (default 10). "
                           "With --teacher-drafts 1 and teacher_work on every row, use 1 for review only. "
                           "A revision request then ends the case as budget_exhausted.")
-    statuses = tutor_dialogue(**vars(cli.parse_args()))
+    cli.add_argument("--next-prefix", type=Path,
+                     help="After a single-teacher run, prepare a trial context for the next batch, without promoting it")
+    options = cli.parse_args()
+    trial = vars(options).pop("next_prefix")
+    if trial and options.teacher_drafts != 1:
+        cli.error("--next-prefix requires --teacher-drafts 1")
+    statuses = tutor_dialogue(**vars(options))
+    if trial and "review_passed" in statuses.values():
+        edition = build_tutor_prefix(options.output, trial)
+        print("Trial prefix", edition["sha256"], "new solutions", len(edition["sources"]))
     return 0 if all(value == "review_passed" for value in statuses.values()) else 2
 
 

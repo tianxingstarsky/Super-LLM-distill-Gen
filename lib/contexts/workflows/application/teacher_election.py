@@ -64,7 +64,7 @@ class RunTeacherElection:
         self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
 
-    def run(self, question, *, lessons=(), teacher_work=""):
+    def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=()):
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
@@ -92,6 +92,11 @@ class RunTeacherElection:
                 if role == "teacher" and remaining > required:
                     tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
                 closing = role == "teacher" and self.review_version == MODEL_REVIEW_VERSION
+                if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
+                    messages = list(messages)
+                    for pair in observed_lessons:
+                        start = pair["offset"] + 1  # initial system message
+                        messages[start:start + 2] = pair["messages"]
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
@@ -180,7 +185,8 @@ class RunTeacherElection:
                                 candidate_answers={"A": numbered_source(current, "D")},
                                 delivery_issues=issues)
             if self.review_version:
-                messages = review_messages("teacher", version=self.review_version, **material)
+                messages = review_messages("teacher", version=self.review_version,
+                                           demonstrations=review_lessons, **material)
             else:
                 messages = [{"role": "system", "content": reviewer},
                             {"role": "user", "content": _material(**material)}]
