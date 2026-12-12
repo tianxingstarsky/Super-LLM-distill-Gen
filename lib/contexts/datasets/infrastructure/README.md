@@ -1,5 +1,9 @@
 # 数据集存储与交付
 
+`tutor_release.py` 输出按题隔离的教学训练与评测集。`tutor_qwen.py` 单独适配其
+单轮终稿，可含一张原图。入口见 [图文预检](../../../../scripts/training/README.md#教学工作流的单轮终稿)。
+该入口不改变原有多轮文本、工具或原生推理的训练合同。
+
 `qwen35_training.py` 使用调用方提供的 Hugging Face fast tokenizer 和实际 Qwen3.5 模板，
 把平台五档映射为目标的 `enable_thinking` 开关，默认全开；用户可提供0/1映射表。
 不追加五档 system 指令。`bootstrap/datasets.py` 的

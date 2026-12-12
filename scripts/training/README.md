@@ -3,6 +3,7 @@
 | 想做什么 | 入口 | 结果 |
 | --- | --- | --- |
 | 检查同一份 JSONL 如何进入 Qwen3.5 | `preview_qwen35.py` | 逐助手轮的 token 数、监督范围、适配器摘要，可选完整文本 |
+| 核对教学工作流的图文训练包 | `preview_tutor.py` | 读取本地 Qwen3.5 处理器，逐行报告实际输入长度、监督长度和视觉网格 |
 | 选择目标的原生思考开关映射 | `qwen35-thinking-on.json` / `qwen35-low-off.json` | 默认全部开启，或仅将 `low` 作为关闭思考的读取视图 |
 | 标记 DeepSeek 的固定控制自述 | `--source-control-profile deepseek-v4.1-flash-control/v1` | 已确认的字面串变为可替换标记，原数据保持不变 |
 | 修改或停用控制文字适配 | `--control-text-config control-text-deepseek.json` | 使用可保存的逐条规则；`--no-control-text` 临时全部关闭 |
@@ -11,6 +12,25 @@
 | 运行本地可验证奖励的 RL 对照 | `validate_grpo.py` | 可选 TRL GRPO、最多一轮、训练前后完整推理与资源报告；见 [操作说明](../../docs/local-grpo-validation.md) |
 
 这里保留训练加载示例，并提供显式启动训练验证的薄入口。训练控制规则归 datasets domain；逐轮转换归 datasets application；模型模板和 tokenization 归 datasets infrastructure，经 `lib.bootstrap.datasets` 装配。训练验证用例归 training context，经 `lib.bootstrap.training_validation` 装配。产品页面不能反向依赖本目录。
+
+## 教学工作流的单轮终稿
+
+```powershell
+python scripts/training/preview_tutor.py --release path/to/unpacked-release --model path/to/qwen35
+```
+
+在已安装 PyTorch、Pillow 和支持本机 Qwen3.5 的 Transformers 环境中运行。输入为
+[`tutor-release/1`](../../lib/contexts/workflows/README.md#看图验收和返工)
+目录或解压后的训练包。只读 `train.jsonl` 和其引用的 `images/`，不加载模型权重。
+图题须保留原相对路径与文件内容。原生推理未作为监督目标，数学正文中的证明完整保留。
+输出的 `image_grid` 对纯文本为空，对图题标明实际处理的时间、高、宽网格。
+
+在自己的训练循环里，可直接迭代
+`lib.bootstrap.tutor_export.qwen35_tutor_batches(directory, model_directory)`。
+每次返回一条含批维度的 CPU 张量字典。按本地模板屏蔽提示、图像和空思考前缀，
+只监督终稿与结束符。生成样本的审核仍须在导出前完成。
+
+## 通用文本训练记录
 
 从仓库根目录运行，路径换成已有文件和本地 tokenizer 目录：
 

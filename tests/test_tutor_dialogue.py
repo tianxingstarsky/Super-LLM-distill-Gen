@@ -848,6 +848,7 @@ def test_tutor_release_replays_and_separates_final_delivery_from_inspection(tmp_
     from pathlib import Path
     from PIL import Image
     from lib.bootstrap.tutor_export import export_tutor, inspect_tutor
+    from lib.contexts.datasets.infrastructure.tutor_qwen import iter_tutor_batches
 
     profile = Path(__file__).parents[1] / "configs/tutor-olympiad.json"
     source, batch = tmp_path / "in.jsonl", tmp_path / "run"
@@ -874,6 +875,18 @@ def test_tutor_release_replays_and_separates_final_delivery_from_inspection(tmp_
     assert row["messages"] == [dict(role="user", content="color?"), dict(role="assistant", content="White")]
     assert (output / row["images"][0]).read_bytes() == diagram.read_bytes()
     assert "unreviewed scratch" in (batch / "one/01-teacher.json").read_text()
+    assert not list(iter_tutor_batches(output, None))  # Never fall back to evaluation on an empty split.
+    training = tmp_path / "unpacked"
+    picture = training / row["images"][0]
+    picture.parent.mkdir(parents=True)
+    picture.write_bytes(b"changed")
+    (training / "train.jsonl").write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="line 1: Tutor image digest mismatch"):
+        next(iter_tutor_batches(training, None))
+    row["messages"][1]["reasoning_content"] = "not an answer-only record"
+    (training / "train.jsonl").write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="line 1: Expected one tutor question"):
+        next(iter_tutor_batches(training, None))
 
 
 def test_design_review_keeps_thinking_and_requires_the_rendered_draft(tmp_path):
