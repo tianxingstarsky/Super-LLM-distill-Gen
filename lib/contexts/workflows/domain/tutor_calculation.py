@@ -9,6 +9,16 @@ from .guided_answers import number
 from .guided_student_calculations import asserted_arithmetic_errors
 
 
+def unfinished_products(work: str) -> list[dict]:
+    """Locate a dangling binary operator inside a closed arithmetic expression."""
+    fragments = []
+    for match in re.finditer(r"(?<!\\)(?P<fence>\${1,2})(?P<math>[^$\n]+)(?P=fence)", work):
+        expression = match["math"]
+        if re.search(r"[\w)}\]]\s*\\(?:cdot|times)(?:\s|\\[!,;:])*$", expression):
+            fragments.append({"offset": match.start(), "text": match[0]})
+    return fragments
+
+
 def refuted_equations(question, work):
     """Keep spans stable when a display marks the result with a trailing text label."""
     label = r"(?<=\d)([ \t]*\\text\{\s*[a-zA-Z ]+\})(?=\s*(?:\\[,;!]|,|\$|$))"

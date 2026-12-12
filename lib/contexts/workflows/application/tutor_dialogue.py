@@ -4,9 +4,9 @@ import re
 from typing import Protocol
 
 from lib.prompts.workflow_tutor_dialogue import (
-    FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY,
+    FINISH_TEXT, RESOLVE_CONFLICT, REVIEWER, STUDENT, TEACHER, TEXT_DELIVERY, UNFINISHED_PRODUCT,
 )
-from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations
+from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
 
 class DialoguePort(Protocol):
@@ -84,7 +84,7 @@ def _disputed_pass(review):
     """Detect a possible conflict, never route a revision based only on keywords."""
     evidence = review["feedback"]
     return (review["decision"] == "PASS"
-            and re.search(r"不符|有误|按字面不成立|误称|误标|写反|mislabel|does not match|literally false",
+            and re.search(r"不符|有误|按字面不成立|误称|误标|写反|准确说法|更准确地说|mislabel|does not match|literally false",
                           evidence, re.I) is not None
             and re.search(r"不影响|不改变|用词|措辞|自行改正|不作为|does not affect|minor|wording",
                           evidence, re.I) is not None)
@@ -97,6 +97,10 @@ def _calculation_feedback(question, teacher_work, student_answer):
             return dict(decision=f"REVISE_{role}", source="calculator", errors=errors,
                         feedback="请核对原稿中这些等式，各项复算结果不相等。保留成立的部分。"
                                  + json.dumps(errors, ensure_ascii=False))
+        gaps = unfinished_products(work)
+        if gaps:
+            return dict(decision=f"REVISE_{role}", source="math_format", errors=gaps,
+                        feedback=UNFINISHED_PRODUCT + _material(fragments=gaps))
     return None
 
 
@@ -167,6 +171,8 @@ class RunTutorDialogue:
             reserve = 3 if role == "reviewer" and self.max_calls - calls >= 4 else 0
             tools = ([CALCULATOR] if not pending_verdict and role != "student"
                      and self.max_calls - calls > required + reserve else [])
+            if role == "teacher" and reviews and reviews[-1].get("source") == "math_format":
+                tools = []
             if role == "teacher" and not tools and teacher_work:
                 messages = _text_delivery(messages, len(lessons), observations, TEXT_DELIVERY)
             tool_round = 0

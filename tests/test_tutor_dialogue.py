@@ -90,13 +90,28 @@ def test_review_compares_actual_labels_and_leaves_time_for_a_complete_revision(t
     assert "First column" not in json.dumps(endpoint.sent[-1])
 
 
-def test_disputed_release_cannot_loop_or_silently_pass(tmp_path):
+@pytest.mark.parametrize("feedback", ["称呼与定义不符，但只是措辞问题。",
+                                      "措辞略松，准确说法是由其他条件推出，但不影响答案。"])
+def test_disputed_release_cannot_loop_or_silently_pass(tmp_path, feedback):
     source = tmp_path / "tasks.jsonl"
     source.write_text('{"case_id":"a","question":"q","teacher_work":"t","student_answer":"s"}')
-    disputed = reply("称呼与定义不符，但只是措辞问题。\nPASS")
+    disputed = reply(feedback + "\nPASS")
     endpoint = Endpoint(disputed, disputed)
     assert run_tutor_batch(endpoint, source, tmp_path, None, 8) == {"a": "review_conflict"}
     assert len(endpoint.sent) == 2
+
+
+def test_unfinished_product_returns_to_its_author_before_model_review(tmp_path):
+    source = tmp_path / "tasks.jsonl"
+    fragment = r"$\sin x-\sin(60-x)\cdot\!$"
+    source.write_text(json.dumps(dict(case_id="p", question="Explain", teacher_work="Check: " + fragment,
+                                      student_answer="old answer")))
+    endpoint = Endpoint(reply(r"$a\cdot b$"), reply(r"$a\times b$"), reply("verified\nPASS"))
+    assert run_tutor_batch(endpoint, source, tmp_path, None, 4) == {"p": "review_passed"}
+    actual = json.loads((tmp_path / "p/outcome.json").read_bytes())
+    assert actual["reviews"][0]["errors"] == [{"offset": 7, "text": fragment}]
+    assert "tools" not in endpoint.sent[0]
+    assert "old answer" not in json.dumps(endpoint.sent[1])
 
 
 @pytest.mark.parametrize("verdict", [reply("unsure\nPASS", finish="length"), reply("PASS"), reply("error\nNOT PASS"), reply("PASS\nwrong proof"),
