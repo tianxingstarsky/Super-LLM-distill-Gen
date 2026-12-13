@@ -1,5 +1,7 @@
 # 工作流规则
 
+`cli_exercises.py` 定义独立的小型维护项目和可执行行为用例。公开检查、隐藏验收、经审阅的固定实现和候选补丁分别维护。新增题目时核对动作表与适用后端，参见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
+
 `cli_trajectory.py` 从已归一的会话中提取终端调用和观察。对外入口是 `workflows.api.inspect_cli_trajectory`。调用 ID 决定配对，参数和用户轮次决定能否关联复查。退出状态、日志行号和交付情况分别记录。默认编辑器能把唯一一次局部编辑指向更早的操作轮，发包只包含该轮之前的证据与该轮原响应。回归见 `tests/test_agent_trajectory_optimization.py`。
 
 `visual_revision.py` 核对稿件、视角、测量项目与口径是否可比。只有像素变化且有具体依据的对照才能用于提炼。

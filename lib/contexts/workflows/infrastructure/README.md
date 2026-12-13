@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`CliPracticeSandbox` 负责每项操作的临时环境。只有 Linux 容器接收模型编写的文件内容。原生 macOS、Windows 只运行项目内置操作。验证命令见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
+
 `visual_revision.capture_visual_render` 在本地核对源文件和每帧摘要，绑定实测报告，并以解码后的像素判断画面是否变化。测量由宿主在可信渲染环境中完成。
 
 `agent_render_advice.visual_study_dialogue` 为本地作者装配多轮图文示范和可选的源码文本。独立验收只接收从示范中提炼的观察方法、当前画面及绑定两份摘要的可选文字测量。`attach_render_views` 给指导员和编辑作者按相同顺序提供已核对的视图、时刻和局部。选用的示范随实际请求进入检查点。示范由宿主选择，不能从外部轨迹里读取磁盘路径。

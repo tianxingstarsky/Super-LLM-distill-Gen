@@ -5,6 +5,7 @@
   python -m lib.cli stats
   python -m lib.cli preview    [--n 10] [--file data/output/rollout_samples.jsonl]
   python -m lib.cli agent-trace --input sample.jsonl [--out audit.jsonl]
+  python -m lib.cli agent-sandbox --backend linux --task pagination --out run-01
   python -m lib.cli export     [--format llamafactory|chat] [--input ...] [--out ...]
   python -m lib.cli gate       [propose G0|G1|G3 | approve G0 | reject G0 | status]
 
@@ -598,6 +599,22 @@ def cmd_agent_gen(args) -> int:
     print(json.dumps(result["stats"], ensure_ascii=False, indent=1))
     print(f"轨迹样本 → {out}（与 rollout 蒸馏同构，可合并导出）")
     return 0
+
+
+def cmd_agent_sandbox(args) -> int:
+    from lib.bootstrap.cli_sandbox import run_cli_sandbox
+
+    options = {k: v for k, v in vars(args).items() if k not in ("cmd", "func")}
+    report = run_cli_sandbox(**options)
+    print(json.dumps({k: report[k] for k in ("task", "environment", "mode", "checks_passed",
+          "answered", "tested_final_revision", "semantic_status") if k in report}, ensure_ascii=False))
+    if report["mode"] == "backend_check":
+        print("Reviewed source SHA-256", report["reviewed_source_sha256"])
+        for event in report["events"]:
+            print(event["command"], event["exit_code"], event["stdout"].strip(), event["stderr"].strip())
+    else:
+        print("calls", len(report["usage"]), "tokens", sum(x["total_tokens"] for x in report["usage"]))
+    return 0 if all(report.get(k, True) for k in ("checks_passed", "answered", "tested_final_revision")) else 1
 
 
 def cmd_agent_trace(args) -> int:
@@ -1330,6 +1347,19 @@ def build_parser():
     p_trace.add_argument("--out", help="新建 JSONL 报告文件，默认写入标准输出")
     p_trace.set_defaults(func=cmd_agent_trace)
 
+    box = sub.add_parser("agent-sandbox", help="隔离运行内置代码任务，默认仅自检，无模型调用")
+    box.add_argument("--backend", required=True, choices=("linux", "macos", "powershell"))
+    box.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
+    box.add_argument("--out", required=True, help="新建独立运行目录")
+    box.add_argument("--model", help="指定本机模型后由模型自主操作")
+    box.add_argument("--local-url", default="http://127.0.0.1:8080")
+    box.add_argument("--context-tokens", type=int, default=262144)
+    box.add_argument("--max-tokens", type=int, default=250000)
+    box.add_argument("--max-calls", type=int, default=10)
+    box.add_argument("--no-coaching", action="store_false", dest="coaching", help="不使用多轮示范")
+    box.add_argument("--write-code", action="store_true", help="仅限 Linux 容器，模型自行编写目标模块")
+    box.set_defaults(func=cmd_agent_sandbox)
+
     return parser
 
 
@@ -1338,7 +1368,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.cmd in ("workspace", "agent-trace"):
+        if args.cmd in ("workspace", "agent-trace", "agent-sandbox"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)
