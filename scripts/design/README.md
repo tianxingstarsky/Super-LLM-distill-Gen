@@ -1,4 +1,20 @@
-# 静态 SVG 离线验收
+# SVG 和三维作品的离线测量
+
+## 三维零件的遮挡和接合
+
+仅处理本机用 [产品摄影棚](../../configs/visual-studies/radio/render.py) 从本轮零件清单生成的可信场景，不打开下载或导入的 Blender 文件。使用渲染器已有的 Python 和 bpy 环境。将需要测量的零件按清单顺序从 1 编号。下例的组和接合对只适用于对应的清单，返修重排零件后须重新确认编号。
+
+```json
+{"groups":{"dial":[4,5,6]},"contacts":{"dial_mount":[4,1]}}
+```
+
+```sh
+python scripts/design/measure_parts.py --trusted-render view --source design.json --spec groups.json --output measurements.json
+```
+
+输出须是新文件。将报告中 `measurements` 与同一轮的 `hero.png`、`front.png` 按此顺序绑定。两个相机按 560 × 440 像素中心发射射线。遮挡率的分母是单独显示该组时能命中的像素数。轴向间距为正表示该轴上有间隙，负值只说明包围盒在该轴上重叠。`surface_hit` 为 1 表示两件网格表面相接或相交，不能区分合理装配和穿插。遮挡、接合与是否符合设计委托应分别判断。
+
+## 静态 SVG
 
 `inspect_svg.cjs` 为 [视觉设计教学配置](../../configs/tutor-design.json) 生成可复核的 PNG 和几何记录。它只读取指定的本地成品，不请求模型、不启动浏览器，也不修改教学收据、选稿或判定。纯文本审查与实际渲染的结论分开保存。
 
@@ -23,6 +39,20 @@ node scripts/design/inspect_svg.cjs --input .dataforge/run/sign/outcome.json --f
 ```
 
 学生成品用 `--field student_answer`。输入是独立 SVG 文件时省略 `--field`。约定文件和其中每个字段均可省略。每次用新的输出目录，避免混用不同版本的证据。
+
+## 两层的位置与可见性
+
+用同一画布上两个独立图形或组的唯一 id 测量。例如检查帆面和桅杆交叠了多少。先用上面的检查器渲染裸 SVG，再对同一份文件运行
+
+```powershell
+node scripts/design/measure_svg.cjs --input .dataforge/sail.svg --body mainSail --detail mast --output .dataforge/sail-pair.json
+```
+
+输出的 JSON 可直接用作 `capture_visual_render` 的 `measurements`。省略 `--output` 时只写标准输出。成品和整图 PNG 的 SHA256 均来自检查器的同一渲染路径。前后稿要保留相同的 id、主从关系、画布、字体与渲染环境。
+
+- 分别保留祖先组变换与绘制属性，按不透明投影统计覆盖至少一半的画布内像素。两组 `left/top/right/bottom` 均为左上包含、右下不包含的坐标。若两层互相嵌套、id 缺失或重复、投影无可测像素，工具报错。
+- `overlap_pixels` 统计形状交集。`detail_outside_pixels` 统计附属层超出主体形状的部分，除以附属层投影面积得到 `detail_outside_ratio`。桅杆本来就能伸出帆面，是否需要返修取决于设计要求。
+- `body_changed_pixels` 和 `detail_changed_pixels` 分别统计移除该层后投影内 RGBA 任一通道变化超过 1 的像素。完全遮挡、同色或透明都可能使这个数字降低。交叠本身无法证明遮挡或设计错误。
 
 ## 几何题分层
 

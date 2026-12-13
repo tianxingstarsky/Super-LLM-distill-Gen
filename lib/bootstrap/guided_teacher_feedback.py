@@ -19,7 +19,8 @@ def verify_teacher_application(run, experience, selected):
     return verify_applied(run, experience, selected)
 
 
-def local_teacher_induction(library, runtime_root, model, *, local_url=None, backend=None, context_tokens, max_tokens):
+def local_teacher_induction(library, runtime_root, model, *, local_url=None, backend=None, context_tokens,
+                            max_tokens, chat_effort=None):
     if backend:
         local_url = backend_application(runtime_root).merged_backends()[backend]["base_url"]
     url = urlsplit(local_url or "")
@@ -28,11 +29,13 @@ def local_teacher_induction(library, runtime_root, model, *, local_url=None, bac
         raise ValueError("teacher feedback induction requires a loopback model endpoint")
     if not model or not 0 < max_tokens < context_tokens:
         raise ValueError("a local model, positive output capacity and a larger context capacity are required")
+    reasoning = {"mode": "disabled"} if chat_effort is None else {"mode": "enabled", "effort": chat_effort}
     binding = {"backend": local_url.rstrip("/"), "model": model, "max_output_tokens": max_tokens,
-               "context_window_tokens": context_tokens, "reasoning": {"mode": "disabled"}}
+               "context_window_tokens": context_tokens, "reasoning": reasoning}
     def client_factory(selected):
         client = ChatClient(selected["backend"], "", selected["model"], context_window_tokens=context_tokens,
-            reasoning=selected["reasoning"], model_info={"reasoning_format": "llama_cpp_qwen"},
+            reasoning=selected["reasoning"], model_info=({"reasoning_format": "llama_cpp_qwen"}
+                if chat_effort is None else {"reasoning_efforts": [chat_effort]}),
             scheduler=_native_slot_pool(runtime_root, selected["backend"], 1), network_route="direct")
         return client, selected["model"]
     return google_reasoning_bank_application(binding, root=library, client_factory=client_factory)

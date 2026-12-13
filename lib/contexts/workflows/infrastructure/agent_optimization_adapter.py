@@ -35,11 +35,13 @@ def _author_messages(system, payload, coaching):
 
 
 class RecordedAgentOptimizationAdapter:
-    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None, study_messages=(), frames=()):
+    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None, study_messages=(), frames=(),
+                 visual_memory=None):
         self.runtime, self.google, self.evolution = runtime, google, evolution
         self.render_directory, self.image = render_directory, image
         self.frames = frames
         self.study_messages = study_messages
+        self.visual_memory = deepcopy(visual_memory)
 
     def select_experience(self, unit, payload):
         frozen = self.runtime.recipe["agent_reasoning_memory"]
@@ -99,11 +101,15 @@ class RecordedAgentOptimizationAdapter:
                                            payload.get("visual_frames", ()))
             if self.study_messages:
                 messages[1:1] = deepcopy(self.study_messages)
+            if self.visual_memory:
+                from lib.prompts.agent_visual_author import visual_memory_dialogue
+                messages[1:1] = visual_memory_dialogue(self.visual_memory)
         tools = [agent_optimization_tool()]
         request = self.runtime.checkpoint([unit["id"], "recorded_agent_optimization_request", 1,
             dialogue_digest(messages), dialogue_digest(tools)], lambda: {
                 "messages": deepcopy(messages), "tools": deepcopy(tools),
-                "experience_sha256": experience["sha256"], "model_stage": "agent"})
+                "experience_sha256": experience["sha256"], "model_stage": "agent",
+                **({"visual_memory": self.visual_memory} if self.visual_memory else {})})
         response = CheckpointedReasoningAgent(self.runtime).prepared_tool_turn(
             [unit["id"], "recorded_agent_optimization", 1, payload["message_index"], experience["sha256"]],
             "generation", request["messages"], request["tools"], strict=True,

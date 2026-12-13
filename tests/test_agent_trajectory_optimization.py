@@ -156,6 +156,8 @@ def test_visual_guidance_uses_actual_frame_and_cannot_cross_versions_or_leak_int
                    artifact_sha256=sha256(svg.encode()).hexdigest(), image_sha256=sha256(frame.read_bytes()).hexdigest())
     advice = inspect_agent_render(endpoint, original, **options)
     assert inspect_agent_render(endpoint, original, **options) == advice and len(requests) == 1
+    # Strata maps Qwen's high setting to xhigh, including visual tool calls.
+    assert requests[0]["chat_template_kwargs"] == {"reasoning_effort": "high"}
     view = requests[0]["messages"][-1]["content"]
     assert '"text": "甲"' in view[0]["text"] and view[1]["image_url"]["url"].startswith("data:image/png;")
     assert "pending" not in view[0]["text"]
@@ -251,7 +253,7 @@ def test_visual_curriculum_replays_followups_with_pinned_teaching_source():
     from lib.contexts.workflows.infrastructure.agent_render_advice import visual_study_dialogue
 
     folder = Path(__file__).resolve().parents[1] / "configs" / "visual-studies"
-    studies = json.loads((folder / "curriculum.json").read_bytes())
+    studies = json.loads((folder / "curriculum.json").read_bytes()) + json.loads((folder / "linework.json").read_bytes())
     for study in studies:
         messages = visual_study_dialogue(folder, [study])
         assert len(messages) == 2 * (1 + len(study["followups"]))
@@ -261,6 +263,56 @@ def test_visual_curriculum_replays_followups_with_pinned_teaching_source():
                 assert messages[2*i+1]["content"].endswith((folder / turn["source"]).read_text(encoding="utf8"))
                 with pytest.raises(ValueError, match="source_mismatch"):
                     visual_study_dialogue(folder, [dict(study, followups=[dict(turn, source_sha256="stale")])])
+
+
+def test_render_revision_induces_one_isolated_memory_only_from_comparable_evidence(tmp_path):
+    from hashlib import sha256
+    from PIL import Image
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.contexts.workflows.application.visual_revision import LearnVisualRevisions
+    from lib.contexts.workflows.infrastructure.visual_revision import capture_visual_render
+    from lib.contexts.workflows.domain.visual_revision import render_measurements
+    from lib.prompts.agent_visual_author import visual_memory_dialogue
+
+    def capture(name, tone, overhang):
+        source = tmp_path / "source.svg"
+        source.write_text(f'<svg id="{name}"><rect fill="{tone}"/></svg>', encoding="utf8")
+        art = sha256(source.read_bytes()).hexdigest()
+        image = tmp_path / "shot.png"
+        Image.new("RGB", (12, 10), tone).save(image)
+        frame = sha256(image.read_bytes()).hexdigest()
+        return capture_visual_render(tmp_path, source.name, brief="Close the gap", kind="graphic",
+            artifact_sha256=art, renderer_sha256="f"*64, author_receipt_sha256=art,
+            views=[dict(artifact_sha256=art, image=image.name, image_sha256=frame)],
+            measurements=dict(artifact_sha256=art, image_hashes=[frame], method="outline gap",
+                              metrics={"gap_px": overhang}))
+
+    calls = []
+    def answer(messages, **options):
+        calls.append(messages)
+        return "# Memory Item 1\n\n## Title Check the join\n\n## Content Recheck the attachment after reshaping."
+    client = SimpleNamespace(chat=answer, client=SimpleNamespace(close=lambda: None))
+    bank = google_reasoning_bank_application({"backend": "fixture", "model": "fixture"}, root=tmp_path,
+        user_key="artist", client_factory=lambda _: (client, "fixture"))
+    app = LearnVisualRevisions("graphic", bank)
+    a, b = capture("a", "red", 10), capture("b", "green", 0)
+    feedback = dict(feedback="Move the join", evidence="The visible gap closed from 10 to 0 px", decision="improved")
+    with pytest.raises(ValueError, match="measurements_unbound"):
+        render_measurements(a, kind="graphic", artifact_sha256=b["artifact_sha256"],
+                            image_sha256=b["views"][0]["image_sha256"], sequence=[])
+    with pytest.raises(ValueError, match="render_changed"):
+        app.observe(a, dict(b, metrics={"gap_px": 50}), **feedback)
+    copy = app.observe(a, capture("duplicate", "red", 10), **feedback)
+    assert copy["outcome"] == "unknown"
+    with pytest.raises(ValueError, match="unresolved"):
+        app.propose(copy["id"])
+    receipt = app.observe(a, b, **feedback)
+    edition = app.propose(receipt["id"])
+    assert app.propose(receipt["id"]) == edition and len(calls) == 1
+    assert "gap_px" in str(calls[0]) and "source.svg" not in str(calls[0])
+    assert not bank.active()["scopes"]
+    pin = app.select(edition["id"], items=[1])
+    assert "Recheck the attachment" in visual_memory_dialogue(pin)[1]["content"]
 
 
 def test_only_new_selected_cot_is_checked_for_internal_edit_narration():

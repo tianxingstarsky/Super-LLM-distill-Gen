@@ -1,5 +1,7 @@
 # 工作流用例
 
+`LearnVisualRevisions` 记录一对真实稿件的对照，按观察编号提炼候选经验，允许作者按条目试用。无法判断的版本只存档。
+
 `distill_verified_edits` 从完整的单次会话提出文件快照练习。宿主核验针对该版本的独立行为证据后，才可再次调用生成独立的 `sample`。只导出该字段，避免将旧失败命令或审查批注写入示范。原轨迹保持不变。用法和证据约定见[轨迹优化](../../../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
 
 `OptimizeRecordedAgent.execute` 可接收与末轮绑定的 `visual_advice`。画面缺陷进入待处理状态。新版作者只按结构化工具参数应用修改，独立旁白和原始回答分开归档。流程建议不能替代真实执行。

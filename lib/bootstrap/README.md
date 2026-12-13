@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`agent_optimization.visual_revision_learning` 按媒介隔离视觉返修经验。查看[实测、提炼和试用](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md#视觉返修的证据与试用)。
+
 `agent_optimization.guide_rendered_agent` 支持验收时附带原图测量和通用观察方法。`recorded_agent_optimizer` 可单独选择作者图文课例。两者都由宿主显式授权，使用同一幅当前作品的渲染凭据。
 
 ``tutor_dialogue.tutor_experience`` 验证教师收据并预览终稿，``learn_tutor_experience`` 接收带摘要的显式验收，调用 Google ReasoningBank 生成候选。``tutor_dialogue(..., teacher_memory=(edition_id, item))`` 按编号试用一条候选。可用 ``memory_bank`` 指定隔离库，不依赖全局激活。

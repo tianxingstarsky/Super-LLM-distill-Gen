@@ -180,3 +180,43 @@ NVIDIA 10 条原始轨迹通过新来源合同；不改稿提交保持全部消�
 DSH 导入器可以导入一个完整的子会话，保存 `parent_session`、委派深度、继承前缀和消息来源等审计信息。子会话中已经记录的推理、调用和返回可以作为单会话处理。
 
 当前不会自动加载或关联其他父子会话、兄弟智能体与并行分支。生产来源投影和优化器仍使用平面消息历史，没有将这些父子审计字段组成协作图；Agent 训练导出是 `messages` 与可选 `tools`，不包含结构化父子图。因此只能称为部分支持，不能声称已完整支持多 Agent 协作轨迹优化。父会话如果只有子智能体的总结，不能凭空还原子智能体的内部过程。
+
+## 视觉返修的证据与试用
+
+宿主用[测量工具](../../scripts/design/README.md)分别检查两份原稿，选择需要保持的部件和要修的关系。比如帆船的桅杆可以伸出帆面，但杆脚必须落在船身上。把杆脚所在横坐标代入甲板上沿求高度，结合叠放顺序和局部实图判断。记录交叠面积时，说明它是单独投影的相交像素，还是渲染后仍可见的像素。两种量不能混用。
+
+在每个版本的隔离目录内保存 UTF-8 正文、真实请求收据、渲染图与测量文件。下面的宿主示例使用 SVG 的 `measure_svg.cjs` 输出。清单中的源文件和渲染摘要来自该次可信渲染，不从待处理的 Agent 会话取路径或摘要。
+
+```python
+import json
+from pathlib import Path
+
+from lib.bootstrap.agent_optimization import visual_revision_learning
+from lib.contexts.workflows.infrastructure.visual_revision import capture_visual_render
+
+def snapshot(folder, manifest, brief):
+    readings = json.loads((folder / "pair.json").read_bytes())
+    return capture_visual_render(
+        folder, "design.svg", brief=brief, kind="graphic",
+        artifact_sha256=manifest["artifact_sha256"],
+        renderer_sha256=manifest["renderer_sha256"],
+        author_receipt_sha256=manifest["author_receipt_sha256"],
+        views=[dict(image="view/render.png", image_sha256=manifest["png_sha256"],
+                    artifact_sha256=manifest["artifact_sha256"])],
+        measurements=readings,
+    )
+
+def observe_pair(before, after, feedback, evidence, decision, model):
+    learner = visual_revision_learning(
+        Path("local-library"), Path.cwd(), "graphic", model=model,
+        local_url="http://127.0.0.1:8080/v1", context_tokens=262144, max_tokens=250000,
+    )
+    observation = learner.observe(before, after, feedback=feedback,
+                                  evidence=evidence, decision=decision)
+    return learner, observation["id"]
+```
+
+- 给 `guide_rendered_agent` 传 `render_snapshot` 时，审查员收到当前稿的实测值、测量方法和对应图片。编辑器收到的 `visual_advice` 仍须与原始轨迹和图片对应。静态图用一张全图，三维用有名称的多视图，动画用按时间递增的帧。保持任务、渲染器、分辨率、相机、测量方法和指标定义一致。三维的 `measurements` 取自测量文件的同名字段，对比前需核对零件身份。
+- `improved` 和 `regressed` 都可以提供经验。写明数值、保持项和剩余风险。不明确时传 `uncertain`。画面像素不变时也只存档。宿主负责确认真实部件对应和评价依据，文件摘要不能证明审美或因果。
+- 已配置本机 Google ReasoningBank 后，显式调用 `edition = learner.propose(observation_id, parent_id=parent_id)` 进行提炼。首版父编号用 `None`。同一观察完成后重用已有结果。提炼可能返回 `no_update`，此时不选条目。核对 `edition["upstream_memory_items"]` 中的适用条件后，用 `learner.select(edition["id"], items=[1])` 选择从 1 编号的条目。
+- 把选择结果交给 `recorded_agent_optimizer` 的 `visual_memory`，同时提供该稿图像、对应视觉意见及按需选择的[示范](../../configs/visual-studies/README.md)。经验只交给同一媒介的作者。它不会自动替换通用提示词，也不会改写旧轨迹。下一稿重新渲染和测量，形成新的观察。是否采用仍由宿主判断。

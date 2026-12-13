@@ -118,6 +118,11 @@ const linear = Array.from({ length: 256 }, (_, channel) => {
 function luminance(rgba, i) {
   return 0.2126 * linear[rgba[i]] + 0.7152 * linear[rgba[i + 1]] + 0.0722 * linear[rgba[i + 2]];
 }
+function pixelChanged(full, without, i) {
+  return Math.abs(full[i] - without[i]) > 1 || Math.abs(full[i + 1] - without[i + 1]) > 1 ||
+    Math.abs(full[i + 2] - without[i + 2]) > 1 || Math.abs(full[i + 3] - without[i + 3]) > 1;
+}
+
 function bounds(full, without, mask, coverage, width, height) {
   let x0 = width, y0 = height, x1 = -1, y1 = -1, pixels = 0;
   let corePixels = 0, hiddenCorePixels = 0;
@@ -125,8 +130,7 @@ function bounds(full, without, mask, coverage, width, height) {
   for (let i = 0; i < full.length; i += 4) {
     if (!mask[i + 3]) continue;
     // Blending a glyph over an identical colour can still round a channel by one.
-    const changed = Math.abs(full[i] - without[i]) > 1 || Math.abs(full[i + 1] - without[i + 1]) > 1 ||
-      Math.abs(full[i + 2] - without[i + 2]) > 1 || Math.abs(full[i + 3] - without[i + 3]) > 1;
+    const changed = pixelChanged(full, without, i);
     if (mask[i + 3] >= 128) {
       corePixels++;
       if (!changed) hiddenCorePixels++;
@@ -170,6 +174,20 @@ function geometryLayers(root) {
   return { given: groups[0], aux: groups[1], description: content(description).trim() };
 }
 
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const render = xml => sharp(Buffer.from(xml), { limitInputPixels: 5000000 })
+  .timeout({ seconds: 8 }).ensureAlpha().raw().toBuffer();
+const raster = (tree, omit, opaqueInk) => render(serialize(tree, omit, opaqueInk));
+
+async function renderCanvas(source) {
+  const document = parse(source);
+  const { root, width, height } = document;
+  const full = await raster(root);
+  if (full.length !== width * height * 4) throw new Error("Unexpected raster size");
+  const encode = pixels => sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  return { ...document, full, encode, raster };
+}
+
 async function inspect(source, spec = {}, { geometry = false } = {}) {
   checkSpec(spec);
   // Some authors add prose or a proof around the drawing. Pass only the
@@ -186,17 +204,12 @@ async function inspect(source, spec = {}, { geometry = false } = {}) {
       source = source.slice(open, end);
     }
   }
-  const { root, texts, rectangles, width, height, viewBox } = parse(source);
+  const { root, texts, rectangles, width, height, viewBox, full, encode } = await renderCanvas(source);
   const issues = [], warnings = [], labels = [];
   if (spec.width !== undefined && width !== spec.width || spec.height !== undefined && height !== spec.height) {
     issues.push("Canvas size differs from the brief");
   }
   if (spec.matchViewBox && viewBox?.join() !== [0, 0, width, height].join()) issues.push("viewBox mismatch");
-  const render = xml => sharp(Buffer.from(xml), { limitInputPixels: 5000000 })
-    .timeout({ seconds: 8 }).ensureAlpha().raw().toBuffer();
-  const raster = (tree, omit) => render(serialize(tree, omit));
-  const full = await raster(root);
-  if (full.length !== width * height * 4) throw new Error("Unexpected raster size");
   for (const { node, isolated, size, font } of texts) {
     const text = content(node).trim();
     const ink = serialize(isolated), opaque = serialize(isolated, undefined, true);
@@ -232,9 +245,7 @@ async function inspect(source, spec = {}, { geometry = false } = {}) {
     }
     for (const missing of remaining) issues.push(`Missing text: ${missing}`);
   }
-  const encode = pixels => sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
   const png = await encode(full);
-  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
   const report = { sha256: digest(source), png_sha256: digest(png), renderer: sharp.versions.rsvg,
     width, height, viewBox, labels, rectangles, issues, warnings };
   if (!geometry) return { png, report };
@@ -266,5 +277,5 @@ async function main() {
   if (report.issues.length) process.exitCode = 2;
 }
 
-module.exports = { inspect };
+module.exports = { inspect, renderCanvas, digest, pixelChanged };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

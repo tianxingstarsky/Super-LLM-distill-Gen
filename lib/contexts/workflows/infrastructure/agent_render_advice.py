@@ -4,7 +4,8 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from lib.prompts.agent_visual_guide import VERSION, visual_guide_messages
+from lib.prompts.agent_visual_guide import MEASURED_VERSION, VERSION, measured_guidance, visual_guide_messages
+from ..domain.visual_revision import render_measurements
 from ..domain.agent_visual_guide import (
     svg_text_elements, visual_findings, visual_frame_sequence, visual_guide_tool, visual_subject,
 )
@@ -80,7 +81,7 @@ def visual_study_dialogue(directory, studies):
 
 
 def inspect_agent_render(endpoint, unit, *, directory, image, artifact_sha256, image_sha256, kind, output,
-                         studies=(), inspection=None, frames=()):
+                         studies=(), inspection=None, frames=(), render_snapshot=None):
     """Accept only a host-supplied PNG/JPEG and the two fingerprints from the render job."""
     subject = visual_subject(unit)
     if subject["artifact_sha256"] != artifact_sha256 or kind not in {
@@ -104,15 +105,22 @@ def inspect_agent_render(endpoint, unit, *, directory, image, artifact_sha256, i
         raise ValueError("agent_visual_criterion_incomplete")
     messages = visual_guide_messages(kind, requests, labels=svg_text_elements(unit["messages"][-1]["content"]),
                                      criteria=criteria, measurements=measurements)
+    if render_snapshot is not None:
+        readings = render_measurements(render_snapshot, kind=kind, artifact_sha256=artifact_sha256,
+                                       image_sha256=image_sha256, sequence=sequence)
+        messages[-1]["content"] += measured_guidance(readings)
     messages = attach_render_views(messages, directory, url, frames, sequence)
     if endpoint.http(endpoint.root + "/props").get("modalities", {}).get("vision") is not True:
         raise ValueError("agent_vision_not_confirmed")
     tools = [visual_guide_tool()]
-    scope = {**subject, "image_sha256": image_sha256, "kind": kind, "prompt_version": VERSION,
+    scope = {**subject, "image_sha256": image_sha256, "kind": kind,
+             "prompt_version": MEASURED_VERSION if render_snapshot is not None else VERSION,
              "model": endpoint.model, "request_sha256": dialogue_digest([messages, tools]),
              "study_count": len(criteria)}
     if sequence:
         scope["frames"] = sequence
+    if render_snapshot is not None:
+        scope["render_sha256"] = render_snapshot["sha256"]
     path = Path(output) / dialogue_digest(scope)
     review = RecordedDialogue(path, endpoint)
     choice = review.submit(1, "reviewer", messages, tools)

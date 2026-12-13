@@ -1,5 +1,7 @@
 # 版本化提示词
 
+传入已绑定的实测快照时，视觉指导使用 1.5.0，要求交代部件、位置、单位和适用范围。作者可用 `agent_visual_author.visual_memory_dialogue` 试用指定的返修经验。审查员不接收作者的经验对话。
+
 视觉指导 1.4.1 支持人物多视角、动画采样和局部观察。创作者可用[多轮图文课例](../../configs/visual-studies/README.md)学习构图和修改。验收依据当前图和测量，不把示范中的物件当成要求。
 
 `workflow_agent_trajectory_optimization.py` 的 1.4 版负责代码编辑、证据边界及流程建议，旧版保留。示范只进入默认作者请求。`agent_visual_guide.py` 独立处理同一作品版本的观察与建议，不能把早期批注或另一版成品当作当前画面。用法见 [轨迹优化](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。

@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { createHash } = require("node:crypto");
 const assert = require("node:assert/strict");
 const { inspect } = require("./inspect_svg.cjs");
+const { measure } = require("./measure_svg.cjs");
 const { examples } = require("../../configs/tutor-design.json");
 
 test("the profile examples expose markup, lettering and chart errors in their own briefs", async () => {
@@ -30,6 +31,28 @@ test("the profile examples expose markup, lettering and chart errors in their ow
 });
 
 const fragment = body => `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="120">${body}</svg>`;
+test("independent projections retain transforms and distinguish overlap from visible change", async () => {
+  const pair = '<g transform="translate(7 11)"><rect id="base" width="10" height="8"/>' +
+    '<g id="ink" opacity="0.3"><rect x="8" width="4" height="5" fill="red"/></g></g>';
+  const source = fragment(pair + '<rect width="400" height="120" fill="white"/>');
+  const { metrics, artifact_sha256, image_hashes } = await measure(source, "base", "ink");
+  const { report } = await inspect(source);
+  assert.equal(artifact_sha256, report.sha256);
+  assert.deepEqual(image_hashes, [report.png_sha256]);
+  assert.deepEqual(metrics, {
+    width: 400, height: 120, body_left: 7, body_top: 11, body_right: 17, body_bottom: 19,
+    body_pixels: 80, body_changed_pixels: 0,
+    detail_left: 15, detail_top: 11, detail_right: 19, detail_bottom: 16,
+    detail_pixels: 20, detail_changed_pixels: 0, overlap_pixels: 10,
+    detail_outside_pixels: 10, detail_outside_ratio: 0.5,
+  });
+  const shown = await measure(fragment(pair), "base", "ink");
+  assert.equal(shown.metrics.detail_changed_pixels, 20);
+  assert.equal(shown.metrics.overlap_pixels, metrics.overlap_pixels);
+  await assert.rejects(measure(fragment(pair + pair), "base", "ink"), /exactly one/);
+  await assert.rejects(measure(fragment(pair + "<script/>"), "base", "ink"), /Unsupported/);
+});
+
 test("hiding an auxiliary line restores the exact given drawing", async () => {
   const given = '<g id="given"><path d="M10 10H110V110Z" stroke="#124" fill="none"/></g>';
   const draw = body => inspect(fragment('<desc>Drop a perpendicular</desc>' + given +

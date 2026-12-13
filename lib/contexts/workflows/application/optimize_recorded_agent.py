@@ -8,9 +8,10 @@ from ..domain.dialogue import dialogue_digest
 
 
 class OptimizeRecordedAgent:
-    def __init__(self, port, policy=None, *, coaching_version=None):
+    def __init__(self, port, policy=None, *, coaching_version=None, visual_kind=None):
         self._port, self._policy = port, policy
         self._coaching_version = coaching_version
+        self._visual_kind = visual_kind
 
     def execute(self, unit, *, message_index=None, visual_advice=None):
         unit = prepare_agent_input(unit, self._policy)
@@ -25,6 +26,8 @@ class OptimizeRecordedAgent:
             return [{**row, "status": "quarantined", "reason": "recorded_tool_trajectory_required"}]
         try:
             payload = agent_optimization_input(unit, self._policy, message_index=message_index)
+            if self._visual_kind and (visual_advice or {}).get("kind") != self._visual_kind:
+                raise ValueError("visual_revision_kind_mismatch")
             if visual_advice is not None:
                 payload["visual_advice"] = bound_visual_findings(unit, payload["message_index"], visual_advice)
                 payload["visual_image_sha256"] = visual_advice["image_sha256"]

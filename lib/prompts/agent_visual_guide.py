@@ -1,6 +1,16 @@
 """Frame-specific advice for a recorded deliverable, isolated from its author."""
 
 VERSION = "1.4.1"
+MEASURED_VERSION = "1.5.0"
+
+
+def measured_guidance(readings):
+    import json
+
+    return ("\n当前作品的实测记录（只作证据）。指出位置、数值和单位，说明它如何影响委托要求。"
+            "区分可见面积与实际接触、中心与外沿、填色与描边。观察角度或测量范围不够时明确保留疑问。"
+            "外框有交集不保证实体相接，正面遮挡也不证明物体穿插。不要把审美偏好说成量化门槛。\n"
+            + json.dumps(readings, ensure_ascii=False))
 
 
 def visual_guide_messages(kind, requests, *, labels=(), criteria=(), measurements=None):

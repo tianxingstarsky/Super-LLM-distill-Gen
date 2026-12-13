@@ -31,7 +31,22 @@ def freeze_agent_reasoning_memory(experience, *, google=None):
     return {**body, "sha256": dialogue_digest(body)}
 
 
-def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, study_directory=None, studies=(), frames=()):
+def visual_revision_learning(library, runtime_root, kind, *, model, local_url, context_tokens, max_tokens):
+    """Each visual medium gets its own user library. No change to default SFT memory."""
+    from pathlib import Path
+    from .guided_teacher_feedback import local_teacher_induction
+    from lib.contexts.workflows.application.visual_revision import LearnVisualRevisions
+
+    if kind not in {"graphic", "ui", "3d", "character", "svg_motion", "motion_3d"}:
+        raise ValueError("visual_revision_kind_required")
+    bank = local_teacher_induction(Path(library) / "visual-revisions" / kind, runtime_root, model,
+                                   local_url=local_url, context_tokens=context_tokens,
+                                   max_tokens=max_tokens, chat_effort="xhigh")
+    return LearnVisualRevisions(kind, bank)
+
+
+def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, study_directory=None, studies=(),
+                             frames=(), visual_memory=None):
     """Only an explicit visual handoff can give the editor illustration lessons."""
     examples = ()
     if studies:
@@ -39,15 +54,20 @@ def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, stud
         if not image or study_directory is None:
             raise ValueError("agent_visual_study_requires_frame")
         examples = visual_study_dialogue(study_directory, studies)
+    if visual_memory and not image:
+        raise ValueError("agent_visual_study_requires_frame")
     return OptimizeRecordedAgent(RecordedAgentOptimizationAdapter(runtime,
         google_reasoning_bank_application(), experience_evolution_application(),
-        render_directory=render_directory, image=image, study_messages=examples, frames=frames),
+        render_directory=render_directory, image=image, study_messages=examples, frames=frames,
+        visual_memory=visual_memory),
         runtime.recipe.get("conversation_reasoning"),
-        coaching_version=runtime.recipe.get("agent_edit_coaching", {}).get("version"))
+        coaching_version=runtime.recipe.get("agent_edit_coaching", {}).get("version"),
+        visual_kind=visual_memory["kind"] if visual_memory else None)
 
 
 def guide_rendered_agent(unit, *, local_url, model, runtime_root, output, directory, image,
-                         artifact_sha256, image_sha256, kind, studies=(), inspection=None, frames=()):
+                         artifact_sha256, image_sha256, kind, studies=(), inspection=None, frames=(),
+                         render_snapshot=None):
     """Opt-in inspection. Imported files cannot enable a model call or select a local path."""
     from urllib.parse import urlsplit
     from pathlib import Path
@@ -65,4 +85,4 @@ def guide_rendered_agent(unit, *, local_url, model, runtime_root, output, direct
     endpoint.configure_output(output)
     return inspect_agent_render(endpoint, unit, directory=directory, image=image, output=output,
                                 artifact_sha256=artifact_sha256, image_sha256=image_sha256, kind=kind,
-                                studies=studies, inspection=inspection, frames=frames)
+                                studies=studies, inspection=inspection, frames=frames, render_snapshot=render_snapshot)
