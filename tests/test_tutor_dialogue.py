@@ -467,6 +467,37 @@ def test_adaptive_blind_review_uses_examples_without_granting_execution_or_rewri
         run_tutor_batch(Endpoint(), source, tmp_path / "rewrite", None, 3, **options)
 
 
+def test_imported_repair_is_opt_in_and_keeps_advice_out_of_the_next_review(tmp_path):
+    from pathlib import Path
+    from lib.contexts.workflows.infrastructure.tutor_dialogue_records import replay_teacher_case
+
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source = tmp_path / "drafts.jsonl"
+    question = "How many minutes in two hours? Give the calculation."
+    rows = [dict(case_id="keep", question="One hour in minutes?", teacher_work="60"),
+            dict(case_id="fix", question=question, teacher_work="2 x 60 = 100", expected="private marker")]
+    source.write_text("\n".join(map(json.dumps, rows)))
+    options = dict(task_profile=profile, environment="text", repair_existing=True)
+    with pytest.raises(ValueError, match="three calls"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "short", None, 2, **options)
+    approval = reply("Correct conversion.\nPASS A")
+    advice = "The product is wrong. Drop the calculation too."
+    endpoint = Endpoint(approval, reply(advice + "\nREVISE_TEACHER A"), reply("2 x 60 = 120"), approval)
+    run_tutor_batch(endpoint, source, tmp_path, None, 3, **options)
+    first, check, author, final = endpoint.sent
+    assert json.loads(first["messages"][-1]["content"])["candidate_answers"] == {"A": "60"}
+    assert json.loads(check["messages"][-1]["content"])["candidate_answers"] == {"A": rows[1]["teacher_work"]}
+    messages = author["messages"]
+    assert messages[-3:-1] == [dict(role="user", content=question), dict(role="assistant", content="2 x 60 = 100")]
+    assert messages[-1]["name"] == "workflow" and advice in messages[-1]["content"]
+    assert any(m.get("name") == "workflow" for m in messages[:-3])
+    assert advice not in str(final) and "private marker" not in str(endpoint.sent)
+    assert json.loads(final["messages"][-1]["content"])["candidate_answers"] == {"A": "2 x 60 = 120"}
+    manifest = json.loads((tmp_path / "manifest.json").read_bytes())
+    saved, _ = replay_teacher_case(tmp_path, manifest, manifest["cases"][1])
+    assert saved["teacher_work"] == "2 x 60 = 120" and saved["status"] == "review_passed"
+
+
 def test_solo_binding_requires_unambiguous_review_and_preserves_old_protocols():
     from lib.contexts.workflows.application.tutor_dialogue import _review
 
@@ -474,6 +505,13 @@ def test_solo_binding_requires_unambiguous_review_and_preserves_old_protocols():
     assert _review(approval, {"A"}) is None
     assert _review(approval, {"A"}, bind_single=True)["label"] == "A"
     assert _review(approval, {"A", "B"}, bind_single=True) is None
+    short = "Unsupported claim.\nREVISE A"
+    single = dict(bind_single=True, accept_labeled_revise=True)
+    assert _review(short, {"A"}, bind_single=True) is None
+    assert _review(short, {"A"}, **single)["decision"] == "REVISE_TEACHER"
+    assert _review(short, {"A", "B"}, **single) is None
+    for invalid in ("REVISE A", "Reason\nREVISE B", short + "\nPASS A", approval + " A\nREVISE A"):
+        assert _review(invalid, {"A"}, **single) is None
     for invalid in ("PASS", approval + " B", "REVISE_TEACHER A\n" + approval, "PASS\n" + approval):
         assert _review(invalid, {"A"}, bind_single=True) is None
 

@@ -43,7 +43,7 @@ _JUDGE = """你是独立审查员，受审助手是稿件的作者。以当前 q
 _ANGLE = ("", "从读者拿到成品后的使用情境出发。", "留意不同解释对实际交付的影响。")
 
 
-def revision_request(draft, feedback, preview, *, geometry=False):
+def revision_request(draft, feedback, preview, *, geometry=False, coaching=None):
     if geometry:
         message = ("这是你刚才作的草图的实际渲染。现在请用中文解答最初的数学题。草图只供探索，"
                    "以原题为准。核对新增构造是否可行，对用到的辅助点线说明作法和推导作用，"
@@ -51,12 +51,28 @@ def revision_request(draft, feedback, preview, *, geometry=False):
                    "读者只看到原题，交付无需草图也能复核的解答，不必输出绘图源码。")
         if feedback:
             message += "\n待核对的观察：\n" + feedback
+    elif coaching:
+        rendered = "这是上版作品的实际渲染图。" if preview else ""
+        message = rendered + coaching["author"] + "\n" + json.dumps(
+            {"reviewer_observation": feedback}, ensure_ascii=False)
     else:
         from_text = "这是上版作品的实际渲染图。" if preview else ""
         message = (from_text + "以下是交付检查中的观察，不是用户新提的条件。对照原始请求核实，保留正确部分，"
                    "解决成立的问题。直接交付完整成品，不叙述修订经过。\n" + feedback)
     return [{"role": "assistant", "content": draft},
             {"role": "user", "name": "workflow", "content": message}]
+
+
+def revision_lessons(coaching, question):
+    """Model how to handle unreliable advice, only when an author receives feedback."""
+    turns = []
+    for row in coaching["examples"]:
+        if row["question"].strip() == question.strip():
+            continue
+        turns.append({"role": "user", "content": row["question"]})
+        turns.extend(revision_request(row["draft"], row["feedback"], None, coaching=coaching))
+        turns.append({"role": "assistant", "content": row["delivery"]})
+    return turns
 
 
 def author_instruction(task):
@@ -75,7 +91,7 @@ def task_review_messages(task, scope, material, demonstrations):
     teacher = scope == "teacher"
     choosing = "candidate_answers" in material
     policy = task["review_index"] if "marked_passages" in material else task
-    rules = [_JUDGE, policy["review"]]
+    rules = [task["revision"]["reviewer"] if "revision" in task else _JUDGE, policy["review"]]
     if "execution" in material:
         rules.append(REVIEW_EXECUTION)
     if "illustration_svg" in material:

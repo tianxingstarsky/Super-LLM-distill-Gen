@@ -56,7 +56,21 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-adapt
 
 维护示范时优先用同一题的一对稿件，让读者能看出什么改动会改变判断。减少无关背景，避免示范中的人物或事件被带进另一题。关闭索引时同时移除依赖索引的示范，更新版本后在新目录[对比冻结稿](#离线对比审查版本)。这只改变后续请求的上下文，不更新模型权重。
 
+#### 修正已写好的稿件
+
+每行准备 `case_id`、`question`、`teacher_work`。只想知道原稿是否合格时用 `--max-calls 1`。需要教师处理退稿时显式开启修订，使用单教师模式，每题至少留出三次调用。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-adaptive.json --input drafts.jsonl --output .dataforge/draft-repair --agent-environment text --repair-existing
+```
+
+首审通过即保留原文。退稿后，教师在原请求和原稿之外收到单独标明来源的观察，可采纳其中一部分，也可以保留原有解法。新版 `revision` 配置里的 `examples` 只在修订时加入教师对话，示范如何区分真实缺陷、失实建议和两者混合的意见。调整审查职责用 `revision.reviewer`，调整返稿说明用 `revision.author`。独立复核只看当前交付、题目和本稿执行证据，不继承上一票。工具调用也占用配额。用尽次数仍未通过的稿件保留待查。
+
+查看每题 `outcome.json` 的 `election.candidates`、`reviews` 和 `teacher_work` 对照首稿、审查意见和末稿。导入稿没有本机执行证明，允许执行代码时也不能倒推原稿已经运行过。首稿正确率、退稿改对率和改坏率需另外用独立依据核对。不要用末次审查通过率代替这三项。
+
 单教师审查启用 `bind_single_draft` 后，如果审查有依据且末行仅为 `PASS` 或 `REVISE_TEACHER`，程序把决定绑定到唯一原稿。原始回复保持不变。错号、相互冲突的决定或缺少依据仍视为无效，多稿竞选仍须明确给出编号。没有此设置的旧批次沿用原协议。
+
+通用配置 1.10 还启用 `revision.accept_labeled_revise`。仅单教师单稿且有审查依据时，末行的 `REVISE A` 可退回给唯一的教师。这个简称不能用于放行或指定学生。原始决定仍在审查回执中。
 
 在 `outcome.json` 查看实际执行的代码、返回值或错误。用 `lib.tutor_export --inspect` 查看 `agent_mode`、`python_offered`、`python_runs` 和 `python_errors`。执行成功不能代替核对输入、推导和要求。将已确认的调用做成示范见下文 `--verify`。不同权限分开维护教学前缀。常规训练导出仍保留一问一答，同题对照不能同时当两道独立题入库。
 

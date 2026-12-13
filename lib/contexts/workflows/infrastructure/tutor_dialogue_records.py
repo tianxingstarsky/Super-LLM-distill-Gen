@@ -353,7 +353,7 @@ def replay_teacher_case(directory, manifest, case):
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
-                    notebook_factory=None):
+                    notebook_factory=None, repair_existing=False):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -418,12 +418,19 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest.update(version=protocol, review_mode=review_mode)
         if task:
             manifest["task_profile"] = task
+        imported = all("teacher_work" in case for case in cases)
+        repair_existing = repair_existing or previous.get("repair_existing", False)
+        if repair_existing:
+            if not (environment and imported and "revision" in task and max_calls >= 3):
+                raise ValueError("Repair requires an agent environment, a revision profile, "
+                                 "teacher_work on every row and at least three calls")
+            manifest["repair_existing"] = True
         if environment:
             # A blind review never runs the author or grants execution receipts to an imported draft.
-            review_only = max_calls == 1 and all("teacher_work" in c for c in cases)
+            review_only = max_calls == 1 and imported
             if (not task or teacher_drafts != 1 or environment not in ("text", "python")
                     or (environment == "python") != (notebook is not None)
-                    or (not review_only and any("teacher_work" in c for c in cases))):
+                    or (not review_only and not repair_existing and any("teacher_work" in c for c in cases))):
                 raise ValueError("Use new exercises or review frozen drafts with one call per case")
             manifest["environment"] = dict(version=previous.get("environment", {}).get("version", ENVIRONMENT_VERSION),
                                            mode=environment)

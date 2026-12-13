@@ -9,7 +9,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
-from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, revision_request
+from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, revision_lessons, revision_request
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
@@ -80,6 +80,7 @@ class RunTeacherElection:
         author_start = 0
         offered_tools = []
         author = author_instruction(self.task) if self.task else TEACHER
+        coaching = (self.task or {}).get("revision")
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
         if revision and "protocol" in revision:
@@ -87,7 +88,7 @@ class RunTeacherElection:
         elif revision:
             preview = revision.get("preview")
             draft, notes = revision_request(revision["draft"], revision["feedback"], preview,
-                                            geometry=revision.get("geometry_sketch", False))
+                                            geometry=revision.get("geometry_sketch", False), coaching=coaching)
             notes["content"] = exercise_material(notes["content"], preview)
             initial.extend([draft, notes])
         revisions = []
@@ -119,6 +120,8 @@ class RunTeacherElection:
                 if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
+                if role == "teacher" and coaching and (revision or revisions):
+                    messages = [messages[0], *revision_lessons(coaching, question), *messages[1:]]
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
@@ -234,7 +237,8 @@ class RunTeacherElection:
                 return finish(failure)
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
             bind_single = self.drafts == 1 and (self.task or {}).get("bind_single_draft", False)
-            review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single)
+            review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
+                             accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
             if not review or review["decision"] not in ("PASS", "REVISE_TEACHER"):
                 return finish("invalid_review")
             label = review["label"]
@@ -311,8 +315,8 @@ class RunTeacherElection:
             if self.review_version:
                 if self.environment:
                     author_start = len(observations)
-                if (self.environment or {}).get("version") == ENVIRONMENT_VERSION:
-                    revisions.extend(revision_request(work, review["feedback"], None))
+                if coaching or (self.environment or {}).get("version") == ENVIRONMENT_VERSION:
+                    revisions.extend(revision_request(work, review["feedback"], None, coaching=coaching))
                 else:
                     revisions.extend(resume_work(work, review["feedback"]))
                 repair = [*initial, *revisions]

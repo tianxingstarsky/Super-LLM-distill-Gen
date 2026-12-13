@@ -18,6 +18,19 @@ _PROFILE = Draft202012Validator({
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
         "teacher_thinking": {"type": "boolean"},
         "bind_single_draft": {"type": "boolean"},
+        "revision": {
+            "type": "object", "additionalProperties": False,
+            "required": ["reviewer", "author", "examples"],
+            "properties": {
+                "reviewer": _TEXT, "author": _TEXT,
+                "accept_labeled_revise": {"type": "boolean"},
+                "examples": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["question", "draft", "feedback", "delivery"],
+                    "properties": dict.fromkeys(("question", "draft", "feedback", "delivery"), _TEXT),
+                }},
+            },
+        },
         "review_index": {
             "type": "object", "additionalProperties": False, "required": ["format", "review"],
             "properties": {"format": {"const": "markdown/1"}, "review": _TEXT},

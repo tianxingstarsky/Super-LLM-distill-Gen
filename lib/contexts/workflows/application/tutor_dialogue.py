@@ -128,9 +128,16 @@ def _pick(line):
     return _PICK.fullmatch(line)
 
 
-def _review(text, labels=None, *, wrapped_label=False, bind_single=False):
+def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept_labeled_revise=False):
     feedback, _, verdict = text.strip().rpartition("\n")
     if labels:
+        # Only an explicit, single-author profile can route a bare ownerless
+        # revision to that teacher. Never infer approval from a shorthand.
+        if accept_labeled_revise and bind_single and len(labels) == 1:
+            if any(re.fullmatch(r"REVISE(?:\s+[A-Z])?", line.strip()) for line in feedback.splitlines()):
+                return None
+            if verdict.strip() == f"REVISE {next(iter(labels))}":
+                verdict = "REVISE_TEACHER"
         # Only a sole draft has an unambiguous owner without a letter. Keep the
         # same checks for a conflicting decision or missing grounds below.
         if bind_single and len(labels) == 1 and verdict.strip() in {"PASS", "REVISE_TEACHER"}:

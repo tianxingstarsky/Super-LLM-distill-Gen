@@ -17,6 +17,9 @@ def main():
     cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
     cli.add_argument("--revise-from", type=Path, help="Parent single-teacher run. Supply case_id, original question, "
                      "feedback, and optionally a relative render_report in the new input file.")
+    cli.add_argument("--repair-existing", action="store_true",
+                     help="Review imported teacher_work first. Only revise rejected drafts, then review again. "
+                          "Requires a revision profile and at least three calls per case.")
     cli.add_argument("--model", required=True)
     cli.add_argument("--local-url", default="http://127.0.0.1:8080")
     cli.add_argument("--runtime-root", type=Path)

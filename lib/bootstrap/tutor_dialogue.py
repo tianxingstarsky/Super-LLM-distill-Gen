@@ -30,7 +30,7 @@ def geometry_companion(*, run, output, selected, **settings):
 
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None,
-                   task_profile=None, revise_from=None, agent_environment=None):
+                   task_profile=None, revise_from=None, agent_environment=None, repair_existing=False):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")
     if notebook and agent_environment:
@@ -45,4 +45,4 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
     return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode,
                            answers=answers, teacher_drafts=teacher_drafts, notebook=check,
                            task_profile=task_profile, revise_from=revise_from, environment=agent_environment,
-                           notebook_factory=make_notebook)
+                           notebook_factory=make_notebook, repair_existing=repair_existing)
