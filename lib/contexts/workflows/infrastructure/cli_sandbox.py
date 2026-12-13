@@ -42,10 +42,13 @@ print(json.dumps(result))
 _MAC_PROFILE = """
 (version 1)
 (deny default)
-(allow process* sysctl-read mach-lookup file-read-metadata)
-(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library")
- (subpath "/private/etc") (subpath "/private/var/db/dyld") (subpath "/dev")
- (subpath (param "PYBASE")) (subpath (param "PYENV")) (subpath (param "TASK")))
+(import "system.sb")
+(allow process* sysctl-read file-read-metadata)
+(allow file-map-executable file-read*
+ (literal "/bin/zsh") (subpath "/System") (subpath "/usr/lib") (subpath "/Library/Apple")
+ (subpath (param "PYBASE")) (subpath (param "PYENV")))
+(allow file-read* (subpath "/usr/share") (subpath "/private/etc") (subpath "/private/var/db/dyld") (subpath "/dev")
+ (subpath (param "TASK")))
 (allow file-write* (subpath (param "TASK")) (literal "/dev/null"))
 """
 
@@ -192,7 +195,8 @@ class CliPracticeSandbox:
         probe = self._run("probe", ["probe.py"], _PROBE)
         expected = {"linux": "linux", "macos": "darwin", "powershell": "win32"}[self._backend]
         if probe["exit_code"] != 0 or probe["stdout"].strip() != expected:
-            raise ValueError("cli_environment_probe_failed: " + probe["stderr"][-500:])
+            detail = (probe["stderr"] or probe["stdout"])[-500:]
+            raise ValueError(f"cli_environment_probe_failed exit={probe['exit_code']} {detail}")
         self.environment["probe"] = expected
 
     def check_reviewed_module(self):
