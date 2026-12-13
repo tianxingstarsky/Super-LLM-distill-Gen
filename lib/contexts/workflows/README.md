@@ -84,6 +84,31 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-geome
 
 解题者看到自己的 SVG 和渲染图。独立审查只使用原题和正式证明，读者不应依赖草图才能读懂。两批用量分别计入。仅把 solutions 交给导出流程，验收时另查证明是否偷偷沿用了图上的特殊位置。普通解题命令不会触发制图。
 
+#### 同一道题再写一版
+
+只解题时沿用上面的命令。想训练按要求作图和不用图也说得清的两种能力时，选择一批已经通过审查的本地单教师解答。选原题本身允许两种作答形式的题。用 `--case` 选题，可重复指定。几何证明批次可省略题号，从混合奥赛卷起步时须明确选题。以下命令从没有辅助图的首解开始。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-geometry-proof.json --teacher-drafts 1 --input exercises.jsonl --output .dataforge/first
+python -m lib.tutor_geometry --run .dataforge/first --output .dataforge/companion
+python -m lib.tutor_export --run .dataforge/first --geometry-companion .dataforge/companion --inspect .dataforge/pair-checks.jsonl
+```
+
+已有解答就跳过第一条。起点也可以是上节的 `.dataforge/solutions`，后两条命令中的 `--run` 都指向该目录。方向按来源确定。
+
+- **先解后画**。原作者在同题对话里看自己的解答，写分层 SVG，工具渲染后接着写配图版正文。需本机视觉、笔记本和上述 Node 渲染依赖。审查员收到原题、SVG 和新正文，不看前一稿。源代码检查不能代替看实际图像。
+- **先画后解，再写文字版**。原作者看到已核对的图、配图解答和写文字版的请求。审查员只看原题和新解答。原题若有图片，仍保留原图。要练习完全没有图片的聊天，从有完整条件且不含图片的题干开始。
+
+按原命令恢复时重用收据，保留原题、模型和对话中的公开作品。独立审查、内部推理和其他题的记录不回填给作者。只对首解续接一次。看 `draw/` 中的作图请求、`figures/<题号>/` 的两层图及 `solution/` 中的新解。反向续写复用首解已有的图。每个阶段单独记录调用与用量，核算整题时还要计入首解和作图阶段。
+
+两稿接续生成可能共享错误。逐份对照原题，检查构造说明、点序、实际渲染、证明依据与末答。检查表按 `geometry_pair` 关联，分别填 `split` 与 `evidence`。某一版可以单独 `hold`，两版若均发布必须同属 `train` 或同属 `evaluation`。检查表及首解不能拿另一批替换。
+
+```sh
+python -m lib.tutor_export --run .dataforge/first --geometry-companion .dataforge/companion --decisions .dataforge/pair-checks.jsonl --output .dataforge/pair-release
+```
+
+交付仍为单轮问答。两版在原题后分别写明作答形式，配图目标含已渲染的 SVG 代码及完整解答，文字目标只有正文。训练输入不附加另一版解答或辅助图。按原题数量统计覆盖面，两版只算一道题。
+
 #### 代码与设计
 
 代码题的隐藏用例按题号保存为 JSON。签名顺序取自任务约定，`question_sha256` 使用原始题目 UTF-8 字节。准备正常输入、边界输入和能区分常见错误的反例。

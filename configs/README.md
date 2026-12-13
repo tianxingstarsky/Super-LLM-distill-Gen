@@ -2,6 +2,8 @@
 
 本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。几何题可先用 `tutor-geometry-draw.json` 画分层草图，再用 `tutor-geometry-proof.json` 证明。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。
 
+需要[同一道题再写一版](../lib/contexts/workflows/README.md#同一道题再写一版)时，用 `python -m lib.tutor_geometry` 选择已通过的首解。它沿用原教师，用 `tutor-geometry-draw.json` 配合 `tutor-geometry-illustrated.json` 作图并讲解，或用 `tutor-geometry-chat.json` 写无需辅助图的聊天解答。普通任务不会额外作图。
+
 `tutor-notice.json` 是本地多轮教学的通知整理示例。复制后可以独立设置起草、交付、审查、示范和工具权限。见[切换任务类型](../lib/contexts/workflows/README.md#切换任务类型)。
 
 保存模型连接模板、生成偏好、训练风格和命令管线配置。`recipes/` 为配方模板，`pipelines/` 为 CLI 管线定义。

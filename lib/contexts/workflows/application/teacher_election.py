@@ -9,7 +9,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
-from lib.prompts.workflow_tutor_task import author_instruction, revision_request
+from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, revision_request
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
@@ -78,7 +78,9 @@ class RunTeacherElection:
         author = author_instruction(self.task) if self.task else TEACHER
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
-        if revision:
+        if revision and "protocol" in revision:
+            initial.extend(companion_turns(revision))
+        elif revision:
             preview = revision.get("preview")
             draft, notes = revision_request(revision["draft"], revision["feedback"], preview,
                                             geometry=revision.get("geometry_sketch", False))
@@ -171,6 +173,8 @@ class RunTeacherElection:
             work = anonymous["A"]
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            if revision and revision.get("stage") == "illustrated":
+                material["illustration_svg"] = revision["draft"]
             reviewer = COMPARISON_REVIEWER if self.compare else TEACHER_ELECTION_REVIEWER
             issues = []
             if self.compare:

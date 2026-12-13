@@ -8,7 +8,23 @@ from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tut
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import build_tutor_prefix, compare_tutor_reviews
 from .guided_answers import _native_slot_pool
 
-__all__ = ["tutor_dialogue", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint"]
+__all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint"]
+
+
+def geometry_companion(*, run, output, selected, **settings):
+    from lib.contexts.workflows.application.tutor_geometry import generate_companion
+    from lib.contexts.workflows.infrastructure.tutor_geometry import companion_input, render_companion
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+
+    def teach(stage, model, source, directory, parent):
+        frozen = (directory / "manifest.json").is_file()
+        return tutor_dialogue(input_path=source, output=directory, revise_from=parent, notebook=stage == "draw",
+                              task_profile=None if frozen else configs / f"tutor-geometry-{stage}.json", model=model, prefix=None,
+                              teacher_drafts=1, **settings)
+
+    return generate_companion(run=run, output=output, selected=selected, teach=teach,
+                              prepare=companion_input, render=render_companion)
 
 
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,

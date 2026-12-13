@@ -952,6 +952,82 @@ def test_geometry_sketch_is_working_material_only(tmp_path):
     decision, = inspect_tutor([solution], [])
     assert decision["parent"] and decision["review"] == "review_passed"
 
+    from lib.contexts.workflows.infrastructure.tutor_geometry import companion_input
+    text = tmp_path / "text"
+    assert companion_input(solution, text, []) == (endpoint.model, "text", {})
+    endpoint.choices = iter([reply("Standalone by symmetry"), reply("Checked\nPASS A")])
+    run_tutor_batch(endpoint, text / "input.jsonl", text / "solution", None,
+                    **dict(options, revise_from=solution, task_profile=profiles / "tutor-geometry-chat.json"))
+    writer, judge = [request["messages"] for request in endpoint.sent[-2:]]
+    assert [m["content"] for m in writer if m["role"] == "assistant"] == [sketch, "Self-contained proof"]
+    assert writer[-1]["name"] == "workflow" and "纯文字" in writer[-1]["content"]
+    assert judge[-1]["content"][1] == author[-3]["content"][1]
+    assert "没有额外绘图" in judge[0]["content"]
+    assert sketch not in str(judge) and "Self-contained proof" not in str(judge)
+    first, second = inspect_tutor([solution], [], geometry_companion=text)
+    assert (first["geometry_variant"], second["geometry_variant"]) == ("illustrated", "text")
+    assert second["source_has_image"] and first["geometry_pair"] == second["geometry_pair"]
+
+
+def test_geometry_companion_is_one_conversation_and_two_separately_released_targets(tmp_path):
+    from hashlib import sha256
+    from pathlib import Path
+    from PIL import Image
+    from lib.bootstrap.tutor_export import export_tutor, inspect_tutor
+    from lib.contexts.workflows.infrastructure.tutor_geometry import companion_input
+
+    profiles = Path(__file__).parents[1] / "configs"
+    source, first, pair = tmp_path / "input.jsonl", tmp_path / "first", tmp_path / "pair"
+    case = dict(case_id="text-geometry", question="Find the radius.")
+    source.write_text(json.dumps(case))
+    sketch = "<svg><desc>Connect the centre</desc></svg>"
+    endpoint = Endpoint(reply("By symmetry, r=1"), reply("Independent inspection\nPASS A"),
+                        reply(sketch), reply("Drawn correctly\nPASS A"),
+                        reply("The marked radius has length 1"), reply("Checked\nPASS A"))
+    endpoint.http = lambda url: {"modalities": {"vision": True}}
+    proof = dict(teacher_drafts=1, task_profile=profiles / "tutor-geometry-proof.json")
+    run_tutor_batch(endpoint, source, first, None, **proof)
+    assert companion_input(first, pair, [case["case_id"]]) == (endpoint.model, "draw", {})
+    run_tutor_batch(endpoint, pair / "input.jsonl", pair / "draw", None, teacher_drafts=1,
+                    task_profile=profiles / "tutor-geometry-draw.json", revise_from=first)
+    for name, color in (("render", "green"), ("given", "blue")):
+        Image.new("RGB", (8, 8), color).save(tmp_path / (name + ".png"))
+    report = dict(sha256=sha256(sketch.encode()).hexdigest(), issues=[],
+                  geometry=dict(given_sha256=sha256((tmp_path / "given.png").read_bytes()).hexdigest()),
+                  png_sha256=sha256((tmp_path / "render.png").read_bytes()).hexdigest())
+    (tmp_path / "inspection.json").write_text(json.dumps(report))
+    source.write_text(json.dumps(dict(case, render_report="inspection.json")))
+    for _ in range(2):
+        run_tutor_batch(endpoint, source, pair / "solution", None, teacher_drafts=1,
+                        task_profile=profiles / "tutor-geometry-illustrated.json", revise_from=pair / "draw")
+    assert len(endpoint.sent) == 6
+    writer, judge = [request["messages"] for request in endpoint.sent[-2:]]
+    assert [m["content"] for m in writer if m["role"] == "assistant"] == ["By symmetry, r=1", sketch]
+    assert writer[-1]["content"][1]["type"] == "image_url" and "Independent inspection" not in str(writer)
+    assert "By symmetry" not in str(judge) and sketch in str(judge)
+    with pytest.raises(ValueError, match="keeps its illustration"):
+        list(inspect_tutor([pair / "solution"], []))
+    decisions = list(inspect_tutor([first], [], geometry_companion=pair))
+    path, release = tmp_path / "decisions.jsonl", tmp_path / "release"
+    for decision, split in zip(decisions, ("train", "evaluation")):
+        decision.update(split=split, evidence="Proof and construction inspected")
+
+    def publish():
+        path.write_text("\n".join(map(json.dumps, decisions)))
+        return export_tutor([first], [], path, release, geometry_companion=pair)
+
+    with pytest.raises(ValueError, match="inconsistent geometry pair"):
+        publish()
+    assert not release.exists()
+    decisions[1]["split"] = "train"
+    assert publish()["train"] == 2
+    text, illustrated = [json.loads(line) for line in (release / "train.jsonl").read_bytes().splitlines()]
+    assert set(text) == set(illustrated) == {"messages"}
+    assert text["messages"][1]["content"] == "By symmetry, r=1"
+    assert illustrated["messages"][1]["content"] == f"```svg\n{sketch}\n```\n\nThe marked radius has length 1"
+    assert text["messages"][0] != illustrated["messages"][0]
+    assert "By symmetry" not in str(illustrated) and "Independent inspection" not in str(text)
+
 
 def test_checked_visual_revision_returns_to_author_only_and_replaces_the_parent(tmp_path):
     from hashlib import sha256

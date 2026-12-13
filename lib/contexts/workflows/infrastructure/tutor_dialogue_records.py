@@ -19,7 +19,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER_ELECTION_VERSION, VERSION as FULL_VERSION,
 )
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
-from lib.prompts.workflow_tutor_task import TASK_LESSON_VERSION, TASK_VERSION
+from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from ..domain.tutor_material import attach_exercise, unpack
@@ -40,19 +40,39 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _revision(input_path, row, case, revise_from, parent, parent_digest, original):
+def _revision(input_path, row, case, revise_from, parent, parent_digest, original, task):
     """Authenticate the previous draft and its optional rendered preview before scheduling any turns."""
     key = case["case_id"]
     sketch = is_geometry_sketch(parent["task_profile"])
-    feedback = row.get("feedback", "" if sketch else None)
+    followup = row.get("geometry_followup")
+    feedback = row.get("feedback", "" if sketch or followup else None)
     if (not original or case["question"] != original["question"] or case.get("image") != original.get("image")
-            or "teacher_work" in case or not isinstance(feedback, str) or not (sketch or feedback.strip())):
+            or "teacher_work" in case or not isinstance(feedback, str)
+            or not (sketch or followup or feedback.strip())):
         raise ValueError(f"Use the original exercise and supply separate inspection feedback: {key}")
-    outcome, _ = replay_teacher_case(Path(revise_from), parent, original)
+    outcome, receipts = replay_teacher_case(Path(revise_from), parent, original)
     draft = outcome["teacher_work"]
     if not draft.strip():
         raise ValueError(f"No completed parent draft: {key}")
     revision = dict(parent=parent_digest, receipts=outcome["receipts"], draft=draft, feedback=feedback)
+    prior = original.get("revision", {})
+    if followup:
+        if (followup not in ("draw", "text") or task["id"] != "olympiad-vision" or sketch
+                or (followup == "draw") != is_geometry_sketch(task)
+                or (followup == "text" and task["version"] not in ("geometry-proof-1.0", "geometry-chat-1.0"))
+                or "feedback" in row or "render_report" in row or prior.get("protocol")
+                or bool(prior.get("geometry_sketch")) != (followup == "text")):
+            raise ValueError(f"Expected the opposite geometry variant of the original solution: {key}")
+        if (outcome["status"] != "review_passed" or "teacher_work" in original
+                or not any(r["role"] == "teacher" for r in receipts)):
+            raise ValueError(f"Expected a reviewed original solution by this teacher: {key}")
+        turns = []
+        if followup == "text":
+            turns.append(["illustrated", prior["draft"]])
+            revision["preview"] = prior["preview"]
+        turns.append([followup, draft])
+        revision.update(protocol=GEOMETRY_CONTINUATION, turns=turns, stage=followup)
+        return revision
     if sketch:
         if outcome["status"] != "review_passed" or "render_report" not in row:
             raise ValueError(f"An approved geometry sketch and its rendered layers are required: {key}")
@@ -79,6 +99,11 @@ def _revision(input_path, row, case, revise_from, parent, parent_digest, origina
                     sha256(given.read_bytes()).hexdigest() != inspection.get("geometry", {}).get("given_sha256")):
                 raise ValueError(f"Missing, failed or changed geometry inspection: {key}")
         revision.update(preview=preview, inspection=_digest(inspection))
+        if sketch and prior.get("stage") == "draw":
+            if task["version"] not in ("geometry-proof-1.0", "geometry-illustrated-1.0") or feedback:
+                raise ValueError("Expected a geometry companion proof without added feedback")
+            revision.update(protocol=GEOMETRY_CONTINUATION, stage="illustrated",
+                            origin=prior["parent"], turns=[*prior["turns"], ["illustrated", draft]])
     return revision
 
 
@@ -160,8 +185,9 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None):
         if repeated:
             raise ValueError(f"Question {key} also appears in teaching history")
         if revise_from:
-            case["revision"] = _revision(input_path, row, case, revise_from, parent, parent_digest, originals.get(key))
-        elif "feedback" in row or "render_report" in row:
+            case["revision"] = _revision(input_path, row, case, revise_from, parent, parent_digest,
+                                         originals.get(key), task)
+        elif "feedback" in row or "render_report" in row or "geometry_followup" in row:
             raise ValueError("Supply --revise-from to use inspection feedback")
         cases.append(case)
     if not cases:
