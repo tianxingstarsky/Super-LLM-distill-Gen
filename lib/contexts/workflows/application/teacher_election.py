@@ -10,11 +10,13 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
 from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, revision_request
+from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
 from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, lesson_view, submit_turn
+from .tutor_geometry_review import geometry_review, local_repair
 
 
 NOTEBOOK = {"type": "function", "function": {
@@ -45,7 +47,8 @@ class RunTeacherElection:
     """The first solution and each challenger start with the same lessons and question."""
 
     def __init__(self, port: DialoguePort, *, drafts, max_calls, comparison_version=None, notebook=None,
-                 review_version=None, task=None):
+                 review_version=None, task=None, environment=None):
+        self.environment = environment
         self.task = task
         self.port = port
         self.drafts = drafts
@@ -75,6 +78,7 @@ class RunTeacherElection:
         previous = None
         symbols = question_symbols(question, mixed_script=not self.initial_comparison) if self.compare else []
         author_start = 0
+        offered_tools = []
         author = author_instruction(self.task) if self.task else TEACHER
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
@@ -106,6 +110,12 @@ class RunTeacherElection:
                     if self.task:
                         tools = [tool for tool in tools if tool["function"]["name"] in self.task["tools"]]
                 closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
+                if self.environment and role == "teacher":
+                    tools = [NOTEBOOK] if self.environment["mode"] == "python" and NOTEBOOK in tools else []
+                    offered_tools[:] = [t["function"]["name"] for t in tools]
+                    messages = list(messages)
+                    messages[0] = dict(messages[0], content=messages[0]["content"] + "\n" +
+                                       environment_instruction(bool(tools), self.environment["version"]))
                 if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
@@ -113,7 +123,8 @@ class RunTeacherElection:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
                     self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
-                    required=required, notebook=self.notebook, tool_retry="off", preserve_history=True,
+                    required=required, notebook=self.notebook, tool_retry="default" if self.environment else "off",
+                    preserve_history=True,
                     recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "",
                     declared_only=bool(self.task))
                 return message, failure
@@ -171,10 +182,18 @@ class RunTeacherElection:
         anonymous = {label: candidates[i]["answer"] for label, i in order.items()}
         if self.review_version and len(anonymous) == 1:
             work = anonymous["A"]
+        patch_attempted = False
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            conflicts = {}
+            if self.environment:
+                material["execution"] = dict(available=list(offered_tools), observations=observations[author_start:])
             if revision and revision.get("stage") == "illustrated":
                 material["illustration_svg"] = revision["draft"]
+                if self.task and self.task["version"] == "geometry-illustrated-1.1":
+                    conflicts = geometry_review(revision["draft"], anonymous)
+                    if conflicts:
+                        material["drawing_observations"] = conflicts
             reviewer = COMPARISON_REVIEWER if self.compare else TEACHER_ELECTION_REVIEWER
             issues = []
             if self.compare:
@@ -209,11 +228,18 @@ class RunTeacherElection:
             message, failure = turn("reviewer", messages, 1)
             if failure:
                 return finish(failure)
-            review = _review(message["content"], anonymous)
+            wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
+            review = _review(message["content"], anonymous, wrapped_label=wrapped_label)
             if not review or review["decision"] not in ("PASS", "REVISE_TEACHER"):
                 return finish("invalid_review")
             label = review["label"]
             work = anonymous[label]
+            findings = conflicts.get(label, [])
+            if findings:
+                review["drawing_observations"] = findings
+                if review["decision"] == "PASS":
+                    review["model_decision"] = "PASS"
+                    review["decision"] = "REVISE_TEACHER"
             if self.check_handoff:
                 issues.extend(disputed_delivery(question, work, material["teacher_checks"], review["feedback"]))
             if issues:
@@ -236,8 +262,21 @@ class RunTeacherElection:
             reviews.append(dict(call=calls, **review))
             if accepted:
                 return finish("review_passed")
+            if findings and (any(item["field"] == "svg" for item in findings)
+                             or self.environment or patch_attempted):
+                return finish("drawing_conflict")
             if self.max_calls - calls < 2:
                 return finish("budget_exhausted")
+            if findings:
+                patched, edit = local_repair(self.port, calls + 1, initial, work, review["feedback"], findings)
+                reviews[-1]["local_repair"] = edit
+                calls += int(edit["attempted"])
+                if patched is None:
+                    return finish("drawing_conflict")
+                patch_attempted = True
+                work = patched
+                anonymous = {"A": work}
+                continue
 
             # Feedback belongs to the selected author. Discard the other branches.
             context = initial
@@ -265,7 +304,12 @@ class RunTeacherElection:
             draft = {"role": "assistant", "content": work}
             feedback = {"role": "user", "name": sender, "content": _material(**notes)}
             if self.review_version:
-                revisions.extend(resume_work(work, review["feedback"]))
+                if self.environment:
+                    author_start = len(observations)
+                if (self.environment or {}).get("version") == ENVIRONMENT_VERSION:
+                    revisions.extend(revision_request(work, review["feedback"], None))
+                else:
+                    revisions.extend(resume_work(work, review["feedback"]))
                 repair = [*initial, *revisions]
             else:
                 repair = [*context, draft, feedback]

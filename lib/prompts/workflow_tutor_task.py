@@ -1,6 +1,8 @@
 """Task-scoped local teaching prompts. Only the selected task's examples enter the conversation."""
 import json
 
+from .workflow_tutor_environment import REVIEW_EXECUTION
+
 
 TASK_VERSION = "tutor-dialogue/1.20-task"
 TASK_LESSON_VERSION = "tutor-lessons/2"
@@ -73,9 +75,14 @@ def task_review_messages(task, scope, material, demonstrations):
     teacher = scope == "teacher"
     choosing = "candidate_answers" in material
     rules = [_JUDGE, task["review"]]
+    if "execution" in material:
+        rules.append(REVIEW_EXECUTION)
     if "illustration_svg" in material:
         rules.append("本次交付包含 illustration_svg 和配图解答。核对图中对象与正文中构造的对应关系、"
                      "辅助线在论证中的作用。坐标是示意，不能代替证明。未看渲染时不要声称看过。")
+    if "drawing_observations" in material:
+        rules.append("drawing_observations 是从示意图读出的待核线索。逐项用题设和证明核对，"
+                     "判断矛盾在正文还是图上。不要把近似坐标当作证明或自动采信测量结果。")
     if scope == "answer":
         rules.append("只判原请求要求的交付结果。若用户要求解释或依据，它们也在核对范围内。")
     elif scope == "full":

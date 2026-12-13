@@ -88,6 +88,15 @@ def _deliveries(runs, code_reports=(), render_reports=(), *, selected=None):
                 facts[metric] = sum(u[metric] for u in usage) if all(metric in u for u in usage) else None
             if "revision" in case:
                 facts["parent"] = case["revision"]["parent"]
+            if "environment" in manifest:
+                facts["agent_mode"] = ("text" if case.get("available_tools") == []
+                                       else manifest["environment"]["mode"])
+                facts["python_offered"] = any(
+                    any(t["function"]["name"] == "check_python" for t in r["request"].get("tools", []))
+                    for r in receipts if r["role"] == "teacher")
+                checks = [o for o in outcome["observations"] if "code" in o]
+                facts["python_runs"] = len(checks)
+                facts["python_errors"] = sum("error" in o for o in checks)
             if report:
                 facts.update(code_check=_checked_code(checks[key], case, outcome),
                              checks_sha256=report["checks_sha256"])

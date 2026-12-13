@@ -128,9 +128,13 @@ def _pick(line):
     return _PICK.fullmatch(line)
 
 
-def _review(text, labels=None):
+def _review(text, labels=None, *, wrapped_label=False):
     feedback, _, verdict = text.strip().rpartition("\n")
     if labels:
+        if wrapped_label and verdict.strip() in labels:
+            # Accept only a complete, unambiguous final decision and its own label.
+            feedback, _, token = feedback.rstrip().rpartition("\n")
+            verdict = token.strip() + " " + verdict.strip()
         pick = _pick(verdict)
         if not pick or pick[2] not in labels or any(_pick(line) for line in feedback.splitlines()):
             return None

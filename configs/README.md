@@ -1,5 +1,7 @@
 # 配置与模板
 
+同一份问题在有工具和纯文字环境中作答，使用 [tutor-adaptive.json](tutor-adaptive.json)。[运行方式及逐题权限](../lib/contexts/workflows/README.md#同题适配不同的-agent-环境)。
+
 本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。几何题可先用 `tutor-geometry-draw.json` 画分层草图，再用 `tutor-geometry-proof.json` 证明。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。
 
 需要[同一道题再写一版](../lib/contexts/workflows/README.md#同一道题再写一版)时，用 `python -m lib.tutor_geometry` 选择已通过的首解。它沿用原教师，用 `tutor-geometry-draw.json` 配合 `tutor-geometry-illustrated.json` 作图并讲解，或用 `tutor-geometry-chat.json` 写无需辅助图的聊天解答。普通任务不会额外作图。

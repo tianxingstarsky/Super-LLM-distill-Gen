@@ -39,6 +39,9 @@ def main():
     cli.add_argument("--notebook", action="store_true",
                      help="Enable isolated calculations with --teacher-drafts 1. In new runs only the teacher "
                           "can use the notebook. Requires requirements-tutor.txt.")
+    cli.add_argument("--agent-environment", choices=("auto", "text", "python"),
+                     help="Single teacher, unchanged task. Auto offers an installed, permitted Python notebook. "
+                          "Text disables execution. Python requires the notebook but never forces a call.")
     cli.add_argument("--max-calls", type=int,
                      help="Per-case request limit including tool continuations, revisions and reviews (default 10). "
                           "With --teacher-drafts 1 and teacher_work on every row, use 1 for review only. "

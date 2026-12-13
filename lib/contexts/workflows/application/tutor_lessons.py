@@ -90,4 +90,6 @@ def compose_lessons(manifest, *, selected, reviews, scopes, false_passes, load, 
                    messages=teacher, review_lessons=reviewer)
     if "task_profile" in manifest:
         edition.update(format=TASK_LESSON_VERSION, task_profile=manifest["task_profile"])
+    if "environment" in manifest:
+        edition["agent_mode"] = manifest["environment"]["mode"]
     return edition

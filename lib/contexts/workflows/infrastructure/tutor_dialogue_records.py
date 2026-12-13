@@ -20,12 +20,13 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
+from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from ..domain.tutor_material import attach_exercise, unpack
 from .guided_llama import GuidedAdmissionTimeout
 from .tutor_images import freeze_image, local_file
-from .tutor_task_profile import is_geometry_sketch, validate_profile
+from .tutor_task_profile import bind_environment, is_geometry_sketch, validate_profile
 
 
 def _read(path):
@@ -56,6 +57,12 @@ def _revision(input_path, row, case, revise_from, parent, parent_digest, origina
         raise ValueError(f"No completed parent draft: {key}")
     revision = dict(parent=parent_digest, receipts=outcome["receipts"], draft=draft, feedback=feedback)
     prior = original.get("revision", {})
+    if followup == "recheck":
+        if (task["id"] != "olympiad-vision" or task["version"] != "geometry-illustrated-1.1"
+                or prior.get("stage") != "illustrated" or prior.get("protocol") != GEOMETRY_CONTINUATION
+                or "feedback" in row or "render_report" in row or "recheck" in prior):
+            raise ValueError("Recheck an original illustrated solution with its authenticated drawing")
+        return dict(prior, recheck=revision)
     if followup:
         if (followup not in ("draw", "text") or task["id"] != "olympiad-vision" or sketch
                 or (followup == "draw") != is_geometry_sketch(task)
@@ -100,14 +107,15 @@ def _revision(input_path, row, case, revise_from, parent, parent_digest, origina
                 raise ValueError(f"Missing, failed or changed geometry inspection: {key}")
         revision.update(preview=preview, inspection=_digest(inspection))
         if sketch and prior.get("stage") == "draw":
-            if task["version"] not in ("geometry-proof-1.0", "geometry-illustrated-1.0") or feedback:
+            if task["version"] not in ("geometry-proof-1.0", "geometry-illustrated-1.0",
+                                       "geometry-illustrated-1.1") or feedback:
                 raise ValueError("Expected a geometry companion proof without added feedback")
             revision.update(protocol=GEOMETRY_CONTINUATION, stage="illustrated",
                             origin=prior["parent"], turns=[*prior["turns"], ["illustrated", draft]])
     return revision
 
 
-def _prepare(input_path, prefix, task=None, revise_from=None, model=None):
+def _prepare(input_path, prefix, task=None, revise_from=None, model=None, environment=None):
     cases, seen = [], set()
     document = _read(prefix) if prefix else {"messages": []}
     history = document["messages"]
@@ -123,6 +131,8 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None):
         originals = {case["case_id"]: case for case in parent["cases"]}
     if prefix and document.get("task_profile") != task:
         raise ValueError("Teaching history belongs to a different task profile")
+    if document.get("agent_mode") and document["agent_mode"] != environment:
+        raise ValueError("Teaching history belongs to a different agent environment")
     if task and prefix and document.get("format") != TASK_LESSON_VERSION:
         raise ValueError("Use a task-scoped edition for this task profile")
     if "review_lessons" in document or document.get("format") in (LESSON_VERSION, TASK_LESSON_VERSION):
@@ -172,6 +182,14 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None):
                 case[field] = row[field]
         if any(not isinstance(v, str) or not v.strip() for v in case.values()):
             raise ValueError(f"Empty or invalid input for {key}")
+        if "available_tools" in row:
+            if not environment:
+                raise ValueError("Use --agent-environment for per-exercise tool permissions")
+            if row["available_tools"] not in ([], ["check_python"]):
+                raise ValueError(f"Unknown execution capability for {key}")
+            case["available_tools"] = row["available_tools"]
+            if not row["available_tools"] and document.get("agent_mode") == "python":
+                raise ValueError("Use a text-only lesson edition when disabling execution")
         if "student_answer" in case and "teacher_work" not in case:
             raise ValueError(f"Existing student delivery needs a worked solution for {key}")
         if "image" in row:
@@ -289,11 +307,20 @@ def _record_checks(port, notebook):
 
 
 def _teacher_case(port, manifest, case, comparison_version, review_version, notebook):
+    environment = manifest.get("environment")
+    if environment and (environment.get("version") not in (INITIAL_VERSION, WRAPPED_VERSION, ENVIRONMENT_VERSION)
+                        or environment.get("mode") != ("python" if notebook else "text")):
+        raise ValueError("Mismatched tutor execution environment")
+    if environment and case.get("available_tools") == []:
+        environment, notebook = dict(environment, mode="text"), None
     check = _record_checks(port, notebook) if notebook is not None else None
     election = RunTeacherElection(port, drafts=manifest["teacher_drafts"], max_calls=manifest["max_calls"],
                                   comparison_version=comparison_version, notebook=check,
-                                  review_version=review_version, task=manifest.get("task_profile"))
-    return election.run(case["question"], lessons=manifest["lessons"], teacher_work=case.get("teacher_work", ""),
+                                  review_version=review_version, task=manifest.get("task_profile"),
+                                  environment=environment)
+    recheck = case.get("revision", {}).get("recheck", {})
+    return election.run(case["question"], lessons=manifest["lessons"],
+                        teacher_work=recheck.get("draft", case.get("teacher_work", "")),
                         revision=case.get("revision"),
                         review_lessons=manifest.get("review_lessons", ()),
                         observed_lessons=manifest.get("observed_lessons", ()))
@@ -325,7 +352,8 @@ def replay_teacher_case(directory, manifest, case):
 
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
-                    teacher_drafts=None, notebook=None, task_profile=None, revise_from=None):
+                    teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
+                    notebook_factory=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -337,12 +365,15 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             validate_profile(task)
             if notebook is not None and "check_python" not in task["tools"]:
                 raise ValueError("This task profile does not allow the calculation notebook")
+        environment, notebook = bind_environment(task, previous, environment, notebook, notebook_factory)
+        if environment and teacher_drafts is None and answers is None:
+            teacher_drafts = 1
         protocol = previous["version"] if resuming else (TASK_VERSION if task else MODEL_REVIEW_VERSION)
         if (protocol == TASK_VERSION) != bool(task):
             raise ValueError("Cannot change the task of a frozen dialogue batch")
         if revise_from and (teacher_drafts if teacher_drafts is not None else previous.get("teacher_drafts")) != 1:
             raise ValueError("Revise with a single teacher")
-        cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model)
+        cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model, environment)
         model_review = protocol in MODEL_REVIEW_PROTOCOLS
         if max_calls is None:
             max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
@@ -387,6 +418,13 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest.update(version=protocol, review_mode=review_mode)
         if task:
             manifest["task_profile"] = task
+        if environment:
+            if (not task or teacher_drafts != 1 or environment not in ("text", "python")
+                    or (environment == "python") != (notebook is not None)
+                    or any("teacher_work" in c for c in cases)):
+                raise ValueError("Use an agent environment with a single teacher and new exercises")
+            manifest["environment"] = dict(version=previous.get("environment", {}).get("version", ENVIRONMENT_VERSION),
+                                           mode=environment)
         if edition:
             if not task and (not model_review or teacher_drafts != 1):
                 raise ValueError("Paired tutor lessons require --teacher-drafts 1 with model review")

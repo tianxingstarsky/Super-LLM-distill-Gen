@@ -423,6 +423,62 @@ def test_teacher_edition_pairs_revisions_without_learning_the_rejected_solution(
         build_tutor_prefix(batch, tmp_path / "untrusted.json")
 
 
+def test_optional_notebook_can_disappear_without_changing_a_frozen_text_run(tmp_path):
+    from pathlib import Path
+
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source = tmp_path / "input.jsonl"
+    source.write_text(json.dumps(dict(case_id="one", question="Compute 3+4.")))
+
+    def missing():
+        raise ValueError("not installed")
+
+    endpoint = Endpoint(reply("7"), reply("Correct.\nPASS A"))
+    run_tutor_batch(endpoint, source, tmp_path, None, task_profile=profile, notebook_factory=missing)
+    assert all("tools" not in request for request in endpoint.sent)
+    run_tutor_batch(Endpoint(), source, tmp_path, None, environment="auto",
+                    notebook_factory=lambda: pytest.fail("must keep the frozen text mode"))
+    with pytest.raises(ValueError, match="not installed"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "required", None, task_profile=profile,
+                        environment="python", notebook_factory=missing)
+
+
+def test_same_question_respects_agent_capabilities_and_real_receipts(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+    from lib.bootstrap.tutor_export import inspect_tutor
+
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source, batch = tmp_path / "questions.jsonl", tmp_path / "mixed"
+    question = "How many subsets of a two-element set?"
+    source.write_text("\n".join(json.dumps(dict(case_id=key, question=question, available_tools=allowed))
+                                for key, allowed in [("online", ["check_python"]), ("offline", [])]))
+    check = reply(None, finish="tool_calls", tool_calls=[{
+        "id": "py", "type": "function",
+        "function": {"name": "check_python", "arguments": json.dumps({"code": "2**2"})}}])
+    approve = reply("Both elements independently in or out.\nPASS A")
+    endpoint = Endpoint(check, reply("Four."), reply("All subsets accounted for.\nPASS\n\nA"),
+                        reply("Two?"), reply("Each element has two states.\nREVISE_TEACHER\n\nA"),
+                        reply("Four subsets."), approve)
+    opts = dict(teacher_drafts=1, task_profile=profile, notebook=lambda code: "4", environment="python")
+    assert run_tutor_batch(endpoint, source, batch, None, 5, **opts) == {
+        "online": "review_passed", "offline": "review_passed"}
+    first, continuation, reviewer, *offline = endpoint.sent
+    assert first["messages"][-1] == offline[0]["messages"][-1] == {"role": "user", "content": question}
+    assert [t["function"]["name"] for t in first["tools"]] == ["check_python"]
+    assert continuation["messages"][-1]["tool_call_id"] == "py"
+    assert all("tools" not in request for request in endpoint.sent[1:])
+    assert "2**2" not in str(offline)
+    assert json.loads(reviewer["messages"][-1]["content"])["execution"]["observations"][0]["value"] == "4"
+    rows = list(inspect_tutor([batch], []))
+    assert [(row["agent_mode"], row["python_runs"]) for row in rows] == [("python", 1), ("text", 0)]
+    draft = tmp_path / "examples.json"
+    build_tutor_prefix(batch, draft, selected=["online"], reviews=["online"])
+    with pytest.raises(ValueError, match="different agent environment"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "new", draft, teacher_drafts=1, task_profile=profile,
+                        environment="text")
+
+
 def test_archived_code_lesson_requires_matching_draft_and_is_adapted_to_tool_access(tmp_path):
     from lib.bootstrap.tutor_dialogue import build_tutor_prefix
 

@@ -28,6 +28,32 @@ def is_geometry_sketch(profile):
     return profile["id"] == "olympiad-vision" and profile["version"] == "geometry-draw-1.0"
 
 
+def bind_environment(task, previous, requested, notebook, factory):
+    """Only new auto runs may fall back. Frozen Python work needs its original runtime."""
+    frozen = previous.get("environment", {}).get("mode")
+    if not requested and not previous and task and task["id"] == "adaptive" and notebook is None:
+        requested = "auto"
+    if frozen and requested in (None, "auto"):
+        requested = frozen
+    if requested is None:
+        return None, notebook
+    if requested not in ("auto", "python", "text") or not task:
+        raise ValueError("Choose a task profile and a supported agent environment")
+    if requested == "text" or "check_python" not in task["tools"]:
+        if requested == "python" or notebook is not None:
+            raise ValueError("This environment does not allow Python execution")
+        return "text", None
+    if notebook is None and factory:
+        try:
+            notebook = factory()
+        except ValueError:
+            if requested != "auto":
+                raise
+    if notebook is None and requested == "python":
+        raise ValueError("The selected Python notebook is unavailable")
+    return ("python" if notebook else "text"), notebook
+
+
 def validate_profile(profile):
     error = next(_PROFILE.iter_errors(profile), None)
     if error:
