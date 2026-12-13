@@ -12,7 +12,7 @@ from lib.prompts.workflow_conversation_reasoning import (
 )
 from lib.prompts.workflow_agent_trajectory_optimization import (
     AGENT_TRAJECTORY_OPTIMIZATION, AGENT_TRAJECTORY_OPTIMIZATION_V1, AGENT_TRAJECTORY_OPTIMIZATION_V1_1,
-    AGENT_TRAJECTORY_OPTIMIZATION_V1_2, AGENT_TRAJECTORY_OPTIMIZATION_V1_3,
+    AGENT_TRAJECTORY_OPTIMIZATION_V1_2, AGENT_TRAJECTORY_OPTIMIZATION_V1_3, AGENT_TRAJECTORY_OPTIMIZATION_V1_4,
 )
 from lib.prompts.workflow_spec import (
     spec,

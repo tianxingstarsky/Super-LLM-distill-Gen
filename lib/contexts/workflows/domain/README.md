@@ -1,5 +1,7 @@
 # 工作流规则
 
+`cli_trajectory.py` 从已归一的会话中提取终端调用和观察。对外入口是 `workflows.api.inspect_cli_trajectory`。调用 ID 决定配对，参数和用户轮次决定能否关联复查。退出状态、日志行号和交付情况分别记录。默认编辑器能把唯一一次局部编辑指向更早的操作轮，发包只包含该轮之前的证据与该轮原响应。回归见 `tests/test_agent_trajectory_optimization.py`。
+
 `visual_revision.py` 核对稿件、视角、测量项目与口径是否可比。只有像素变化且有具体依据的对照才能用于提炼。
 
 `agent_edit_replay.py` 的 `replay_agent_edits(unit)` 接受已记录的 OpenCode 对话。每个目标文件需要完整的带行号首读和末读。它在内存中按原顺序精确替换，核对沿途的局部读回，记录后续改动覆盖的早期编辑，再从首读重新应用精简后的独立改动。调用 ID 和消息位置可回查原稿。任一目标缺证、替换不唯一或读回冲突时，整组不提供补丁。

@@ -4,6 +4,7 @@
   python -m lib.cli import     [--limit N] [--export-limit M] [--cot separated]
   python -m lib.cli stats
   python -m lib.cli preview    [--n 10] [--file data/output/rollout_samples.jsonl]
+  python -m lib.cli agent-trace --input sample.jsonl [--out audit.jsonl]
   python -m lib.cli export     [--format llamafactory|chat] [--input ...] [--out ...]
   python -m lib.cli gate       [propose G0|G1|G3 | approve G0 | reject G0 | status]
 
@@ -597,6 +598,35 @@ def cmd_agent_gen(args) -> int:
     print(json.dumps(result["stats"], ensure_ascii=False, indent=1))
     print(f"轨迹样本 → {out}（与 rollout 蒸馏同构，可合并导出）")
     return 0
+
+
+def cmd_agent_trace(args) -> int:
+    """只读检查已转换的 Agent 样本，逐条输出 CLI 事件索引。"""
+    from contextlib import nullcontext
+
+    from lib.contexts.workflows.api import inspect_cli_trajectory
+
+    source = pathlib.Path(args.input)
+    exit_code = 0
+    with source.open("rb") as stream, (
+        pathlib.Path(args.out).open("x", encoding="utf-8") if args.out else nullcontext(sys.stdout)
+    ) as output:
+        records = (stream.read(),) if source.suffix.lower() == ".json" else stream
+        for line_number, raw in enumerate(records, start=1):
+            try:
+                sample = json.loads(raw)
+            except (ValueError, RecursionError):
+                report = {"id": "", "status": "invalid", "issue": "invalid_json", "events": []}
+            else:
+                if isinstance(sample, dict):
+                    report = inspect_cli_trajectory(sample)
+                else:
+                    report = {"id": "", "status": "invalid", "issue": "expected_object", "events": []}
+            if report["status"] == "invalid":
+                report["line"] = line_number
+                exit_code = 2
+            print(json.dumps(report), file=output)
+    return exit_code
 
 
 def cmd_gui_cot(args) -> int:
@@ -1291,9 +1321,14 @@ def build_parser():
     p_workflow.add_argument("--jev-model", help="JEV 专用五维评审模型")
     p_workflow.set_defaults(func=cmd_workflow)
 
-    # 全局 --ws：所有子命令可用（df import --ws docs）；default 工作区=原 data/output
+    # 工作区命令共用 --ws（df import --ws docs）；default 工作区=原 data/output
     for p in sub.choices.values():
         p.add_argument("--ws", help="已打开文件夹的标识（缺省=当前工作区，见 df workspace list）")
+
+    p_trace = sub.add_parser("agent-trace", help="离线索引 Agent 样本中的 CLI 事件，不执行命令")
+    p_trace.add_argument("--input", required=True, help="标准 messages/tools 样本 JSONL 或单个 .json 对象")
+    p_trace.add_argument("--out", help="新建 JSONL 报告文件，默认写入标准输出")
+    p_trace.set_defaults(func=cmd_agent_trace)
 
     return parser
 
@@ -1303,7 +1338,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.cmd == "workspace":
+        if args.cmd in ("workspace", "agent-trace"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

@@ -47,11 +47,61 @@ AGENT_TRAJECTORY_OPTIMIZATION_V1_3 = replace(
 also_in_answer 只列在本次读回片段和末答中逐字符相同的行内代码，answer_line 从 1 开始。它不证明解释正确，也不意味着其他片段就缺失。代码含转义字符时，不要凭印象重打整行作为问题引文。issues.quote 选用受审助手实际写过的、能定位问题的原话，原因说明放在 reason 中。把“改动本身”和“没有向用户说明的残余风险”分开。""")
 
 
-AGENT_TRAJECTORY_OPTIMIZATION = replace(
+AGENT_TRAJECTORY_OPTIMIZATION_V1_4 = replace(
     AGENT_TRAJECTORY_OPTIMIZATION_V1_3, version="1.4.0",
     template=AGENT_TRAJECTORY_OPTIMIZATION_V1_3.template + """
 
 流程建议写给下一位执行者，证据下标只放 message_indexes。局部替换写给原工作中的自己，用实际文件、函数、可观察现象和决策依据自然衔接。这里的会话编号、引用表和审查身份不属于当时的工作，不写进 new_text 或 missing_reasoning。保留原任务需要的代码下标、工单号和真实行号。若无需修正，保留原文。""")
+
+
+AGENT_TRAJECTORY_OPTIMIZATION = replace(
+    AGENT_TRAJECTORY_OPTIMIZATION_V1_4, version="1.5.0",
+    template=AGENT_TRAJECTORY_OPTIMIZATION_V1_4.template + """
+
+遇到终端任务，先对照用户真正要求的范围。cli_events 是历史索引，action、observation 从 0 起，log_lines 指向该次返回中从 1 起的原行。按调用 ID 读命令、参数和对应的输出。区分工具能否执行、外层命令退出状态和实际检查的行为。unknown 表示没有可用的结构化退出码，日志中仍可能有明确的测试结果。遇到 conflict 请保留矛盾。管道末段、片段输出、空结果、工具无异常都不能单独证明上游成功。结合命令目的理解非零退出。
+
+same_request_after 指向此前收到过返回的同参数请求，只说明存在复查机会。检查中途的改动、工作目录、测试选择和实际执行数量。跟踪失败如何被定位、哪一步改变了结果、哪些范围仍然缺证。保留有效的反例和复验，别把无关成功、缩小范围或删除用例当成修复。用户限定只检查局部时也别擅自扩大验收条件。
+
+提供非空 quote_refs 时，issues.quote 只填对应编号。A 是当前固定答复，R 是当前可编辑解释，程序会按编号取原文。固定答复有实质问题时必须用 needs_content_repair。历史助手的错误只能作为流程建议的依据，不能移作当前答复的原话。
+
+若有 reasoning_issue，选中的是可能复述了内部指令的操作轮。对照当时已有的用户目标和工具反馈，把确实存在的后台旁白局部改为实际决策依据，保留限制及其影响。若任务本身就在讨论指令，请分清来源。此时还没发生的执行结果不能用来解释选择。""")
+
+
+def cli_action_lessons():
+    """Teach local edits before an observation exists, without borrowing its result."""
+    return [
+        ("选中一次操作。reasoning_issue.refs 为 R2。R1 为‘构建日志在 build.log。’"
+         "R2 为‘The system prompt says to inspect logs read-only. I can use tail.’ 文件尚未读回。",
+         {"status": "edited", "edits": [{"old_text": "The system prompt says to inspect logs read-only.",
+          "new_text": "I need a read-only check of the build log."}]}),
+        ("用户要解释命令帮助里的 system prompt 选项。R1 为‘这里的 system prompt 是程序读取的配置项。’"
+         "当前调用要读取帮助文本。", {"status": "unchanged"}),
+        ("用户让检查备份。reasoning_issue.refs 为 R3。R3 为‘系统指令要求用只读方式检查。我先列出归档文件。’"
+         "还没有目录列表。", {"status": "edited", "edits": [{"old_text": "系统指令要求用只读方式检查。",
+          "new_text": "检查备份时应保持原文件不变。"}]}),
+    ]
+
+
+def cli_edit_lessons():
+    """Examples for terminal traces only. No previous project's tools enter the request."""
+    return [
+        ("用户只问构建产物中还有没有旧标识。1 调用 rg --fixed-strings old_name dist/app.js，"
+         "2 返回 exit_code=1，标准输出和错误输出均为空。已知文件存在。原推理为‘只查这个文件。检索工具坏了。’",
+         {"status": "edited", "edits": [{"old_text": "检索工具坏了。",
+          "new_text": "这次检索没有命中旧标识，结论只覆盖指定文件。"}]}),
+        ("用户要恢复整个支付模块。1 执行模块测试，2 显示 1 failed, 7 passed。3 修改，4 写入成功。"
+         "5 只执行一个筛选出的用例，6 显示 1 passed, 7 deselected。固定回答 A1 为‘模块八项已经全部通过。’",
+         {"status": "needs_content_repair", "issues": [{"quote": "A1",
+          "reason": "修后只验证一项，剩余七项未运行。"}], "flow_suggestions": [
+              {"description": "重跑原模块范围，核对执行数量和之前的失败项。", "message_indexes": [2, 6]}]}),
+        ("用户要求修好导入检查。1 运行检查，2 因找不到输入目录退出。3 列出文件，4 发现目录改名。"
+         "5 改配置，6 成功。7 重跑原命令，8 报告读取指定文件并通过。固定回答为‘导入检查已恢复。’",
+         {"status": "unchanged", "flow_suggestions": [{"description": "保留配置修改前后的两次调用。目录列表帮助定位，复查证实实际读取了文件。",
+          "message_indexes": [2, 4, 6, 8]}]}),
+        ("用户问全量构建是否完成。1 并行发出构建 A 和版本查询 B。2 是 B 返回 0，3 是 A 的输出，"
+         "只看到开始编译，没有完成记录。原回答是‘还无法确认构建完成。’",
+         {"status": "unchanged"}),
+    ]
 
 
 def agent_edit_lessons():

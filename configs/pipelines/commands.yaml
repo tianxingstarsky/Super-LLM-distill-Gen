@@ -16,6 +16,10 @@ commands:
   cot-style:     { help: CoT 风格偏好调教, gates: [G0], g0: true, group: 生成管线 }
   style-correct: { help: 语言风格强矫正（去 AI 味）, gates: [G0], g0: true, group: 生成管线 }
   distill:       { help: 蒸馏质检：分类+DPO 提取+可选打分, gates: [G0], g0: true, group: 质检与审核 }
+  agent-trace:   { help: 离线核对 Agent 终端回执与复查范围, gates: [], g0: false, group: 质检与审核 }
+  train-validate: { help: 本地基座与 SFT、CPT 后 SFT 对照（默认预检）, gates: [], g0: false, group: 训练验证 }
+  train-sft:     { help: 本地 Qwen3.5 全参 SFT（默认预检）, gates: [], g0: false, group: 训练验证 }
+  train-grpo:    { help: 实验性本地 TRL GRPO 对照（默认预检）, gates: [], g0: false, group: 训练验证 }
   prompt-eval:   { help: 提示词真机评测, gates: [G0], g0: true, group: 质检与审核 }
   review:        { help: 人工审核（控制台）, gates: [], g0: false, group: 质检与审核 }
   review-remote: { help: 分布式人工审核（pull/auto/human/submit，协作者自有 agent 在自己主机审）, gates: [], g0: false, group: 质检与审核 }

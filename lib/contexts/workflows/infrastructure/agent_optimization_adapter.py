@@ -14,9 +14,15 @@ def _author_messages(system, payload, coaching):
     from lib.domain.workflow_quality import canonical
     messages = [{"role": "system", "content": system}]
     if coaching:
-        if coaching["version"] not in (1, 2, 3):
+        version = coaching["version"]
+        if version not in (1, 2, 3, 4):
             raise ValueError("unknown_agent_edit_coaching")
-        for index, (scenario, decision) in enumerate(coaching["lessons"]):
+        if "action_pairs" not in payload:
+            payload = {**payload, "action_pairs": recorded_action_pairs(payload["history"])}
+        lessons = coaching["lessons"]
+        if version == 4 and "cli_events" in payload:
+            lessons = coaching["action_lessons"] if payload.get("reasoning_issue") else coaching["cli_lessons"]
+        for index, (scenario, decision) in enumerate(lessons):
             identifier = f"practice_edit_{index}"
             patch = {"issues": [], "edits": [], "missing_reasoning": "", "flow_suggestions": [], **decision}
             messages.extend([
@@ -26,9 +32,8 @@ def _author_messages(system, payload, coaching):
                         "name": AGENT_OPTIMIZATION_TOOL, "arguments": canonical(patch)}}]},
                 {"role": "tool", "tool_call_id": identifier, "content": "示范记录，未执行修改。"},
             ])
-        payload = {**payload, "action_pairs": recorded_action_pairs(payload["history"])}
-        if coaching["version"] in (2, 3):
-            answer = payload["recorded_response"].get("content") if coaching["version"] == 3 else None
+        if version >= 2:
+            answer = payload["recorded_response"].get("content") if version >= 3 else None
             payload["literal_readbacks"] = recorded_edit_readbacks(
                 payload["history"], payload["action_pairs"], answer=answer or "")
     return [*messages, {"role": "user", "content": canonical(payload)}]
@@ -104,7 +109,7 @@ class RecordedAgentOptimizationAdapter:
             if self.visual_memory:
                 from lib.prompts.agent_visual_author import visual_memory_dialogue
                 messages[1:1] = visual_memory_dialogue(self.visual_memory)
-        tools = [agent_optimization_tool()]
+        tools = [agent_optimization_tool(payload.get("quote_refs"))]
         request = self.runtime.checkpoint([unit["id"], "recorded_agent_optimization_request", 1,
             dialogue_digest(messages), dialogue_digest(tools)], lambda: {
                 "messages": deepcopy(messages), "tools": deepcopy(tools),

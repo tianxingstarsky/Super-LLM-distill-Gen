@@ -4,7 +4,7 @@
 
 视觉指导 1.4.1 支持人物多视角、动画采样和局部观察。创作者可用[多轮图文课例](../../configs/visual-studies/README.md)学习构图和修改。验收依据当前图和测量，不把示范中的物件当成要求。
 
-`workflow_agent_trajectory_optimization.py` 的 1.4 版负责代码编辑、证据边界及流程建议，旧版保留。示范只进入默认作者请求。`agent_visual_guide.py` 独立处理同一作品版本的观察与建议，不能把早期批注或另一版成品当作当前画面。用法见 [轨迹优化](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
+`workflow_agent_trajectory_optimization.py` 的 1.5 版按记录类型选择示范。终端任务区分命令返回、验证范围和交付结果，定位到较早操作轮时另用局部修改示范。其他任务保留常规编辑示范。示范只进入默认作者请求，历史版本保留。`agent_visual_guide.py` 独立处理同一作品版本的观察与建议，不能把早期批注或另一版成品当作当前画面。用法见 [轨迹优化](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
 
 ``workflow_native_examples.py`` 为默认原生 SFT 与多轮首稿提供按知识应用、节选阅读分开的问答示范。``workflow_tutor_task.py`` 从同一配置里分别组装首稿正例与完整退修对话，任务原题不作自身示例。``workflow_experience.py`` 的 1.2.0 用多轮示范区分有依据的修正、混合建议和证据不足，保留 1.0.0 和 1.1.0 的取用方式。
 

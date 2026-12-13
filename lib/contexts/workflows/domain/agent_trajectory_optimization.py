@@ -19,14 +19,14 @@ def agent_optimization_enabled(recipe):
     return type(recipe.get("agent_trajectory_optimization_version")) is int and recipe["agent_trajectory_optimization_version"] == 1
 
 
-def recorded_agent_issue(sample):
+def recorded_agent_issue(sample, *, allow_observed_prefix=False):
     """Check source protocol and causal pairing without executing recorded tools."""
     messages = sample.get("messages")
     if not isinstance(messages, list) or not messages:
         return "recorded_agent_messages_required"
     pending, seen, has_user = {}, set(), False
     for message in messages:
-        if not isinstance(message, dict) or message.get("role") not in {"system", "user", "assistant", "tool"}:
+        if not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant", "tool"):
             return "recorded_agent_invalid_role"
         role, content = message["role"], message.get("content")
         calls = message.get("tool_calls", message.get("toolCalls", []))
@@ -56,13 +56,13 @@ def recorded_agent_issue(sample):
                 try:
                     if not isinstance(json.loads(function["arguments"]), dict):
                         return "recorded_agent_invalid_tool_arguments"
-                except ValueError:
+                except (ValueError, RecursionError):
                     return "recorded_agent_invalid_tool_arguments"
                 pending[identifier] = function["name"]
                 seen.add(identifier)
         if role == "tool":
             identifier = message.get("tool_call_id", message.get("toolCallId"))
-            if identifier not in pending:
+            if not isinstance(identifier, str) or identifier not in pending:
                 return "recorded_agent_unpaired_tool_observation"
             name = message.get("name", message.get("toolName"))
             if name is not None and name != pending[identifier]:
@@ -70,7 +70,8 @@ def recorded_agent_issue(sample):
             del pending[identifier]
     if pending:
         return "recorded_agent_missing_tool_observation"
-    if not has_user or messages[-1].get("role") != "assistant" or messages[-1].get("tool_calls", messages[-1].get("toolCalls")):
+    if not has_user or (messages[-1]["role"] != "assistant"
+                        and not (allow_observed_prefix and messages[-1]["role"] == "tool")):
         return "recorded_agent_completed_answer_required"
     if not isinstance(sample.get("tools", []), list):
         return "recorded_agent_invalid_tools"
@@ -173,7 +174,7 @@ def _closed(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
-def agent_optimization_tool():
+def agent_optimization_tool(quote_refs=None):
     schema = _closed({
         "status": {"type": "string", "enum": ["unchanged", "edited", "needs_content_repair"]},
         "edits": {"type": "array", "items": _closed({"old_text": {"type": "string"}, "new_text": {"type": "string"}})},
@@ -182,6 +183,10 @@ def agent_optimization_tool():
         "flow_suggestions": {"type": "array", "items": _closed({"description": {"type": "string"},
             "message_indexes": {"type": "array", "items": {"type": "integer"}}})},
     })
+    if quote_refs:
+        schema["properties"]["issues"]["items"]["properties"]["quote"] = {
+            "type": "string", "enum": list(quote_refs),
+            "description": "Select the current answer or explanation line ID. Never cite another turn."}
     return {"type": "function", "function": {"name": AGENT_OPTIMIZATION_TOOL, "strict": True,
         "description": "Edit only the selected recorded reasoning. Flow proposals remain unexecuted and require verification.",
         "parameters": strict_tool_schema(schema)}}
@@ -208,8 +213,14 @@ def apply_agent_optimization(unit, payload, assistant):
         patch = json.loads(calls[0]["function"]["arguments"], object_pairs_hook=_unique)
     except (KeyError, TypeError, json.JSONDecodeError):
         raise ValueError("agent_optimization_invalid_submission") from None
-    if not Draft202012Validator(agent_optimization_tool()["function"]["parameters"]).is_valid(patch):
+    refs = payload.get("quote_refs")
+    if not Draft202012Validator(agent_optimization_tool(refs)["function"]["parameters"]).is_valid(patch):
         raise ValueError("agent_optimization_invalid_schema")
+    if refs:
+        for issue in patch["issues"]:
+            if issue["quote"].startswith("A") and patch["status"] != "needs_content_repair":
+                raise ValueError("agent_fixed_answer_issue_requires_repair")
+            issue["quote"] = refs[issue["quote"]]
     for suggestion in patch["flow_suggestions"]:
         if not suggestion["description"].strip() or any(not 0 <= index <= payload["message_index"] for index in suggestion["message_indexes"]):
             raise ValueError("agent_optimization_future_reference")

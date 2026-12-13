@@ -4,6 +4,7 @@ from copy import deepcopy
 from lib.contexts.models.contracts import ModelRequestError
 from ..domain.agent_trajectory_optimization import agent_optimization_input, apply_agent_optimization, prepare_agent_input
 from ..domain.agent_visual_guide import bound_visual_findings
+from ..domain.cli_trajectory import index_cli_turn
 from ..domain.dialogue import dialogue_digest
 
 
@@ -26,6 +27,10 @@ class OptimizeRecordedAgent:
             return [{**row, "status": "quarantined", "reason": "recorded_tool_trajectory_required"}]
         try:
             payload = agent_optimization_input(unit, self._policy, message_index=message_index)
+            if self._coaching_version == 4:
+                payload = index_cli_turn(payload, target_existing_issue=(
+                    message_index is None and visual_advice is None and not self._visual_kind
+                    and not payload["allow_missing_reasoning"]))
             if self._visual_kind and (visual_advice or {}).get("kind") != self._visual_kind:
                 raise ValueError("visual_revision_kind_mismatch")
             if visual_advice is not None:
@@ -43,14 +48,14 @@ class OptimizeRecordedAgent:
             submission = response["assistant"]
             # A separate explanation next to a tool call is audit text only.
             # Never recover edits from prose, missing arguments or truncated calls.
-            if self._coaching_version in (2, 3):
+            if self._coaching_version in (2, 3, 4):
                 details = response.get("response_details") or {}
                 if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
                     raise ValueError("agent_optimization_incomplete_response")
                 if isinstance(submission, dict) and isinstance(submission.get("content"), str):
                     submission = {**submission, "content": ""}
             messages, receipt = apply_agent_optimization(unit, payload, submission)
-            if self._coaching_version in (2, 3):
+            if self._coaching_version in (2, 3, 4):
                 receipt["editor_commentary_archived"] = bool(response["assistant"].get("content"))
                 if any(not entry["message_indexes"] for entry in receipt["flow_suggestions"]):
                     raise ValueError("agent_optimization_unbound_suggestion")

@@ -33,6 +33,12 @@
 | 模型重试、排队、工具决策与 JSON 结果 | [模型应用层](contexts/models/application/README.md) 的请求用例 |
 | 改变模型或存储实现而保持上述行为 | [组合根](bootstrap/README.md) 注入新端口实现 |
 
+## 离线查看 Agent 命令行轨迹
+
+在仓库根目录运行 `python -m lib.cli agent-trace --input sample.jsonl`。输入为已转换成标准 `messages` / `tools` 格式的 Agent 样本，JSONL 每行一个对象，也可传入包含单个对象的 `.json` 文件。命令只读取样本，不执行其中的命令，不联网，也不修改工作区缓存。
+
+默认按输入顺序向标准输出写入 JSONL。加 `--out audit.jsonl` 可新建报告文件，已有文件不会被覆盖。每条报告保留样本 `id`，`status` 为 `indexed` 时可查看 `events` 中的事件，`no_cli` 表示未识别到命令行事件。遇到无效样本会输出 `invalid`、原因 `issue` 和从 1 开始的输入行号 `line`，继续处理后续样本，最后返回退出码 2。
+
 ## 披露教师的增量经验
 
 使用 `python -m lib.guided_teacher_feedback --help` 查看入口。运行后用 `observe --run RUN --input INPUT --library LIB` 观察已结束的题。重复执行或继续观察其他分片时共用同一个库。带回放首答的分片可加 `--source-run PARENT`。保留父回执用于认证；原始模型调用只计一次。用 `status --library LIB` 查看可归纳的新增观察。

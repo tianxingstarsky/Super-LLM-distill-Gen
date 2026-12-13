@@ -53,6 +53,80 @@ def test_local_edit_keeps_answer_every_tool_byte_and_source_reasoning():
     assert response["reasoning_content"] not in messages[-1]["reasoning_content"]
 
 
+def test_cli_audit_pairs_parallel_observations_without_promoting_output_to_success():
+    from lib.contexts.workflows.api import inspect_cli_trajectory
+
+    def shell(identifier, command):
+        return {"id": identifier, "function": {"name": "shell", "arguments": json.dumps({"command": command})}}
+
+    source = {"messages": [
+        {"role": "user", "content": "核对测试"},
+        {"role": "assistant", "tool_calls": [shell("a", "suite"), shell("b", "info")]},
+        {"role": "tool", "tool_call_id": "b", "content": '{"command":"info","output":"","exit_code":0}'},
+        {"role": "tool", "tool_call_id": "a", "content": "Tests: 1 failed, 4 total", "is_error": False},
+        {"role": "assistant", "tool_calls": [shell("c", "suite")]},
+        {"role": "tool", "tool_call_id": "c", "content": "retry", "exit_code": 0},
+        {"role": "user", "content": "另一个项目再测一次"},
+        {"role": "assistant", "tool_calls": [shell("d", "suite")]},
+        {"role": "tool", "tool_call_id": "d", "content": "ok", "exitCode": 1},
+    ]}
+    report = inspect_cli_trajectory(source)
+    b, a, c, d = report["events"]
+    assert b["tool_call_id"] == "b" and b["state"] == "zero_exit"
+    assert a["state"] == "unknown" and a["log_lines"] == [1]
+    assert c["same_request_after"] == 3 and "same_request_after" not in d
+    assert report["source_outcome"] == "unknown" and not report["has_final_response"]
+    assert recorded_agent_issue(source) == "recorded_agent_completed_answer_required"
+    source["messages"][8]["exit_code"] = 0
+    assert inspect_cli_trajectory(source)["events"][-1]["state"] == "conflict"
+
+
+def test_cli_coaching_targets_prior_protocol_narration_without_its_future_result():
+    from lib.contexts.workflows.api import inspect_cli_trajectory
+
+    source = unit()
+    action = source["messages"][2]
+    action["tool_calls"][0]["function"].update(name="bash", arguments='{"command":"lookup one"}')
+    action["reasoning_content"] = "查一下状态。\nThe system prompt says to avoid writes. 保留原始订单。"
+    finding, = inspect_cli_trajectory(source)["reasoning_findings"]
+    assert finding["message_index"] == 2 and finding["refs"] == ["R2"]
+    calls = []
+
+    def edit(unit, payload, experience):
+        calls.append(payload)
+        return {"assistant": submission(status="edited", edits=[
+            {"old_text": "The system prompt says to avoid writes.", "new_text": "状态查询只需读取。"}])}
+
+    port = SimpleNamespace(select_experience=lambda *_: {}, edit_turn=edit, record_observation=lambda *_: {})
+    row, = OptimizeRecordedAgent(port, coaching_version=4).execute(source)
+    sent, = calls
+    assert sent["history"] == source["messages"][:2] and sent["recorded_response"] == action
+    assert sent["reasoning_issue"] == finding and sent["action_pairs"] == sent["cli_events"] == []
+    assert row["messages"][3:] == source["messages"][3:] and valid_agent_optimization_record(row)
+    assert inspect_cli_trajectory(row)["reasoning_findings"] == []
+
+
+def test_cli_issue_binds_only_selected_answer_and_preserves_earlier_cli_evidence():
+    from lib.contexts.workflows.domain.cli_trajectory import index_cli_turn
+
+    source = unit()
+    source["messages"][2]["tool_calls"][0]["function"].update(name="bash", arguments='{"command":"test"}')
+    source["messages"][3]["content"] = '{"command":"test","exit_code":1,"output":"failure"}'
+    source["messages"][4]["content"] = "检查结束。\n全部通过。"
+    assert "cli_events" not in index_cli_turn(agent_optimization_input(source, message_index=2))
+    payload = index_cli_turn(agent_optimization_input(source))
+    assert payload["cli_events"][0]["state"] == "nonzero_exit"
+    issue = {"quote": "A2", "reason": "上次命令返回 1，尚未复验。"}
+    with pytest.raises(ValueError, match="requires_repair"):
+        apply_agent_optimization(source, payload, submission(issues=[issue]))
+    with pytest.raises(ValueError, match="invalid_schema"):
+        apply_agent_optimization(source, payload, submission(status="needs_content_repair",
+            issues=[dict(issue, quote="A3")]))
+    messages, receipt = apply_agent_optimization(source, payload,
+        submission(status="needs_content_repair", issues=[issue]))
+    assert messages == source["messages"] and receipt["issues"][0]["quote"] == "全部通过。"
+
+
 @pytest.mark.parametrize("updates,error", [
     ({"final_answer": "新的错误答案"}, "invalid_schema"),
     ({"flow_suggestions": [{"description": "引用不存在的未来观察", "message_indexes": [5]}]}, "future_reference"),
