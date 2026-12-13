@@ -3,6 +3,23 @@ import re
 from enum import IntEnum
 
 
+def marked_passages(draft):
+    """Index original paragraphs, including the context around a highlighted term."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt("commonmark").parse(draft)
+    # Source maps count CRLF as one break. Never reconstruct text from rendered tokens.
+    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", draft)
+    passages = {}
+    for parent, block in zip(tokens, tokens[1:]):
+        if parent.type != "paragraph_open" or block.type != "inline" or not block.map:
+            continue
+        if any(t.type in ("code_inline", "strong_open", "em_open") for t in block.children):
+            start, end = block.map
+            passages[str(start + 1)] = "".join(lines[start:end]).rstrip("\r\n")
+    return passages
+
+
 class CitationFormat(IntEnum):
     """Each new reader can still resolve citations produced by earlier reviewers."""
     QUOTES = 0

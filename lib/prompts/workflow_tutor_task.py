@@ -74,7 +74,8 @@ def _material(fields):
 def task_review_messages(task, scope, material, demonstrations):
     teacher = scope == "teacher"
     choosing = "candidate_answers" in material
-    rules = [_JUDGE, task["review"]]
+    policy = task["review_index"] if "marked_passages" in material else task
+    rules = [_JUDGE, policy["review"]]
     if "execution" in material:
         rules.append(REVIEW_EXECUTION)
     if "illustration_svg" in material:
@@ -95,6 +96,8 @@ def task_review_messages(task, scope, material, demonstrations):
         rules.append("逐份判断 candidate_answers。选能直接交付的一份；均有缺陷时选择最值得修的一份。决定后加空格与选中的字母。")
     messages = [{"role": "system", "content": "\n\n".join(rules)}]
     for example in task["examples"]:
+        if "requires" in example and example["requires"] not in material:
+            continue
         if example["question"].strip() == material["question"].strip():
             continue
         draft = example["draft"]

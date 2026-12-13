@@ -443,6 +443,41 @@ def test_optional_notebook_can_disappear_without_changing_a_frozen_text_run(tmp_
                         environment="python", notebook_factory=missing)
 
 
+def test_adaptive_blind_review_uses_examples_without_granting_execution_or_rewriting(tmp_path):
+    from pathlib import Path
+
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source = tmp_path / "draft.jsonl"
+    draft = "Comparison\r\n\r\nBoth `x` and **y**\r\nwere tested.\r\n\r\n```py\nprint('**x**')\n```"
+    case = dict(case_id="old", question="Explain the check.", teacher_work=draft, expected="private label")
+    source.write_text(json.dumps(case))
+    options = dict(task_profile=profile, teacher_drafts=1, environment="text")
+    endpoint = Endpoint(reply("No recorded execution.\nREVISE_TEACHER"))
+    run_tutor_batch(endpoint, source, tmp_path, None, 1, **options)
+    review, = endpoint.sent
+    assert_demonstrated_review(review)
+    current = json.loads(review["messages"][-1]["content"])
+    assert current == dict(question=case["question"], candidate_answers={"A": draft},
+                           marked_passages={"A": {"3": "Both `x` and **y**\r\nwere tested."}},
+                           execution={"available": [], "observations": []})
+    assert "private label" not in str(review)
+    verdict, = json.loads((tmp_path / "old/outcome.json").read_bytes())["reviews"]
+    assert (verdict["decision"], verdict["label"]) == ("REVISE_TEACHER", "A")
+    with pytest.raises(ValueError, match="one call"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "rewrite", None, 3, **options)
+
+
+def test_solo_binding_requires_unambiguous_review_and_preserves_old_protocols():
+    from lib.contexts.workflows.application.tutor_dialogue import _review
+
+    approval = "The values and units agree.\nPASS"
+    assert _review(approval, {"A"}) is None
+    assert _review(approval, {"A"}, bind_single=True)["label"] == "A"
+    assert _review(approval, {"A", "B"}, bind_single=True) is None
+    for invalid in ("PASS", approval + " B", "REVISE_TEACHER A\n" + approval, "PASS\n" + approval):
+        assert _review(invalid, {"A"}, bind_single=True) is None
+
+
 def test_same_question_respects_agent_capabilities_and_real_receipts(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import build_tutor_prefix
@@ -464,6 +499,8 @@ def test_same_question_respects_agent_capabilities_and_real_receipts(tmp_path):
     assert run_tutor_batch(endpoint, source, batch, None, 5, **opts) == {
         "online": "review_passed", "offline": "review_passed"}
     first, continuation, reviewer, *offline = endpoint.sent
+    assert [m["role"] for m in first["messages"]] == ["system", "user"]
+    assert_demonstrated_review(reviewer)
     assert first["messages"][-1] == offline[0]["messages"][-1] == {"role": "user", "content": question}
     assert [t["function"]["name"] for t in first["tools"]] == ["check_python"]
     assert continuation["messages"][-1]["tool_call_id"] == "py"

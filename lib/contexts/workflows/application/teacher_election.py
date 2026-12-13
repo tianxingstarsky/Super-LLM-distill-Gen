@@ -13,7 +13,7 @@ from lib.prompts.workflow_tutor_task import author_instruction, companion_turns,
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
-from ..domain.tutor_comparison import CitationFormat, check_comparison, numbered_source, question_symbols
+from ..domain.tutor_comparison import CitationFormat, check_comparison, marked_passages, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
 from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, lesson_view, submit_turn
 from .tutor_geometry_review import geometry_review, local_repair
@@ -219,6 +219,10 @@ class RunTeacherElection:
                                 candidate_answers={"A": numbered_source(current, "D")},
                                 delivery_issues=issues)
             if self.review_version:
+                if self.task and "review_index" in self.task:
+                    passages = {label: marked_passages(draft) for label, draft in anonymous.items()}
+                    if any(passages.values()):
+                        material["marked_passages"] = passages
                 messages = review_messages("teacher", version=self.review_version,
                                            demonstrations=review_lessons, task=self.task, **material)
             else:
@@ -229,7 +233,8 @@ class RunTeacherElection:
             if failure:
                 return finish(failure)
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
-            review = _review(message["content"], anonymous, wrapped_label=wrapped_label)
+            bind_single = self.drafts == 1 and (self.task or {}).get("bind_single_draft", False)
+            review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single)
             if not review or review["decision"] not in ("PASS", "REVISE_TEACHER"):
                 return finish("invalid_review")
             label = review["label"]

@@ -48,6 +48,16 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-adapt
 
 这个入口使用单教师与独立审查。每行的工具列表只能收窄宿主授权，不能开启新能力。调用数不足以完成工具续答与审查时，先保证能交付和核查正文。执行失败有余量时可纠正一次，随后根据已有信息作答。无论何种题型，都不另发一次选路请求。与旧的 `--notebook` 选项分开使用。恢复时沿用冻结的模型、环境和任务版本，换权限请新开批次。
 
+#### 校读解释和例子
+
+审查员在同一次请求里看正反例和待审原稿。示范以其他题的交付稿和对应判断成对出现，当前题原文相同的示范会排除。起草教师不会看到审查示范。主结论正确，仍需核对说明中的对象、运算、适用条件和实际执行行为。错误想法已明确撤回、解法等价或只是风格不同时，可以保留原稿。
+
+可选的 `review_index` 使用 `markdown/1` 格式。独立审查教师稿时，程序按候选编号和起始行号列出含强调或行内代码的原始段落，保留完整正文。审查员能对照原话，避免把自己纠正后的说法当成作者原文。索引不会执行代码，也不判断对错。没有标记的普通稿件沿用 `review`。有索引时使用 `review_index.review`，同时加载标有 `"requires": "marked_passages"` 的示范。允许的工具、交付字段和审查请求次数不变，标记密集的长稿可能增加输入和核对耗时。
+
+维护示范时优先用同一题的一对稿件，让读者能看出什么改动会改变判断。减少无关背景，避免示范中的人物或事件被带进另一题。关闭索引时同时移除依赖索引的示范，更新版本后在新目录[对比冻结稿](#离线对比审查版本)。这只改变后续请求的上下文，不更新模型权重。
+
+单教师审查启用 `bind_single_draft` 后，如果审查有依据且末行仅为 `PASS` 或 `REVISE_TEACHER`，程序把决定绑定到唯一原稿。原始回复保持不变。错号、相互冲突的决定或缺少依据仍视为无效，多稿竞选仍须明确给出编号。没有此设置的旧批次沿用原协议。
+
 在 `outcome.json` 查看实际执行的代码、返回值或错误。用 `lib.tutor_export --inspect` 查看 `agent_mode`、`python_offered`、`python_runs` 和 `python_errors`。执行成功不能代替核对输入、推导和要求。将已确认的调用做成示范见下文 `--verify`。不同权限分开维护教学前缀。常规训练导出仍保留一问一答，同题对照不能同时当两道独立题入库。
 
 配图模式 `geometry-illustrated-1.1` 可辅助核对简单 SVG 的顶点对应、延长方向和底边归属。坐标是待核线索。没有线索也要审查证明。仅正文出现可定位的冲突时，原作者可在修订工具中提交一次局部更正，程序保留其余正文、重新送审。图本身冲突、歧义或补丁不适用时保留原稿待核。复核旧的配图解答，在原输入行保留题目、编号和原题图片，把 `render_report` 换成 `"geometry_followup":"recheck"`。用 `--revise-from` 指向原配图解答目录，选择新版配图配置和 `--teacher-drafts 1`，输出到新目录。此过程不会更改原图和既有导出。
@@ -182,6 +192,15 @@ python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks
 ### 离线对比审查版本
 
 先把相同的待审稿分别交给两个版本。每行包含 `case_id`、`question` 和相同的 `teacher_work`。两批都用 `--teacher-drafts 1 --max-calls 1`。不要把答案标签写进题目或经验。独立核实后将标签保存为单独的 JSON 对象，例如 `{"correct":"PASS","wrong":"REVISE_TEACHER"}`，键对应实际题号。
+
+对同题自适应配置，使用 `--agent-environment text` 可以只审已有的完整稿件。把上一版配置保存为 `control.json`，编辑新版本的 `review` 和 `examples`，保持作者和交付指令不变。两批使用不同目录。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --input drafts.jsonl --output .dataforge/control --task-profile control.json --agent-environment text --teacher-drafts 1 --max-calls 1
+python -m lib.tutor_dialogue --model MODEL_ID --input drafts.jsonl --output .dataforge/trial --task-profile configs/tutor-adaptive.json --agent-environment text --teacher-drafts 1 --max-calls 1
+```
+
+这种批次只发送审查请求，不重新生成或执行代码。外部稿件不会凭空获得历史运行回执。若待判内容依赖历史工具证据，应从原批次核实回执，不能只复制正文。审查决定为 `REVISE_TEACHER` 时，单次调用额度已用完，运行状态会显示 `budget_exhausted`。对照按保存的决定计分，缺少决定仍算未完成。
 
 ```sh
 python -m lib.tutor_compare --baseline .dataforge/control --candidate .dataforge/trial --labels expected.json

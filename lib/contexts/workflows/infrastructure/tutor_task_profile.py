@@ -7,7 +7,8 @@ _EXAMPLE = {
     "type": "object", "additionalProperties": False,
     "required": ["question", "draft", "feedback", "verdict"],
     "properties": {**dict.fromkeys(("question", "draft", "feedback"), _TEXT),
-                   "verdict": {"enum": ["pass", "revise"]}},
+                   "verdict": {"enum": ["pass", "revise"]},
+                   "requires": {"const": "marked_passages"}},
 }
 _PROFILE = Draft202012Validator({
     "type": "object", "additionalProperties": False,
@@ -16,6 +17,11 @@ _PROFILE = Draft202012Validator({
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
         "teacher_thinking": {"type": "boolean"},
+        "bind_single_draft": {"type": "boolean"},
+        "review_index": {
+            "type": "object", "additionalProperties": False, "required": ["format", "review"],
+            "properties": {"format": {"const": "markdown/1"}, "review": _TEXT},
+        },
         "tools": {"type": "array", "uniqueItems": True,
                   "items": {"enum": ["calculate", "check_python"]}},
         "examples": {"type": "array", "items": _EXAMPLE},
@@ -59,6 +65,8 @@ def validate_profile(profile):
     if error:
         raise ValueError(f"Invalid tutor profile at {error.json_path}: {error.message}")
     for example in profile["examples"]:
+        if "requires" in example and "review_index" not in profile:
+            raise ValueError("Marked passage examples require a review index")
         if any(line.strip().split(" ", 1)[0] in ("PASS", "REVISE_TEACHER", "REVISE_STUDENT")
                for line in example["feedback"].splitlines()):
             raise ValueError("Set example decisions in verdict, not in feedback")

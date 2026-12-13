@@ -419,10 +419,12 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         if task:
             manifest["task_profile"] = task
         if environment:
+            # A blind review never runs the author or grants execution receipts to an imported draft.
+            review_only = max_calls == 1 and all("teacher_work" in c for c in cases)
             if (not task or teacher_drafts != 1 or environment not in ("text", "python")
                     or (environment == "python") != (notebook is not None)
-                    or any("teacher_work" in c for c in cases)):
-                raise ValueError("Use an agent environment with a single teacher and new exercises")
+                    or (not review_only and any("teacher_work" in c for c in cases))):
+                raise ValueError("Use new exercises or review frozen drafts with one call per case")
             manifest["environment"] = dict(version=previous.get("environment", {}).get("version", ENVIRONMENT_VERSION),
                                            mode=environment)
         if edition:

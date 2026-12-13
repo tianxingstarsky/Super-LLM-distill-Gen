@@ -128,9 +128,13 @@ def _pick(line):
     return _PICK.fullmatch(line)
 
 
-def _review(text, labels=None, *, wrapped_label=False):
+def _review(text, labels=None, *, wrapped_label=False, bind_single=False):
     feedback, _, verdict = text.strip().rpartition("\n")
     if labels:
+        # Only a sole draft has an unambiguous owner without a letter. Keep the
+        # same checks for a conflicting decision or missing grounds below.
+        if bind_single and len(labels) == 1 and verdict.strip() in {"PASS", "REVISE_TEACHER"}:
+            verdict = f"{verdict.strip()} {next(iter(labels))}"
         if wrapped_label and verdict.strip() in labels:
             # Accept only a complete, unambiguous final decision and its own label.
             feedback, _, token = feedback.rstrip().rpartition("\n")
