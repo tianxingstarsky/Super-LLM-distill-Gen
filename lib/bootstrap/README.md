@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`cli_repository.run_repository_batch` 将本机对话、任务指纹、工具和仓库回归组装为[多文件修复实验](../../docs/architecture/cli-sandbox.md#真实仓库长任务)。完成记录与生产队列分开存储。
+
 `cli_production.run_production` 装配无人值守队列、单组作者和接手、纯函数验收与本机结构化审查。运行方式见[代码样本队列](../../docs/architecture/cli-sandbox.md#无人值守的代码样本队列)。
 
 `agent_brief.write_agent_brief` 读取指定的一条标准轨迹，复用本机对话和收据适配器，只生成请求提案。调用方式见[一问任务](../../docs/architecture/cli-sandbox.md#将多轮任务整理成一问)。

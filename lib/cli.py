@@ -610,6 +610,14 @@ def cmd_agent_brief(args) -> int:
     return 0
 
 
+def cmd_agent_repository(args) -> int:
+    from lib.bootstrap.cli_repository import run_repository_batch
+
+    results = run_repository_batch(**{k: v for k, v in vars(args).items() if k not in ("cmd", "func")})
+    print(json.dumps(results, ensure_ascii=False))
+    return 0 if all(r["status"] == "checks_passed" for r in results.values()) else 1
+
+
 def cmd_agent_produce(args) -> int:
     from lib.bootstrap.cli_production import run_production
 
@@ -1417,13 +1425,20 @@ def build_parser():
     production.add_argument("--runs", help="允许读取的 agent-maintain 批次父目录")
     production.add_argument("--watch-seconds", type=int, default=0, help="持续扫描间隔秒数，默认处理完退出")
     production.set_defaults(func=cmd_agent_produce)
+    repo = sub.add_parser("agent-repository", help="离线验收本机模型对真实 Python 仓库的多文件修复")
+    repo.add_argument("--project", required=True, action="append", help="含 task.json 的可信题包，可重复指定")
+    repo.add_argument("--dependencies", required=True, help="离线依赖目录")
+    repo.add_argument("--out", required=True, help="保留原始收据的独立批次目录")
+    repo.add_argument("--model", required=True, help="本机模型名")
+    repo.add_argument("--max-calls", type=int, default=64, help="每题最多模型调用数")
+    repo.set_defaults(func=cmd_agent_repository)
     for runner in (box, trial):
         runner.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
         runner.add_argument("--out", required=True, help="新建独立运行目录")
         runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
     for runner in (box, trial, production):
         runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
-    for local in (brief, box, trial, production):
+    for local in (brief, box, trial, production, repo):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)
         local.add_argument("--max-tokens", type=int, default=250000)
@@ -1440,7 +1455,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox",
-                        "agent-maintain", "agent-refine", "agent-produce"):
+                        "agent-maintain", "agent-refine", "agent-produce", "agent-repository"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

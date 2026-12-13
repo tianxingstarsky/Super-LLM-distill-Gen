@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`cli_repository_input` 载入可信题包，分离作者可见文件与验收文件。`cli_repository_box` 复用固定 Linux 镜像，在新容器执行公开回归、临时实验与交卷验收。运行方式见[真实仓库长任务](../../../../docs/architecture/cli-sandbox.md#真实仓库长任务)。
+
 `cli_production_run` 监听投递和处理服务故障，`cli_production_store` 保存队列与发布文件，`cli_production_jobs` 按任务保存阶段收据。独立纯函数检查使用 `cli_python_probe`，只在离线容器装载提交代码。输入合同与恢复方法见[代码样本队列](../../../../docs/architecture/cli-sandbox.md#无人值守的代码样本队列)。
 
 `CliPracticeSandbox` 负责每项操作的临时环境。只有 Linux 容器接收模型编写的文件内容。原生 macOS、Windows 只运行项目内置操作。验证命令见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。

@@ -1,5 +1,33 @@
 # CLI 代码练习
 
+## 真实仓库长任务
+
+`agent-repository` 让本机模型从一个问题开始，跨文件定位、修改、试跑并提交补丁。当前支持 Python 仓库的 pytest 或 Django 测试。需要下文列出的固定 Docker 镜像、可调用工具的本地模型和与镜像兼容的离线依赖。不要把密钥、线上目录、隐藏用例或参考答案放进基线和依赖目录。仅使用自己准备、核对过的题包，运行记录留在本地。
+
+每个题包包含 `task.json`、干净的仓库子目录及 `overlay/`。以下示例中，`source/` 下有待修复的 `example/` 包和原有测试。`overlay/tests/test_boundary.py` 是独立验收文件，与基线中的文件路径相对齐，可覆盖原测试。补充测试也放在 `overlay/`。依赖目录可以为空。
+
+```json
+{
+  "package": "example",
+  "runner": "pytest",
+  "source": "source",
+  "problem": "Fix the date range calculation across leap years. Preserve the public API.",
+  "public": ["tests/test_dates.py"],
+  "holdout": ["tests/test_boundary.py"]
+}
+```
+
+```sh
+python -m lib.cli agent-repository --project cases/calendar --dependencies cases/deps --out .dataforge/repository-trials --model LOCAL_MODEL_ID
+```
+
+- 同一依赖环境可重复传入 `--project`，目录名必须互异。Django 使用 `"runner": "django"`，以 `aggregation` 或完整测试类、方法名作标签。可选的 `supplement` 与 `holdout` 使用同种选择器，适合单独验证题面示例。
+- 启动时在基线运行各组测试。公开测试必须通过，留出组必须复现断言失败。环境异常或跳过会留下 `baseline_inconclusive`。先用已知修复单独核对题包，参考补丁不要交给作者。
+- 作者只接收题面，按需查看基线 Python 文件，改动只覆盖包内已有实现。公开回归按版本缓存。临时 Python 实验在独立容器执行，运行时只有基线、当前编辑、依赖与实验脚本。不能读取宿主目录和留出文件。实验不计入交卷成绩。每题默认 64 次模型请求，`--max-calls` 可在开始前设为 1 至 256，最多 8 个不同实验、16 个不同版本的公开回归。
+- `progress.json` 显示最近一次操作。题目目录下的 `author/requests/` 留存请求和响应。`submission.json` 包含提交说明、候选文件和统一差异。未提交或未测试最终版本记为 `incomplete`。交卷后另起容器核验公开、留出和补充测试。超时、跳过、用例减少或缺少收据都不会计作通过。
+- 批次 `summary.json` 逐题记录证据和调用量。用相同参数和输出目录恢复，已确认的响应按父记录和请求内容复用。遇到未确认请求、题包变化或依赖变化，排查原目录的收据，另开批次才能从头再测。保持输入目录只读，输出目录放在题包和依赖之外。
+- `checks_passed` 只代表所选测试通过，不保证修复覆盖所有语义，也不自动写入训练集。公开基准题保留为评测材料，避免污染后续训练。
+
 已有记录交给 `agent-trace` 离线索引。要观察模型动手排错时，使用单独的 `agent-sandbox`。它只接收内置项目名。不能输入外部轨迹中的命令、仓库路径或任意脚本。
 
 ## 无人值守的代码样本队列

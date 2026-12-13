@@ -1,0 +1,127 @@
+"""Assemble repeatable, isolated repository trials. Benchmark outputs stay out of production records."""
+
+from __future__ import annotations
+
+from collections import Counter
+import json
+from pathlib import Path
+import time
+
+from filelock import FileLock
+import httpx
+
+from lib.contexts.workflows.application.repair_repository import RepairRepository, evaluate_repository
+from lib.contexts.workflows.domain.cli_repository import RepositoryDraft
+from lib.contexts.workflows.domain.dialogue import dialogue_digest
+from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles
+from lib.contexts.workflows.infrastructure.cli_repository_input import RepositoryPack
+from lib.io_utils import atomic_json
+from lib.prompts.cli_repository import FIRST_VERSION, VERSION, repository_protocol
+from lib.contexts.models.contracts import ModelQueueTimeout
+from .cli_practice import local_cli_dialogue
+
+
+def _author(pack, job, options, max_calls, protocol):
+    work = job.directory
+    actions = Counter()
+    first_edit = None
+    errors = 0
+
+    def progress(index, function, observed, draft):
+        nonlocal first_edit, errors
+        actions[function.get("name") or "unknown"] += 1
+        if draft.changes and first_edit is None:
+            first_edit = index
+        errors += int(bool(observed.get("error")))
+        atomic_json(
+            work / "progress.json",
+            dict(
+                call=index,
+                action=function.get("name"),
+                error=observed.get("error"),
+                exit_code=observed.get("exit_code"),
+                files=list(draft.changes),
+                digest=draft.digest,
+                first_edit=first_edit,
+                actions=dict(actions),
+                tool_errors=errors,
+                calls_left=max_calls - index,
+            ),
+        )
+
+    dialogue = local_cli_dialogue(work / "author", resume=True, **options)
+    system, tools = repository_protocol(protocol)
+    agent = RepairRepository(
+        RepositoryDraft(pack.files, pack.package),
+        dialogue=dialogue,
+        system=system,
+        tools=tools,
+        experiment=pack.experiment if protocol != FIRST_VERSION else None,
+        public=lambda edits: pack.check("public", edits),
+        checkpoint=job.checkpoint,
+        progress=progress,
+    )
+    submission = agent.run(pack.problem, max_calls)
+    submission["activity"] = dict(
+        first_edit=first_edit,
+        actions=dict(actions),
+        tool_errors=errors,
+        files=list(submission["edits"]),
+        tests=submission["tests"],
+        submitted=bool(submission["answer"]),
+        protocol=protocol,
+    )
+    atomic_json(work / "submission.json", submission)
+    return submission
+
+
+def run_repository_task(*, project, dependencies, out, max_calls, **options):
+    pack = RepositoryPack(project, dependencies)
+    work = Path(out).resolve()
+    if any(work.is_relative_to(p.resolve()) for p in (pack.source, pack.dependencies, pack.overlay)):
+        raise ValueError("repository_output_inside_input")
+    job = JobFiles(work)
+    with FileLock(str(work / "lock"), timeout=0):
+        started = time.monotonic()
+        path = work / "inputs.json"
+        protocol = json.loads(path.read_bytes())["output"]["protocol"] if path.is_file() else VERSION
+        system, tools = repository_protocol(protocol)
+        manifest = dict(
+            pack=pack.digest,
+            protocol=protocol,
+            prompt=dialogue_digest([system, tools]),
+            model=options["model"],
+            max_calls=max_calls,
+            context_tokens=options["context_tokens"],
+            max_tokens=options["max_tokens"],
+        )
+        if not (work / "inputs.json").exists() and any(p.name != "lock" for p in work.iterdir()):
+            raise ValueError("repository_output_in_use")
+        job.checkpoint("inputs", manifest, lambda: manifest)
+        summary = evaluate_repository(pack, job, lambda: _author(pack, job, options, max_calls, protocol))
+        summary["invocation_seconds"] = round(time.monotonic() - started, 3)
+        atomic_json(work / "summary.json", summary)
+        return summary
+
+
+def run_repository_batch(*, project, out, **settings):
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(root / "batch.lock"), timeout=0):
+        return _run_batch(project, root, settings)
+
+
+def _run_batch(project, out, settings):
+    projects = [Path(path).resolve() for path in project]
+    if len({path.name.casefold() for path in projects}) != len(projects):
+        raise ValueError("duplicate_repository_trial_name")
+    results = {}
+    for path in projects:
+        if not path.name:
+            raise ValueError("invalid_repository_project")
+        try:
+            results[path.name] = run_repository_task(project=path, out=Path(out) / path.name, **settings)
+        except (OSError, KeyError, ValueError, TypeError, httpx.HTTPError, ModelQueueTimeout) as error:
+            results[path.name] = dict(status="blocked", error=type(error).__name__, detail=str(error)[:240])
+        atomic_json(Path(out) / "summary.json", results)
+    return results

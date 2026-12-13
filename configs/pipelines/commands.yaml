@@ -20,6 +20,7 @@ commands:
   agent-brief:   { help: 从历史用户发言提炼一次任务请求，不执行历史操作, gates: [], g0: false, group: 质检与审核 }
   agent-maintain: { help: 以独立接手任务对比多轮示范和无示范的代码交付, gates: [], g0: false, group: 质检与审核 }
   agent-produce: { help: 本机无人值守验收、修订与隔离代码样本, gates: [], g0: false, group: 质检与审核 }
+  agent-repository: { help: 离线验收本机模型对真实 Python 仓库的多文件修复, gates: [], g0: false, group: 质检与审核 }
   agent-refine: { help: 按需生成本地代码修订包或验收修订稿, gates: [], g0: false, group: 质检与审核 }
   agent-sandbox: { help: 在隔离环境中执行内置 CLI 练习或本地模型任务, gates: [], g0: false, group: 质检与审核 }
   train-validate: { help: 本地基座与 SFT、CPT 后 SFT 对照（默认预检）, gates: [], g0: false, group: 训练验证 }
