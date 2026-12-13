@@ -67,7 +67,7 @@ class CheckpointedReasoningAgent:
 
     def prepared_tool_turn(self, key, role, prepared, tools, *, recover_arguments=False, final=False, strict=False,
                            request_options=None, capture_details=False, model_stage="cot", reasoning_prefix=None,
-                           reasoning_prefix_mode="reasoning"):
+                           reasoning_prefix_mode="reasoning", checkpoint_incomplete=False):
         """Transport a prepared author or reviewer turn; never add role instructions here."""
         runtime = self.runtime
         call_key = [*key, checklist_digest(prepared), checklist_digest(tools)]
@@ -82,6 +82,8 @@ class CheckpointedReasoningAgent:
             call_key.append("tools_disabled")
         if strict:
             call_key.append("strict_tools_v1")
+        if checkpoint_incomplete:
+            call_key.append("retain_incomplete_submission_v1")
         if request_options is not None or capture_details:
             call_key.extend(["author_continuation_v1", checklist_digest(request_options), capture_details])
         if reasoning_prefix is not None:
@@ -135,6 +137,8 @@ class CheckpointedReasoningAgent:
                     return {"assistant": assistant, "response_details": details} if capture_details else assistant
                 except ValueError as error:
                     if capture_details and details.get("incomplete_response"):
+                        if strict and checkpoint_incomplete:
+                            return {"assistant": {}, "response_details": deepcopy(details)}
                         # Preserve the real provider snapshot for the caller's
                         # durable invalid-response observation; never repair it.
                         error.response_details = deepcopy(details)

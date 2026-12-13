@@ -70,6 +70,25 @@ def test_explicit_batch_proposal_reuses_saved_edition_without_another_call(tmp_p
         app.propose_observation_batch(batch["id"], "Different instructions.")
 
 
+def test_invalid_reading_review_is_unverified_and_learns_only_from_visible_excerpt(tmp_path):
+    app, port = application(tmp_path)
+    runtime = SimpleNamespace(recipe={"review_advisory_policy_version": 1, "reading_excerpt_policy_version": 1,
+        "qa_director": {"enabled": True, "learning_goal": "document_reading"}},
+        state={"id": "a" * 32, "recipe_hash": "f" * 64})
+    row = {"id": "passage", "status": "eligible",
+        "messages": [{"role": "user", "content": "Open Sunday. When does it close?"},
+                     {"role": "assistant", "content": "The notice gives no closing time."}],
+        "qa_contract": {"learning_goal": "document_reading", "qa_type": "grounded", "visible_context": "Open Sunday."},
+        "source_context": {"text": "Open Sunday. Closing time 21:45."},
+        "review_observation": {"status": "invalid", "error": "missing_judge_reason"},
+        "review_repair": {"status": "released_advisory", "review_status": "invalid"}}
+    receipt = record_advisory_review_observation(runtime, "multiturn", row, app)
+    stored = app.get_observation(receipt["id"])
+    assert stored["source_record"] == row and stored["evidence_status"] == "unverified"
+    assert stored["episode"]["source_evidence"]["teacher_evidence"] == "Open Sunday."
+    assert "21:45" not in str(stored["episode"]) and port.calls == 0
+
+
 def test_review_projection_preserves_raw_record_and_never_fabricates_reasoning(tmp_path):
     app, port = application(tmp_path)
     row = {"id": "candidate", "status": "eligible", "messages": episode(reasoning=False)["messages"],

@@ -15,10 +15,13 @@ class ReleaseAdvisoryCandidate:
 
     def execute(self, target, row):
         marker = row.get("multiturn_advisory_review") or {}
-        blocked = (target == "multiturn" and type(marker.get("version")) is int
+        blocked_dialogue = (target == "multiturn" and type(marker.get("version")) is int
             and marker["version"] == 1 and marker.get("local_validation") == "rejected")
+        pending_edit = (target == "sft" and
+            ((row.get("native_generation") or {}).get("knowledge_edit") or {}).get("status") == "needs_review")
+        blocked = blocked_dialogue or pending_edit
         incomplete = False
-        if blocked:
+        if blocked_dialogue:
             positions = tuple(sorted(set(authenticated_record_context_positions(row)) |
                 set(authenticated_review_guidance_positions(row))))
             _, issue = completed_turn_ends(row.get("messages"), public_system_positions=positions)
@@ -64,6 +67,14 @@ class ReleaseAdvisoryCandidate:
                 "advisory_observed_local_validation_rejected", "original_reason": row.get("reason")}
                if blocked else {})}
         row.update(status="quarantined" if blocked else "eligible", review_repair=receipt)
+        progress = row.get("dialogue_progress") or {}
+        if target == "multiturn" and progress.get("training_admission") == "pending_advisory_review":
+            # The per-turn audit still correctly records zero per-turn reviews.
+            # The final disposition comes from the complete dialogue review.
+            row["dialogue_progress"] = {**progress, "training_admission": row["status"]}
+            row["multiturn_advisory_review"] = {**marker, "status": receipt["status"],
+                "model_called": observation.get("model_called", bool(observation.get("checkpoint"))),
+                "review_status": receipt["review_status"]}
         if not blocked:
             row.pop("reason", None)
         row["experience_observation"] = self.port.record_advisory_observation(target, row)

@@ -58,13 +58,21 @@ def effective_learning_goal(recipe, contract=None):
 def repair_learning_goal_mix(parents):
     """Fixed tasks retain their authenticated parent's selector, never redraw."""
     routed, legacy = [], False
+    passage_parent = None
+    original_visibility = False
     for parent in parents:
+        if parent.get("reading_excerpt_policy_version") == 1:
+            passage_parent = parent
+        else:
+            original_visibility = True
         if parent.get("qa_director", {}).get("learning_goal_mix") is not None:
             routed.append(parent)
         else:
             legacy = True
+    if passage_parent is not None and original_visibility:
+        raise ValueError("qa_learning_goal_mix_incompatible_parents")
     if not routed:
-        return None
+        return passage_parent
     if legacy:
         raise ValueError("qa_learning_goal_mix_incompatible_parents")
     first = routed[0]
@@ -78,12 +86,24 @@ def repair_learning_goal_mix(parents):
     return first
 
 
+def bound_reading_task(recipe, contract):
+    """Preserve old route-only scopes and bind explicit reading in new recipes."""
+    if not isinstance(contract, Mapping) or not contract:
+        return False
+    policy = recipe.get("reading_excerpt_policy_version")
+    if policy is not None and (type(policy) is not int or policy != 1):
+        raise ValueError("invalid_reading_excerpt_policy_version")
+    director = recipe.get("qa_director", {})
+    routed = director.get("learning_goal_mix") is not None and contract.get("learning_goal_routing") is not None
+    # Fixed human seeds have their own visibility contract. A document-only
+    # director setting applies to newly designed questions, not these seeds.
+    explicit = policy == 1 and director.get("learning_goal") == "document_reading" and not contract.get("human_design")
+    return (routed or explicit) and effective_learning_goal(recipe, contract) == "document_reading"
+
+
 def routed_reading_excerpt(recipe, contract, messages):
-    """Bind a new reading route to text actually present in a learner user turn."""
-    contract = contract if isinstance(contract, Mapping) else {}
-    if (recipe.get("qa_director", {}).get("learning_goal_mix") is None
-            or contract.get("learning_goal_routing") is None
-            or effective_learning_goal(recipe, contract) != "document_reading"):
+    """Bind the task to text actually present in a learner user turn."""
+    if not bound_reading_task(recipe, contract):
         return None
     excerpt = contract.get("visible_context")
     if (not isinstance(excerpt, str) or not excerpt.strip() or not isinstance(messages, list)
@@ -91,6 +111,24 @@ def routed_reading_excerpt(recipe, contract, messages):
                 and isinstance(message.get("content"), str) and excerpt in message["content"] for message in messages)):
         raise ValueError("native_reading_context_missing_or_changed")
     return excerpt
+
+
+def reading_request_unit(recipe, unit):
+    """Limit follow-ups to the learner's passage after the initial plan.
+
+    A private plan can quote facts outside the selected passage. Reconstruct
+    the public unit instead of passing that plan or a document lookup handle
+    to a subsequent questioner. Keep the original unit for authentication.
+    """
+    contract = unit.get("qa_contract")
+    if recipe.get("reading_excerpt_policy_version") != 1 or not bound_reading_task(recipe, contract):
+        return None
+    from copy import deepcopy
+    from lib.domain.learner_context import learner_contract
+    public = {**learner_contract(contract), **{key: deepcopy(contract[key]) for key in
+        ("id", "question", "visible_context", "learning_goal_routing", "dialogue_contexts") if key in contract}}
+    return {**{key: unit[key] for key in ("id", "kind", "source_id") if key in unit},
+            "text": public.get("visible_context", ""), "qa_contract": public}
 
 
 def project_routed_reading_request(data, contract):

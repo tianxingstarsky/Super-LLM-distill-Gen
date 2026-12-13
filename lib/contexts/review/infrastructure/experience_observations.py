@@ -1,5 +1,7 @@
 """Record one review as learning material; never score, repair or adopt it."""
 from copy import deepcopy
+from lib.contexts.workflows.contracts import routed_reading_excerpt
+from lib.domain.learner_context import learner_messages
 from ..domain.candidate_content import candidate_digest
 
 def record_advisory_review_observation(runtime, target, record, evolution):
@@ -45,6 +47,13 @@ def record_advisory_review_observation(runtime, target, record, evolution):
     source = original.get("checkpoint_context", {}).get("evidence", {})
     if not source:
         source = original.get("source_context") or {}
+    if runtime.recipe.get("reading_excerpt_policy_version") == 1 and target in {"sft", "multiturn", "cot"}:
+        learner = learner_messages(target, original)
+        if not learner:
+            # Incomplete candidates cannot establish a visible source.
+            source = {}
+        elif (excerpt := routed_reading_excerpt(runtime.recipe, original.get("qa_contract"), learner)) is not None:
+            source = {"teacher_evidence": excerpt, "source_kind": "learner_visible_excerpt"}
     if source:
         episode["source_evidence"] = {key: deepcopy(source[key]) for key in (
             "teacher_evidence", "text", "task", "source_kind", "source_id", "source_line_ranges") if key in source}
@@ -52,7 +61,7 @@ def record_advisory_review_observation(runtime, target, record, evolution):
     scope = "cpt" if target == "cpt" else "reasoning" if target == "cot" or native or agent_optimization else "answer"
     return evolution.record_observation(scope, episode, run_id=runtime.state["id"],
         outcome="advisory_release" if original.get("status") == "eligible" else "unknown",
-        evidence_status="model_assessed" if receipt.get("verdict") or original.get("review_observation") else "unverified",
+        evidence_status="model_assessed" if receipt.get("verdict") else "unverified",
         source_record=original, source_receipt={"kind": "workflow_advisory_review", "target": target,
             "recipe_sha256": runtime.state.get("recipe_hash"), "policy_version": 1,
             "experience": deepcopy(runtime.recipe.get("agent_experience", {}))})

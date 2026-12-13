@@ -33,16 +33,65 @@ def test_opt_in_rejects_nonboolean_and_skips_custom_author_templates(tmp_path):
     assert recipe["node_prompt_templates"]["sft"]["workflow.cot_native_joint"] == custom
 
 
-def test_routed_reading_keeps_private_source_out_and_does_not_teach_a_replacement(tmp_path):
-    rid = create(tmp_path, "sft", native_answer_examples=True,
-        qa_director={"enabled": True, "learning_goal": "mixed",
-            "learning_goal_mix": {"version": 1, "document_reading_probability": 1.0}})
+def test_knowledge_author_removes_only_private_aside_and_resumes_projection(tmp_path):
+    from lib.contexts.workflows.contracts import training_record
+    from test_knowledge_reasoning_editor import submission
+
+    rid = create(tmp_path, "sft", native_answer_examples=True, knowledge_edit=True,
+        qa_director={"enabled": True, "learning_goal": "knowledge_application"},
+        review_repair={"mode": "auto", "max_rounds": 0})
+    aside = 'I shouldn\'t mention "规则文档" as visible material. Just use the rules directly.'
+    original = f"周三的次日是周四。\n{aside}\n第 14 天仍然是周三。"
+    unit = directed_source()
+    unit.update(text="次日开始计时，借期为 14 天。", family_id="book")
+    unit["qa_contract"].update(id=unit["id"], learning_goal="knowledge_application", qa_type="closed_book",
+        question="周三借什么时候还？", visible_context="", evidence_quotes=[unit["text"]])
+    calls = []
+
+    class Author:
+        model, api_format, reasoning = "author", "chat", {"mode": "enabled"}
+
+        def chat(self, messages, **options):
+            calls.append("author")
+            options["response_details"].update(api_format="chat", reasoning_content=original)
+            return "两周后的周三。"
+
+        def tool_turn(self, messages, tools, **options):
+            calls.append("edit")
+            assert options["strict"] and messages[-2]["reasoning_content"] == original
+            assert messages[-1]["role"] == "system"
+            import json
+            assert json.loads(messages[-1]["content"].splitlines()[-1])[0]["target"] == aside
+            return submission("edited", [dict(old_text=aside, new_text="")])
+
+    for _ in range(2):
+        runtime = engine.Workflow(tmp_path, rid, tmp_path, generator=Author())
+        runtime.stage = "sft"
+        row, = runtime.sft(unit)
+        assert row["status"] == "eligible" and row["reasoning_origin"] == "knowledge_local_edit"
+        assert row["native_generation"]["knowledge_edit"]["original_reasoning"] == original
+        assistant = training_record("sft", row)["messages"][-1]
+        assert assistant["content"] == "两周后的周三。"
+        assert assistant["reasoning_content"] == original.replace(aside, "")
+    assert calls == ["author", "edit"]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_routed_reading_keeps_private_source_out_and_does_not_teach_a_replacement(tmp_path, mixed, monkeypatch):
+    from lib.contexts.review.infrastructure import advisory_review
+    director = ({"enabled": True, "learning_goal": "mixed",
+        "learning_goal_mix": {"version": 1, "document_reading_probability": 1.0}} if mixed else
+        {"enabled": True, "learning_goal": "document_reading"})
+    rid = create(tmp_path, "sft", native_answer_examples=True, qa_director=director)
     recipe = engine.read_json(engine.run_path(tmp_path, rid) / "recipe.json")
+    assert recipe["reading_excerpt_policy_version"] == 1
     unit = directed_source()
     excerpt = unit["text"]
     unit["text"] += "这段额外材料只在全文中可见。"
     unit["qa_contract"].update(id=unit["id"], visible_context=excerpt, learning_goal="document_reading",
-        learning_goal_routing=learning_goal_route(recipe, unit["id"], reading_material_available=True))
+        guidance="这段额外材料属于私有引导。", qa_type="grounded")
+    if mixed:
+        unit["qa_contract"]["learning_goal_routing"] = learning_goal_route(recipe, unit["id"], reading_material_available=True)
     port = MemoryGenerationPort([{"answer": ANSWER, "reasoning": REASONING}] * 2)
     row, = GenerateDirectedSft(port, recipe).execute(unit)
     assert row["status"] == "eligible" and row["provided_source_context"]["scope"] == "learner_excerpt_only"
@@ -55,14 +104,32 @@ def test_routed_reading_keeps_private_source_out_and_does_not_teach_a_replacemen
     generate_native_turn(port, recipe, stage="sft", unit=unit, messages=row["question"],
         style={}, source_text=unit["text"], source_scope="prepared_source", instruction="重新核对条件。")
     assert "native_answer_examples" not in port.calls[-1][3]
+    assert "这段额外材料" not in str(port.calls[-1][3:])
+    assert row["source_context"]["text"] == unit["text"]
+    runtime = engine.Workflow(tmp_path, rid, tmp_path, generator=object())
+    runtime.stage = "review"
+    reviews = []
+    monkeypatch.setattr(advisory_review, "request_with_control_suggestions",
+        lambda *args, **kwargs: reviews.append(args[4]) or score())
+    advisory_review.review_once(runtime, "sft", row, {"text": unit["text"]}, "")
+    assert "这段额外材料" not in str(reviews) and reviews[0]["source_evidence"]["teacher_evidence"] == excerpt
+    if not mixed:
+        from lib.contexts.workflows.contracts import routed_reading_excerpt
+        recipe.pop("reading_excerpt_policy_version")
+        assert routed_reading_excerpt(recipe, unit["qa_contract"], row["messages"]) is None
 
 
-def test_multiturn_examples_are_private_to_each_answer_and_restore_from_checkpoints(tmp_path):
+@pytest.mark.parametrize("goal", ["knowledge_application", "document_reading"])
+def test_multiturn_examples_are_private_to_each_answer_and_restore_from_checkpoints(tmp_path, goal):
     rid = create(tmp_path, "multiturn", native_answer_examples=True,
-        qa_director={"enabled": True, "planning_mode": "adaptive", "learning_goal": "knowledge_application"})
+        qa_director={"enabled": True, "planning_mode": "adaptive", "learning_goal": goal})
     item, _ = parent_and_recipe()
     unit = item["record"]["source_context"]
     unit["qa_contract"]["visible_context"] = ""
+    if goal == "document_reading":
+        unit.update(kind="document", synthetic=False, text="Prepare a demo. Confidential appendix.")
+        unit["qa_contract"].update(visible_context="Prepare a demo.", learning_goal=goal, qa_type="grounded",
+            dialogue_design={"user_intent": "Confidential appendix."}, guidance="Confidential appendix.")
     requests, assessments, followups = [], [], []
 
     class Author:
@@ -74,6 +141,8 @@ def test_multiturn_examples_are_private_to_each_answer_and_restore_from_checkpoi
             return "Try one sample page." if len(requests) == 1 else "Use a prepared passage as a fallback."
 
     def next_question(source, messages, state, **kwargs):
+        if goal == "document_reading":
+            assert source["text"] == "Prepare a demo." and "Confidential" not in str((source, messages, state))
         followups.append(deepcopy(messages))
         return {"continue": True, "user_message": "What if extraction fails?",
             "reason": "Check the fallback.", "dialogue_state": state}
@@ -91,6 +160,9 @@ def test_multiturn_examples_are_private_to_each_answer_and_restore_from_checkpoi
     row = run()
     assert row["status"] == "eligible" and row["turn_count"] == 2
     assert len(requests) == 2 and len(assessments) == 3
+    if goal == "document_reading":
+        assert "Confidential" not in str((requests, assessments))
+        assert "Confidential" in row["qa_contract"]["guidance"]
     assert len(followups) == 1 and requests[1][8:-1] == followups[0]
     assert requests[1][-1] == {"role": "user", "content": "What if extraction fails?"}
     first = next(message for message in row["messages"] if message["role"] == "assistant")

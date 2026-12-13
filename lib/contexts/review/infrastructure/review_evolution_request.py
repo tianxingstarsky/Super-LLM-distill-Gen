@@ -17,10 +17,23 @@ SUBMISSION_INSTRUCTION = (
 
 
 def request_review_evolution(runtime, key, role, payload, *, examples=None):
-    tool = {"type": "function", "function": {"name": SUBMIT_REVIEW_EVOLUTION,
-        "description": "Submit the current draft review, temporary task instructions and optional reusable experience together.",
-        "strict": True, "parameters": review_evolution_submission_schema()}}
-    system = runtime.prompt_text("workflow.review_score", stage="review") + "\n\n" + SUBMISSION_INSTRUCTION
+    schema = review_evolution_submission_schema()
+    dialogue = payload.get("submission_contract") == "dialogue_verdict_flat_v1"
+    if dialogue:
+        # The complete-dialogue observer stores evidence for later learning.
+        # It never writes correction instructions or a reusable policy here.
+        for key_name in ("task_notes", "memory_status", "memory_items"):
+            schema["properties"].pop(key_name)
+            schema["required"].remove(key_name)
+        name = "submit_dialogue_review"
+        description = "Assess the complete conversation once, including earlier turns."
+        system = examples["tool_prompt"]
+    else:
+        name = SUBMIT_REVIEW_EVOLUTION
+        description = "Submit the current draft review, temporary task instructions and optional reusable experience together."
+        system = runtime.prompt_text("workflow.review_score", stage="review") + "\n\n" + SUBMISSION_INSTRUCTION
+    tool = {"type": "function", "function": {"name": name, "description": description,
+        "strict": True, "parameters": schema}}
     prepared = [{"role": "system", "content": system}]
     if examples:
         prepared[0]["content"] += "\n" + examples["opening"]
@@ -31,12 +44,12 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
                 continue
             identifier = f"practice_review_{index}"
             call = {"type": "function", "id": identifier,
-                    "function": {"name": SUBMIT_REVIEW_EVOLUTION, "arguments": canonical(judgment)}}
+                    "function": {"name": name, "arguments": canonical(judgment)}}
             prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
             prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})
         prepared.append({"role": "system", "content": examples["closing"]})
     content = canonical(payload)
-    if examples and examples["version"] == 3:
+    if examples and examples["version"] in (3, 4, 5):
         # Canonical ordering puts private reasoning after the delivered answer. Keep every
         # field, but end the evidence with what the user would actually read.
         document = json.loads(content)
@@ -61,11 +74,17 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
     try:
         assistant = response["assistant"]
         calls = assistant.get("tool_calls", [])
-        if (len(calls) != 1 or calls[0].get("function", {}).get("name") != SUBMIT_REVIEW_EVOLUTION
+        if (len(calls) != 1 or calls[0].get("function", {}).get("name") != name
                 or assistant.get("content", "").strip()):
             raise ValueError("review_evolution_submission_invalid")
         raw = json.loads(calls[0]["function"]["arguments"])
-        parsed = parse_review_evolution_submission(raw)
+        if dialogue:
+            if not isinstance(raw, dict) or set(raw) != set(schema["required"]):
+                raise ValueError("invalid_dialogue_review_submission")
+            from lib.domain.workflow_quality import verdict
+            parsed = {"verdict": verdict(raw)}
+        else:
+            parsed = parse_review_evolution_submission(raw)
     except (KeyError, TypeError, ValueError) as error:
         raise ModelJSONError(1) from error
     return parsed, deepcopy(raw), deepcopy(response.get("response_details", {}))

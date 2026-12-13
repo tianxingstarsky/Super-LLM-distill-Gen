@@ -1,5 +1,7 @@
 # 工作流用例
 
+`EditKnowledgeReasoning` 处理已启用局部编辑的原生知识问答。仅在当前轮存在可定位的来源旁白时，原回答者才会收到一次编辑请求。资料阅读、用户可见原文和无需修改的内容不产生此次调用。收据区分已局部编辑和待复核，保留原推理，程序对派生文本另行执行原有校验。正文错误仍由正常评审和返工处理。回归见 `tests/test_knowledge_reasoning_editor.py`。
+
 ``tutor_learning.py`` 将验收意见绑定到已回放的终稿，按条目选择下一批要试用的候选。``teacher_election.py`` 只把所选经验送给教师，首稿和返稿各看适用的示范。``generate_native_cot.py`` 的示范只用于新首稿请求，审查、后续提问和训练投影仍读取真实对话。
 
 本地披露式任务默认使用 4.10。对于带独立认证算式计划的数值题，`GenerateGuidedAnswer` 先让学生直接作答。题目要求展示解法或首答数值错误时，`solve_guided_calculations.py` 逐个发布当前所求量，学生可以提交算式或请求更多指导。程序按题源复算，逐步记录学生自己列式、采用已披露算式、需要完整示范这三种情况。`guided_verified_delivery.py` 将已核实的步骤交回同一学生读出最终数值，并根据原题要求交付正文。步骤、作者、实际请求及末答在 `case.json` 的 `calculation_tutoring` 和同目录收据中。

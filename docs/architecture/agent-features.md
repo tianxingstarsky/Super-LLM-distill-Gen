@@ -2,7 +2,7 @@
 
 ## 多轮教学与自动审查
 
-原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 单独维护 SFT 审查员的工具提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。
+原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 分别维护 SFT 与整段对话审查员的提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。
 
 本地教学的 [证据确认与跨批次试用](../../lib/contexts/workflows/README.md#用验收结果提炼经验) 从教师交付收据出发，通过 ``tutor_experience`` 与 ``learn_tutor_experience`` 接到同一套 Google ReasoningBank。示范和提炼都不更改模型权重。
 
@@ -90,13 +90,13 @@ python -m lib.guided_answers @common --output eval/candidate --experience candid
 
 知识问答与资料问答的逐题用途由 `workflows/domain/qa_learning_goal_routing.py` 持有；指导员在已有批次规划前固定用途，生成、可见资料、重答和审核据此投影。概率与图示在指导员节点配置，不新增选择 Agent，也不改旧配方。[接线与边界](mixed-qa-routing-2026-11-03.md) 说明默认 80/20、资料范围和历史兼容。
 
-知识问答推理的保真表述编辑由 `workflow_knowledge_reasoning.py` 的 `knowledge_reasoning_editor` 和 workflows 域 `knowledge_reasoning_editor.py` 的纯工具／补丁合同持有。1.1 使用程序生成的原稿段落 ID，1.0 的逐字定位保留；问题和答案不改，完整原生推理保留，整理正文标记为派生解释，编辑状态不代表质量通过。[真实验证与剩余问题](knowledge-reasoning-editor-2026-11-02.md) 单独记录；尚未自动接入生产节点、默认导出或另一套评审循环。
+知识问答推理的保真表述编辑由 `workflow_knowledge_reasoning.py` 的 `knowledge_reasoning_editor` 和 workflows 域 `knowledge_reasoning_editor.py` 的纯工具／补丁合同持有。1.1 使用程序生成的原稿段落 ID，1.0 的逐字定位保留；问题和答案不改，完整原生推理保留，整理正文标记为派生解释，编辑状态不代表质量通过。[真实验证与剩余问题](knowledge-reasoning-editor-2026-11-02.md) 记录了早期实验。生产入口为 [EditKnowledgeReasoning](../../lib/contexts/workflows/application/edit_knowledge_reasoning.py)，由对话指导员的局部修正开关控制。
 
 新的段落编辑宿主可显式选择 v4。工具说明和补丁应用同时启用 `compact_deleted_paragraphs=True`，由程序移除删段遗留的额外空行，保留其余段落的换行、留白和缩进。完整原稿及历史回放继续按冻结版本读取。语义质量仍需比对原题、推导和固定答案。[段落合同与验证](../../lib/contexts/workflows/domain/README.md)
 
 原作者自行编辑由同模块 `knowledge_reasoning_self_edit` 提供操作说明，`prepare_self_edit_messages` 保留实际原请求、真实助手的答案及原生推理，再追加应用 system 要求。它不伪造用户发言或工具历史，也不补填缺失的历史推理；纯构造器不认证账号身份或保证缓存。一次 A 实测已经命中缓存，但重复编辑思考使本次总费用高于另开编辑上下文，详见上述验证记录。
 
-自编辑 1.1 要求新宿主使用 `apply_local_edits` v3，程序拒绝整篇单块及拆块覆盖全部实质原文的提交，不把正式输出当作另一篇完整 CoT。不能安全局部修复时保留原稿待处理，不自动重答或追加评审；v1/v2 仅用于历史重放。当前独立验证入口已按新冻结任务的合同版本选择应用函数，旧记录不改。两份既有真实响应离线回放分别被阻止全文替换、保留四处局部补丁；这不是新版提示词的付费实测，生产节点尚未自动接入。
+自编辑 1.1 要求新宿主使用 `apply_local_edits` v3，程序拒绝整篇单块及拆块覆盖全部实质原文的提交，不把正式输出当作另一篇完整 CoT。不能安全局部修复时保留原稿待处理，不自动重答或追加评审；v1/v2 仅用于历史重放。当前独立验证入口已按新冻结任务的合同版本选择应用函数，旧记录不改。两份既有真实响应离线回放分别被阻止全文替换、保留四处局部补丁；生产自编辑 1.2 沿用 v3 协议，附上程序定位的待改文字与只读左右文。仅在原生闭卷知识问答命中来源旁白时尝试一次，无法定位、越界或正式答案错误归属时保留原稿待处理。
 
 原生知识应用的初始规则与用途接线见 [教师知识与角色](teacher-knowledge-roles-2026-11-02.md#初始系统规则与用途接线)。新模板 1.7 明确区分任务事实、教师辅助知识、真实阅读对象和运行控制信息；规则属于生成节点，不是新增评审，默认不为旧任务或个人提示词覆盖热更新。
 

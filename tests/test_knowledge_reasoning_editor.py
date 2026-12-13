@@ -11,6 +11,7 @@ from lib.contexts.workflows.domain.knowledge_reasoning_editor import (
     reasoning_segments, knowledge_reasoning_segment_editor_tool, prepare_self_edit_messages,
 )
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
+from lib.contexts.workflows.application.edit_knowledge_reasoning import EditKnowledgeReasoning
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -22,6 +23,85 @@ def submission(status, edits=(), issues=()):
     return {"role": "assistant", "content": "", "tool_calls": [{"id": "editor-1", "type": "function",
         "function": {"name": EDIT_KNOWLEDGE_REASONING,
             "arguments": json.dumps({"status": status, "edits": list(edits), "issues": list(issues)}, ensure_ascii=False)}}]}
+
+
+def test_multiturn_author_tool_keeps_real_history_and_all_claims(tmp_path):
+    from threading import Lock
+    from types import SimpleNamespace
+    from lib.contexts.workflows.infrastructure.authored_edit_adapter import author_session
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+
+    reasoning = "资料显示，印费恰好 36 元。\n只有超过 36 元才免加急费。"
+    answer = "不免。"
+    history = [{"role": "user", "content": "印费多少？"}, {"role": "assistant", "content": "36 元。"},
+               {"role": "user", "content": "能免加急吗？"}]
+    prefix = [{"role": "system", "content": "合同原文。"}, *history]
+    calls, checkpoints = [], {}
+
+    def submit(messages, tools, **options):
+        assert options["strict"] and options["retries"] == 1
+        assert tools == [knowledge_reasoning_editor_tool()]
+        assert messages[:-2] == prefix and messages[-1]["role"] == "system"
+        assert messages[-2] == {"role": "assistant", "reasoning_content": reasoning, "content": answer}
+        calls.append(messages)
+        return submission("edited", [dict(old_text="资料显示，", new_text="")])
+
+    def checkpoint(key, action):
+        name = dialogue_digest(key)
+        if name not in checkpoints:
+            checkpoints[name] = action()
+        return checkpoints[name]
+
+    client = SimpleNamespace(model="author", api_format="chat", reasoning={"mode": "enabled"}, tool_turn=submit)
+    runtime = SimpleNamespace(path=tmp_path, stage="multiturn", recipe={}, state={}, client=lambda *a, **kw: client,
+        _client_locks={id(client): Lock()}, check_cancel=lambda: None, _lock=Lock(), event=lambda *a, **kw: None,
+        checkpoint=checkpoint)
+    session = author_session(client, {}, prefix, [], stage="multiturn", role="generation", max_tokens=32000)
+    row = dict(id="m", question=history, reasoning=[reasoning], answer=answer, qa_contract={"qa_type": "closed_book"},
+        native_generation=dict(author_session=session, content_sha256=dialogue_digest([reasoning, answer])))
+    snapshot = deepcopy(row)
+    edit = EditKnowledgeReasoning(CheckpointedDialogueAdapter(runtime))
+    assert edit.execute(row, learning_goal="document_reading", stage="multiturn") is None
+    for _ in range(2):
+        receipt = edit.execute(row, learning_goal="knowledge_application", stage="multiturn")
+        assert receipt["status"] == "edited" and receipt["semantic_status"] == "not_assessed"
+        assert receipt["derived_reasoning"] == "印费恰好 36 元。\n只有超过 36 元才免加急费。"
+        assert row == snapshot
+    client.model = "other"
+    issue = edit.execute(row, learning_goal="knowledge_application", stage="multiturn")
+    assert issue["status"] == "needs_review" and len(calls) == 1
+    client.model = "author"
+
+    def interrupted(messages, tools, **options):
+        calls.append(messages)
+        options["response_details"]["incomplete_response"] = {"status": "incomplete"}
+        raise ValueError("invalid_model_tool_arguments")
+
+    client.tool_turn = interrupted
+    for _ in range(2):
+        incomplete = edit.execute({**row, "id": "another"}, learning_goal="knowledge_application", stage="multiturn")
+        assert incomplete["reason"] == "knowledge_edit_incomplete_response"
+    assert len(calls) == 2
+
+
+def test_local_edit_cannot_change_conditions_or_trigger_for_legitimate_subject():
+    from types import SimpleNamespace
+    from lib.contexts.workflows.domain.knowledge_edit_scope import knowledge_edit_scope
+    prompt = [{"role": "user", "content": "帮忙解释‘资料显示’的含义。"}]
+    assert knowledge_edit_scope("‘资料显示’的意思是陈述资料内容。", prompt, {}) == (None, [])
+    assert knowledge_edit_scope("Python 文档显示这一用法受支持。", prompt, {}) == (None, [])
+    assert knowledge_edit_scope("从上下文判断这里指的是文件。", prompt, {}) == (None, [])
+    prompt = [{"role": "user", "content": "这单要加收多少？"}]
+    original = "资料显示，未满 30 元要加收。\n此单是 29 元。"
+    wrong = submission("edited", [dict(old_text="资料显示，未满 30 元", new_text="超过 30 元")])
+    editor = EditKnowledgeReasoning(SimpleNamespace(edit_knowledge_reasoning=lambda *a: {
+        "assistant": wrong, "author_continuation": {}}))
+    row = dict(id="n", question=prompt, reasoning=[original], answer="要加收。",
+        native_generation=dict(author_session=dict(stage="sft", messages=prompt),
+                               content_sha256=dialogue_digest([original, "要加收。"])))
+    receipt = editor.execute(row, learning_goal="knowledge_application", stage="sft")
+    assert receipt["status"] == "needs_review" and "derived_reasoning" not in receipt
+    assert receipt["reason"] == "knowledge_edit_claim_changed"
 
 
 def segment_submission(status, edits=(), issues=()):

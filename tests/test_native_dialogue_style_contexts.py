@@ -277,6 +277,9 @@ def test_advisory_multiturn_keeps_two_native_turns_and_defers_all_model_checks_t
     released, = ReviewCandidate(reviewer, frozen).execute({"target": "multiturn", "record": row})
     assert len(calls) == 1 and released["messages"] == row["messages"]
     assert released["review_repair"]["status"] == "released_advisory"
+    assert released["dialogue_progress"]["training_admission"] == "eligible"
+    assert released["multiturn_advisory_review"]["review_status"] == "rejected"
+    assert released["dialogue_progress"]["passed_turn_reviews"] == 0
     assert released["review_observation"]["verdict"]["keep"] is False
 
 

@@ -80,15 +80,16 @@ def test_new_review_protocol_does_not_upgrade_unflagged_frozen_templates():
     assert current["review"]["workflow.review_score"] == render(get("workflow.review_score", version="1.29.0"))
 
 
-def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidence(tmp_path):
+@pytest.mark.parametrize("stage", ["sft", "multiturn"])
+def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidence(tmp_path, stage):
     from lib.contexts.review.infrastructure.advisory_review import review_once
     from lib.infrastructure import training_workflow as engine
 
     output = tmp_path / "output"
     source = tmp_path / "catalog.txt"
     source.write_text("图册共收录十二幅作品。", encoding="utf8")
-    settings = dict(sources=[source], targets=["sft"], native_answer_examples=True,
-        node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}},
+    settings = dict(sources=[source], targets=["sft", "multiturn"], native_answer_examples=True,
+        node_generation={key: {"enabled": True, "answer_mode": "native_joint"} for key in ("sft", "multiturn")},
         qa_director={"enabled": True, "learning_goal": "knowledge_application"},
         package_review={"enabled": False}, review_repair={"mode": "auto", "max_rounds": 0})
     run = engine.create_run(output, **settings)
@@ -98,22 +99,29 @@ def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidenc
 
     class Reviewer:
         model = "offline-reviewer"
+        api_format = "chat"
+        model_info = {"tools": True}
         usage = {}
 
         def tool_turn(self, messages, tools, **kwargs):
             calls.append(messages)
             assert kwargs["strict"] and kwargs["retries"] == 1
-            raw = {**_quality(), "task_notes": [], "memory_status": "no_update", "memory_items": []}
+            raw = _quality()
+            if stage == "sft":
+                raw.update(task_notes=[], memory_status="no_update", memory_items=[])
             raw.update(raw.pop("scores"))
+            name = "submit_review_evolution" if stage == "sft" else "submit_dialogue_review"
+            assert tools[0]["function"]["name"] == name
+            assert set(tools[0]["function"]["parameters"]["required"]) == set(raw)
             return {"role": "assistant", "content": "", "tool_calls": [{"id": "r", "type": "function",
-                "function": {"name": "submit_review_evolution", "arguments": json.dumps(raw)}}]}
+                "function": {"name": name, "arguments": json.dumps(raw)}}]}
 
     row = {"messages": [{"role": "user", "content": "共有几幅？"},
                         {"role": "assistant", "content": "十二幅。", "reasoning_content": "图册合计十二幅。"}]}
     for _ in range(2):
         runtime = engine.Workflow(output, run, tmp_path, generator=Reviewer())
         runtime.stage = "review"
-        observed = review_once(runtime, "sft", row, {"text": source.read_text(encoding="utf8")}, "")
+        observed = review_once(runtime, stage, row, {"text": source.read_text(encoding="utf8")}, "")
         assert observed["status"] == "observed"
     messages, = calls
     assert [m["role"] for m in messages] == ["system"] + ["user", "assistant", "tool"] * 3 + ["system", "user"]
@@ -121,11 +129,22 @@ def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidenc
     for assistant, response in zip(messages[2:-2:3], messages[3:-2:3]):
         call, = assistant["tool_calls"]
         assert response["tool_call_id"] == call["id"] and not assistant["content"]
-        parse_review_evolution_submission(json.loads(call["function"]["arguments"]))
-    practice = runtime.recipe["native_review_examples"]["pairs"][0][0]
+        sample = json.loads(call["function"]["arguments"])
+        if stage == "sft":
+            parse_review_evolution_submission(sample)
+        else:
+            from lib.domain.workflow_quality import verdict
+            assert verdict(sample)["reason"]
+    assert runtime.recipe["native_review_examples"]["version"] == 5
+    practice = runtime.recipe["native_review_examples" if stage == "sft" else "dialogue_review_examples"]["pairs"][0][0]
     assert messages[1]["content"] == practice
     assert practice not in messages[-1]["content"] and practice not in str(observed)
-    assert json.loads(messages[-1]["content"])["candidate"]["messages"] == row["messages"]
+    delivered = json.loads(messages[-1]["content"])["candidate"]["messages"]
+    assert delivered == row["messages"]
+    if stage == "sft":
+        assert list(delivered[-1])[-1] == "content"
+    else:
+        assert "submit_review_evolution" not in str(messages)
 
 
 def test_bad_provider_tool_arguments_keep_original_failure_details(monkeypatch):

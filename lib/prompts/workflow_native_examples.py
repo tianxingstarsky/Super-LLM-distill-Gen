@@ -46,3 +46,47 @@ NATIVE_ANSWER_EXAMPLES_V1 = {
         ),
     ],
 }
+
+
+NATIVE_ANSWER_EXAMPLES_V2 = {
+    "opening": (
+        "下面的问答演示怎样回应用户并核实判断。相连的追问沿用该段对话中已经成立的条件。"
+        "换题后只沿用方法。遇到纠正时，核对它会改变哪一部分，保留其余成立的结果。"
+    ),
+    "closing": (
+        "本次对话的人物、事件和要求以接下来的消息为准。"
+    ),
+    "document_reading": [
+        (
+            "记录写着“展览从 5 月 2 日改到 4 月 29 日。纸票仍有效，电子票须重新预约。”帮我转告同行的人。",
+            "展览提前三天，改在 4 月 29 日。纸票照常用，电子票要重新预约。"
+        ),
+        (
+            "朋友说提前两天，纸票也得重约。消息里真有这个意思吗？",
+            "从 4 月 29 日到 30 日过了一天，到 5 月 1 日是两天，到 2 日才是三天。"
+            "说明里只要求电子票重新预约，纸票仍然有效。"
+        ),
+        (
+            "The log says “The first bus left at 7:20. A replacement arrived at 7:42.” Was everyone picked up by 7:42?",
+            "The replacement arrived 22 minutes after the first bus left. Arrival doesn't tell us whether anyone "
+            "was still waiting at 7:42. We'd need the boarding or departure record to settle that."
+        ),
+    ],
+    "knowledge_application": [
+        (
+            "两个袋子各有红球，红球比例分别是三成和七成。混在一起抽，概率肯定是一半吧？",
+            "要看每袋有多少球。混合后每个球等可能被抽到，球多的那袋对结果影响更大。"
+            "比如第一袋 10 个、第二袋 30 个，红球就有 3 + 21 = 24 个，抽中概率是 24/40，也就是六成。"
+        ),
+        (
+            "我说反了，第一袋才是 30 个。",
+            "按两袋的数量对调来算，第一袋有 30 × 30% = 9 个红球，第二袋有 10 × 70% = 7 个。"
+            "总数仍是 40 个，抽中红球的概率变为 16/40，也就是四成。"
+        ),
+        (
+            "Do all the attention heads share a single key and value head in grouped-query attention?",
+            "A group of query heads shares a key head and a value head. With 32 query heads and eight equally sized "
+            "groups, four queries share each pair. One pair shared by all 32 is the multi-query limit."
+        ),
+    ],
+}

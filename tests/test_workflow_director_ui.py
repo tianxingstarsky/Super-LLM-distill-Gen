@@ -191,8 +191,11 @@ st.session_state['fixture-current-director'] = director_snapshot('fixture')
     context_key = "workflow-director-context-mode:fixture"
     tools_key = "workflow-director-tools-mode:fixture"
     examples_key = "workflow-native-answer-examples:fixture"
+    edit_key = "workflow-knowledge-edit:fixture"
     styles_key = "workflow-dialogue-style-contexts:fixture"
     assert not ui.toggle(key=examples_key).value
+    assert not ui.toggle(key=edit_key).value
+    ui.toggle(key=edit_key).set_value(True).run()
     ui.toggle(key=examples_key).set_value(True).run()
     ui.toggle(key=styles_key).set_value(False).run()
     assert ui.selectbox(key=context_key).value == "persistent"
@@ -226,6 +229,7 @@ st.session_state['fixture-current-director'] = director_snapshot('fixture')
     assert not reopened.exception
     assert reopened.selectbox(key=context_key).value == "batch"
     assert reopened.toggle(key=examples_key).value and not reopened.toggle(key=styles_key).value
+    assert reopened.toggle(key=edit_key).value
     assert reopened.session_state["fixture-current-director"]["tools_mode"] == "disabled"
     reopened.selectbox(key=context_key).set_value("persistent").run()
     assert reopened.selectbox(key=tools_key).value == "auto"

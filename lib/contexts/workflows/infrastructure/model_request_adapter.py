@@ -168,6 +168,8 @@ class CheckpointedModelRequest:
             qa_contract = context.get("qa_contract") or data.get("qa_contract")
             actual = context.get("learner_messages", context.get("prompt",
                 data.get("learner_messages", data.get("prompt", []))))
+            if not actual and runtime.recipe.get("reading_excerpt_policy_version") == 1:
+                actual = context.get("messages", [])
             excerpt = routed_reading_excerpt(runtime.recipe, qa_contract, actual)
             if excerpt is not None:
                 if runtime.recipe.get("source_context_pack_version") == 1:
@@ -192,8 +194,19 @@ class CheckpointedModelRequest:
         canonical, render = self.hooks["canonical"], self.hooks["render"]
         base_system = (runtime.recipe["node_prompt_system"] if runtime.recipe.get("version", 0) >= 9
                        else render(runtime.historical_prompt("workflow.system")))
-        system = base_system + "\n" + (runtime.prompt_text(prompt_id, stage=prompt_stage)
+        pinned_prompt = (runtime.prompt_text(prompt_id, stage=prompt_stage)
             if prompt_stage is not None else runtime.prompt_text(prompt_id))
+        advisory = (prompt_id == "workflow.review_score" and isinstance(data, dict)
+                    and data.get("assessment") == "single_pass_advisory" and data.get("target") != "sft")
+        examples = (runtime.recipe.get("dialogue_review_examples")
+                    if advisory and data.get("target") == "multiturn" else None)
+        if examples:
+            if examples["version"] != 2:
+                raise ValueError("invalid_dialogue_review_examples_version")
+            pinned_prompt = examples["prompt"]
+        elif advisory:
+            pinned_prompt = runtime.recipe.get("non_sft_advisory_prompt", pinned_prompt)
+        system = base_system + "\n" + pinned_prompt
         stable_instruction, dynamic_review_instruction = instruction, None
         if (isinstance(data, dict) and data.get("claim_review_protocol_version") == 4
                 and (runtime.recipe.get("claim_review_wire_schema_version") == 1
@@ -213,6 +226,9 @@ class CheckpointedModelRequest:
         if reading_task_contract is not None:
             from ..domain.qa_learning_goal_routing import project_routed_reading_request
             request_data = project_routed_reading_request(request_data, reading_task_contract)
+            if runtime.recipe.get("reading_excerpt_policy_version") == 1:
+                for private in ("task", "brief", "requirement"):
+                    request_data.pop(private, None)
         if dynamic_review_instruction is not None:
             # Scope hashes and current ids belong after the shared
             # system/source prefix, not before its reusable memory.
@@ -241,8 +257,6 @@ class CheckpointedModelRequest:
                 request_text = serialize_context_request(runtime.path, request_data)
                 has_pack = request_text.startswith('{"teacher_context_pack":')
             if has_pack:
-                pinned_prompt = (runtime.prompt_text(prompt_id, stage=prompt_stage)
-                                 if prompt_stage is not None else runtime.prompt_text(prompt_id))
                 system = base_system + NODE_RULE_HEADER + "\n" + pinned_prompt
         else:
             request_text = canonical(request_data)
@@ -360,6 +374,14 @@ class CheckpointedModelRequest:
             edit_instruction = style_edit_instruction(edit_base)
             if not any(m.get("role") == "system" and m.get("content") == edit_instruction for m in request_messages):
                 request_messages.append({"role": "system", "content": edit_instruction})
+        if examples:
+            # Keep the real evidence and candidate together, after the private practice turns.
+            practice = [{"role": "system", "content": examples["opening"]}]
+            for case, decision in examples["pairs"]:
+                practice.extend([{"role": "user", "content": case},
+                    {"role": "assistant", "content": canonical(decision)}])
+            practice.append({"role": "system", "content": examples["closing"]})
+            request_messages[1:1] = practice
         return request_messages
 
     def invoke(self, request):
@@ -450,8 +472,9 @@ class CheckpointedModelRequest:
                     value = {"answer": visible, "reasoning": response_details.get("reasoning_content", "")}
                     if (prompt_id == "workflow.cot_native_joint"
                             and runtime.recipe.get("native_author_session_version") == 1
-                            and all(message.get("role") != "assistant" or "reasoning_content" in message
-                                    for message in request_messages)):
+                            and (runtime.recipe.get("knowledge_edit_version") == 1
+                                 or all(message.get("role") != "assistant" or "reasoning_content" in message
+                                        for message in request_messages))):
                         from .authored_edit_adapter import author_session
                         response_details["author_session"] = author_session(
                             client, binding, request_messages, [], stage=model_stage or runtime.stage,

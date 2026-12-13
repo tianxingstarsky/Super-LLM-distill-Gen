@@ -232,7 +232,7 @@ def apply_segment_edits(original, assistant, *, final_answer=None, compact_delet
     return _receipt(original, derived, applied_patch, final_answer, version=2)
 
 
-def prepare_self_edit_messages(original_messages, original_assistant, instruction):
+def prepare_self_edit_messages(original_messages, original_assistant, instruction, *, allow_visible_history=False):
     """Append a real completed response and application note, never fake history."""
     if (not isinstance(original_messages, list) or not original_messages
             or any(not isinstance(message, dict) or message.get("role") not in {
@@ -240,6 +240,11 @@ def prepare_self_edit_messages(original_messages, original_assistant, instructio
         raise ValueError("knowledge_reasoning_editor_invalid_original_prefix")
     for message in original_messages:
         if message["role"] == "assistant" and not isinstance(message.get("reasoning_content"), str):
+            # A new multi-turn draft may have used only the prior visible reply.
+            # Preserve exactly that prefix, never reconstruct its private history.
+            if (allow_visible_history and "reasoning_content" not in message and not message.get("tool_calls")
+                    and isinstance(message.get("content"), str) and message["content"].strip()):
+                continue
             raise ValueError("knowledge_reasoning_editor_history_reasoning_missing")
     if issue := native_response_issue(original_assistant, require_answer=True):
         raise ValueError(issue)

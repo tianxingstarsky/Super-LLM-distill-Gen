@@ -89,6 +89,7 @@ def document_evidence_level(unit, *, assessed=False):
 class DialogueProgress:
     """Ephemeral state for one conversation; never serialized as a new schema."""
     source_context: dict = field(default_factory=dict)
+    reading_unit: dict | None = None
     pack_evidence: str | None = None
     selected_evidence_blocks: list | None = None
     contract: dict | None = None

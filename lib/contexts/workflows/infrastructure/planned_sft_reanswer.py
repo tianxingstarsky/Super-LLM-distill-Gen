@@ -29,7 +29,8 @@ def prepare_reanswer_parents(output, inputs):
             raise ValueError("sft_reanswer_sealed_native_parent_required")
         authenticated_teacher_text(item["record"], context["evidence"], recipe=parent)
         if first is not None and any(parent.get(key) != first.get(key) for key in (
-                "node_generation", "qa_director", "qa_learning_goal_mix_seed", "generation_prompts", "node_prompt_templates", "node_models", "endpoint_pins")):
+                "node_generation", "qa_director", "qa_learning_goal_mix_seed", "reading_excerpt_policy_version",
+                "generation_prompts", "node_prompt_templates", "node_models", "endpoint_pins")):
             raise ValueError("sft_reanswer_incompatible_parents")
         first = parent
     return first

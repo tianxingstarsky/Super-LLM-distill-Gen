@@ -81,6 +81,10 @@ class CheckpointedDialogueAdapter:
         from lib.bootstrap.node_generation import native_feedback_repairer
         return native_feedback_repairer(self._runtime).execute(key, session, assistant, findings=findings)
 
+    def edit_knowledge_reasoning(self, key, session, messages, tools):
+        from .native_feedback_adapter import NativeFeedbackAdapter
+        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True)
+
     def authorize_native_sft_optimization(self, original):
         from .authored_edit_adapter import author_identity
         session = (original.get("native_generation") or {}).get("author_session")

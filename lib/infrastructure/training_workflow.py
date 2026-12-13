@@ -209,7 +209,10 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                conversation_reasoning=None, open_dialogue_question_mode="auto",
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
-               native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False):
+               native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
+               knowledge_edit=False):
+    if type(knowledge_edit) is not bool:
+        raise ValueError("invalid_knowledge_edit")
     if type(native_answer_examples) is not bool:
         raise ValueError("invalid_native_answer_examples")
     if type(native_sft_review_evolution) is not bool:
@@ -561,6 +564,10 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             # Rework keeps the sealed question's original routing policy. New
             # probabilities configure future questions, never these old tasks.
             qa_director = deepcopy(goal_mix_parent["qa_director"])
+    reading_policy = (goal_mix_parent or {}).get("reading_excerpt_policy_version")
+    if not repair_inputs and not recorded_conversations and qa_director.get("enabled") and (
+            qa_director.get("learning_goal") == "document_reading" or qa_director.get("learning_goal_mix") is not None):
+        reading_policy = 1
     shared_cleaning_needed = (not repair_inputs and not source_cleaning
                               and uses_shared_source_cleaning(targets, snapshots))
     if director_changed or shared_cleaning_needed:
@@ -734,6 +741,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "reasoning_trim": reasoning_trim,
               "package_review": package_review,
               "qa_director": qa_director,
+              **({"reading_excerpt_policy_version": reading_policy} if reading_policy is not None else {}),
               **({"qa_learning_goal_mix_seed": (goal_mix_parent or {}).get("qa_learning_goal_mix_seed", run_id)}
                  if qa_director.get("learning_goal_mix") is not None else {}),
               "reasoning_trim_prompt": (trim_prompt(reasoning_trim) if (reasoning_trim or {}).get("enabled") else None),
@@ -741,10 +749,14 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "prompts": prompt_versions()}
     if production is not None:
         recipe["production"] = production
+    if (knowledge_edit and native_generation and not repair_inputs and not recorded_conversations
+            and qa_director.get("enabled") and qa_director.get("learning_goal") != "document_reading"):
+        recipe["knowledge_edit_version"] = 1
     if native_answer_examples and native_generation and not repair_inputs and not recorded_conversations:
-        from lib.contexts.review.contracts import freeze_native_review_examples
         from lib.contexts.workflows.domain.native_answer_examples import freeze_native_answer_examples
         recipe.update(freeze_native_answer_examples(recipe, render(get("workflow.cot_native_joint", version="1.7.0"))))
+    if recipe.get("native_answer_examples_version") or native_sft_review_evolution_version:
+        from lib.contexts.review.contracts import freeze_native_review_examples
         recipe.update(freeze_native_review_examples(recipe))
     if dialogue_style_context_version == 1:
         from lib.bootstrap.dialogue_style_contexts import dialogue_style_context_catalog

@@ -8,6 +8,7 @@ from .generate_native_cot import GenerateNativeCot
 from ..domain.dialogue import dialogue_digest, without_source_reasoning
 from ..domain.dialogue_context import project_answer_context
 from ..domain.review_guidance import review_guidance_message
+from ..domain.qa_learning_goal_routing import bound_reading_task
 from ..domain.dialogue_style_context import authenticated_context_positions
 
 
@@ -38,10 +39,8 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
         source_scope = sample["answer_context_scope"]["source_scope"]
     contract = sample.get("qa_contract", {})
     controls = {key: contract[key] for key in ("qa_type", "guidance", "learning_goal", "user_language", "answer_policy") if key in contract}
-    if recipe.get("qa_director", {}).get("learning_goal_mix") is not None:
-        from ..domain.qa_learning_goal_routing import effective_learning_goal
-        if contract.get("learning_goal_routing") is not None and effective_learning_goal(recipe, contract) == "document_reading":
-            controls.pop("guidance", None)
+    if bound_reading_task(recipe, unit.get("qa_contract")):
+        controls.pop("guidance", None)
     # Request-only projection must not weaken local quality checks or replace
     # the original director contract retained in the candidate's audit trail.
     if "qa_contract" in unit:

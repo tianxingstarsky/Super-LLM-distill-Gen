@@ -51,7 +51,7 @@ class NativeFeedbackAdapter:
                 "tools_preserved": session.get("tools") == [],
                 "transport": "deepseek_chat_beta"}}
 
-    def turn(self, key, session, messages, tools, *, final=False):
+    def turn(self, key, session, messages, tools, *, final=False, strict=False):
         """Transport one bounded turn; the application owns tool calls and findings."""
         if (not isinstance(session, dict) or type(session.get("version")) is not int
                 or session["version"] != 1 or session.get("role") != "generation"
@@ -83,8 +83,9 @@ class NativeFeedbackAdapter:
 
         response = CheckpointedReasoningAgent(runtime).prepared_tool_turn(
             [*key, session["author"]], "generation", messages, tools,
-            model_stage=stage, capture_details=True, strict=False, final=final,
-            request_options={**deepcopy(options), "retries": 1})
+            model_stage=stage, capture_details=True, strict=strict, final=final,
+            **({"checkpoint_incomplete": True} if strict else {}),
+            request_options=deepcopy(options) if strict else {**deepcopy(options), "retries": 1})
         return {**response, "author_continuation": {
             "version": 1, "author": session["author"], "model_stage": stage,
             "message_prefix_preserved": True, "tools_preserved": tools == session.get("tools"),

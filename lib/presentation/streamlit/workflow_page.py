@@ -2554,6 +2554,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                         node_generation=node_generation,
                                         node_control_text_configs=node_control_text_configs or None,
                                         qa_director=qa_director,
+                                        knowledge_edit=bool(st.session_state.get(
+                                            f"workflow-knowledge-edit:{ws}",
+                                            st.session_state.get(f"workflow-form-draft:{ws}", {}).get(
+                                                f"workflow-knowledge-edit:{ws}", False))),
                                         native_answer_examples=bool(st.session_state.get(
                                             f"workflow-native-answer-examples:{ws}",
                                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(

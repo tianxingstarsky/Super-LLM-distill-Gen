@@ -18,6 +18,7 @@ from ..domain.native_answer_examples import dialogue_turn_audit
 from ..domain.native_dialogue_continuation import native_dialogue_progress_blocker
 from ..domain.generation_control import generation_controls_metadata
 from ..domain.public_experience import public_experience_provenance
+from ..domain.qa_learning_goal_routing import reading_request_unit, routed_reading_excerpt
 
 
 class GenerateMultiturnDialogue:
@@ -232,6 +233,11 @@ class GenerateMultiturnDialogue:
         dialogue.source_context, dialogue.pack_evidence = prepared.context, prepared.evidence_text
         dialogue.selected_evidence_blocks = prepared.evidence_blocks
         dialogue.contract = unit.get("qa_contract")
+        dialogue.reading_unit = reading_request_unit(self.recipe, unit)
+        if dialogue.reading_unit:
+            dialogue.source_context = {**{key: prepared.context[key] for key in
+                ("generation_style", "question_rules", "answer_rules") if key in prepared.context},
+                "task": dialogue.reading_unit["text"], "qa_contract": dialogue.reading_unit["qa_contract"]}
         dialogue.evidence_level = (unit.get("revision_source_level") or ("human_provided_and_model_assessed" if unit.get("human_provided") else
                           document_evidence_level(unit, assessed=True) if unit.get("document_reading")
                           else "recorded_context_model_assessed" if unit["kind"] == "conversation"
@@ -250,7 +256,8 @@ class GenerateMultiturnDialogue:
                                else "no_external_source")
         dialogue.reviews = []
         dialogue.quotes_by_turn = []
-        dialogue.dialogue_design = (dialogue.contract or {}).get("dialogue_design") or {}
+        request_contract = (dialogue.reading_unit or unit).get("qa_contract") or {}
+        dialogue.dialogue_design = request_contract.get("dialogue_design") or {}
         # Type balancing governs the initial scenario, not who may see source
         # memory. Every separated dialogue keeps the director/questioner route
         # for later turns, including contracts without an optional design.
@@ -268,8 +275,8 @@ class GenerateMultiturnDialogue:
             "active_constraints": [], "context_links": [],
             **({"conversational_frame": deepcopy(dialogue.dialogue_design["conversational_frame"])}
                if "conversational_frame" in dialogue.dialogue_design else {}),
-            **({"expression_design": deepcopy(dialogue.contract["expression_design"])}
-               if self.recipe.get("qa_expression_version") == 2 and dialogue.contract.get("expression_design") else {}),
+            **({"expression_design": deepcopy(request_contract["expression_design"])}
+               if self.recipe.get("qa_expression_version") == 2 and request_contract.get("expression_design") else {}),
             **({"dialogue_contexts": deepcopy(dialogue.contract.get("dialogue_contexts", []))}
                if self.recipe.get("dialogue_style_context_version") == 1 else {})}
             if dialogue.adaptive_dialogue else None)
@@ -326,7 +333,10 @@ class GenerateMultiturnDialogue:
                     user_data = {"message": dialogue.contract["question"]}
                 elif dialogue.adaptive_dialogue:
                     try:
-                        planned_step = self._port.next_dialogue_step(unit, without_source_reasoning(dialogue.messages), dialogue.dialogue_state,
+                        if dialogue.reading_unit:
+                            routed_reading_excerpt(self.recipe, dialogue.contract, dialogue.messages)
+                        planned_step = self._port.next_dialogue_step(dialogue.reading_unit or unit,
+                            without_source_reasoning(dialogue.messages), dialogue.dialogue_state,
                             attempt=attempt, feedback=feedback)
                     except DialoguePlanError as error:
                         feedback = (error.feedback if type(self.recipe.get("question_brief_protocol_version")) is int
@@ -492,6 +502,7 @@ class GenerateMultiturnDialogue:
                         quotes_required) or any(
                         not isinstance(quote, str) or not quote.strip()
                         or quote not in (dialogue.pack_evidence if dialogue.pack_evidence is not None else unit["text"])
+                        or (dialogue.reading_unit is not None and quote not in dialogue.reading_unit["text"])
                         or (dialogue.selected_evidence_blocks is not None and not any(quote in block for block in dialogue.selected_evidence_blocks))
                         for quote in quotes)):
                     feedback = "文档回答缺少可逐字匹配的原文依据"
@@ -501,7 +512,8 @@ class GenerateMultiturnDialogue:
                     continue
                 from lib.domain.provider_reasoning import select_candidate_reasoning, reasoning_provenance
                 try:
-                    selected_reasoning = ({"content": native_row["reasoning"][0], "origin": "provider_reasoning",
+                    selected_reasoning = ({"content": native_row["reasoning"][0],
+                        "origin": native_row.get("reasoning_origin", "provider_reasoning"),
                         "api_format": native_row.get("reasoning_api_format"), "call": native_row.get("reasoning_call"),
                         **({"generation_control": deepcopy(native_row["generation_control"])}
                            if "generation_control" in native_row else {})}
@@ -539,7 +551,7 @@ class GenerateMultiturnDialogue:
                 else:
                     check = self._port.assess([unit["id"], "multiturn_turn", turn_index, attempt, *turn_identity],
                         {**dialogue.source_context, "dialogue_before_answer": learner_before_answer,
-                         "quotes": quotes, "source_text": unit.get("text"),
+                         "quotes": quotes, "source_text": (dialogue.reading_unit or unit).get("text"),
                          **({"learner_system_provenance": turn_system_provenance} if turn_system_provenance else {}),
                          **({"provided_source_context": native_row["provided_source_context"]} if native else {}),
                          **({"dialogue_state": current_dialogue_state,
@@ -558,7 +570,8 @@ class GenerateMultiturnDialogue:
                         continue
                     try:
                         contract_check = (self._port.check_contract(
-                            [unit["id"], "multiturn_contract", turn_index, attempt, *turn_identity], unit, candidate,
+                            [unit["id"], "multiturn_contract", turn_index, attempt, *turn_identity],
+                            dialogue.reading_unit or unit, candidate,
                             prompt_id="workflow.multiturn_directed_check",
                             review_scope="completed_prefix",
                             **({"dialogue_state": current_dialogue_state,
@@ -657,7 +670,7 @@ class GenerateMultiturnDialogue:
             from lib.prompts.workflow_multiturn import NATURAL_COMPLETION_REVIEW
             completion_check["instruction"] = NATURAL_COMPLETION_REVIEW
         context = {**dialogue.source_context, "evidence_level": dialogue.evidence_level, "turn_reviews": dialogue.reviews,
-             "source_text": unit.get("text"), "whole_dialogue": True,
+             "source_text": (dialogue.reading_unit or unit).get("text"), "whole_dialogue": True,
              **dialogue.ordinary_stop_audit,
              **({"dialogue_state": dialogue.dialogue_state, "dialogue_steps": dialogue.dialogue_steps,
                  "dialogue_end_reason": dialogue.dialogue_end_reason,

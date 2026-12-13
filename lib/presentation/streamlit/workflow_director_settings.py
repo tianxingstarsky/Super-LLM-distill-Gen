@@ -196,13 +196,22 @@ def render_director_settings(workspace: str, *, save_field) -> None:
     st.session_state[examples_key] = _field(workspace, examples_key, False)
     st.toggle("Teach with worked examples" if language == "en" else "启用多轮示范",
         key=examples_key, on_change=save_field, args=(workspace, examples_key),
-        help=("Default native SFT and multi-turn prompts use three examples. The SFT reviewer gets separate examples. "
+        help=("Default native SFT and multi-turn prompts use three examples. Reviewers get separate examples. "
               "This adds input tokens, with no extra calls or training rows."
-              if language == "en" else "默认原生 SFT 和多轮回答各参考三组示范。SFT 审查另用一组示范。"
+              if language == "en" else "默认原生 SFT 和多轮回答各参考三组示范。单轮与整段对话的审查各用独立示范。"
               "会增加输入用量，不增加调用次数，示范不导出。自定义模板保持原样。"))
     if st.session_state[examples_key]:
-        st.caption("Answers learn how to use evidence. Reviewers learn what to preserve and when to revise."
-                   if language == "en" else "回答时区分知识与节选范围，审查时保留正确内容，只指出需要改的地方。")
+        st.caption("Examples include a follow-up that changes one condition. Reviewers use separate cases."
+                   if language == "en" else "示范包含追问与条件变更，审查员使用独立的正反例。")
+    if learning_goal != "document_reading":
+        edit_key = f"workflow-knowledge-edit:{workspace}"
+        st.session_state[edit_key] = _field(workspace, edit_key, False)
+        st.toggle("Edit source references in reasoning" if language == "en" else "局部修正知识推理中的来源旁白",
+            key=edit_key, on_change=save_field, args=(workspace, edit_key),
+            help=("Native SFT and dialogue only. A flagged turn may use one tool call by its author. "
+                  "The original is archived. The question and answer stay fixed."
+                  if language == "en" else "仅限原生 SFT 和多轮的知识问答。命中问题时由原作者调用一次工具修改局部文字。"
+                  "原始推理保留在记录中，问题和答案不变。未能安全修改的样本留待处理。"))
     context_key = f"workflow-dialogue-style-contexts:{workspace}"
     st.session_state[context_key] = _field(workspace, context_key, True)
     st.toggle("Load context by dialogue style" if language == "en" else "按对话风格调用上下文",
@@ -221,8 +230,12 @@ def render_director_settings(workspace: str, *, save_field) -> None:
     st.caption("每段对话使用一种主要用户语言，答案跟随用户；推理语言在 SFT、多轮或 CoT 节点独立设置。")
     if st.session_state.get(f"workflow-creation-mode:{workspace}") == "人工问答增强":
         st.caption("训练用途与语言用于新设计的互动；已有人工问答及导入对话保持原文。")
-    st.caption("指导员按行号选完整知识块，生成模型通过系统资料记忆收到所选原文。训练输入按线索类型组织。")
-    st.caption("有线索提问由指导员发出；无线索提问交给没有资料上下文的独立模型。SFT / 多轮模型收到问题和资料记忆后只负责回答。")
+    st.caption("The director selects passages. Knowledge answers use them privately. Reading answers, follow-ups "
+               "and reviews use only the passage shown to the user." if language == "en" else
+               "指导员按行号选完整知识块。知识问答模型通过系统资料记忆收到所选原文，用户问题不附原文。资料问答的回答、追问和审查只使用用户可见的节选。")
+    st.caption("The director asks questions with clues. A separate model without source access asks blind questions. "
+               "The answer model only responds." if language == "en" else
+               "有线索提问由指导员发出，无线索提问交给没有资料上下文的独立模型。SFT 和多轮回答模型只负责作答。")
     context_labels = {"persistent": translate_label("同知识连续上下文", language),
                       "batch": translate_label("按批独立", language)}
     tool_labels = {"auto": translate_label("按需调用资料与历史工具", language),

@@ -5,6 +5,7 @@ from .generation_ports import DirectedSftPort
 from ..domain.dialogue import controlled_training_messages, without_source_reasoning
 from lib.domain.workflow_quality import accepted, conversation_issue, text_issue
 from ..domain.generation import task_controls, learner_prompt, directed_sft_instruction
+from ..domain.qa_learning_goal_routing import reading_request_unit
 from lib.domain.provider_reasoning import select_candidate_reasoning, reasoning_provenance
 from lib.domain.human_augmentation import human_generation_instruction
 
@@ -13,6 +14,16 @@ class GenerateDirectedSft:
     def __init__(self, port: DirectedSftPort, recipe: dict):
         self._port = port
         self.recipe = recipe
+
+    def _review_inputs(self, unit, context):
+        """A node-local judge sees the same passage as a deferred reviewer."""
+        reading = reading_request_unit(self.recipe, unit)
+        if reading is None:
+            return None, context
+        return reading, {**{key: context[key] for key in
+            ("generation_style", "question_rules", "answer_rules", "learner_messages") if key in context},
+            "source_context": {"kind": reading["kind"], "text": reading["text"]},
+            "qa_contract": reading["qa_contract"]}
 
     def execute(self, unit):
         """Consume exactly the director question, evidence visibility and policy."""
@@ -53,6 +64,7 @@ class GenerateDirectedSft:
         from ..domain.native_generation import native_generation_enabled
         if native_generation_enabled(self.recipe, "sft"):
             return self._native(unit, contract, context, style, evidence_level)
+        reading_unit, review_context = self._review_inputs(unit, context)
         feedback = None
         check = contract_check = style_check = None
         instructions = ([human_generation_instruction(contract)] if contract.get("human_design") else [])
@@ -98,6 +110,7 @@ class GenerateDirectedSft:
             if (not isinstance(quotes, list) or len(quotes) > 32
                     or any(not isinstance(q, str) or not q.strip() for q in quotes)
                     or any(q not in evidence_text for q in quotes)
+                    or (reading_unit is not None and any(q not in reading_unit["text"] for q in quotes))
                     or (selected_blocks is not None and any(not any(q in block for block in selected_blocks) for q in quotes))
                     or (unit["kind"] == "document" and contract["answer_policy"] in {"answer", "correct_premise"}
                         and not quotes)):
@@ -122,9 +135,9 @@ class GenerateDirectedSft:
                          "evidence_level": evidence_level,
                          **({"generation_style": style} if style else {})}]
             check = self._port.assess([unit["id"], "sft_directed_judge", attempt],
-                {**context, "rendered_prompt": messages[:-1]}, messages,
+                {**review_context, "rendered_prompt": messages[:-1]}, messages,
                 **({"allow_reasoning_fallback": False} if style is not None else {}))
-            contract_check = self._port.check_contract([unit["id"], "sft_directed_contract", attempt], unit, messages)
+            contract_check = self._port.check_contract([unit["id"], "sft_directed_contract", attempt], reading_unit or unit, messages)
             style_check = (self._port.check_style([unit["id"], "sft_directed_style", attempt], style,
                            candidate["reasoning"], candidate["answer"]) if style is not None else None)
             if (accepted(check) and contract_check["keep"] and contract_check["adherence"] >= 4
@@ -175,9 +188,10 @@ class GenerateDirectedSft:
         if self.recipe.get("review_repair") is not None:
             return [row]
         key = [unit["id"], "sft_native_review_v1", row["native_generation"]["content_sha256"]]
+        reading_unit, context = self._review_inputs(unit, context)
         check = self._port.assess(key, {**context, "rendered_prompt": row["messages"][:-1],
             "provided_source_context": row["provided_source_context"]}, row["messages"], allow_reasoning_fallback=False)
-        contract_check = self._port.check_contract([*key, "contract"], unit, row["messages"])
+        contract_check = self._port.check_contract([*key, "contract"], reading_unit or unit, row["messages"])
         style_check = (self._port.check_style([*key, "style"], style, row["reasoning"][0], row["answer"])
                        if style is not None else None)
         row.update(judge=check, qa_contract_check=contract_check,

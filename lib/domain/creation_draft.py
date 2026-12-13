@@ -96,7 +96,7 @@ BOOLEAN_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'wo
                   'workflow-preference-reuse-failures',
                   'workflow-docling-ocr', 'workflow-docling-formula', 'workflow-docling-assist', 'workflow-docling-page-review',
                   'workflow-package-review-enabled', 'workflow-director-enabled',
-                  'workflow-dialogue-style-contexts', 'workflow-native-answer-examples',
+                  'workflow-dialogue-style-contexts', 'workflow-native-answer-examples', 'workflow-knowledge-edit',
                   'workflow-human-enabled',
                   'workflow-production-enabled', 'workflow-agent-experience-enabled'}
 NODE_GENERATION_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'workflow-generation-style',

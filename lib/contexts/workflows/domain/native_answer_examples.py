@@ -1,7 +1,7 @@
 """Keep private demonstrations distinct from actual dialogue and review evidence."""
 from copy import deepcopy
 
-from lib.prompts.workflow_native_examples import NATIVE_ANSWER_EXAMPLES_V1
+from lib.prompts.workflow_native_examples import NATIVE_ANSWER_EXAMPLES_V2
 from .dialogue import dialogue_digest
 from .native_generation import native_generation_enabled
 
@@ -13,15 +13,15 @@ def freeze_native_answer_examples(recipe, default_template):
         and recipe["node_prompt_templates"][stage]["workflow.cot_native_joint"] == default_template]
     if not stages:
         return {}
-    return {"native_answer_examples_version": 1, "native_answer_example_stages": stages,
-            "native_answer_examples": deepcopy(NATIVE_ANSWER_EXAMPLES_V1)}
+    return {"native_answer_examples_version": 2, "native_answer_example_stages": stages,
+            "native_answer_examples": deepcopy(NATIVE_ANSWER_EXAMPLES_V2)}
 
 
 def draft_examples(recipe, stage, context):
     version = recipe.get("native_answer_examples_version")
     if version is None:
         return None
-    if type(version) is not int or version != 1:
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("invalid_native_answer_examples_version")
     if stage not in recipe["native_answer_example_stages"]:
         return None
@@ -36,7 +36,8 @@ def draft_examples(recipe, stage, context):
     else:
         # Unrouted mixed and unspecified tasks do not imply either source policy.
         profile = "mixed"
-        pairs = [catalog["document_reading"][0], *catalog["knowledge_application"][1:]]
+        pairs = ([catalog["document_reading"][0], *catalog["knowledge_application"][1:]]
+                 if version == 1 else [*catalog["knowledge_application"][:2], catalog["document_reading"][-1]])
     turns = []
     for question, answer in pairs:
         turns.append({"role": "user", "content": question})
@@ -44,7 +45,7 @@ def draft_examples(recipe, stage, context):
         # field belongs only to them, never to a projected historical response.
         turns.append({"role": "assistant", "content": answer, "reasoning_content": ""})
     turns.append({"role": "system", "content": catalog["closing"]})
-    return {"version": 1, "profile": profile, "opening": catalog["opening"], "turns": turns}
+    return {"version": version, "profile": profile, "opening": catalog["opening"], "turns": turns}
 
 
 def dialogue_turn_audit(native):

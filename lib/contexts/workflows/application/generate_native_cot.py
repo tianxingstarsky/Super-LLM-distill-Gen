@@ -182,6 +182,28 @@ class GenerateNativeCot:
             issues.append("native_reasoning_missing_or_invalid")
         if text_issue(answer):
             issues.append("native_answer_missing_or_invalid")
+        # Only the proposed training text is edited. The author's untouched
+        # response stays bound to its own request and is never used as a verdict.
+        edit = None
+        if (not issues and self.recipe.get("knowledge_edit_version") == 1
+                and self.stage in {"sft", "multiturn"} and context_contract
+                and context_contract.get("knowledge_application_voice")
+                and not previous and feedback_receipt is None):
+            from .edit_knowledge_reasoning import EditKnowledgeReasoning
+            original = {"id": sample["id"], "question": prompt, "answer": answer,
+                "reasoning": [reasoning], "qa_contract": qa_contract,
+                "native_generation": {"content_sha256": digest([reasoning, answer]),
+                                      "author_session": details.get("author_session")}}
+            edit = EditKnowledgeReasoning(self.port).execute(original,
+                learning_goal=context_contract["learning_goal"], stage=self.stage,
+                public_system_positions=public_note_positions)
+            if edit is not None:
+                if edit["status"] == "edited":
+                    edit["original_reasoning"] = reasoning
+                    reasoning = edit.pop("derived_reasoning")
+                    edit["derived_content_sha256"] = digest([reasoning, answer])
+                else:
+                    issues.append(edit["reason"])
         surface = training_surface_issue(reasoning, answer, visible_messages=prompt,
             contract=sample.get("qa_contract"), protocol_version=self.recipe.get("training_surface_protocol_version", 2),
             public_system_positions=public_note_positions,
@@ -260,6 +282,10 @@ class GenerateNativeCot:
                 **({"execution_state": deepcopy(execution_state)} if execution_state is not None else {}),
                 "history_status": "unchanged_not_assessed" if any(m.get("role") == "assistant" for m in prompt) else "no_assistant_history"},
             **qa_metadata(sample)}
+        if edit is not None:
+            row["native_generation"]["knowledge_edit"] = edit
+            if edit["status"] == "edited":
+                row["reasoning_origin"] = "knowledge_local_edit"
         if routed_reading:
             row["provided_source_context"] = {"version": 1, "kind": "context_provided",
                 "scope": "learner_excerpt_only", "text_sha256": digest(excerpt), "text_chars": len(excerpt),

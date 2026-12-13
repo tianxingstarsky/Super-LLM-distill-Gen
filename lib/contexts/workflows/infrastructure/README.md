@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+知识问答局部编辑通过 `CheckpointedGenerationAdapter` 和 `CheckpointedDialogueAdapter` 使用同一套原作者续接检查。严格工具请求由 `NativeFeedbackAdapter.turn` 绑定真实前缀、节点模型和账号，沿用共享并发、用量和检查点。编辑只允许一次提交，恢复相同请求复用原收据。模型身份变化、工具不可用或补丁不合规时，候选仍需复核。
+
 ``tutor_experience.py`` 复核单教师任务的收据与原生回复，分离外部原稿、实际作者动作、审查观察与工具证据。``tutor_dialogue_records.py`` 冻结本批的示范模式和选中的教师经验。Google ReasoningBank 1.2 宿主策略把示范连同模板纳入请求摘要，单独注明观察来源。仅有明确的通过或拒绝标签时返回无新增收据，不购买提炼。验证见 ``test_tutor_dialogue.py`` 和 ``test_google_reasoning_bank.py``。
 
 4.10.3 的教师反馈库将局部作答记录为 `program_framed_local_response`。采集器用冻结的输入和注册表认证具体操作，对照原始学生请求并复算实际回复。事件的 `author` 表示已发布提示由谁撰写或选择，`evidence.local_operation.task_author` 表示本轮局部任务由程序给出，`outcome` 区分已核局部值、局部值不符、卡点和未核状态。可从 `receipts.next_student` 和 `verified_submissions` 的原文位置复核提交。此类混合指导的观察保存在反馈库，单独的教师晋级指标只使用已有的合格证据。

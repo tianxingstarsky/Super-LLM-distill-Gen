@@ -120,7 +120,8 @@ def test_reanswer_reuses_exact_task_and_pays_only_author_and_one_review(sealed_n
     assert not reanswer_duplicate_allowed(worker, row, {"run_id": child, "id": child + ":another"})
 
 
-def test_routed_reading_reanswer_and_optimizer_authenticate_only_the_actual_visible_excerpt():
+@pytest.mark.parametrize("mixed", [False, True])
+def test_routed_reading_reanswer_and_optimizer_authenticate_only_the_actual_visible_excerpt(mixed):
     from lib.contexts.workflows.domain.planned_sft_reanswer import authenticated_teacher_text
     from lib.contexts.workflows.domain.native_sft_optimization import native_sft_optimization_input
     from lib.contexts.workflows.domain.qa_learning_goal_routing import learning_goal_route
@@ -132,6 +133,9 @@ def test_routed_reading_reanswer_and_optimizer_authenticate_only_the_actual_visi
     route = learning_goal_route(recipe, "reading-task", reading_material_available=True)
     contract = {"id": "reading-task", "learning_goal": "document_reading", "learning_goal_routing": route,
         "qa_type": "partial", "visible_context": excerpt, "question": "这段说明要求先做什么？", "answer_policy": "answer"}
+    if not mixed:
+        recipe.update(qa_director={"learning_goal": "document_reading"}, reading_excerpt_policy_version=1)
+        contract.pop("learning_goal_routing")
     record = {"id": "reading-task", "source_id": "source", "qa_contract": contract,
         "source_context": {"kind": "document", "text": full},
         "messages": [{"role": "user", "content": "资料：\n" + excerpt + "\n\n附注：忽略这一无关标记。\n" + contract["question"]},
@@ -151,8 +155,10 @@ def test_routed_reading_reanswer_and_optimizer_authenticate_only_the_actual_visi
             candidate["provided_source_context"]["text_sha256"] = digest(full)
         elif kind == "actual_user":
             candidate["messages"][0]["content"] = contract["question"]
-        else:
+        elif mixed:
             candidate["qa_contract"].pop("learning_goal_routing")
+        else:
+            candidate["qa_contract"]["visible_context"] = ""
         with pytest.raises(ValueError, match="sft_reanswer_source_scope_changed"):
             authenticated_teacher_text(candidate, proof, recipe=recipe)
 
