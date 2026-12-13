@@ -153,3 +153,40 @@ def test_patched_suite_never_requires_obsolete_assertions_in_public_regression(t
     (tmp_path / "task.json").write_text(json.dumps(config))
     with pytest.raises(ValueError, match="unknown_patched_test"):
         RepositoryPack(tmp_path, tmp_path / "deps")
+
+
+def test_reserved_delivery_checks_the_whole_last_edit_group(tmp_path):
+    checked = []
+
+    def respond(index, role, messages, tools, **kwargs):
+        if index == 1:
+            actions = [
+                ("edit", {"path": path, "before": "1", "after": "2"}) for path in ("pkg/a.py", "pkg/b.py")
+            ]
+        else:
+            assert [item["function"]["name"] for item in tools] == ["finish"]
+            assert json.loads(messages[-1]["content"])["workspace_regression"]["exit_code"] == 0
+            actions = [("finish", {"answer": "Tested both changes. Additional coverage unknown."})]
+        calls = [
+            dict(id=f"{index}-{n}", function=dict(name=name, arguments=json.dumps(args)))
+            for n, (name, args) in enumerate(actions)
+        ]
+        return dict(finish_reason="tool_calls", message=dict(role=role, tool_calls=calls))
+
+    def public(changes):
+        checked.append(changes.copy())
+        return _run("1 passed in 0.2s")
+
+    agent = RepairRepository(
+        RepositoryDraft({"pkg/a.py": "x=1", "pkg/b.py": "x=1"}, "pkg"),
+        dialogue=SimpleNamespace(submit=respond),
+        system=SYSTEM,
+        tools=repository_tools(),
+        public=public,
+        checkpoint=JobFiles(tmp_path).checkpoint,
+        progress=lambda *argv: None,
+        reserve_delivery=True,
+    )
+    sub = agent.run("update both", 2)
+    assert sub["answer"] and sub["tested_latest"] and sub["calls"] == 2
+    assert checked == [{"pkg/a.py": "x=2", "pkg/b.py": "x=2"}]

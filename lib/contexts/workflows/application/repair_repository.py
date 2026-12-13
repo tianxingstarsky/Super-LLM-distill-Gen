@@ -8,7 +8,19 @@ from ..domain.dialogue import dialogue_digest
 
 
 class RepairRepository:
-    def __init__(self, draft, *, dialogue, system, tools, public, checkpoint, progress, experiment=None):
+    def __init__(
+        self,
+        draft,
+        *,
+        dialogue,
+        system,
+        tools,
+        public,
+        checkpoint,
+        progress,
+        experiment=None,
+        reserve_delivery=False,
+    ):
         self.draft = draft
         self.dialogue, self.system, self.tools = dialogue, system, tools
         self.public, self.checkpoint, self.progress = public, checkpoint, progress
@@ -20,6 +32,7 @@ class RepairRepository:
         self.runs = {}
         self.experiment = experiment
         self.examples = set()
+        self.reserve_delivery = reserve_delivery
 
     def _apply(self, name, args):
         if name == "search":
@@ -80,13 +93,44 @@ class RepairRepository:
                 raise
             return {"error": str(error)[:250]}
 
+    def _tool_set(self, remaining):
+        if (
+            self.reserve_delivery
+            and remaining == 1
+            and self.draft.changes
+            and self.tested == self.draft.digest
+            and self.runs[self.tested]["exit_code"] == 0
+        ):
+            return [t for t in self.tools if t["function"]["name"] == "finish"]
+        return self.tools
+
+    def _observe(self, index, remaining, calls, call):
+        function = call["function"]
+        if self.answer or (len(calls) > 1 and function.get("name") == "finish"):
+            result = {"error": "Use finish alone after seeing test output."}
+        else:
+            result = self._dispatch(function)
+        if self.experiment:
+            result["remaining_calls"] = remaining
+        if (
+            self.reserve_delivery
+            and remaining == 1
+            and call is calls[-1]
+            and self.draft.changes
+            and self.tested != self.draft.digest
+        ):
+            result["workspace_regression"] = self._regression()
+        self.progress(index, function, result, self.draft)
+        return result
+
     def run(self, problem, max_calls):
         if type(max_calls) is not int or not 1 <= max_calls <= 256:
             raise ValueError("invalid_repository_call_limit")
         messages = [dict(role="system", content=self.system), dict(role="user", content=problem)]
         ids = set()
         for index in range(1, max_calls + 1):
-            choice = self.dialogue.submit(index, "assistant", messages, self.tools, tool_choice="required")
+            available = self._tool_set(max_calls - index + 1)
+            choice = self.dialogue.submit(index, "assistant", messages, available, tool_choice="required")
             message = choice["message"]
             calls = message.get("tool_calls")
             if (
@@ -102,16 +146,12 @@ class RepairRepository:
                 if not identifier or identifier in ids:
                     raise ValueError("invalid_repository_tool_id")
                 ids.add(identifier)
-                if self.answer or (len(calls) > 1 and function.get("name") == "finish"):
-                    result = {"error": "Use finish alone after seeing test output."}
-                else:
-                    result = self._dispatch(function)
-                if self.experiment:
-                    result["remaining_calls"] = max_calls - index
+                if available is not self.tools and function.get("name") != "finish":
+                    raise ValueError("unavailable_delivery_tool")
+                result = self._observe(index, max_calls - index, calls, call)
                 messages.append(
                     dict(role="tool", tool_call_id=identifier, content=json.dumps(result, ensure_ascii=False))
                 )
-                self.progress(index, function, result, self.draft)
             if self.answer:
                 break
         return {

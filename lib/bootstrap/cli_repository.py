@@ -57,6 +57,7 @@ def _author(pack, job, options, max_calls, protocol):
         system=system,
         tools=tools,
         experiment=pack.experiment if protocol != FIRST_VERSION else None,
+        reserve_delivery=protocol == VERSION,
         public=lambda edits: pack.check("public", edits),
         checkpoint=job.checkpoint,
         progress=progress,

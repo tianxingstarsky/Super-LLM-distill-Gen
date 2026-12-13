@@ -30,6 +30,8 @@ python -m lib.cli agent-repository --project cases/calendar --dependencies cases
 
 已有记录交给 `agent-trace` 离线索引。要观察模型动手排错时，使用单独的 `agent-sandbox`。它只接收内置项目名。不能输入外部轨迹中的命令、仓库路径或任意脚本。
 
+新任务的仓库作者协议 v3 会留出最后一次交付机会。还剩一次调用时，程序在容器内运行尚未检查的改动。当前版本通过公开回归后，最后一次调用只允许提交说明。未通过或没有提交仍保留候选补丁，所有独立验收保持不变。恢复 v1、v2 任务仍使用启动时的协议。
+
 ### 上游补丁改写了原测试时
 
 对带测试补丁的历史 Python 题目，在 `task.json` 用一个 `patched_pytest` 字段代替 `public` 和 `holdout`。提供完整的补丁后用例列表，如 `["tests/test_dates.py::test_range", "tests/test_dates.py::test_leap"]`。支持模块函数和类方法。上游仅列出函数名时，先核对所在文件，确保对应唯一。

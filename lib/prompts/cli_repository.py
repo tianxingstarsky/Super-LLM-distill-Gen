@@ -1,7 +1,8 @@
 """Repository authoring protocol. Only public code and observed tooling enter this dialogue."""
 
 FIRST_VERSION = "repository-author/1"
-VERSION = "repository-author/2"
+EXPERIMENT_VERSION = "repository-author/2"
+VERSION = "repository-author/3"
 SYSTEM = (
     "You maintain a real Python project. Resolve the complete issue in this checkout. "
     "Use the repository tools to investigate and make the changes yourself. "
@@ -66,7 +67,7 @@ def repository_protocol(version):
     tools = repository_tools()
     if version == FIRST_VERSION:
         return SYSTEM, tools
-    if version != VERSION:
+    if version not in (EXPERIMENT_VERSION, VERSION):
         raise ValueError("unsupported_repository_protocol")
     search = tools[0]["function"]["parameters"]["properties"]
     search["path_filter"]["description"] = "Part of a path, a shell glob such as *.py, or empty."
@@ -78,9 +79,16 @@ def repository_protocol(version):
             code=("string", "Independent Python script using this checkout and its installed dependencies."),
         )
     )
-    return (
+    system = (
         SYSTEM + " A tool response includes remaining model calls. Make testable edits as soon as you "
         "understand the relevant path. Check a concrete example where useful. "
         "Batch related searches or edits and reserve time for regression checks and delivery. "
         "An unchanged test result is cached. Distinguish examples actually checked from assumptions."
-    ), tools
+    )
+    if version == VERSION:
+        system += (
+            " With one model call remaining the workspace checks any untested edits automatically. "
+            "Use the final call to report what the patch really achieves and any unresolved cases. "
+            "Submitting a patch does not certify its correctness."
+        )
+    return system, tools
