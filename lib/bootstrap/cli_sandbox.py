@@ -11,14 +11,15 @@ from lib.io_utils import atomic_json
 
 
 def run_cli_sandbox(*, out, backend, task, model=None, local_url=None, context_tokens=262144,
-                    max_tokens=250000, max_calls=10, coaching=True, write_code=False, request=None):
+                    max_tokens=250000, max_calls=10, coaching=True, write_code=False, request=None,
+                    maintenance=False, handover_source=None, inspect_style=None, example=None):
     if task not in EXERCISES:
         raise ValueError("unknown_cli_exercise")
     if write_code and not model:
         raise ValueError("write_code_requires_local_model")
     if request is not None and (not model or not request.strip()):
         raise ValueError("custom_request_requires_model_and_text")
-    sandbox = CliPracticeSandbox(task, backend, write_code=write_code)
+    sandbox = CliPracticeSandbox(task, backend, write_code=write_code, handover_source=handover_source)
     directory = Path(out)
     if directory.exists():
         raise FileExistsError(directory)
@@ -28,8 +29,8 @@ def run_cli_sandbox(*, out, backend, task, model=None, local_url=None, context_t
         from .cli_practice import local_cli_actor
         actor = local_cli_actor(directory, local_url=local_url, model=model,
                                 context_tokens=context_tokens, max_tokens=max_tokens,
-                                coaching=coaching, write_code=write_code)
-        trace, report = RunCliPractice(sandbox, actor).execute(
+                                coaching=coaching, write_code=write_code, maintenance=maintenance, example=example)
+        trace, report = RunCliPractice(sandbox, actor, inspect_style=inspect_style).execute(
             f"cli-{task}-{directory.name}", max_calls, request=request)
         if request is not None:
             report["request_origin"] = "supplied"

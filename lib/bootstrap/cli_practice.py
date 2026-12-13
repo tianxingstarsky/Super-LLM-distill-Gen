@@ -28,10 +28,19 @@ class _LoopbackTutorEndpoint(TutorEndpoint):
 class _LocalCliActor:
     version = VERSION
 
-    def __init__(self, dialogue, coaching, write_code):
+    def __init__(self, dialogue, coaching, write_code, maintenance=False, example=None):
         self.dialogue = dialogue
         self.prefix = [dict(role="system", content=SYSTEM)]
-        self.coaching = coaching
+        self.coaching = coaching and not maintenance
+        if maintenance:
+            from lib.prompts import cli_maintenance
+            self.version = cli_maintenance.VERSION
+            self.prefix = [dict(role="system", content=cli_maintenance.SYSTEM)]
+            if coaching:
+                self.prefix.extend(cli_maintenance.examples())
+                if example:
+                    self.version += "+revision/1"
+                    self.prefix.extend(cli_maintenance.revision_example(example))
         self.write_code = write_code
         self.actions = None
         self.tools = []
@@ -83,5 +92,6 @@ def local_cli_dialogue(directory: Path, *, local_url: str, model: str, context_t
     return RecordedDialogue(requests, endpoint)
 
 
-def local_cli_actor(directory: Path, *, coaching: bool, write_code: bool = False, **settings):
-    return _LocalCliActor(local_cli_dialogue(directory, **settings), coaching, write_code)
+def local_cli_actor(directory: Path, *, coaching: bool, write_code: bool = False,
+                    maintenance=False, example=None, **settings):
+    return _LocalCliActor(local_cli_dialogue(directory, **settings), coaching, write_code, maintenance, example)

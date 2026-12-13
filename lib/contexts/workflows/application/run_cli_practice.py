@@ -56,9 +56,27 @@ def _perform(sandbox, function):
     return {"exit_code": None, "error": "unknown_action_or_arguments"}
 
 
+def check_submission(box):
+    """Run both checks again without exposing private test output to the author."""
+    public = box.run("test")
+    held = box.verify()
+    return {"public": public, "holdout": held,
+            "checks_passed": _successful(public, 4) and _successful(held, 2)}
+
+
 class RunCliPractice:
-    def __init__(self, sandbox, actor):
+    def __init__(self, sandbox, actor, *, inspect_style=None):
         self.sandbox, self.actor = sandbox, actor
+        self.inspect_style = inspect_style
+
+    def _tested_revision(self, observation):
+        if not _successful(observation, 4):
+            return None
+        if "compare" in self.sandbox.actions:
+            observation["comparison"] = self.sandbox.run("compare")
+        if self.inspect_style:
+            observation["style_advice"] = self.inspect_style(self.sandbox.source)
+        return self.sandbox.digest
 
     def execute(self, name, max_calls=10, *, request=None):
         if not 1 <= max_calls <= 64:
@@ -87,22 +105,17 @@ class RunCliPractice:
                 else:
                     observation = _perform(box, call.get("function") or {})
                 if observation.get("command") == "test":
-                    tested_revision = box.digest if _successful(observation, 4) else None
-                    if tested_revision and "compare" in box.actions:
-                        observation["comparison"] = box.run("compare")
+                    tested_revision = self._tested_revision(observation)
                 events.append({"tool_call_id": identifier, "observation": observation})
                 history.append({"role": "tool", "tool_call_id": identifier,
                                 "content": json.dumps(observation, ensure_ascii=False)})
         # Verify with two new environments. The author never sees the private
         # checks. A post-hoc pass does not prove the author ran its own tests.
-        public = box.run("test")
-        held = box.verify()
-        passed = _successful(public, 4) and _successful(held, 2)
         summary = {"mode": "model_practice", "environment": box.environment,
-                   "checks_passed": passed, "answered": delivered,
+                   **check_submission(box), "answered": delivered,
                    "tested_final_revision": tested_revision == box.digest,
                    "semantic_status": "not_assessed", "events": events,
-                   "public": public, "holdout": held, "usage": costs,
+                   "usage": costs,
                    "prompt_version": self.actor.version, "source_sha256": box.digest}
         trace = {"id": name, "kind": "conversation", "messages": history, "tools": self.actor.tools}
         return trace, summary

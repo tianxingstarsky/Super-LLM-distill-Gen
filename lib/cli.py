@@ -610,6 +610,27 @@ def cmd_agent_brief(args) -> int:
     return 0
 
 
+def cmd_agent_refine(args) -> int:
+    from lib.bootstrap.cli_maintenance import refine_delivery
+
+    result = refine_delivery(run=args.run, arm=args.arm, out=args.out, candidate=args.candidate)
+    if args.candidate is None:
+        print("已生成本地副本，未发送给外部模型。", result["parent_digest"])
+        return 0
+    print(json.dumps({k: result[k] for k in (
+        "functional_pass", "workload_confirmed", "semantic_status", "adopted")}))
+    return 0 if result["functional_pass"] and result["workload_confirmed"] else 1
+
+
+def cmd_agent_maintain(args) -> int:
+    from lib.bootstrap.cli_maintenance import run_maintenance
+
+    comparison = run_maintenance(**{k: v for k, v in vars(args).items() if k not in ("cmd", "func")})
+    for name, arm in comparison["arms"].items():
+        print(name, arm["status"], arm["elapsed_seconds"], "s")
+    return 0 if all(arm["status"] == "completed" for arm in comparison["arms"].values()) else 1
+
+
 def cmd_agent_sandbox(args) -> int:
     from lib.bootstrap.cli_sandbox import run_cli_sandbox
 
@@ -1364,17 +1385,28 @@ def build_parser():
     brief.add_argument("--model", help="合并多次用户发言所需的本机模型")
     brief.set_defaults(func=cmd_agent_brief)
 
+    revision = sub.add_parser("agent-refine", help="本地准备修订包，或复验修订结果。不调用外部模型")
+    revision.add_argument("--run", required=True, help="agent-maintain 输出目录")
+    revision.add_argument("--arm", choices=("control", "coached"), default="coached")
+    revision.add_argument("--out", required=True, help="新的修订包或验收结果目录")
+    revision.add_argument("--candidate", help="指定已编辑的修订包后执行验收，省略则仅准备副本")
+    revision.set_defaults(func=cmd_agent_refine)
+    trial = sub.add_parser("agent-maintain", help="用本地模型和 Linux 容器做两组独立代码接手试验")
+    trial.add_argument("--model", required=True, help="本机模型名")
+    trial.add_argument("--approved-example", help="显式选用已人工认可的其他项目修订结果作为作者示范")
+    trial.set_defaults(func=cmd_agent_maintain)
     box = sub.add_parser("agent-sandbox", help="隔离运行内置代码任务，默认仅自检，无模型调用")
     box.add_argument("--backend", required=True, choices=("linux", "macos", "powershell"))
-    box.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
-    box.add_argument("--out", required=True, help="新建独立运行目录")
     box.add_argument("--model", help="指定本机模型后由模型自主操作")
-    box.add_argument("--request", help="以这一次用户发言替代完整练习说明，不改变工程或独立验收")
-    for local in (brief, box):
+    for runner in (box, trial):
+        runner.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
+        runner.add_argument("--out", required=True, help="新建独立运行目录")
+        runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
+        runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
+    for local in (brief, box, trial):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)
         local.add_argument("--max-tokens", type=int, default=250000)
-    box.add_argument("--max-calls", type=int, default=10)
     box.add_argument("--no-coaching", action="store_false", dest="coaching", help="不使用多轮示范")
     box.add_argument("--write-code", action="store_true", help="仅限 Linux 容器，模型自行编写目标模块")
     box.set_defaults(func=cmd_agent_sandbox)
@@ -1387,7 +1419,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox"):
+        if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox", "agent-maintain", "agent-refine"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

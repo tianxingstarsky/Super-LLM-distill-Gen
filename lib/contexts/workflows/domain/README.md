@@ -2,6 +2,10 @@
 
 `cli_exercises.py` 定义独立的小型维护项目和可执行行为用例。公开检查、隐藏验收、经审阅的固定实现和候选补丁分别维护。新增题目时核对动作表与适用后端，参见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
 
+`maintenance_project(task, source)` 在初版验收后为接手者创建独立项目。新增需求分别是分页快照、同名文件汇总、可配置的成功返回码。初版不包含这些需求。接手项目仅在 Linux 离线容器中运行，前后对照使用原调用方式，新增能力另有四项公开测试和两项隐藏测试。原功能仍需用原项目独立验收。
+
+`maintenance_metrics.py` 描述代码行与顶层函数变化。`maintenance_workloads.py` 定义交付后使用的固定输入和预期结果。两者均不调用模型，也不对代码可维护性打总分。
+
 `cli_trajectory.py` 从已归一的会话中提取终端调用和观察。对外入口是 `workflows.api.inspect_cli_trajectory`。调用 ID 决定配对，参数和用户轮次决定能否关联复查。退出状态、日志行号和交付情况分别记录。默认编辑器能把唯一一次局部编辑指向更早的操作轮，发包只包含该轮之前的证据与该轮原响应。回归见 `tests/test_agent_trajectory_optimization.py`。
 
 `visual_revision.py` 核对稿件、视角、测量项目与口径是否可比。只有像素变化且有具体依据的对照才能用于提炼。

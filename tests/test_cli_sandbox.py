@@ -1,11 +1,17 @@
 """Safety and evidence boundaries. OS exercises run separately on actual backends."""
 import json
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
 
 from lib.contexts.workflows.application.condense_agent_request import condense_agent_request
+from lib.contexts.workflows.application.cli_revision import evaluate_revision
+from lib.contexts.workflows.application.measure_cli_maintenance import MeasureCliMaintenance
 from lib.contexts.workflows.application.run_cli_practice import RunCliPractice
+from lib.contexts.workflows.infrastructure.cli_revision_store import (
+    load_approved_example, prepare_pack, proposed_files, save_revision,
+)
 from lib.contexts.workflows.infrastructure.cli_sandbox import CliPracticeSandbox
 
 
@@ -38,6 +44,54 @@ def test_generated_modules_never_reach_native_shells(backend):
         project.replace_module("pass")
     with pytest.raises(ValueError, match="unknown_cli_action"):
         project.run("test; another-program")
+    with pytest.raises(ValueError, match="handover_requires_linux"):
+        CliPracticeSandbox("manifest", backend, handover_source="pass")
+
+
+def test_handover_has_no_author_history_and_must_still_satisfy_old_calls():
+    calls = []
+
+    def practice(stage, **kwargs):
+        calls.append((stage, kwargs))
+        source = "def f(x): return x" if stage == "author" else "def f(x, limit): return x[:limit]"
+        return dict(initial_source=kwargs.get("handover_source", ""), final_source=source,
+                    usage=[], events=[], prompt_version="fixture", coaching=kwargs["coaching"],
+                    source_sha256=sha256(source.encode()).hexdigest(), checks_passed=True,
+                    answered=True, tested_final_revision=True)
+
+    use_case = MeasureCliMaintenance(practice, lambda _: {"checks_passed": False}, lambda _: {})
+    trial = use_case.run(coached=True, request="原任务")
+    assert calls == [("author", {"coaching": True, "request": "原任务"}),
+                     ("handover", {"coaching": False, "handover_source": "def f(x): return x"})]
+    assert trial["handover"]["change"]["changed_public_signatures"] == ["f"]
+    assert not trial["functional_pass"] and trial["status"] == "handover_failed"
+
+
+def test_revisions_are_parent_bound_non_adopting_and_excluded_from_the_same_project(tmp_path):
+    initial = "def page(rows): return list(rows)[:1]"
+    parent = dict(version=1, task="pagination", arm="coached", module="pagination.py",
+                  source=initial, source_sha256=sha256(initial.encode()).hexdigest(),
+                  answer="已返回第一行", goals=["返回第一行", "支持大列表"])
+    pack = tmp_path / "pack"
+    prepare_pack(pack, parent, {})
+    assert set(p.name for p in pack.iterdir()) == {"answer.md", "TASK.md", "binding.json", "pagination.py.txt"}
+    with pytest.raises(ValueError, match="revision_parent_mismatch"):
+        proposed_files(pack, dict(parent, goals=["不同的任务"]))
+    code = "def page(rows): return rows[:1]"
+    (pack / "pagination.py.txt").write_bytes(code.encode())
+    source, answer = proposed_files(pack, parent)
+    old = {"checks_passed": True, "profile": {"measurement": {"output_matches": True}}}
+    report = evaluate_revision(parent, source, answer, check=lambda _: (old, {"checks_passed": True}),
+                               style=lambda _: {})
+    folder = tmp_path / "verified"
+    save_revision(folder, parent, source, answer, report)
+    assert not report["adopted"] and report["semantic_status"] == "not_assessed"
+    assert load_approved_example(folder, "manifest")["after"] == code
+    with pytest.raises(ValueError, match="cannot_teach_same_project"):
+        load_approved_example(folder, "pagination")
+    (folder / "answer.md").write_text("unverified", encoding="utf-8")
+    with pytest.raises(ValueError, match="revised_example_mismatch"):
+        load_approved_example(folder, "manifest")
 
 
 def test_rejected_actions_missing_test_summary_and_stale_revision_cannot_pass():

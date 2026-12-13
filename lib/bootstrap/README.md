@@ -4,6 +4,8 @@
 
 `cli_sandbox.run_cli_sandbox` 装配内置任务、沙箱和可选的 `cli_practice.local_cli_actor`。默认无模型自检，模型运行复用本地教学槽位与请求收据。详见 [CLI 代码练习](../../docs/architecture/cli-sandbox.md)。
 
+`cli_maintenance.run_maintenance` 装配作者对照与独立接手，`refine_delivery` 只处理所选组的本地修订副本和容器复验。外部编辑者没有运行时入口。
+
 `agent_optimization.visual_revision_learning` 按媒介隔离视觉返修经验。查看[实测、提炼和试用](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md#视觉返修的证据与试用)。
 
 `agent_optimization.guide_rendered_agent` 支持验收时附带原图测量和通用观察方法。`recorded_agent_optimizer` 可单独选择作者图文课例。两者都由宿主显式授权，使用同一幅当前作品的渲染凭据。

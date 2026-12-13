@@ -14,7 +14,8 @@ import time
 import uuid
 
 from lib.io_utils import quiet_process
-from ..domain.cli_exercises import EXERCISES
+from ..domain.cli_exercises import EXERCISES, maintenance_project
+from ..domain.maintenance_workloads import workload
 
 # Python 3.12 slim, pinned multi-arch manifest. Never pull during a task.
 IMAGE = "docker.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
@@ -112,11 +113,12 @@ def _native_run(backend, payload):
         env = {"HOME": str(task), "TMPDIR": str(task), "TEMP": str(task), "TMP": str(task),
                "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
         if backend == "powershell":
-            shell = Path(os.environ.get("SystemRoot", "")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            system_root = os.environ.get("SYSTEMROOT", "")
+            shell = Path(system_root) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             if sys.platform != "win32" or not shell.is_file():
                 raise ValueError("native_windows_powershell_required")
-            env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=str(task),
-                       PATH=str(Path(os.environ["SystemRoot"]) / "System32"), PATHEXT=".EXE",
+            env.update(SystemRoot=system_root, USERPROFILE=str(task),
+                       PATH=str(Path(system_root) / "System32"), PATHEXT=".EXE",
                        PSModulePath="", POWERSHELL_TELEMETRY_OPTOUT="1", PYBIN=sys.executable)
             # All argv entries here are internal ASCII filenames or patch IDs.
             command = [shell, "-NonInteractive", "-NoLogo", "-NoProfile", "-Command",
@@ -147,15 +149,21 @@ def _native_run(backend, payload):
 class CliPracticeSandbox:
     """Carry only one source file across clean per-action environments."""
 
-    def __init__(self, exercise, backend, *, write_code=False):
+    def __init__(self, exercise, backend, *, write_code=False, handover_source=None):
         if backend not in ("linux", "macos", "powershell"):
             raise ValueError("unknown_cli_backend")
         if write_code and backend != "linux":
             raise ValueError("generated_code_requires_linux_container")
         self.exercise = EXERCISES[exercise]
+        if handover_source is not None:
+            if not write_code or backend != "linux":
+                raise ValueError("handover_requires_linux_write_code")
+            self._validate_source(handover_source)
+            self.exercise = maintenance_project(exercise, handover_source)
         if not write_code and "solution" not in self.exercise:
             raise ValueError("exercise_requires_write_code")
         self._backend, self._write = backend, write_code
+        self._task = exercise
         self._module = self.exercise["module"]
         self._source = self.exercise["files"][self._module]
         self.actions = {k: v for k, v in self.exercise["actions"].items()
@@ -174,11 +182,15 @@ class CliPracticeSandbox:
     def digest(self):
         return sha256(self._source.encode()).hexdigest()
 
+    @staticmethod
+    def _validate_source(source):
+        if not isinstance(source, str) or not source.strip() or len(source.encode()) > _LIMIT or "\x00" in source:
+            raise ValueError("invalid_module_source")
+
     def replace_module(self, source):
         if not self._write or self._backend != "linux":
             raise ValueError("generated_code_requires_linux_container")
-        if not isinstance(source, str) or not source.strip() or len(source.encode()) > _LIMIT or "\x00" in source:
-            raise ValueError("invalid_module_source")
+        self._validate_source(source)
         self._source = source
         return {"module": self._module, "sha256": self.digest, "status": "staged_not_tested"}
 
@@ -186,10 +198,30 @@ class CliPracticeSandbox:
         if action not in self.actions:
             raise ValueError("unknown_cli_action")
         argv = self.exercise["programs"][action]
-        return self._run(action, argv, self.exercise["files"][argv[0]])
+        observation = self._run(action, argv, self.exercise["files"][argv[0]])
+        if action == "inspect" and self.exercise.get("contract"):
+            observation["public_contract"] = self.exercise["contract"]
+        return observation
 
     def verify(self):
         return self._run("verify", ["verify.py"], self.exercise["verify"])
+
+    def profile_change(self):
+        """Observe allocations in the container. Never register this as an author tool."""
+        if not self._write or self._backend != "linux":
+            raise ValueError("profiling_requires_linux_write_code")
+        name, script = workload(self._task)
+        record = self._run("profile", ["profile.py"], script)
+        evidence = {"workload": name, "record": record, "measurement": None}
+        if record["exit_code"] == 0 and not record["truncated"] and not record["stderr"]:
+            try:
+                value = json.loads(record["stdout"])
+                if (type(value["output_matches"]) is bool
+                        and all(type(value[k]) is int and value[k] >= 0 for k in ("peak_bytes", "elapsed_ns"))):
+                    evidence["measurement"] = value
+            except (ValueError, TypeError, KeyError, RecursionError):
+                pass
+        return evidence
 
     def check_environment(self):
         probe = self._run("probe", ["probe.py"], _PROBE)

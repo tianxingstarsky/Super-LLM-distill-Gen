@@ -4,6 +4,8 @@
 
 `RunCliPractice` 接收受限沙箱和模型决策端口。每轮一项操作，记录实际观察，将交付、模型复测和独立验收分开。`exercise_backend` 只验证平台。见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
 
+`MeasureCliMaintenance` 将已交付模块传给独立会话，分别记录接手改动、旧行为回归和负载输出。 `cli_revision.py` 绑定父稿、核对修订与跨题示范资格，保留人工采用决定。回归见 `tests/test_cli_sandbox.py`。
+
 `LearnVisualRevisions` 记录一对真实稿件的对照，按观察编号提炼候选经验，允许作者按条目试用。无法判断的版本只存档。
 
 `distill_verified_edits` 从完整的单次会话提出文件快照练习。宿主核验针对该版本的独立行为证据后，才可再次调用生成独立的 `sample`。只导出该字段，避免将旧失败命令或审查批注写入示范。原轨迹保持不变。用法和证据约定见[轨迹优化](../../../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。

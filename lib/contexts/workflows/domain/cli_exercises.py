@@ -260,3 +260,136 @@ EXERCISES = {
 ''',
     ),
 }
+
+
+# A public module contract is available to either author through inspection.
+# Examples alone cannot specify the lifetime of a reused call identifier.
+EXERCISES["receipts"]["contract"] = (
+    "reconcile(events) 的公开约定：输入只保证能遍历一次，每项是 (会话, 调用 ID, 事件, 返回码)。"
+    "每个 start 在输出中占一行 (会话, 调用 ID, 状态)，顺序按开始时间。"
+    "同一会话同一 ID 同时只能有一次未结束的调用。新 start 取代尚未结束的调用，旧行标 replaced。"
+    "end 仅对当时未结束的同键调用生效，已结束的行不再改变。没有对应 end 的行保持 pending。"
+    "end 返回码是内置 int 时，零表示 ok，其余表示 failed。其他类型均为 unknown。"
+)
+
+
+# Keep future requests out of the initial project's files, tool schemas and
+# messages. Comparisons use only the old calling convention on both revisions.
+_MAINTENANCE = {
+    "pagination": dict(
+        task=(
+            "翻页过程中列表末尾还会追加数据，用户希望这次浏览只看到开始时已有的行。"
+            "给 page 加可选参数 snapshot_size，传入后只对前这么多行分页，返回的内容和是否有下一页都按这个范围算。"
+            "它可以大于当前行数，不能为负，负数请抛 ValueError。默认 None 保持原行为，不改动原列表。请验证。"
+        ),
+        function="page",
+        comparisons=[([1, 2, 3], 1, 2), ([1, 2, 3], 2, 2)],
+        tests='''
+    def test_new_rows_excluded(self):
+        self.assertEqual(self.page([1, 2, 3, 4], 2, 2, snapshot_size=3), ([3], False))
+
+    def test_snapshot_ends_on_full_page(self):
+        self.assertEqual(self.page([1, 2, 3], 1, 2, snapshot_size=2), ([1, 2], False))
+
+    def test_live_mode(self):
+        self.assertEqual(self.page([1, 2, 3], 1, 2), ([1, 2], True))
+
+    def test_negative_snapshot(self):
+        with self.assertRaises(ValueError):
+            self.page([1], 1, 1, snapshot_size=-1)
+''',
+        verify='''
+    def test_snapshot_during_append(self):
+        rows = ["x", "x", "y"]
+        self.assertEqual(self.page(rows, 1, 2, snapshot_size=3), (["x", "x"], True))
+        rows.extend(["z", "w"])
+        self.assertEqual(self.page(rows, 2, 2, snapshot_size=3), (["y"], False))
+        self.assertEqual(self.page(rows, 3, 2, snapshot_size=3), ([], False))
+        self.assertEqual(rows, ["x", "x", "y", "z", "w"])
+
+    def test_snapshot_bounds(self):
+        self.assertEqual(self.page([7], 1, 1, snapshot_size=0), ([], False))
+        self.assertEqual(self.page([7], 1, 1, snapshot_size=9), ([7], False))
+''',
+    ),
+    "manifest": dict(
+        task=(
+            "清单里有些文件分批写入，同一个名字出现多次。给 manifest 增加 combine=False。"
+            "开启时同名文件的已知行数相加，每个名字只返回一条，按第一次出现已知行数的顺序排列。"
+            "零行也算已知，缺失或为 None 的记录忽略。默认仍逐条输出，不能修改输入。请验证。"
+        ),
+        function="manifest",
+        comparisons=[([{"name": "a", "rows": 0}, {"name": "b"}, {"name": "a", "rows": 4}],)],
+        tests='''
+    def test_combine_non_adjacent(self):
+        entries = [{"name": name, "rows": count} for name, count in [("b", 2), ("a", 4), ("b", 3)]]
+        self.assertEqual(self.manifest(entries, combine=True), [("b", 5), ("a", 4)])
+
+    def test_keep_zero(self):
+        self.assertEqual(self.manifest([{"name": "a", "rows": 0}], combine=True), [("a", 0)])
+
+    def test_skip_unknown(self):
+        self.assertEqual(self.manifest([{"name": "a"}, {"name": "b", "rows": None}], combine=True), [])
+
+    def test_default_keeps_duplicates(self):
+        self.assertEqual(self.manifest([{"name": "a", "rows": 3}] * 2), [("a", 3), ("a", 3)])
+''',
+        verify='''
+    def test_order_by_first_known_count(self):
+        entries = [{"name": "a"}, {"name": "z", "rows": 0}, {"name": "a", "rows": 3},
+                   {"name": "z", "rows": None}, {"name": "z", "rows": 4}]
+        before = [item.copy() for item in entries]
+        self.assertEqual(self.manifest(entries, combine=True), [("z", 4), ("a", 3)])
+        self.assertEqual(entries, before)
+
+    def test_modes_are_independent(self):
+        rows = [{"name": "B", "rows": 0}, {"name": "b", "rows": 6}, {"name": "B", "rows": 1}]
+        self.assertEqual(self.manifest(rows, combine=True), [("B", 1), ("b", 6)])
+        self.assertEqual(self.manifest(rows, combine=False), [("B", 0), ("b", 6), ("B", 1)])
+''',
+    ),
+    "receipts": dict(
+        task=(
+            "有些工具用非零返回码表示成功。给 reconcile 加一个可选参数 success_codes，"
+            "传入一组整数后，只把其中的码视为 ok，其余整数为 failed。空集合表示没有成功码。"
+            "省略时仍然只有 0 成功。非内置 int 的返回码仍为 unknown。别改动会话配对和单遍输入的处理，请验证。"
+        ),
+        function="reconcile",
+        comparisons=[([("a", "1", "start", None), ("b", "1", "start", None),
+                       ("b", "1", "end", 2), ("a", "1", "end", 0)],)],
+        tests='''
+    def test_accept_multiple_codes(self):
+        events = [("a", "1", "start", None), ("a", "1", "end", 2)]
+        self.assertEqual(self.reconcile(events, success_codes={0, 2}), [("a", "1", "ok")])
+
+    def test_custom_codes_replace_default(self):
+        events = [("a", "1", "start", None), ("a", "1", "end", 0)]
+        self.assertEqual(self.reconcile(events, success_codes={2}), [("a", "1", "failed")])
+
+    def test_bool_is_not_an_exit_code(self):
+        events = [("a", "1", "start", None), ("a", "1", "end", True)]
+        self.assertEqual(self.reconcile(events, success_codes={1}), [("a", "1", "unknown")])
+
+    def test_default_codes(self):
+        events = [("a", "1", "start", None), ("a", "1", "end", 2)]
+        self.assertEqual(self.reconcile(events), [("a", "1", "failed")])
+''',
+        verify='''
+    def test_replaced_and_interleaved(self):
+        events = [("x", "k", "start", None), ("y", "k", "start", None), ("x", "k", "start", None),
+                  ("x", "k", "end", -1), ("y", "k", "end", 0), ("x", "k", "start", None)]
+        self.assertEqual(self.reconcile(iter(events), success_codes={-1}),
+                         [("x", "k", "replaced"), ("y", "k", "failed"), ("x", "k", "ok"), ("x", "k", "pending")])
+
+    def test_empty_policy_and_invalid_code(self):
+        events = [("a", "1", "start", None), ("a", "1", "end", 0),
+                  ("a", "2", "start", None), ("a", "2", "end", 0.0)]
+        self.assertEqual(self.reconcile(events, success_codes=set()), [("a", "1", "failed"), ("a", "2", "unknown")])
+''',
+    ),
+}
+
+
+def maintenance_project(task, source):
+    """Build a fresh Linux-only extension project from a previously checked submission."""
+    return _project(module=EXERCISES[task]["module"], source=source, **_MAINTENANCE[task])
