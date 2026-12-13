@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`agent_brief.write_agent_brief` 读取指定的一条标准轨迹，复用本机对话和收据适配器，只生成请求提案。调用方式见[一问任务](../../docs/architecture/cli-sandbox.md#将多轮任务整理成一问)。
+
 `cli_sandbox.run_cli_sandbox` 装配内置任务、沙箱和可选的 `cli_practice.local_cli_actor`。默认无模型自检，模型运行复用本地教学槽位与请求收据。详见 [CLI 代码练习](../../docs/architecture/cli-sandbox.md)。
 
 `agent_optimization.visual_revision_learning` 按媒介隔离视觉返修经验。查看[实测、提炼和试用](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md#视觉返修的证据与试用)。

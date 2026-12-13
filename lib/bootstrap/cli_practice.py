@@ -62,9 +62,8 @@ class _LocalCliActor:
         return choice["message"], usage
 
 
-def local_cli_actor(directory: Path, *, local_url: str, model: str, context_tokens: int,
-                    max_tokens: int, coaching: bool, write_code: bool = False):
-    """Check the local server and reserve a fresh receipt directory. Only decide requests inference."""
+def local_cli_dialogue(directory: Path, *, local_url: str, model: str, context_tokens: int, max_tokens: int):
+    """Check a local endpoint and reserve a new, isolated receipt directory."""
     url = local_url.rstrip("/").removesuffix("/v1")
     parts = urlsplit(url)
     if (parts.scheme not in {"http", "https"} or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
@@ -81,4 +80,8 @@ def local_cli_actor(directory: Path, *, local_url: str, model: str, context_toke
     requests = Path(directory) / "requests"
     endpoint.configure_output(requests, max_tokens)
     requests.mkdir(parents=True, exist_ok=False)
-    return _LocalCliActor(RecordedDialogue(requests, endpoint), coaching, write_code)
+    return RecordedDialogue(requests, endpoint)
+
+
+def local_cli_actor(directory: Path, *, coaching: bool, write_code: bool = False, **settings):
+    return _LocalCliActor(local_cli_dialogue(directory, **settings), coaching, write_code)

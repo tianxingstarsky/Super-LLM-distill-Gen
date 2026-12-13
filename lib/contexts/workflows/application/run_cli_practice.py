@@ -60,11 +60,11 @@ class RunCliPractice:
     def __init__(self, sandbox, actor):
         self.sandbox, self.actor = sandbox, actor
 
-    def execute(self, name, max_calls=10):
+    def execute(self, name, max_calls=10, *, request=None):
         if not 1 <= max_calls <= 64:
             raise ValueError("cli_practice_call_limit")
         box = self.sandbox
-        history = [{"role": "user", "content": box.exercise["task"]}]
+        history = [{"role": "user", "content": box.exercise["task"] if request is None else request}]
         ids, costs, events = set(), [], []
         delivered, tested_revision = False, None
         for _ in range(max_calls):

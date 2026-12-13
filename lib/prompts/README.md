@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`agent_brief.py` 负责将用户原话整理成一次请求，区分原始目标与事后授权。它不执行工具，也不向执行者传递旧答案。
+
 `cli_practice.py` 维护独立终端练习的角色说明、工具定义与少量可选示范。仅提供对照动作的题目引入改前改后的举例。已记录轨迹的只读编辑另用 `workflow_agent_trajectory_optimization.py`。
 
 传入已绑定的实测快照时，视觉指导使用 1.5.0，要求交代部件、位置、单位和适用范围。作者可用 `agent_visual_author.visual_memory_dialogue` 试用指定的返修经验。审查员不接收作者的经验对话。

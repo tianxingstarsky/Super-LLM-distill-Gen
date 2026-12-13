@@ -601,6 +601,15 @@ def cmd_agent_gen(args) -> int:
     return 0
 
 
+def cmd_agent_brief(args) -> int:
+    from lib.bootstrap.agent_brief import write_agent_brief
+
+    brief = write_agent_brief(args.input, line=args.line, turns=args.turns, out=args.out, model=args.model,
+                              local_url=args.local_url, context_tokens=args.context_tokens, max_tokens=args.max_tokens)
+    print(json.dumps(brief, ensure_ascii=False))
+    return 0
+
+
 def cmd_agent_sandbox(args) -> int:
     from lib.bootstrap.cli_sandbox import run_cli_sandbox
 
@@ -1347,14 +1356,24 @@ def build_parser():
     p_trace.add_argument("--out", help="新建 JSONL 报告文件，默认写入标准输出")
     p_trace.set_defaults(func=cmd_agent_trace)
 
+    brief = sub.add_parser("agent-brief", help="仅将用户原话合成一条候选请求，不执行工具")
+    brief.add_argument("--input", required=True, help="标准 messages 轨迹的 JSONL 或单个 JSON 对象")
+    brief.add_argument("--line", type=int, default=1, help="JSONL 行号，从 1 开始")
+    brief.add_argument("--turns", type=int, help="只取前 N 次用户发言，默认全部")
+    brief.add_argument("--out", required=True, help="新建独立输出目录")
+    brief.add_argument("--model", help="合并多次用户发言所需的本机模型")
+    brief.set_defaults(func=cmd_agent_brief)
+
     box = sub.add_parser("agent-sandbox", help="隔离运行内置代码任务，默认仅自检，无模型调用")
     box.add_argument("--backend", required=True, choices=("linux", "macos", "powershell"))
     box.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
     box.add_argument("--out", required=True, help="新建独立运行目录")
     box.add_argument("--model", help="指定本机模型后由模型自主操作")
-    box.add_argument("--local-url", default="http://127.0.0.1:8080")
-    box.add_argument("--context-tokens", type=int, default=262144)
-    box.add_argument("--max-tokens", type=int, default=250000)
+    box.add_argument("--request", help="以这一次用户发言替代完整练习说明，不改变工程或独立验收")
+    for local in (brief, box):
+        local.add_argument("--local-url", default="http://127.0.0.1:8080")
+        local.add_argument("--context-tokens", type=int, default=262144)
+        local.add_argument("--max-tokens", type=int, default=250000)
     box.add_argument("--max-calls", type=int, default=10)
     box.add_argument("--no-coaching", action="store_false", dest="coaching", help="不使用多轮示范")
     box.add_argument("--write-code", action="store_true", help="仅限 Linux 容器，模型自行编写目标模块")
@@ -1368,7 +1387,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.cmd in ("workspace", "agent-trace", "agent-sandbox"):
+        if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

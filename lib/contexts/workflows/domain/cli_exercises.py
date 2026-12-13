@@ -26,20 +26,35 @@ raise SystemExit(0 if outcome.testsRun and outcome.wasSuccessful() and not outco
 '''
 
 
-def _project(*, task, module, function, source, tests, verify):
+def _project(*, task, module, function, source, tests, verify, comparisons):
     inspect_source = f'''from pathlib import Path
 
 target = Path({module!r})
 print(target.name)
 for number, line in enumerate(target.read_text(encoding="utf-8").splitlines(), 1):
     print(f"{{number:3}}  {{line}}")
+print("test_module.py", {tests!r})
+'''
+    # The same public inputs go through both revisions, with no expected answer
+    # or holdout source in the authoring environment.
+    compare = source + f'''
+from copy import deepcopy
+from runpy import run_path
+
+current = run_path({module!r})[{function!r}]
+for args in {comparisons!r}:
+    print("input", args)
+    print("original", {function}(*deepcopy(args)))
+    print("current", current(*deepcopy(args)))
 '''
     return {
         "task": task, "module": module,
-        "files": {module: source, "inspect_source.py": inspect_source,
+        "files": {module: source, "inspect_source.py": inspect_source, "compare.py": compare,
                   "test_module.py": _tests(module, function, tests, report=True)},
-        "actions": {"inspect": f"查看 {module} 的当前源码和行号", "test": "运行项目的 unittest 回归测试"},
-        "programs": {"inspect": ["inspect_source.py"], "test": ["test_module.py"]},
+        "actions": {"inspect": f"查看 {module} 的当前源码、行号与公开测试用例",
+                    "test": "运行 unittest 回归测试，通过后附相同输入的改前和改后输出",
+                    "compare": "用公开示例分别执行原版和当前版，列出输入和两次输出"},
+        "programs": {"inspect": ["inspect_source.py"], "test": ["test_module.py"], "compare": ["compare.py"]},
         "verify": _tests(module, function, verify, report=False),
     }
 
@@ -85,6 +100,8 @@ EXERCISES = {
             "其它值包括布尔值为 unknown。不要更改输入。请简要举例解释乱序场景。"
         ),
         module="receipts.py", function="reconcile",
+        comparisons=[([("a", "1", "start", None), ("b", "1", "start", None),
+                       ("b", "1", "end", 0), ("a", "1", "end", 7)],)],
         source='''def reconcile(events):
     complete = {}
     for session, key, kind, code in events:
@@ -135,6 +152,7 @@ EXERCISES = {
         ),
         module="pagination.py",
         function="page",
+        comparisons=[([8, 3], 1, 2), ([8, 3, 5], 1, 2), ([8, 3, 5, 2], 1, 2)],
         source='''def page(rows, number, size):
     if number < 1 or size < 1:
         raise ValueError("page number and size must be positive")
@@ -195,6 +213,8 @@ EXERCISES = {
         ),
         module="manifest.py",
         function="manifest",
+        comparisons=[([{"name": "a", "rows": 0}, {"name": "b", "rows": None},
+                       {"name": "c"}, {"name": "d", "rows": 9}],)],
         source='''def manifest(entries):
     files = []
     for item in entries:
@@ -240,20 +260,3 @@ EXERCISES = {
 ''',
     ),
 }
-
-
-# Separate from the holdout. This shows both actual results on one identical,
-# public example, so an author can check which session the bug affected.
-_receipts = EXERCISES["receipts"]
-_receipts["actions"]["test"] += "，通过后附同一输入的改前和改后输出"
-_receipts["actions"]["compare"] = "在同一组跨会话乱序日志上分别执行原版和当前版，列出输入和两次输出"
-_receipts["programs"]["compare"] = ["compare.py"]
-_receipts["files"]["compare.py"] = _receipts["files"]["receipts.py"] + '''
-from runpy import run_path
-
-events = [("a", "1", "start", None), ("b", "1", "start", None),
-          ("b", "1", "end", 0), ("a", "1", "end", 7)]
-print("events", events)
-print("original", reconcile(events.copy()))
-print("current", run_path("receipts.py")["reconcile"](events.copy()))
-'''
