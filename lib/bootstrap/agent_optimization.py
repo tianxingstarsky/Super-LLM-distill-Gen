@@ -31,7 +31,7 @@ def freeze_agent_reasoning_memory(experience, *, google=None):
     return {**body, "sha256": dialogue_digest(body)}
 
 
-def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, study_directory=None, studies=()):
+def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, study_directory=None, studies=(), frames=()):
     """Only an explicit visual handoff can give the editor illustration lessons."""
     examples = ()
     if studies:
@@ -41,12 +41,13 @@ def recorded_agent_optimizer(runtime, *, render_directory=None, image=None, stud
         examples = visual_study_dialogue(study_directory, studies)
     return OptimizeRecordedAgent(RecordedAgentOptimizationAdapter(runtime,
         google_reasoning_bank_application(), experience_evolution_application(),
-        render_directory=render_directory, image=image, study_messages=examples), runtime.recipe.get("conversation_reasoning"),
+        render_directory=render_directory, image=image, study_messages=examples, frames=frames),
+        runtime.recipe.get("conversation_reasoning"),
         coaching_version=runtime.recipe.get("agent_edit_coaching", {}).get("version"))
 
 
 def guide_rendered_agent(unit, *, local_url, model, runtime_root, output, directory, image,
-                         artifact_sha256, image_sha256, kind, studies=(), inspection=None):
+                         artifact_sha256, image_sha256, kind, studies=(), inspection=None, frames=()):
     """Opt-in inspection. Imported files cannot enable a model call or select a local path."""
     from urllib.parse import urlsplit
     from pathlib import Path
@@ -64,4 +65,4 @@ def guide_rendered_agent(unit, *, local_url, model, runtime_root, output, direct
     endpoint.configure_output(output)
     return inspect_agent_render(endpoint, unit, directory=directory, image=image, output=output,
                                 artifact_sha256=artifact_sha256, image_sha256=image_sha256, kind=kind,
-                                studies=studies, inspection=inspection)
+                                studies=studies, inspection=inspection, frames=frames)

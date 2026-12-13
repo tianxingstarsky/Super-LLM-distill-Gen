@@ -49,9 +49,40 @@ editor = recorded_agent_optimizer(runtime, render_directory=render_dir, image="r
 rows = editor.execute(unit, visual_advice=advice)
 ```
 
-支持 `ui`、`graphic` 和 `3d`。本机视觉模型须通过 `/props` 声明看图能力。指导员只看原任务的用户要求、所绑定的单张画面和可提取的 SVG 文字元素。修改后重新渲染并传入新摘要，相同输入复用原收据。图片由宿主显式提供，导入文件不能擅自访问本地路径、启用额外调用。声明的摘要只能绑定输入，不能独立证明图片由指定源码渲染而来。
+支持 `ui`、`graphic`、`3d`、`character`、`svg_motion` 和 `motion_3d`。本机视觉模型须通过 `/props` 声明看图能力。指导员看原任务的用户要求、所绑定的实际画面和可提取的 SVG 文字元素。修改后重新渲染并传入新摘要，相同输入复用原收据。图片由宿主显式提供，导入文件不能擅自访问本地路径、启用额外调用。声明的摘要只能绑定输入，不能独立证明图片由指定源码渲染而来。
 
-单图不能确认交互、背面、拓扑或动画。指导员报告保留项、可定位缺陷与无法确认项。末轮作者使用同名本机视觉模型，接收建议和同一张图，不能只凭文字推断渲染效果。缺陷留待处理，不自动改写已完成的作品。早期助手轮、新旧稿不匹配及被修改的报告不得使用。常规导入没有图片时不触发视觉指导，控制台尚无单独的渲染附件入口。
+单图不能确认交互、背面、拓扑或动画。指导员报告保留项、可定位缺陷与无法确认项。末轮作者使用同名本机视觉模型，接收建议和同一组图。缺陷留待处理，不自动改写已完成的作品。早期助手轮、新旧稿不匹配及被修改的报告不得使用。常规导入没有图片时不触发视觉指导，控制台尚无单独的渲染附件入口。
+
+### 多视角、时间采样和局部图
+
+把同一件作品的正面与斜视，或同一镜头的一组时刻放进一次请求。宿主将同一个 `frames` 传入 `guide_rendered_agent` 和 `recorded_agent_optimizer`。第一个元素要与单图入口的 `image` 和 `image_sha256` 一致。动画用递增的整数毫秒，首尾像素允许相同。建模用互不重复的 `view` 机位名替代 `time_ms`。局部图可选，每帧的 `detail` 只描述位置，不能把答案或返工结论写进去。
+
+```python
+import json
+from pathlib import Path
+
+lessons = Path("configs/visual-studies")
+catalog = json.loads((lessons / "curriculum.json").read_bytes())
+selected = [s for s in catalog if s["kind"] == "motion_3d"]
+frames = [
+    dict(image=name, image_sha256=digest, artifact_sha256=source_hash, time_ms=ms)
+    for ms, name, digest in rendered_samples
+]
+frames[1]["detail"] = dict(image=detail_name, image_sha256=detail_hash,
+                           artifact_sha256=source_hash, region="右侧连接件放大")
+advice = guide_rendered_agent(
+    unit, local_url=local_url, model=model, runtime_root=root, output=output,
+    directory=render_dir, image=frames[0]["image"], image_sha256=frames[0]["image_sha256"],
+    artifact_sha256=source_hash, kind="motion_3d", frames=frames, studies=selected,
+)
+editor = recorded_agent_optimizer(runtime, render_directory=render_dir,
+    image=frames[0]["image"], frames=frames, study_directory=lessons, studies=selected)
+candidate, receipt = editor.execute(unit, visual_advice=advice)
+```
+
+课例的 `followups` 依次展开成作者的问答。不换画面就不重复发图。可选 `source` 用 UTF-8 读取，去 BOM 并统一为 LF 后核对 `source_sha256`，只作为示范文本。验收者只接收 `criterion`，不会看到示范、答案或源码。评测时还要按作品族留出，尤其不能用同一套灯具的建模课测试灯具动画的独立迁移。
+
+对比时先查相同机位的实际像素与局部变化。相机转动会改变脸的投影，活动件超出背板轮廓也不必然穿透。意见与图像或实测矛盾时保留争议，禁止直接把建议当成已验证的修正。收据记录帧序和每张图的摘要，不能证明自选局部来自指定像素区域。没有连续视频时保留对速度和接缝的疑问。
 
 ## 使用目的
 

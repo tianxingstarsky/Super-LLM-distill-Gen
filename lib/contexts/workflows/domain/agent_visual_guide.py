@@ -10,6 +10,43 @@ from .authored_submission import strict_tool_schema
 from .dialogue import dialogue_digest
 
 
+def visual_frame_sequence(frames, *, kind, artifact_sha256, image_sha256):
+    """Bind an ordered set of views or time samples. Never put host paths into a receipt."""
+    if not frames:
+        return []
+    timed = kind in {"svg_motion", "motion_3d"}
+    if len(frames) < 2 or not timed and kind not in {"3d", "character"}:
+        raise ValueError("agent_visual_sequence_required")
+    sequence = []
+    seen = set()
+    for frame in frames:
+        if frame["artifact_sha256"] != artifact_sha256:
+            raise ValueError("agent_render_artifact_mismatch")
+        item = {"image_sha256": frame["image_sha256"]}
+        if timed:
+            t = frame.get("time_ms")
+            if type(t) is not int or t < 0 or (sequence and t <= sequence[-1]["time_ms"]):
+                raise ValueError("agent_visual_time_order")
+            item["time_ms"] = t
+        else:
+            view = frame.get("view")
+            if not isinstance(view, str) or not view or view != view.strip() or view.casefold() in seen:
+                raise ValueError("agent_visual_view_required")
+            item["view"] = view
+            seen.add(item["view"].casefold())
+        if "detail" in frame:
+            detail = frame["detail"]
+            if detail["artifact_sha256"] != artifact_sha256:
+                raise ValueError("agent_render_artifact_mismatch")
+            if not isinstance(detail.get("region"), str) or not detail["region"].strip():
+                raise ValueError("agent_visual_region_required")
+            item["detail"] = {"region": detail["region"], "image_sha256": detail["image_sha256"]}
+        sequence.append(item)
+    if sequence[0]["image_sha256"] != image_sha256:
+        raise ValueError("agent_visual_primary_frame_mismatch")
+    return sequence
+
+
 def visual_subject(unit):
     if issue := recorded_agent_issue(unit):
         raise ValueError(issue)
@@ -47,7 +84,7 @@ _REPORT = _object({
 
 def visual_guide_tool():
     return {"type": "function", "function": {"name": "submit_visual_advice", "strict": True,
-            "description": "Submit observations for the supplied frame only.",
+            "description": "Submit observations for the supplied views or frames only.",
             "parameters": strict_tool_schema(_REPORT)}}
 
 

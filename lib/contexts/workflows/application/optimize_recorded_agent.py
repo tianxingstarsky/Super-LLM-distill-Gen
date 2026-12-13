@@ -29,6 +29,8 @@ class OptimizeRecordedAgent:
                 payload["visual_advice"] = bound_visual_findings(unit, payload["message_index"], visual_advice)
                 payload["visual_image_sha256"] = visual_advice["image_sha256"]
                 payload["visual_model"] = visual_advice["model"]
+                if "frames" in visual_advice:
+                    payload["visual_frames"] = deepcopy(visual_advice["frames"])
         except ValueError as error:
             return [{**row, "status": "quarantined", "reason": str(error)}]
         experience = self._port.select_experience(unit, payload)

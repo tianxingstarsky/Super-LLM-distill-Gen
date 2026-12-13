@@ -198,6 +198,71 @@ def test_visual_guidance_uses_actual_frame_and_cannot_cross_versions_or_leak_int
         inspect_agent_render(endpoint, original, **options)
 
 
+def test_motion_review_preserves_frame_order_detail_and_editor_pixels(tmp_path):
+    from hashlib import sha256
+    from PIL import Image
+    from lib.contexts.workflows.infrastructure.agent_render_advice import (
+        attach_render_views, bound_author_image, inspect_agent_render,
+    )
+
+    original = unit()
+    artifact = sha256(original["messages"][-1]["content"].encode()).hexdigest()
+    frames = []
+    for i, color in enumerate(("white", "black", "white")):
+        file = tmp_path / f"host-{i}.png"
+        Image.new("RGB", (16, 16), color).save(file)
+        frames.append(dict(artifact_sha256=artifact, image=file.name,
+                           image_sha256=sha256(file.read_bytes()).hexdigest(), time_ms=i * 500))
+    frames[1]["detail"] = dict(frames[0], region="hinge")
+    requests = []
+
+    def request(body):
+        requests.append(body)
+        findings = dict(preserve=["base"], defects=[], unverified=["speed"])
+        call = dict(function=dict(name="submit_visual_advice", arguments=json.dumps(findings)))
+        return dict(model="local", choices=[dict(finish_reason="tool_calls", message=dict(tool_calls=[call]))])
+
+    endpoint = SimpleNamespace(http=lambda _: {"modalities": {"vision": True}}, root="local",
+                               model="local", cap=32768, request=request, base_url="http://localhost")
+    options = dict(directory=tmp_path, image=frames[0]["image"], output=tmp_path / "reviews",
+                   artifact_sha256=artifact, image_sha256=frames[0]["image_sha256"], kind="motion_3d")
+    advice = inspect_agent_render(endpoint, original, frames=frames, **options)
+    assert "host-" not in json.dumps(advice)
+    content = requests[0]["messages"][-1]["content"]
+    assert len(content) == 8 and "hinge" in content[4]["text"] and content[1] == content[-1]
+    url = bound_author_image(endpoint, tmp_path, options["image"],
+                             dict(visual_model="local", visual_image_sha256=options["image_sha256"]))
+    author = attach_render_views([dict(role="user", content="edit")], tmp_path, url, frames, advice["frames"])
+    assert author[-1]["content"][1:] == content[1:]
+    with pytest.raises(ValueError, match="time_order"):
+        inspect_agent_render(endpoint, original, frames=frames[::-1], **options)
+    frames[1]["detail"]["artifact_sha256"] = "other"
+    with pytest.raises(ValueError, match="artifact_mismatch"):
+        inspect_agent_render(endpoint, original, frames=frames, **options)
+    frames[1]["detail"]["artifact_sha256"] = artifact
+    frames[1]["detail"]["image"] = frames[1]["image"]
+    with pytest.raises(ValueError, match="image_mismatch"):
+        attach_render_views([dict(role="user", content="edit")], tmp_path, url, frames, advice["frames"])
+    assert len(requests) == 1
+
+
+def test_visual_curriculum_replays_followups_with_pinned_teaching_source():
+    from pathlib import Path
+    from lib.contexts.workflows.infrastructure.agent_render_advice import visual_study_dialogue
+
+    folder = Path(__file__).resolve().parents[1] / "configs" / "visual-studies"
+    studies = json.loads((folder / "curriculum.json").read_bytes())
+    for study in studies:
+        messages = visual_study_dialogue(folder, [study])
+        assert len(messages) == 2 * (1 + len(study["followups"]))
+        assert messages[0]["content"][1]["type"] == "image_url"
+        for i, turn in enumerate(study["followups"], start=1):
+            if "source" in turn:
+                assert messages[2*i+1]["content"].endswith((folder / turn["source"]).read_text(encoding="utf8"))
+                with pytest.raises(ValueError, match="source_mismatch"):
+                    visual_study_dialogue(folder, [dict(study, followups=[dict(turn, source_sha256="stale")])])
+
+
 def test_only_new_selected_cot_is_checked_for_internal_edit_narration():
     source = unit()
     source["messages"][2]["reasoning_content"] = "系统提示词要求我输出足够长的推理。"

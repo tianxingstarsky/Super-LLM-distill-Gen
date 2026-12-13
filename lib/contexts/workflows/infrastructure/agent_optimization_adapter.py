@@ -35,9 +35,10 @@ def _author_messages(system, payload, coaching):
 
 
 class RecordedAgentOptimizationAdapter:
-    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None, study_messages=()):
+    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None, study_messages=(), frames=()):
         self.runtime, self.google, self.evolution = runtime, google, evolution
         self.render_directory, self.image = render_directory, image
+        self.frames = frames
         self.study_messages = study_messages
 
     def select_experience(self, unit, payload):
@@ -91,11 +92,11 @@ class RecordedAgentOptimizationAdapter:
         system = self.runtime.prompt_text(AGENT_OPTIMIZATION_PROMPT, stage="agent") + experience_system(recipe, AGENT_OPTIMIZATION_PROMPT)
         messages = _author_messages(system, payload, recipe.get("agent_edit_coaching"))
         if "visual_advice" in payload:
-            from ..domain.tutor_material import attach_exercise
-            from .agent_render_advice import bound_author_image
+            from .agent_render_advice import attach_render_views, bound_author_image
             client = self.runtime.client("generation", stage="agent")
             preview = bound_author_image(client, self.render_directory, self.image, payload)
-            messages = attach_exercise(messages, preview)
+            messages = attach_render_views(messages, self.render_directory, preview, self.frames,
+                                           payload.get("visual_frames", ()))
             if self.study_messages:
                 messages[1:1] = deepcopy(self.study_messages)
         tools = [agent_optimization_tool()]
