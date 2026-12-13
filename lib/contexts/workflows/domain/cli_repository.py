@@ -102,7 +102,11 @@ class RepositoryDraft:
 def _test_bodies(source):
     """Match selected pytest functions by qualified name, ignoring comments and line moves."""
     bodies = {}
-    for node in ast.parse(source).body:
+    try:
+        module = ast.parse(source)
+    except (SyntaxError, RecursionError) as exc:
+        raise ValueError("cannot_inspect_pytest_module") from exc
+    for node in module.body:
         if isinstance(node, ast.ClassDef):
             for method in node.body:
                 if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -112,7 +116,15 @@ def _test_bodies(source):
     return bodies
 
 
-def split_pytest_targets(targets, original, overlay):
+def _changed_tests(original, overlay):
+    for path, source in overlay.items():
+        before = _test_bodies(original.get(path, ""))
+        for name, body in _test_bodies(source).items():
+            if name.split("::")[-1].startswith("test_") and before.get(name) != body:
+                yield f"{path}::{name}"
+
+
+def split_pytest_targets(targets, original, overlay, supplement=()):
     """The patched suite remains exhaustive. Never ask the author to preserve superseded assertions."""
     index = {}
     public = []
@@ -131,7 +143,16 @@ def split_pytest_targets(targets, original, overlay):
             public.append(target)
     if not public or len(set(targets)) != len(targets):
         raise ValueError("invalid_patched_test_selection")
-    return {"public": public, "holdout": list(targets)}
+    selection = {"public": public, "holdout": list(targets)}
+    covered = set(targets).union(supplement)
+    additional = sorted(
+        t
+        for t in _changed_tests(original, overlay)
+        if t not in covered and t.partition("::")[0] not in covered
+    )
+    if additional:
+        selection["additional"] = additional
+    return selection
 
 
 def _django_counts(output):

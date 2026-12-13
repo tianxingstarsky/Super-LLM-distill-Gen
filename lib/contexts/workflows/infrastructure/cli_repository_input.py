@@ -72,7 +72,10 @@ class RepositoryPack:
                 raise ValueError("ambiguous_patched_test_selection")
             selected = config["patched_pytest"]
             _arguments(self.runner, selected)
-            return {**split_pytest_targets(selected, self.files, self.private_files), **targets}
+            groups = split_pytest_targets(
+                selected, self.files, self.private_files, targets.get("supplement", ())
+            )
+            return {**groups, **targets}
         if not {"public", "holdout"} <= targets.keys():
             raise ValueError("missing_test_selection")
         return targets

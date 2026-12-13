@@ -141,6 +141,14 @@ def test_patched_suite_never_requires_obsolete_assertions_in_public_regression(t
     (tmp_path / "task.json").write_text(json.dumps(config))
     pack = RepositoryPack(tmp_path, tmp_path / "deps")
     assert pack.targets == {"public": [suite[1]], "holdout": suite}
+    hidden = tmp_path / "overlay/tests/test_audit.py"
+    hidden.write_text("def test_pi_comparison(): assert False")
+    extra = RepositoryPack(tmp_path, tmp_path / "deps")
+    assert extra.targets["additional"] == ["tests/test_audit.py::test_pi_comparison"]
+    assert extra.targets["holdout"] == suite and "tests/test_audit.py" not in extra.files
+    config["supplement"] = ["tests/test_audit.py"]
+    (tmp_path / "task.json").write_text(json.dumps(config))
+    assert "additional" not in RepositoryPack(tmp_path, tmp_path / "deps").targets
     config["patched_pytest"].append("tests/test_m.py::test_typo")
     (tmp_path / "task.json").write_text(json.dumps(config))
     with pytest.raises(ValueError, match="unknown_patched_test"):
