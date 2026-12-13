@@ -124,3 +124,24 @@ def test_private_tests_are_outside_view_and_part_of_task_identity(tmp_path):
     (tmp_path / "deps/foo.py").write_text("x=1")
     with pytest.raises(ValueError, match="repository_changed"):
         pack.confirm()
+
+
+def test_patched_suite_never_requires_obsolete_assertions_in_public_regression(tmp_path):
+    for directory in ("src/pkg", "src/tests", "overlay/tests", "deps"):
+        (tmp_path / directory).mkdir(parents=True)
+    (tmp_path / "src/pkg/m.py").write_text("x=0")
+    (tmp_path / "src/tests/test_m.py").write_text(
+        "def test_old(): assert x is None\ndef test_stable(): assert y"
+    )
+    (tmp_path / "overlay/tests/test_m.py").write_text(
+        "def test_old(): assert x is False\n\ndef test_stable(): assert y\ndef test_new(): assert z"
+    )
+    suite = ["tests/test_m.py::test_" + name for name in ("old", "stable", "new")]
+    config = dict(package="pkg", source="src", runner="pytest", problem="repair", patched_pytest=suite)
+    (tmp_path / "task.json").write_text(json.dumps(config))
+    pack = RepositoryPack(tmp_path, tmp_path / "deps")
+    assert pack.targets == {"public": [suite[1]], "holdout": suite}
+    config["patched_pytest"].append("tests/test_m.py::test_typo")
+    (tmp_path / "task.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="unknown_patched_test"):
+        RepositoryPack(tmp_path, tmp_path / "deps")

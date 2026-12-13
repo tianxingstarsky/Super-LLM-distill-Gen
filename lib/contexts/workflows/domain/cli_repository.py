@@ -99,6 +99,41 @@ class RepositoryDraft:
         return {"edited": path, "files_changed": len(self.changes)}
 
 
+def _test_bodies(source):
+    """Match selected pytest functions by qualified name, ignoring comments and line moves."""
+    bodies = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ClassDef):
+            for method in node.body:
+                if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
+                    bodies[f"{node.name}::{method.name}"] = ast.dump(method)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            bodies[node.name] = ast.dump(node)
+    return bodies
+
+
+def split_pytest_targets(targets, original, overlay):
+    """The patched suite remains exhaustive. Never ask the author to preserve superseded assertions."""
+    index = {}
+    public = []
+    for target in targets:
+        path, _, name = target.partition("::")
+        if not name:
+            raise ValueError("named_pytest_targets_required")
+        if path not in index:
+            before = _test_bodies(original.get(path, ""))
+            after = _test_bodies(overlay[path]) if path in overlay else before
+            index[path] = before, after
+        before, after = index[path]
+        if name not in after:
+            raise ValueError("unknown_patched_test")
+        if before.get(name) == after[name]:
+            public.append(target)
+    if not public or len(set(targets)) != len(targets):
+        raise ValueError("invalid_patched_test_selection")
+    return {"public": public, "holdout": list(targets)}
+
+
 def _django_counts(output):
     matches = re.findall(r"^Ran (\d+) tests? in .*?\n\s*(OK|FAILED)(?: \(([^)]+)\))?\s*$", output, re.M)
     if len(matches) != 1:

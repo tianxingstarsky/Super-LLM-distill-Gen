@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from ..domain.cli_repository import is_test_file
+from ..domain.cli_repository import is_test_file, split_pytest_targets
 from ..domain.dialogue import dialogue_digest
 from .cli_repository_box import _arguments, _files, _path, _regular, run_repository
 from .cli_sandbox import IMAGE
@@ -53,19 +53,29 @@ class RepositoryPack:
         if "/" in name or name == "overlay":
             raise ValueError("invalid_source_root")
         self.source = root / name
-        self.targets = {s: config[s] for s in ("public", "holdout", "supplement") if s in config}
-        if not {"public", "holdout"} <= self.targets.keys():
-            raise ValueError("missing_test_selection")
-        for targets in self.targets.values():
-            _arguments(self.runner, targets)
         self.overlay = root / "overlay"
         code, self.files = _snapshot(self.source, include_python=True)
         tests, self.private_files = _snapshot(self.overlay, include_python=True, tests_only=True)
         deps, _ = _snapshot(self.dependencies)
         if not self.private_files or not any(p.startswith(self.package + "/") for p in self.files):
             raise ValueError("missing_package_or_holdout")
+        self.targets = self._selection(config)
         self.snapshot = dict(source=code, tests=tests, dependencies=deps)
         self.digest = dialogue_digest([config, self.snapshot, IMAGE])
+
+    def _selection(self, config):
+        targets = {s: config[s] for s in ("public", "holdout", "supplement") if s in config}
+        for group in targets.values():
+            _arguments(self.runner, group)
+        if "patched_pytest" in config:
+            if self.runner != "pytest" or {"public", "holdout"} & targets.keys():
+                raise ValueError("ambiguous_patched_test_selection")
+            selected = config["patched_pytest"]
+            _arguments(self.runner, selected)
+            return {**split_pytest_targets(selected, self.files, self.private_files), **targets}
+        if not {"public", "holdout"} <= targets.keys():
+            raise ValueError("missing_test_selection")
+        return targets
 
     def check(self, suite, changes):
         return run_repository(
