@@ -3,14 +3,16 @@ from copy import deepcopy
 
 from lib.contexts.models.contracts import ModelRequestError
 from ..domain.agent_trajectory_optimization import agent_optimization_input, apply_agent_optimization, prepare_agent_input
+from ..domain.agent_visual_guide import bound_visual_findings
 from ..domain.dialogue import dialogue_digest
 
 
 class OptimizeRecordedAgent:
-    def __init__(self, port, policy=None):
+    def __init__(self, port, policy=None, *, coaching_version=None):
         self._port, self._policy = port, policy
+        self._coaching_version = coaching_version
 
-    def execute(self, unit, *, message_index=None):
+    def execute(self, unit, *, message_index=None, visual_advice=None):
         unit = prepare_agent_input(unit, self._policy)
         row = {key: deepcopy(unit[key]) for key in ("id", "source_id", "source_name", "location", "source_location") if key in unit}
         row.update(messages=deepcopy(unit.get("messages", [])), tools=deepcopy(unit.get("tools", [])),
@@ -23,18 +25,37 @@ class OptimizeRecordedAgent:
             return [{**row, "status": "quarantined", "reason": "recorded_tool_trajectory_required"}]
         try:
             payload = agent_optimization_input(unit, self._policy, message_index=message_index)
+            if visual_advice is not None:
+                payload["visual_advice"] = bound_visual_findings(unit, payload["message_index"], visual_advice)
+                payload["visual_image_sha256"] = visual_advice["image_sha256"]
+                payload["visual_model"] = visual_advice["model"]
         except ValueError as error:
             return [{**row, "status": "quarantined", "reason": str(error)}]
         experience = self._port.select_experience(unit, payload)
         response = None
         try:
             response = self._port.edit_turn(unit, payload, experience)
-            messages, receipt = apply_agent_optimization(unit, payload, response["assistant"])
+            submission = response["assistant"]
+            # A separate explanation next to a tool call is audit text only.
+            # Never recover edits from prose, missing arguments or truncated calls.
+            if self._coaching_version in (2, 3):
+                details = response.get("response_details") or {}
+                if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
+                    raise ValueError("agent_optimization_incomplete_response")
+                if isinstance(submission, dict) and isinstance(submission.get("content"), str):
+                    submission = {**submission, "content": ""}
+            messages, receipt = apply_agent_optimization(unit, payload, submission)
+            if self._coaching_version in (2, 3):
+                receipt["editor_commentary_archived"] = bool(response["assistant"].get("content"))
+                if any(not entry["message_indexes"] for entry in receipt["flow_suggestions"]):
+                    raise ValueError("agent_optimization_unbound_suggestion")
             row["messages"] = messages
             row.update(status="needs_attention" if receipt["status"] == "needs_content_repair" else "eligible",
                        reasoning_origin=receipt["reasoning_origin"])
             if receipt["status"] == "needs_content_repair":
                 row["reason"] = "agent_source_content_repair_required"
+            elif visual_advice is not None and payload["visual_advice"]["defects"]:
+                row.update(status="needs_attention", reason="agent_visible_defect_reported")
         except (ValueError, ModelRequestError) as error:
             receipt = {"version": 1, "status": "invalid_submission", "message_index": payload["message_index"],
                 "source_messages_sha256": row["original_messages_sha256"], "semantic_status": "not_assessed",
@@ -46,6 +67,8 @@ class OptimizeRecordedAgent:
             consistency_status="consistency_preserved" if receipt["status"] != "invalid_submission" else "original_preserved",
             author_scope="one_selected_assistant", edited_message_indexes=[payload["message_index"]],
             original_trajectory_retained=True)
+        if visual_advice is not None:
+            receipt["visual_advice"] = deepcopy(visual_advice)
         if "conversation_reasoning" in unit:
             row["conversation_reasoning"] = deepcopy(unit["conversation_reasoning"])
             row["conversation_reasoning_scope"] = "input_only"

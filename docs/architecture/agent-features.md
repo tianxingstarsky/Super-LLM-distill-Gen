@@ -1,5 +1,7 @@
 # Agent 功能与维护入口
 
+代码轨迹编辑和可选视觉指导由 [agent_optimization.py](../../lib/bootstrap/agent_optimization.py) 装配。工作流模板 `workflow_agent_trajectory_optimization.py` 与单图指导 `agent_visual_guide.py` 分别维护。宿主按 [代码轨迹与独立视觉指导](agent-trajectory-evolution-2026-11-03.md#代码轨迹与独立视觉指导) 传入真实图像，不能把独立观察冒充工具执行或最终验收。
+
 ## 多轮教学与自动审查
 
 原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 分别维护 SFT 与整段对话审查员的提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。

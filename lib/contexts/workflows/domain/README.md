@@ -1,5 +1,7 @@
 # 工作流规则
 
+`agent_trajectory_optimization.py` 按工具调用 ID 对齐真实历史。仅在路径、顺序和连续行都相符时标注 OpenCode 修改读回。此标注不证明工具成功。`agent_visual_guide.py` 校验当前交付、画面建议和使用轮次，SVG 文字节点只代表源文件内容。回归见 `tests/test_agent_trajectory_optimization.py`。
+
 `qa_learning_goal_routing.py` 通过新配方的 `reading_excerpt_policy_version=1` 统一纯资料问答和混合路由的阅读分支。首轮指导员可以从已认证的原文选段。之后的回答、追问和审查只能依据实际用户消息中的节选和已发生的对话，不能从原文包、私有写作意图或旧引导补全条件。保留原始合同与材料用于认证，重答时复用原路由、节选和摘要。知识应用、人工固定输入及未带新版本的旧配方沿用原路径。回归见 `tests/test_native_answer_examples.py` 和 `tests/test_planned_sft_reanswer.py`。
 
 `knowledge_edit_scope.py` 复用正文和指令来源检查，针对可定位的引用引导语限定局部补丁范围。对比替换前后保留下来的文字，拒绝改变事实、数值、条件和未命中段落的编辑。无法安全修改就留待复核，不据此判断事实正确。原作者续接允许多轮请求使用当时已有的纯正文历史，不补造历史推理。当前回复仍须具备完整推理和答案。

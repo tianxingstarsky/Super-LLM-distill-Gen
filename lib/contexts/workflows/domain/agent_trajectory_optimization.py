@@ -1,6 +1,7 @@
 """Recorded Agent edits preserve execution evidence; they do not verify tools."""
 from copy import deepcopy
 import json
+import re
 
 from jsonschema import Draft202012Validator
 
@@ -100,6 +101,72 @@ def agent_optimization_input(unit, policy=None, *, message_index=None):
         "recorded_response": deepcopy(messages[index]), "tools": deepcopy(unit.get("tools", [])),
         "allow_missing_reasoning": (policy or {}).get("mode") == "fill_missing",
         "source_outcome": "unknown", "tool_execution": "recorded_not_replayed"}
+
+
+def recorded_action_pairs(history):
+    """Index only observed calls in the selected prefix, including parallel returns."""
+    actions, pairs = {}, []
+    for index, message in enumerate(history):
+        for call in message.get("tool_calls", message.get("toolCalls", [])):
+            actions[call["id"]] = (index, call["function"]["name"])
+        if message["role"] == "tool":
+            identifier = message.get("tool_call_id", message.get("toolCallId"))
+            call_index, name = actions.pop(identifier)
+            pairs.append({"action": call_index, "observation": index, "name": name,
+                          "tool_call_id": identifier})
+    return pairs
+
+
+def recorded_edit_readbacks(history, pairs, *, answer=""):
+    """Find literal, complete edit hunks in numbered OpenCode reads. No filesystem access."""
+    actions = {call["id"]: call["function"] for message in history
+               for call in message.get("tool_calls", message.get("toolCalls", []))}
+    inline_code = [(number, text) for number, line in enumerate(answer.splitlines(), 1)
+                   for text in re.findall(r"(?<!`)`([^`]+)`(?!`)", line) if text.strip()]
+    pending, evidence = {}, []
+    for pair in pairs:
+        if pair["name"] not in ("read", "edit"):
+            continue
+        arguments = json.loads(actions[pair["tool_call_id"]]["arguments"])
+        path = arguments.get("filePath")
+        if not isinstance(path, str) or not path:
+            continue
+        if pair["name"] == "edit":
+            # A subsequent edit can supersede the first before it is read.
+            pending[path] = pair, arguments
+            continue
+        if path not in pending:
+            continue
+        edit, change = pending[path]
+        if edit["observation"] >= pair["action"]:
+            continue
+        content = history[pair["observation"]].get("content") or ""
+        if not content.startswith(f"<path>{path}</path>\n<type>file</type>\n<content>\n"):
+            continue
+        lines = {}
+        for line in content.splitlines()[3:]:
+            numbered = re.fullmatch(r"(\d{1,10}): (.*)", line)
+            if not numbered:
+                break
+            lines[int(numbered[1])] = numbered[2]
+        for field in ("oldString", "newString"):
+            literal = change.get(field)
+            if not isinstance(literal, str) or not literal.strip():
+                continue
+            block = literal.splitlines()
+            for start, line in lines.items():
+                if line == block[0] and all(lines.get(start + n) == text for n, text in enumerate(block)):
+                    match = {"edit_action": edit["action"], "edit_id": edit["tool_call_id"],
+                             "read_observation": pair["observation"], "matched": field,
+                             "lines": [start, start + len(block) - 1]}
+                    other = change.get("oldString" if field == "newString" else "newString")
+                    shared = [{"answer_line": n, "literal": code} for n, code in inline_code
+                              if len(code) > 1 and code in literal and isinstance(other, str) and code not in other]
+                    if shared:
+                        match["also_in_answer"] = shared
+                    evidence.append(match)
+                    break
+    return evidence
 
 
 def _closed(properties):

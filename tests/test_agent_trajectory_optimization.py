@@ -8,7 +8,7 @@ import pytest
 from lib.contexts.workflows.application.optimize_recorded_agent import OptimizeRecordedAgent
 from lib.contexts.workflows.domain.agent_trajectory_optimization import (
     AGENT_OPTIMIZATION_TOOL, agent_optimization_input, apply_agent_optimization,
-    recorded_agent_issue, valid_agent_optimization_record,
+    recorded_action_pairs, recorded_edit_readbacks, recorded_agent_issue, valid_agent_optimization_record,
 )
 from lib.contexts.workflows.domain.production_rounds import quality_assessment_valid
 from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
@@ -87,6 +87,98 @@ def test_source_protocol_accepts_unknown_tools_long_observations_and_rejects_bad
     assert recorded_agent_issue(source) is None
     source["messages"][3]["tool_call_id"] = "future-call"
     assert recorded_agent_issue(source) == "recorded_agent_unpaired_tool_observation"
+
+
+def test_edit_evidence_binds_exact_lines_to_later_read_even_when_parallel_returns_are_reversed():
+    def action(identifier, name, **params):
+        return {"id": identifier, "function": {"name": name, "arguments": json.dumps({"filePath": "a", **params})}}
+
+    response = "<path>a</path>\n<type>file</type>\n<content>\n62: ops=:?\n63: punct=.;\n</content>"
+    source = unit()
+    source["messages"][2:4] = [
+        {"role": "assistant", "tool_calls": [action("write", "edit", oldString="ops=?\npunct=.:;",
+                                                    newString="ops=:?\npunct=.;")]},
+        {"role": "tool", "tool_call_id": "write", "content": "Applied."},
+        {"role": "assistant", "tool_calls": [action("other", "read", filePath="b"), action("file", "read")]},
+        {"role": "tool", "tool_call_id": "file", "content": response},
+        {"role": "tool", "tool_call_id": "other", "content": response},
+    ]
+    prefix = agent_optimization_input(source, message_index=4)["history"]
+    assert not recorded_edit_readbacks(prefix, recorded_action_pairs(prefix))
+    history = agent_optimization_input(source)["history"]
+    pairs = recorded_action_pairs(history)
+    assert recorded_edit_readbacks(history, pairs) == [{"edit_action": 2, "edit_id": "write",
+            "read_observation": 5, "matched": "newString", "lines": [62, 63]}]
+    answer = "Before `punct=.:;`\nAfter `punct=.;`"
+    match, = recorded_edit_readbacks(history, pairs, answer=answer)
+    assert match["also_in_answer"] == [{"answer_line": 2, "literal": "punct=.;"}]
+    history[5]["content"] = response.replace("63:", "64:")
+    assert not recorded_edit_readbacks(history, pairs)
+
+
+def test_author_commentary_stays_in_receipt_and_never_substitutes_for_a_valid_patch():
+    message = submission(status="edited", edits=[{"old_text": "刚才查询", "new_text": "本次查询"}])
+    message["content"] = "This is editor commentary, not a sample."
+    port = SimpleNamespace(select_experience=lambda *_: {}, edit_turn=lambda *_: {"assistant": message},
+                           record_observation=lambda *_: {})
+    optimizer = OptimizeRecordedAgent(port, coaching_version=3)
+    row, = optimizer.execute(unit())
+    assert row["status"] == "eligible" and valid_agent_optimization_record(row)
+    assert row["agent_optimization"]["author_response"]["assistant"] == message
+    assert message["content"] not in json.dumps(row["messages"])
+    assert OptimizeRecordedAgent(port).execute(unit())[0]["status"] == "needs_attention"
+    message["tool_calls"] = []
+    assert optimizer.execute(unit())[0]["status"] == "needs_attention"
+
+
+def test_visual_guidance_uses_actual_frame_and_cannot_cross_versions_or_leak_into_earlier_steps(tmp_path):
+    from hashlib import sha256
+    from PIL import Image
+    from lib.contexts.workflows.infrastructure.agent_render_advice import bound_author_image, inspect_agent_render
+
+    original = unit()
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><text fill="white">甲</text></svg>'
+    original["messages"][-1]["content"] = svg
+    frame = tmp_path / "frame.png"
+    Image.new("RGB", (16, 16), "white").save(frame)
+    requests = []
+    observations = {"preserve": [], "defects": [{"location": "左上", "observed": "字不可读",
+        "impact": "读不到标题", "change": "调整已有标题颜色", "recheck": "检查对比度"}], "unverified": []}
+
+    def request(body):
+        requests.append(body)
+        return {"model": "local", "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [
+            {"function": {"name": "submit_visual_advice", "arguments": json.dumps(observations)}}]}}]}
+
+    endpoint = SimpleNamespace(http=lambda _: {"modalities": {"vision": True}}, root="local", model="local",
+                               cap=32768, request=request)
+    options = dict(directory=tmp_path, image=frame.name, output=tmp_path / "reviews", kind="graphic",
+                   artifact_sha256=sha256(svg.encode()).hexdigest(), image_sha256=sha256(frame.read_bytes()).hexdigest())
+    advice = inspect_agent_render(endpoint, original, **options)
+    assert inspect_agent_render(endpoint, original, **options) == advice and len(requests) == 1
+    view = requests[0]["messages"][-1]["content"]
+    assert '"text": "甲"' in view[0]["text"] and view[1]["image_url"]["url"].startswith("data:image/png;")
+    assert "pending" not in view[0]["text"]
+    payloads = []
+    port = SimpleNamespace(select_experience=lambda *_: {}, record_observation=lambda *_: {},
+        edit_turn=lambda _, payload, __: payloads.append(payload) or {"assistant": submission()})
+    author = OptimizeRecordedAgent(port)
+    row, = author.execute(original, visual_advice=advice)
+    assert row["reason"] == "agent_visible_defect_reported" and row["messages"] == original["messages"]
+    assert payloads[0]["visual_advice"] == observations
+    client = SimpleNamespace(base_url="http://localhost:8080/v1", model="local")
+    assert bound_author_image(client, tmp_path, frame.name, payloads[0]) == view[1]["image_url"]["url"]
+    with pytest.raises(ValueError, match="frame_required"):
+        bound_author_image(client, None, None, payloads[0])
+    Image.new("RGB", (16, 16), "black").save(frame)
+    with pytest.raises(ValueError, match="image_mismatch"):
+        bound_author_image(client, tmp_path, frame.name, payloads[0])
+    assert author.execute(original, message_index=2, visual_advice=advice)[0]["status"] == "quarantined"
+    original["messages"][-1]["content"] = svg.replace("white", "black")
+    assert author.execute(original, visual_advice=advice)[0]["status"] == "quarantined"
+    assert len(payloads) == 1
+    with pytest.raises(ValueError, match="artifact_mismatch"):
+        inspect_agent_render(endpoint, original, **options)
 
 
 def test_only_new_selected_cot_is_checked_for_internal_edit_narration():

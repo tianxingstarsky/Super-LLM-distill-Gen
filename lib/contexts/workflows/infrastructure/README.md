@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`agent_optimization_adapter.py` 只在启用对应冻结版本时向编辑作者提供示范和调用索引。`agent_render_advice.py` 在宿主指定图片后复用本机教师调度和收据，按交付物、会话、图像、模型与请求区分缓存，不加载轨迹里的文件路径。
+
 知识问答局部编辑通过 `CheckpointedGenerationAdapter` 和 `CheckpointedDialogueAdapter` 使用同一套原作者续接检查。严格工具请求由 `NativeFeedbackAdapter.turn` 绑定真实前缀、节点模型和账号，沿用共享并发、用量和检查点。编辑只允许一次提交，恢复相同请求复用原收据。模型身份变化、工具不可用或补丁不合规时，候选仍需复核。
 
 ``tutor_experience.py`` 复核单教师任务的收据与原生回复，分离外部原稿、实际作者动作、审查观察与工具证据。``tutor_dialogue_records.py`` 冻结本批的示范模式和选中的教师经验。Google ReasoningBank 1.2 宿主策略把示范连同模板纳入请求摘要，单独注明观察来源。仅有明确的通过或拒绝标签时返回无新增收据，不购买提炼。验证见 ``test_tutor_dialogue.py`` 和 ``test_google_reasoning_bank.py``。

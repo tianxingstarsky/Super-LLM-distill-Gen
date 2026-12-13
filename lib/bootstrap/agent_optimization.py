@@ -31,6 +31,29 @@ def freeze_agent_reasoning_memory(experience, *, google=None):
     return {**body, "sha256": dialogue_digest(body)}
 
 
-def recorded_agent_optimizer(runtime):
+def recorded_agent_optimizer(runtime, *, render_directory=None, image=None):
     return OptimizeRecordedAgent(RecordedAgentOptimizationAdapter(runtime,
-        google_reasoning_bank_application(), experience_evolution_application()), runtime.recipe.get("conversation_reasoning"))
+        google_reasoning_bank_application(), experience_evolution_application(),
+        render_directory=render_directory, image=image), runtime.recipe.get("conversation_reasoning"),
+        coaching_version=runtime.recipe.get("agent_edit_coaching", {}).get("version"))
+
+
+def guide_rendered_agent(unit, *, local_url, model, runtime_root, output, directory, image,
+                         artifact_sha256, image_sha256, kind):
+    """Opt-in inspection. Imported files cannot enable a model call or select a local path."""
+    from urllib.parse import urlsplit
+    from pathlib import Path
+    from .guided_answers import _native_slot_pool
+    from lib.contexts.workflows.infrastructure.agent_render_advice import inspect_agent_render
+    from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
+    from lib.contexts.workflows.infrastructure.guided_llama import MIN_CONTEXT, MIN_OUTPUT
+
+    if urlsplit(local_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("agent_visual_guide_requires_local_server")
+    url = local_url.rstrip("/").removesuffix("/v1")
+    endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
+                             pool=_native_slot_pool(Path(runtime_root), url, slots=1))
+    endpoint.validate()
+    endpoint.configure_output(output)
+    return inspect_agent_render(endpoint, unit, directory=directory, image=image, output=output,
+                                artifact_sha256=artifact_sha256, image_sha256=image_sha256, kind=kind)

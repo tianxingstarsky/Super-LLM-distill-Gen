@@ -2,14 +2,42 @@
 from copy import deepcopy
 import json
 
-from ..domain.agent_trajectory_optimization import AGENT_OPTIMIZATION_PROMPT, agent_optimization_tool
+from ..domain.agent_trajectory_optimization import (
+    AGENT_OPTIMIZATION_PROMPT, AGENT_OPTIMIZATION_TOOL, agent_optimization_tool, recorded_action_pairs,
+    recorded_edit_readbacks,
+)
 from ..domain.dialogue import dialogue_digest
 from .reasoning_agent_adapter import CheckpointedReasoningAgent
 
 
+def _author_messages(system, payload, coaching):
+    from lib.domain.workflow_quality import canonical
+    messages = [{"role": "system", "content": system}]
+    if coaching:
+        if coaching["version"] not in (1, 2, 3):
+            raise ValueError("unknown_agent_edit_coaching")
+        for index, (scenario, decision) in enumerate(coaching["lessons"]):
+            identifier = f"practice_edit_{index}"
+            patch = {"issues": [], "edits": [], "missing_reasoning": "", "flow_suggestions": [], **decision}
+            messages.extend([
+                {"role": "user", "content": scenario},
+                {"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [
+                    {"id": identifier, "type": "function", "function": {
+                        "name": AGENT_OPTIMIZATION_TOOL, "arguments": canonical(patch)}}]},
+                {"role": "tool", "tool_call_id": identifier, "content": "示范记录，未执行修改。"},
+            ])
+        payload = {**payload, "action_pairs": recorded_action_pairs(payload["history"])}
+        if coaching["version"] in (2, 3):
+            answer = payload["recorded_response"].get("content") if coaching["version"] == 3 else None
+            payload["literal_readbacks"] = recorded_edit_readbacks(
+                payload["history"], payload["action_pairs"], answer=answer or "")
+    return [*messages, {"role": "user", "content": canonical(payload)}]
+
+
 class RecordedAgentOptimizationAdapter:
-    def __init__(self, runtime, google, evolution):
+    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None):
         self.runtime, self.google, self.evolution = runtime, google, evolution
+        self.render_directory, self.image = render_directory, image
 
     def select_experience(self, unit, payload):
         frozen = self.runtime.recipe["agent_reasoning_memory"]
@@ -60,8 +88,13 @@ class RecordedAgentOptimizationAdapter:
         recipe = deepcopy(self.runtime.recipe)
         recipe["agent_experience"]["scopes"]["reasoning"].update(enabled=experience["enabled"], text=experience["text"])
         system = self.runtime.prompt_text(AGENT_OPTIMIZATION_PROMPT, stage="agent") + experience_system(recipe, AGENT_OPTIMIZATION_PROMPT)
-        from lib.domain.workflow_quality import canonical
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": canonical(payload)}]
+        messages = _author_messages(system, payload, recipe.get("agent_edit_coaching"))
+        if "visual_advice" in payload:
+            from ..domain.tutor_material import attach_exercise
+            from .agent_render_advice import bound_author_image
+            client = self.runtime.client("generation", stage="agent")
+            preview = bound_author_image(client, self.render_directory, self.image, payload)
+            messages = attach_exercise(messages, preview)
         tools = [agent_optimization_tool()]
         request = self.runtime.checkpoint([unit["id"], "recorded_agent_optimization_request", 1,
             dialogue_digest(messages), dialogue_digest(tools)], lambda: {

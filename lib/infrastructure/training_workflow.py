@@ -805,6 +805,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             qa_director.get("learning_goal", "")))))
     if agent_trajectory_optimization:
         from lib.bootstrap.agent_optimization import freeze_agent_reasoning_memory
+        from lib.prompts.workflow_agent_trajectory_optimization import AGENT_TRAJECTORY_OPTIMIZATION, agent_edit_lessons
+        if node_prompt_templates["agent"][AGENT_TRAJECTORY_OPTIMIZATION.id] == render(AGENT_TRAJECTORY_OPTIMIZATION):
+            recipe["agent_edit_coaching"] = {"version": 3, "lessons": agent_edit_lessons()}
         recipe["agent_trajectory_optimization_version"] = 1
         recipe["agent_reasoning_memory"] = freeze_agent_reasoning_memory(recipe["agent_experience"])
         recipe["agent_input_preparation"] = {
