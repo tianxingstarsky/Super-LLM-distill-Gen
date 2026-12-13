@@ -14,7 +14,7 @@ python -m lib.cli agent-sandbox --backend linux --task pagination --out .datafor
 | 后端 | 运行位置 | 容许的操作 |
 | --- | --- | --- |
 | linux | Docker 上的固定 Python 镜像 | 可选模型编写单个模块。容器无宿主目录挂载，禁用外部网络，根文件系统只读，以非 root 身份运行，有临时空间和资源上限。 |
-| macos | macOS 的 zsh 和 sandbox-exec | 固定操作。每次开题探测目录外读写和本机网络绑定是否被拒。工具缺失或探测失败时停止。 |
+| macos | 仅供本地实验，尚未通过验收 | 固定操作。工具缺失或探测失败时停止。GitHub 托管任务不运行此后端。 |
 | powershell | Windows PowerShell | 临时目录、精简环境和固定操作。没有 OS 级隔离，不接受模型源码。 |
 
 在对应操作系统上选择匹配的后端。不支持时不会回退到宿主执行。macOS 和 Windows 无需拉取镜像。Docker 任务不自动下载镜像。跨平台检查可使用 [专用工作流](../../ci/cli-sandbox.md)。只使用已审阅的内置源码，不传本地记录或模型凭据。
