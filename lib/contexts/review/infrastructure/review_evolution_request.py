@@ -16,13 +16,37 @@ SUBMISSION_INSTRUCTION = (
 )
 
 
-def request_review_evolution(runtime, key, role, payload):
+def request_review_evolution(runtime, key, role, payload, *, examples=None):
     tool = {"type": "function", "function": {"name": SUBMIT_REVIEW_EVOLUTION,
         "description": "Submit the current draft review, temporary task instructions and optional reusable experience together.",
         "strict": True, "parameters": review_evolution_submission_schema()}}
-    prepared = [{"role": "system", "content": runtime.prompt_text("workflow.review_score", stage="review")
-                 + "\n\n" + SUBMISSION_INSTRUCTION},
-                {"role": "user", "content": canonical(payload)}]
+    system = runtime.prompt_text("workflow.review_score", stage="review") + "\n\n" + SUBMISSION_INSTRUCTION
+    prepared = [{"role": "system", "content": system}]
+    if examples:
+        prepared[0]["content"] += "\n" + examples["opening"]
+        for index, (question, judgment) in enumerate(examples["pairs"]):
+            prepared.append({"role": "user", "content": question})
+            if examples["version"] == 1:
+                prepared.append({"role": "assistant", "content": judgment, "reasoning_content": ""})
+                continue
+            identifier = f"practice_review_{index}"
+            call = {"type": "function", "id": identifier,
+                    "function": {"name": SUBMIT_REVIEW_EVOLUTION, "arguments": canonical(judgment)}}
+            prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
+            prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})
+        prepared.append({"role": "system", "content": examples["closing"]})
+    content = canonical(payload)
+    if examples and examples["version"] == 3:
+        # Canonical ordering puts private reasoning after the delivered answer. Keep every
+        # field, but end the evidence with what the user would actually read.
+        document = json.loads(content)
+        candidate = document.pop("candidate")
+        for message in candidate["messages"]:
+            if "content" in message:
+                message["content"] = message.pop("content")
+        document["candidate"] = candidate
+        content = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+    prepared.append({"role": "user", "content": content})
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     try:
         response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, prepared, [tool],

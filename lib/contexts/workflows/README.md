@@ -271,6 +271,40 @@ python -m lib.tutor_dialogue --input questions.jsonl --model MODEL_ID --teacher-
 
 恢复时保留 `--notebook` 和原目录。计算收据按题目和代码复用，可在 `observations` 中查到调用序号、作者和结果或错误。核对时要看代码使用的条件，执行成功也可能算错对象。已被后续请求使用的笔记本收据缺失或被改动会中止恢复。
 
+### 用验收结果提炼经验
+
+代码、通知、静态 SVG 和数学四种本地配置从 1.3 起支持三种相互隔离的对话。首稿只读已完成的示范。退修时，作者看原稿、可能有误的意见和保留正确部分的改稿。审查员读独立的评判示范。显式指定 ``--prefix`` 的教学历史优先于内置首稿示范。配置中的 ``revision.teach_drafts`` 仅影响新批次。建议先在一个环境验证，切换工具权限时重新判断哪些结论有执行证据。
+
+新批次冻结的 `draft_examples_version=2` 还处理一种异常。当无工具首稿正常结束却只有推理、正文为空时，若能保留审查所需次数，教师可再提交一次正文。第一份收据原样保存，不把推理复制为成品。第二次仍空则标为未完成。旧批次继续沿用原协议。
+
+要让一次错放或一次成功影响以后的生成，先确定最终作品实际解决了什么，再提炼候选。下面的 ``binding`` 是已配置的生成模型绑定，``run`` 是已完成的单教师批次目录。``outcome`` 和 ``evidence`` 来自对终稿的实际验收。只读预览和按记录回放不会发送模型请求。
+
+```python
+from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+from lib.bootstrap.tutor_dialogue import tutor_experience, learn_tutor_experience
+
+preview = tutor_experience(run, case_id)
+print(preview["question"], preview["answer"])
+# 阅读交付后再确认 success 或 failure，并提供可复核的验收依据。
+bank = google_reasoning_bank_application(binding)
+proposal = learn_tutor_experience(
+    run, case_id, bank=bank, manifest_sha256=preview["manifest_sha256"],
+    answer_sha256=preview["answer_sha256"], outcome=outcome, evidence=evidence,
+)
+if proposal["status"] == "candidate":
+    print(proposal["id"], list(enumerate(proposal["upstream_memory_items"], 1)))
+```
+
+首次显式提炼可能产生一次模型调用。相同输入和策略复用收据。只有模型的通过标签、未改动的外部稿或缺少真实教师回复的记录，不能代替验收。图片保留来源摘要，不用于视觉经验归纳。使用 ``parent_id`` 继续同一配置的版本，配置不一致时请重建候选。
+
+只选择一条可迁移的经验，给相同配置的新批次试用。编号从 1 开始。下面的命令不激活其他条目，也不让审查员看到这条建议。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --teacher-drafts 1 --task-profile configs/tutor-notice.json --agent-environment text --teacher-memory EDITION_ID 1 --input next.jsonl --output .dataforge/next
+```
+
+另开对照批次时省去 ``--teacher-memory``，并使用新的输出目录。恢复已有批次沿用其冻结的条目。对照时分别保留审查决定、返稿、独立验收与请求用量。同题改对能说明该题已修复，跨题有效性须另用新任务核对。
+
 ### 让下一批从已完成的题里学习
 
 `--teacher-drafts 1` 可将本批的完整解答做成下一批的多轮上下文。教师和审查员仍用高思考强度，每次审查只请求一次，不开放工具。新版本不改变模型权重、旧批次或已有训练数据。

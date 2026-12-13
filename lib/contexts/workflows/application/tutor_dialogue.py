@@ -11,7 +11,7 @@ from lib.prompts.workflow_tutor_dialogue import (
 from lib.prompts.workflow_tutor_review import (
     DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages, working_copy,
 )
-from lib.prompts.workflow_tutor_task import author_instruction, writer_instruction
+from lib.prompts.workflow_tutor_task import DELIVER_MISSING_DRAFT, author_instruction, writer_instruction
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
 
@@ -186,7 +186,7 @@ def _calculation_feedback(question, teacher_work, student_answer):
 def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
                 lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None, preserve_history=False,
                 tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note="",
-                declared_only=False):
+                declared_only=False, recover_missing_draft=False):
     """Run a model turn, charging tool continuations while reserving downstream requests."""
     tool_round = 0
     recovered = False
@@ -201,6 +201,16 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
         if requests is not None and not isinstance(requests, list):
             return calls, None, "invalid_tool_request"
         if not requests:
+            # Some local templates stop after reasoning with no visible answer.
+            # Keep the original receipt private to the run. Never publish it as a draft.
+            if (recover_missing_draft and not recovered and not tools and not tool_round
+                    and choice.get("finish_reason") == "stop" and not (message.get("content") or "").strip()
+                    and isinstance(message.get("reasoning_content"), str) and message["reasoning_content"].strip()
+                    and max_calls - calls >= required + reserve):
+                recovered = True
+                messages = [dict(messages[0], content=messages[0]["content"] + "\n" + DELIVER_MISSING_DRAFT),
+                            *messages[1:]]
+                continue
             # A model may emit a literal tool tag after the tool phase closes.
             # Keep the raw response but never interpret text as an invocation.
             if (not recovered and recover_tags and choice.get("finish_reason") == "stop"

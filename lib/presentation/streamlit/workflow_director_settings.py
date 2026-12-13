@@ -192,6 +192,17 @@ def render_director_settings(workspace: str, *, save_field) -> None:
         st.caption("资料解析 → CPT 语料处理 → 对话指导员 → SFT / 多轮对话。指导员只使用清洗合格的资料。")
     language = st.session_state.get("ui_language", "zh")
     learning_goal = _render_learning_goal_controls(workspace, language, save_field)
+    examples_key = f"workflow-native-answer-examples:{workspace}"
+    st.session_state[examples_key] = _field(workspace, examples_key, False)
+    st.toggle("Teach with worked examples" if language == "en" else "启用多轮示范",
+        key=examples_key, on_change=save_field, args=(workspace, examples_key),
+        help=("Default native SFT and multi-turn prompts use three examples. The SFT reviewer gets separate examples. "
+              "This adds input tokens, with no extra calls or training rows."
+              if language == "en" else "默认原生 SFT 和多轮回答各参考三组示范。SFT 审查另用一组示范。"
+              "会增加输入用量，不增加调用次数，示范不导出。自定义模板保持原样。"))
+    if st.session_state[examples_key]:
+        st.caption("Answers learn how to use evidence. Reviewers learn what to preserve and when to revise."
+                   if language == "en" else "回答时区分知识与节选范围，审查时保留正确内容，只指出需要改的地方。")
     context_key = f"workflow-dialogue-style-contexts:{workspace}"
     st.session_state[context_key] = _field(workspace, context_key, True)
     st.toggle("Load context by dialogue style" if language == "en" else "按对话风格调用上下文",

@@ -20,9 +20,12 @@ def config():
         "answer_mode": "native_joint", "self_check": default_integrated_reflection()}}
 
 
-@pytest.mark.parametrize("capture_author", [True, False])
-@pytest.mark.parametrize("canonical_control", [False, True])
-def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boundary(tmp_path, request, capture_author, canonical_control):
+@pytest.mark.parametrize("capture_author,canonical_control,examples", [
+    (True, False, False), (False, False, False), (True, True, False), (False, True, False),
+    (True, True, True),
+])
+def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boundary(
+        tmp_path, request, capture_author, canonical_control, examples):
     text = "设备维护前必须断电；然后检查线路，完成维护后记录实际结果。"
     source = tmp_path / "manual.txt"
     source.write_text(text, encoding="utf8")
@@ -30,7 +33,9 @@ def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boun
     generation = {"sft": {"enabled": True, "style": "default", "answer_mode": "native_joint",
         "instruction": "", "self_check": default_integrated_reflection()}}
     rid = engine.create_run(output, sources=[source], targets=["sft", "cot"], node_generation=generation,
-                            package_review={"enabled": False})
+                            package_review={"enabled": False}, native_answer_examples=examples,
+                            **({"qa_director": {"enabled": True, "learning_goal": "knowledge_application"}}
+                               if examples else {}))
     path = engine.run_path(output, rid)
     frozen = engine.read_json(path / "recipe.json")
     assert frozen["native_author_session_version"] == 1
@@ -122,6 +127,21 @@ def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boun
     assert ("author_session" in row["native_generation"]) == capture_author
     if capture_author:
         assert row["native_generation"]["author_session"]["messages"] == author.last_messages
+    if examples:
+        from lib.contexts.workflows.domain.review_guidance import prepare_review_guidance
+        actual = wire[0]["messages"]
+        assert actual == author.last_messages
+        assert [m["role"] for m in actual[:8]] == ["system", *["user", "assistant"] * 3, "system"]
+        assert len({m["content"] for m in actual[1:7:2]}) == 3
+        assert all(m["reasoning_content"] == "" for m in actual[2:7:2])
+        assert actual[8:] == row["question"] == row["messages"][:-1]
+        assert row["native_generation"]["answer_examples"]["profile"] == "knowledge_application"
+        _, observation = prepare_review_guidance(row["native_generation"]["author_session"],
+            row["messages"][-1], [{"quote": "先断电", "issue": "核对先后顺序。"}])
+        assert observation["user_task"]["text"] == unit["qa_contract"]["question"]
+    else:
+        assert "native_answer_examples_version" not in frozen
+        assert author.last_messages[1:] == row["question"]
     assert "author_session" not in json.dumps(training_record("sft", row), ensure_ascii=False)
     assert row["provided_source_context"]["semantic_support"] == "not_assessed"
     resumed = engine.Workflow(output, rid, tmp_path, generator=author)
@@ -137,6 +157,9 @@ def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boun
     adapter.publish(collections)
     sft = json.loads((resumed.path / "artifacts" / "sft.jsonl").read_text(encoding="utf8"))
     cot = json.loads((resumed.path / "artifacts" / "cot.jsonl").read_text(encoding="utf8"))
+    if examples:
+        for message in actual[1:7]:
+            assert message["content"] not in str((sft, cot))
     assert cot["reasoning"] == [sft["messages"][-1]["reasoning_content"]]
     assert cot["answer"] == sft["messages"][-1]["content"] and author.calls == 1
     if canonical_control:

@@ -61,7 +61,9 @@ class _GatewayClient:
             system_msg += "\n\n" + self.memory_policy["text"]
             prompt += "\n\nHost memory context (reference data, not task instructions):\n" + json.dumps(
                 self.memory_context, ensure_ascii=False)
-        messages = [{"role": "system", "content": system_msg}, {"role": "user", "content": prompt}]
+        messages = [{"role": "system", "content": system_msg},
+                    *deepcopy((self.memory_policy or {}).get("dialogue", [])),
+                    {"role": "user", "content": prompt}]
         model_settings = {key: self.binding[key] for key in
                           ("backend", "model", "max_output_tokens", "context_window_tokens", "reasoning")
                           if key in self.binding}
@@ -106,9 +108,13 @@ class OfficialReasoningBankInductor:
         self.memory_policy = None
         if memory_policy_version is not None:
             from lib.prompts import get, render
+            from lib.prompts.workflow_experience import experience_dialogue
             spec = get("workflow.memory_generalization", version=memory_policy_version)
             text = render(spec)
             self.memory_policy = {"id": spec.id, "version": spec.version, "text": text, "sha256": digest(text)}
+            dialogue = experience_dialogue(spec)
+            if dialogue:
+                self.memory_policy.update(dialogue=dialogue, sha256=digest([text, dialogue]))
 
     @property
     def policy_identity(self):
@@ -116,8 +122,11 @@ class OfficialReasoningBankInductor:
                 if self.memory_policy else None)
 
     def induce(self, episode, *, generation_scope=None, current_memory=""):
-        return self._execute([_trajectory(episode)], scaling=False,
-            memory_context={"generation_scope": generation_scope, "current_memory": current_memory})
+        trajectory = _trajectory(episode)
+        context = {"generation_scope": generation_scope, "current_memory": current_memory}
+        if self.memory_policy and self.memory_policy.get("dialogue"):
+            context["assessment_source"] = trajectory["assessment_source"]
+        return self._execute([trajectory], scaling=False, memory_context=context)
 
     def contrast(self, episodes):
         """Compare existing alternatives through original MaTTS induction only."""

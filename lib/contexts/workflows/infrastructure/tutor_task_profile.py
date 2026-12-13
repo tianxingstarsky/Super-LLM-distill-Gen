@@ -24,6 +24,7 @@ _PROFILE = Draft202012Validator({
             "properties": {
                 "reviewer": _TEXT, "author": _TEXT,
                 "accept_labeled_revise": {"type": "boolean"},
+                "teach_drafts": {"type": "boolean"},
                 "examples": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False,
                     "required": ["question", "draft", "feedback", "delivery"],

@@ -87,3 +87,34 @@ emotional：情绪交流，用户主要表达感受、关系需要或希望被�
 父经验没有类别标记时作为通用参考，只有实际观察支持时才将其收窄到特定交流方式。
 明确没有可靠变化时仍只返回<no-new-memory/>；不要仅为添加类别重发相同经验或声称质量已获认证。
 """)
+
+EVOLVE_EXPERIENCE_V1_1 = EVOLVE_EXPERIENCE
+MEMORY_GENERALIZATION_V1_1 = MEMORY_GENERALIZATION
+
+_LESSON_BOUNDARY = """
+前面的对话演示如何取舍证据。只从最后一次提交的真实经历取证，不把演示里的任务、引文、做法或偏好带入提案。
+分开看原稿、意见、实际改动与可核对的结果。同一意见可能只对了一部分；既要保护原稿中仍然成立的部分，也要识别改稿引入的新错。
+只采用有依据且可迁移的差异。审查标签说明观察来源，不能单独证明改法有效。没有新增证据时允许保持原样。"""
+
+EVOLVE_EXPERIENCE = replace(EVOLVE_EXPERIENCE_V1_1, version="1.2.0",
+    template=EVOLVE_EXPERIENCE_V1_1.template + _LESSON_BOUNDARY)
+MEMORY_GENERALIZATION = replace(MEMORY_GENERALIZATION_V1_1, version="1.2.0",
+    template=MEMORY_GENERALIZATION_V1_1.template + _LESSON_BOUNDARY)
+
+# Each response is an editorial decision. Only the live episode is submitted for induction.
+_EVIDENCE_DIALOGUE_V1 = (
+    ("同一件物品有两个编号，原要求分开列出。审查说合并重复名称、修正总数。重算确认少计了一项。哪些值得学？",
+     "保留按编号区分的要求，采纳有核算依据的计数修正。能迁移的是按任务定义确认统计单位，再用它核对汇总；同名不足以支持合并。"),
+    ("另一次用户希望保留停顿。改稿删了停顿，评分更高，但用户没有确认。需要更新偏好吗？",
+     "不能用分数替用户更改偏好。原要求仍然适用，删去停顿的效果没有得到确认。"),
+    ("换到新任务，提交者说问题已解决，记录只有运行开始和一次通过标签，没有结果或能对照的改动。",
+     "看不到结果，也无法把变化归到某一做法。保留原有经验，不从这条记录新增规则。"),
+)
+
+
+def experience_dialogue(spec: PromptSpec) -> list[dict[str, str]]:
+    """Keep authored demonstrations separate from evidence and historical requests."""
+    if spec not in (EVOLVE_EXPERIENCE, MEMORY_GENERALIZATION):
+        return []
+    return [{"role": role, "content": text} for question, decision in _EVIDENCE_DIALOGUE_V1
+            for role, text in (("user", question), ("assistant", decision))]

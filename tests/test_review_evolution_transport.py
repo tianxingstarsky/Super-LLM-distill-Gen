@@ -80,6 +80,54 @@ def test_new_review_protocol_does_not_upgrade_unflagged_frozen_templates():
     assert current["review"]["workflow.review_score"] == render(get("workflow.review_score", version="1.29.0"))
 
 
+def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidence(tmp_path):
+    from lib.contexts.review.infrastructure.advisory_review import review_once
+    from lib.infrastructure import training_workflow as engine
+
+    output = tmp_path / "output"
+    source = tmp_path / "catalog.txt"
+    source.write_text("图册共收录十二幅作品。", encoding="utf8")
+    settings = dict(sources=[source], targets=["sft"], native_answer_examples=True,
+        node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}},
+        qa_director={"enabled": True, "learning_goal": "knowledge_application"},
+        package_review={"enabled": False}, review_repair={"mode": "auto", "max_rounds": 0})
+    run = engine.create_run(output, **settings)
+    custom = engine.create_run(output, **settings, node_prompts={"review": {"workflow.review_score": "Private rubric"}})
+    assert "native_review_examples" not in engine.read_json(engine.run_path(output, custom) / "recipe.json")
+    calls = []
+
+    class Reviewer:
+        model = "offline-reviewer"
+        usage = {}
+
+        def tool_turn(self, messages, tools, **kwargs):
+            calls.append(messages)
+            assert kwargs["strict"] and kwargs["retries"] == 1
+            raw = {**_quality(), "task_notes": [], "memory_status": "no_update", "memory_items": []}
+            raw.update(raw.pop("scores"))
+            return {"role": "assistant", "content": "", "tool_calls": [{"id": "r", "type": "function",
+                "function": {"name": "submit_review_evolution", "arguments": json.dumps(raw)}}]}
+
+    row = {"messages": [{"role": "user", "content": "共有几幅？"},
+                        {"role": "assistant", "content": "十二幅。", "reasoning_content": "图册合计十二幅。"}]}
+    for _ in range(2):
+        runtime = engine.Workflow(output, run, tmp_path, generator=Reviewer())
+        runtime.stage = "review"
+        observed = review_once(runtime, "sft", row, {"text": source.read_text(encoding="utf8")}, "")
+        assert observed["status"] == "observed"
+    messages, = calls
+    assert [m["role"] for m in messages] == ["system"] + ["user", "assistant", "tool"] * 3 + ["system", "user"]
+    from lib.contexts.review.contracts import parse_review_evolution_submission
+    for assistant, response in zip(messages[2:-2:3], messages[3:-2:3]):
+        call, = assistant["tool_calls"]
+        assert response["tool_call_id"] == call["id"] and not assistant["content"]
+        parse_review_evolution_submission(json.loads(call["function"]["arguments"]))
+    practice = runtime.recipe["native_review_examples"]["pairs"][0][0]
+    assert messages[1]["content"] == practice
+    assert practice not in messages[-1]["content"] and practice not in str(observed)
+    assert json.loads(messages[-1]["content"])["candidate"]["messages"] == row["messages"]
+
+
 def test_bad_provider_tool_arguments_keep_original_failure_details(monkeypatch):
     from lib.bootstrap import review_evolution
     calls = []

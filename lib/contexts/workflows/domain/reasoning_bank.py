@@ -18,6 +18,12 @@ FORMAT_VERSION = 1
 MAX_RETRIEVAL = 10
 
 
+def verdict_only(reason):
+    """A bare routing label provides no observation about the quality of the work."""
+    return reason.strip().casefold().rstrip(".。！!").strip() in {
+        "", "pass", "fail", "keep", "reject", "accepted", "rejected", "通过", "未通过", "不通过", "合格", "不合格"}
+
+
 def no_new_memory(text):
     """True only when the entire model submission is the optional no-change signal."""
     if not isinstance(text, str):

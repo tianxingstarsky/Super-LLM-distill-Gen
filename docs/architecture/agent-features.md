@@ -2,6 +2,10 @@
 
 ## 多轮教学与自动审查
 
+原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 单独维护 SFT 审查员的工具提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。
+
+本地教学的 [证据确认与跨批次试用](../../lib/contexts/workflows/README.md#用验收结果提炼经验) 从教师交付收据出发，通过 ``tutor_experience`` 与 ``learn_tutor_experience`` 接到同一套 Google ReasoningBank。示范和提炼都不更改模型权重。
+
 [同题两版](../../lib/contexts/workflows/README.md#同一道题再写一版) 由 `lib.tutor_geometry` 显式启动。工作流域 `application/tutor_geometry.py` 选择续接方向，`infrastructure/tutor_geometry.py` 复用渲染和原题，`workflow_tutor_task.py` 的 `geometry-companion/1` 持有续写指令。带图正文评审时同时核对 SVG，文字评审不接收辅助图。工作流的 `tutor_deliveries.py` 认证首解与续写关系，数据集的 `tutor_release.py` 分别交付，按同题约束分区。
 
 [几何作图与证明](../../lib/contexts/workflows/README.md#先画图再证明)使用同一奥赛任务族。作图与证明配置分别是 `configs/tutor-geometry-draw.json` 和 `configs/tutor-geometry-proof.json`。渲染入口是 `scripts/design/render_geometry.cjs`。原作者在 `workflow_tutor_task.py` 接收 `geometry_sketch` 标识的草图和实际渲染。审查证明时只发原题与正文。作图批次不能直接作为解答导出。

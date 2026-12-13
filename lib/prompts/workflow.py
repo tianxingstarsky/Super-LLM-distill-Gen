@@ -132,7 +132,8 @@ from lib.prompts.workflow_reading_session import (
     READING_ANSWER_PROMPT_V1_1,
 )
 from lib.prompts.workflow_experience import (
-    EVOLVE_EXPERIENCE, EVOLVE_EXPERIENCE_V1_0, MEMORY_GENERALIZATION, MEMORY_GENERALIZATION_V1_0,
+    EVOLVE_EXPERIENCE, EVOLVE_EXPERIENCE_V1_0, EVOLVE_EXPERIENCE_V1_1,
+    MEMORY_GENERALIZATION, MEMORY_GENERALIZATION_V1_0, MEMORY_GENERALIZATION_V1_1,
 )
 from lib.prompts.workflow_agent_contracts import (
     SYSTEM_V2, STYLE_CHECK_V1_3,

@@ -162,6 +162,7 @@ class GenerateDirectedSft:
         row = generate_native_turn(self._port, self.recipe, stage="sft", unit=unit,
             messages=messages, style=style, source_text=evidence,
             source_scope="selected_lines" if selected else "prepared_source",
+            draft=not contract.get("human_design", {}).get("seed", {}).get("revision_context"),
             instruction=directed_sft_instruction(self.recipe, contract))
         row.update(id=unit["id"], source_name=unit.get("source_name"), location=unit.get("location"),
                    source_location=unit.get("source_location"), tools=[], quotes=[],

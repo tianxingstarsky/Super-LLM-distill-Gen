@@ -276,6 +276,11 @@ def test_no_new_memory_receipt_is_reused_without_creating_or_activating_rules(tm
     assert app.learn("reasoning", observation) == result
     assert len(calls) == 1 and app.repository.list_versions("reasoning") == []
     assert app.active()["scopes"] == {}
+    label = {**observation, "review_observation": {"verdict": {"keep": True, "reason": "PASS"}}}
+    empty = app.learn("reasoning", label)
+    assert empty["status"] == "no_update" and empty["reason"] == "verdict_without_evidence"
+    assert empty["model_request_receipt"] == [] and app.learn("reasoning", label) == empty
+    assert len(calls) == 1 and app.repository.list_versions("reasoning") == []
     receipt = app.repository.root / "official-editions" / (result["source_sha256"] + ".json")
     saved = json.loads(receipt.read_text("utf8"))
     saved["scope"] = "answer"
@@ -328,7 +333,11 @@ def test_new_google_policy_assigns_full_items_by_dialogue_style_and_isolates_old
     edition = app.learn("reasoning", _style_observation())
     assert edition["id"] != old_edition["id"] and len(calls) == 2
     assert "dialogue_context_assignment_version" not in old_edition
-    assert edition["upstream_result"]["memory_policy"]["version"] == "1.1.0"
+    assert edition["upstream_result"]["memory_policy"]["version"] == "1.2.0"
+    assert [turn["role"] for turn in calls[0]] == ["system", "user"]
+    assert [turn["role"] for turn in calls[1]] == ["system", "user", "assistant"] + ["user", "assistant"] * 2 + ["user"]
+    assert "assessment_source" in calls[1][-1]["content"]
+    assert "两个编号" not in calls[1][-1]["content"]
     assert edition["upstream_memory_items"] == items and edition["text"] == "\n\n".join(items)
     assert edition["dialogue_context_assignment_version"] == 1
     assert edition["dialogue_context_assignments"] == {

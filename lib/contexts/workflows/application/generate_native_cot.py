@@ -4,6 +4,7 @@ from copy import deepcopy
 from .generation_ports import NativeAnswerPort
 from ..domain.dialogue import without_source_reasoning, dialogue_digest as digest
 from ..domain.generation import qa_metadata
+from ..domain.native_answer_examples import draft_examples
 from ..domain.authored_task_contract import compile_task_contract, project_task_context, task_surface_receipt
 from ..domain.cot_review_policy import cot_review_plan, SAMPLED_REVIEW_INSTRUCTION
 from ..domain.integrated_reflection import integrated_reflection, reflection_instruction
@@ -24,7 +25,7 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
-    def execute(self, sample, style, *, instruction=""):
+    def execute(self, sample, style, *, instruction="", draft=False):
         messages = sample.get("messages", [])
         context_positions = authenticated_context_positions(messages, self.recipe)
         repair_session = (sample.get("native_tool_feedback") or {}).get("session") or {}
@@ -134,6 +135,7 @@ class GenerateNativeCot:
             guidance += "\n" + reflection_instruction(config["self_check"])
         feedback_receipt = None
         review_guidance = None
+        examples = None
         if revision_context_version == 2 and (previous is not None or "native_tool_feedback" in sample):
             repair = sample.get("native_tool_feedback") or {}
             session = repair.get("session")
@@ -152,8 +154,13 @@ class GenerateNativeCot:
                 prompt = [*prompt, deepcopy(review_guidance)]
                 task["prompt"] = prompt
         else:
-            response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(task)],
-                "generation", "workflow.cot_native_joint", task, instruction=guidance,
+            # Only the disposable author request gets demonstrations. The task
+            # used by delivery checks, sampled review and training stays literal.
+            if draft and not previous and context_contract is not None:
+                examples = draft_examples(self.recipe, self.stage, context_contract)
+            request = {**task, "native_answer_examples": examples} if examples else task
+            response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
+                "generation", "workflow.cot_native_joint", request, instruction=guidance,
                 capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
             details = getattr(response, "response_details", {})
         # These fields are assembled by the transport, never parsed from LLM
@@ -236,6 +243,8 @@ class GenerateNativeCot:
             "native_generation": {"version": 1, "channels": ["reasoning_content", "content"],
                 "content_sha256": digest([reasoning, answer]), "raw_reasoning_preserved": True,
                 "previous_candidate": deepcopy(previous), "issues": issues, "leakage_evidence": leakage,
+                **({"answer_examples": {"version": examples["version"], "profile": examples["profile"],
+                    "sha256": digest(examples)}} if examples else {}),
                 **({"dialogue_style_contexts": context_provenance} if context_provenance else {}),
                 **({"author_session": deepcopy(details["author_session"])} if details.get("author_session") else {}),
                 **({("review_guidance" if feedback_receipt.get("feedback_request_origin") ==

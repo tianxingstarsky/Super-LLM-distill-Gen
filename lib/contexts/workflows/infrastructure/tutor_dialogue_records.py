@@ -320,6 +320,9 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                                   environment=environment)
     recheck = case.get("revision", {}).get("recheck", {})
     return election.run(case["question"], lessons=manifest["lessons"],
+                        teach_draft=manifest.get("draft_examples_version") in (1, 2),
+                        recover_missing_draft=manifest.get("draft_examples_version") == 2,
+                        teacher_memory=manifest.get("teacher_memory"),
                         teacher_work=recheck.get("draft", case.get("teacher_work", "")),
                         revision=case.get("revision"),
                         review_lessons=manifest.get("review_lessons", ()),
@@ -353,7 +356,7 @@ def replay_teacher_case(directory, manifest, case):
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
-                    notebook_factory=None, repair_existing=False):
+                    notebook_factory=None, repair_existing=False, teacher_memory=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -419,6 +422,16 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         if task:
             manifest["task_profile"] = task
         imported = all("teacher_work" in case for case in cases)
+        teach_drafts = (previous.get("draft_examples_version") if resuming
+                        else 2 if task and task.get("revision", {}).get("teach_drafts") else None)
+        if teach_drafts and teacher_drafts == 1 and not lessons and not imported and not revise_from:
+            manifest["draft_examples_version"] = teach_drafts
+        memory = teacher_memory if teacher_memory is not None else previous.get("teacher_memory")
+        if memory is not None:
+            if (not task or memory["profile_sha256"] != _digest(task) or teacher_drafts != 1
+                    or imported and max_calls == 1):
+                raise ValueError("Teacher memory requires the original task profile and a single author")
+            manifest["teacher_memory"] = memory
         repair_existing = repair_existing or previous.get("repair_existing", False)
         if repair_existing:
             if not (environment and imported and "revision" in task and max_calls >= 3):

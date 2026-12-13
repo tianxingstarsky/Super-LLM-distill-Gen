@@ -9,7 +9,7 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
-from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, revision_lessons, revision_request
+from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, draft_lessons, revision_lessons, revision_request
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
@@ -70,7 +70,8 @@ class RunTeacherElection:
         self.source_delivery = self.inline_math or comparison_version == DISPLAY_COMPARISON_VERSION
         self.notebook = notebook
 
-    def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None):
+    def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None,
+            teach_draft=False, teacher_memory=None, recover_missing_draft=False):
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
@@ -79,7 +80,7 @@ class RunTeacherElection:
         symbols = question_symbols(question, mixed_script=not self.initial_comparison) if self.compare else []
         author_start = 0
         offered_tools = []
-        author = author_instruction(self.task) if self.task else TEACHER
+        author = author_instruction(self.task, teacher_memory) if self.task else TEACHER
         coaching = (self.task or {}).get("revision")
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
@@ -122,6 +123,8 @@ class RunTeacherElection:
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
                 if role == "teacher" and coaching and (revision or revisions):
                     messages = [messages[0], *revision_lessons(coaching, question), *messages[1:]]
+                elif role == "teacher" and coaching and teach_draft:
+                    messages = [messages[0], *draft_lessons(coaching, question), *messages[1:]]
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
@@ -129,7 +132,9 @@ class RunTeacherElection:
                     required=required, notebook=self.notebook, tool_retry="default" if self.environment else "off",
                     preserve_history=True,
                     recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "",
-                    declared_only=bool(self.task))
+                    declared_only=bool(self.task),
+                    recover_missing_draft=(recover_missing_draft and role == "teacher"
+                                           and not revision and not revisions and not reviews))
                 return message, failure
             # A review may use a calculator, but keep room for a repair and its verdict.
             reserve = 2 if role == "reviewer" and remaining >= 3 else 0

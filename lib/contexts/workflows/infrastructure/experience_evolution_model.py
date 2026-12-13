@@ -16,14 +16,16 @@ class ExperienceEvolutionModelPort:
 
     def propose(self, payload):
         from lib.prompts import get, render
+        from lib.prompts.workflow_experience import experience_dialogue
         if not self.binding or not self.binding.get("backend") or not self.binding.get("model"):
             raise ValueError("experience_evolution_model_required")
         binding = self.binding
         client, model = self.client_factory(binding)
-        spec = get("workflow.evolve_experience", version="1.1.0")
+        spec = get("workflow.evolve_experience", version="1.2.0")
+        dialogue = experience_dialogue(spec)
         request = {"model": model, "endpoint": client.base_url, "api_format": client.api_format,
             "binding": binding, "prompt": {"id": spec.id, "version": spec.version, "text": render(spec)},
-            "payload": payload, "submission_schema": EXPERIENCE_PROPOSAL_SCHEMA}
+            "dialogue": dialogue, "payload": payload, "submission_schema": EXPERIENCE_PROPOSAL_SCHEMA}
         directory = self.repository.root / "requests"
         directory.mkdir(exist_ok=True)
         identity = digest(request)
@@ -34,7 +36,7 @@ class ExperienceEvolutionModelPort:
                 if saved.get("request") != request:
                     raise ValueError("experience_evolution_request_changed")
             else:
-                messages = [{"role": "system", "content": render(spec)},
+                messages = [{"role": "system", "content": render(spec)}, *deepcopy(dialogue),
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
                 tool = {"type": "function", "function": {"name": "submit_experience_rules",
                     "strict": True,

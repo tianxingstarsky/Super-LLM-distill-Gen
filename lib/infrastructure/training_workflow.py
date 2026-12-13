@@ -209,7 +209,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                conversation_reasoning=None, open_dialogue_question_mode="auto",
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
-               native_sft_review_evolution=True, agent_trajectory_optimization=False):
+               native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False):
+    if type(native_answer_examples) is not bool:
+        raise ValueError("invalid_native_answer_examples")
     if type(native_sft_review_evolution) is not bool:
         raise ValueError("invalid_native_sft_review_evolution")
     if type(dialogue_style_contexts) is not bool:
@@ -739,6 +741,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "prompts": prompt_versions()}
     if production is not None:
         recipe["production"] = production
+    if native_answer_examples and native_generation and not repair_inputs and not recorded_conversations:
+        from lib.contexts.review.contracts import freeze_native_review_examples
+        from lib.contexts.workflows.domain.native_answer_examples import freeze_native_answer_examples
+        recipe.update(freeze_native_answer_examples(recipe, render(get("workflow.cot_native_joint", version="1.7.0"))))
+        recipe.update(freeze_native_review_examples(recipe))
     if dialogue_style_context_version == 1:
         from lib.bootstrap.dialogue_style_contexts import dialogue_style_context_catalog
         base_catalog = (deepcopy(reanswer_parent.get("dialogue_style_base_catalog",

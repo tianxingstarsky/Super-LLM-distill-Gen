@@ -15,6 +15,8 @@ def main():
                      help="JSONL with case_id, question, optional relative PNG/JPEG image, teacher_work and student_answer")
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
+    cli.add_argument("--teacher-memory", nargs=2, metavar=("EDITION_ID", "ITEM"),
+                     help="Try one teacher lesson (numbered from 1) in the same task profile, without global activation.")
     cli.add_argument("--revise-from", type=Path, help="Parent single-teacher run. Supply case_id, original question, "
                      "feedback, and optionally a relative render_report in the new input file.")
     cli.add_argument("--repair-existing", action="store_true",

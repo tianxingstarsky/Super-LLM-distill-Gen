@@ -1,5 +1,7 @@
 # 审核规则
 
+`native_review_examples.py` 仅为已开启原生 SFT 回答示范、启用同次评审并沿用默认作者与评审模板的新任务冻结审查练习。审查员分别练习保留正确内容、区分混合建议中的有效部分和拒绝把未验改稿当作成功经验。练习独立于作者示范，旧任务、手工模板和纯多轮任务不追加。验证见 `tests/test_review_evolution_transport.py`。
+
 `review_evolution.py` 持有新原生 SFT 同次评审合同：质量决定、本题临时提醒、可选通用经验提案分别提交，字段封闭；Memory Item 的 Markdown 由程序从语义字段生成。首稿通过就结束，需要修正时只生成一份未经再次评审的新稿。新稿收据绑定首稿、完整原生推理、同次评审、经验提案及派生 system 快照，质量状态保持 `not_assessed`；打包和恢复复用精确收据，不重新购买评审。验证：`tests/test_review_evolution_contracts.py`、`tests/test_native_sft_review_evolution_application.py`。
 
 工具提交使用扁平质量字段、临时提醒和经验语义字段；程序严格核对字段后组装既有嵌套业务对象，仍执行原质量、非空内容及经验适用条件校验。供应商 Schema 不使用其不支持的长度或数组数量关键字；历史嵌套合同继续保留。

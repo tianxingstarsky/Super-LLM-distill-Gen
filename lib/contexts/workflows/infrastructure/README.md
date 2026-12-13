@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+``tutor_experience.py`` 复核单教师任务的收据与原生回复，分离外部原稿、实际作者动作、审查观察与工具证据。``tutor_dialogue_records.py`` 冻结本批的示范模式和选中的教师经验。Google ReasoningBank 1.2 宿主策略把示范连同模板纳入请求摘要，单独注明观察来源。仅有明确的通过或拒绝标签时返回无新增收据，不购买提炼。验证见 ``test_tutor_dialogue.py`` 和 ``test_google_reasoning_bank.py``。
+
 4.10.3 的教师反馈库将局部作答记录为 `program_framed_local_response`。采集器用冻结的输入和注册表认证具体操作，对照原始学生请求并复算实际回复。事件的 `author` 表示已发布提示由谁撰写或选择，`evidence.local_operation.task_author` 表示本轮局部任务由程序给出，`outcome` 区分已核局部值、局部值不符、卡点和未核状态。可从 `receipts.next_student` 和 `verified_submissions` 的原文位置复核提交。此类混合指导的观察保存在反馈库，单独的教师晋级指标只使用已有的合格证据。
 
 导出披露记录时会核对真实学生请求、已发布的当轮提示以及历次提示的顺序。4.8.2 和 4.8.3 的新会话使用带小标题的自然语言，完整披露和较早版本仍按其原有 JSON 核对。可以用 `--export-only --case-id ID` 从已完成收据重建导出；命令分别报告选中题目和整份分片的完成情况。

@@ -35,7 +35,10 @@ def review_once(runtime, target, row, evidence, instruction):
     if evolving:
         payload["assessment"] = "single_pass_review_evolution"
         payload["submission_contract"] = "review_evolution_flat_v1"
-    request_hash = digest(payload)
+    examples = runtime.recipe.get("native_review_examples") if evolving else None
+    # The observation wraps the tool checkpoint. Both identities must reflect
+    # teaching changes, without putting practice cases into the candidate.
+    request_hash = digest({"payload": payload, "review_examples": examples} if examples else payload)
     key = ["single_pass_advisory_review", target, request_hash]
     observation_key = ["single_pass_advisory_observation", target, request_hash]
     role = "jev" if runtime.recipe.get("package_review", {}).get("enabled") else "generation"
@@ -46,7 +49,7 @@ def review_once(runtime, target, row, evidence, instruction):
         try:
             if evolving:
                 from .review_evolution_request import request_review_evolution
-                parsed, raw, details = request_review_evolution(runtime, key, role, payload)
+                parsed, raw, details = request_review_evolution(runtime, key, role, payload, examples=examples)
             else:
                 raw = request_with_control_suggestions(runtime, key, role, "workflow.review_score", payload,
                     control_context=control_context, model_stage="review", prompt_stage="review",

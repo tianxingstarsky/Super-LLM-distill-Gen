@@ -487,11 +487,11 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                 for node in result["nodes"]:
                     if node["id"] == "review":
                         node["label"] = "Review · improve if needed" if english else "评审 · 按需优化"
-                        node["description"] = ("Accept the first answer, or let its author improve it once. "
-                            "The same review supplies experience; no second review."
-                            if english else "首稿通过直接交付；有实质问题才让原模型优化一次。同次产出经验，不再复审第二稿。")
-                result["labels"]["lineage"] = ("Plan → answer → review once → export, or improve once and export without another review."
-                    if english else "指导 → 首答 → 一次评审；通过即输出，有实质问题才优化一次，第二稿不复审。")
+                        node["description"] = ("Keep a sound draft. For substantive issues, the author can revise once. "
+                            "New lessons remain proposals."
+                            if english else "保留合格首稿，实质问题由原模型修正一次。评审提炼的经验先存为候选。")
+                result["labels"]["lineage"] = ("Plan → answer → one review. A revision is exported as unreviewed."
+                    if english else "指导 → 首答 → 一次评审。按需返稿，第二稿未经复审。")
             return _with_qa_mix_routes(result, qa_director)
         if feedback_branch is None:
             phase = {"completed": "approved", "running": "reviewing", "failed": "needs_revision",

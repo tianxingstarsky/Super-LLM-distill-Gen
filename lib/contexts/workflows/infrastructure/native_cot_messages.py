@@ -37,4 +37,8 @@ def native_cot_messages(template, task, instruction):
         system += ("\n<" + NATIVE_EXECUTION_STATE + ">\n"
                    + json.dumps(task[NATIVE_EXECUTION_STATE], ensure_ascii=False, separators=(",", ":"))
                    + "\n</" + NATIVE_EXECUTION_STATE + ">")
-    return [{"role": "system", "content": system}, *deepcopy(task["prompt"])]
+    examples = task.get("native_answer_examples")
+    if examples:
+        system += "\n" + examples["opening"]
+    return [{"role": "system", "content": system},
+            *deepcopy(examples["turns"] if examples else []), *deepcopy(task["prompt"])]

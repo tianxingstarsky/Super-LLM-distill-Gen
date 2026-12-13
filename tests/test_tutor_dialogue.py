@@ -90,6 +90,9 @@ def test_task_roles_freeze_and_keep_examples_out_of_other_tasks(tmp_path):
     run_tutor_batch(endpoint, source, batch, None, teacher_drafts=1, task_profile=profile)
     author, review = endpoint.sent
     assert task["teacher"] in author["messages"][0]["content"] and "tools" not in author
+    assert [m["content"] for m in author["messages"][2:-1:2]] == [
+        example["delivery"] for example in task["revision"]["examples"]]
+    assert all(example["feedback"] not in str(author) for example in task["revision"]["examples"])
     assert task["review"] in review["messages"][0]["content"]
     assert len(review["messages"]) == 2  # same-question examples excluded
     assert "长方形" not in str(review)
@@ -469,6 +472,7 @@ def test_adaptive_blind_review_uses_examples_without_granting_execution_or_rewri
 
 def test_imported_repair_is_opt_in_and_keeps_advice_out_of_the_next_review(tmp_path):
     from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import tutor_experience
     from lib.contexts.workflows.infrastructure.tutor_dialogue_records import replay_teacher_case
 
     profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
@@ -496,6 +500,78 @@ def test_imported_repair_is_opt_in_and_keeps_advice_out_of_the_next_review(tmp_p
     manifest = json.loads((tmp_path / "manifest.json").read_bytes())
     saved, _ = replay_teacher_case(tmp_path, manifest, manifest["cases"][1])
     assert saved["teacher_work"] == "2 x 60 = 120" and saved["status"] == "review_passed"
+    with pytest.raises(ValueError, match="local teacher answer"):
+        tutor_experience(tmp_path, "keep")
+    source_roles = [m.get("source", m.get("role")) for m in tutor_experience(tmp_path, "fix")["messages"]]
+    assert source_roles == ["user", "prior_draft", "fallible_review", "assistant", "fallible_review"]
+
+
+def test_reasoning_only_local_draft_reserves_review_and_never_becomes_delivery(tmp_path):
+    from pathlib import Path
+
+    profile = Path(__file__).parents[1] / "configs/tutor-notice.json"
+    source = tmp_path / "notice.jsonl"
+    source.write_text(json.dumps(dict(case_id="x", question="今晚课程取消，发通知。")))
+    empty = reply("", reasoning_content="private draft")
+    endpoint = Endpoint(empty, reply("今晚课程取消。"), reply("符合记录。\nPASS A"))
+    run_tutor_batch(endpoint, source, tmp_path / "ok", None, teacher_drafts=1, task_profile=profile, max_calls=3)
+    first, recovered, review = endpoint.sent
+    assert first["messages"][1:] == recovered["messages"][1:]
+    assert "private draft" not in str([recovered, review])
+    assert "今晚课程取消。" in str(review)
+    run_tutor_batch(Endpoint(), source, tmp_path / "ok", None)
+
+    repeated = Endpoint(empty, empty)
+    run_tutor_batch(repeated, source, tmp_path / "bad", None, teacher_drafts=1, task_profile=profile)
+    outcome = json.loads((tmp_path / "bad/x/outcome.json").read_bytes())
+    assert outcome["status"] == "incomplete_output" and outcome["calls"] == 2
+    assert not outcome["teacher_work"] and not outcome["reviews"]
+
+
+def test_tutor_learning_binds_external_verdict_to_answer_without_trusting_a_false_pass(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.bootstrap.tutor_dialogue import learn_tutor_experience, tutor_experience
+
+    source, batch = tmp_path / "problems.jsonl", tmp_path / "batch"
+    source.write_text(json.dumps(dict(case_id="x", question="What is 8 + 3?")))
+    endpoint = Endpoint(reply("10", reasoning_content="8 plus 2 makes 10."), reply("Fine.\nPASS A"))
+    run_tutor_batch(endpoint, source, batch, None, teacher_drafts=1,
+                    task_profile=Path(__file__).parents[1] / "configs/tutor-adaptive.json")
+    preview = tutor_experience(batch, "x")
+    calls = []
+    def induce(episode):
+        calls.append(episode)
+        return {"memory": {"memory_items": ["Check omitted terms."]}, "upstream": [], "model_calls": []}
+
+    bank = google_reasoning_bank_application(root=tmp_path, user_key="test")
+    bank.inductor = SimpleNamespace(induce=induce, policy_identity=None)
+    confirmation = dict(bank=bank, outcome="failure", evidence="8 + 3 is 11, not 10.",
+                        manifest_sha256=preview["manifest_sha256"], answer_sha256=preview["answer_sha256"])
+    for stale in ({"manifest_sha256": "stale"}, {"answer_sha256": "stale"}, {"evidence": ""}):
+        with pytest.raises(ValueError):
+            learn_tutor_experience(batch, "x", **{**confirmation, **stale})
+    edition = learn_tutor_experience(batch, "x", **confirmation)
+    assert edition["status"] == "candidate" and not bank.active()["scopes"]
+    assert learn_tutor_experience(batch, "x", **confirmation)["id"] == edition["id"]
+    episode, = calls
+    assert episode["status"] == "fail" and episode["tutor_source"]["review_status"] == "review_passed"
+    assert episode["think_list"] == ["8 plus 2 makes 10."] and confirmation["evidence"] in episode["feedback"]
+    assert json.loads(episode["action_list"][0])["following_recorded_observations"][0]["source"] == "fallible_review"
+    from lib.contexts.workflows.application.tutor_learning import select_tutor_memory
+    memory = select_tutor_memory(edition, 1)
+    trial = tmp_path / "trial"
+    task = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source.write_text(json.dumps(dict(case_id="b", question="Add three and nine.")))
+    local = Endpoint(reply("12"), reply("Sum matches.\nPASS A"))
+    run_tutor_batch(local, source, trial, None, teacher_drafts=1, task_profile=task, teacher_memory=memory)
+    assert memory["text"] in local.sent[0]["messages"][0]["content"]
+    assert memory["text"] not in str(local.sent[1]) and not bank.active()["scopes"]
+    run_tutor_batch(Endpoint(), source, trial, None)
+    with pytest.raises(ValueError, match="original task profile"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "mismatch", None, teacher_drafts=1,
+                        task_profile=task.with_name("tutor-code.json"), teacher_memory=memory)
 
 
 def test_solo_binding_requires_unambiguous_review_and_preserves_old_protocols():

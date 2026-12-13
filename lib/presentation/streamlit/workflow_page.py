@@ -2554,6 +2554,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                         node_generation=node_generation,
                                         node_control_text_configs=node_control_text_configs or None,
                                         qa_director=qa_director,
+                                        native_answer_examples=bool(st.session_state.get(
+                                            f"workflow-native-answer-examples:{ws}",
+                                            st.session_state.get(f"workflow-form-draft:{ws}", {}).get(
+                                                f"workflow-native-answer-examples:{ws}", False))),
                                         dialogue_style_contexts=bool(st.session_state.get(
                                             f"workflow-dialogue-style-contexts:{ws}",
                                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(

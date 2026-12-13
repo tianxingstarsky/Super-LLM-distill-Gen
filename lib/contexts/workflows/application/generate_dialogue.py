@@ -14,6 +14,7 @@ from lib.domain.workflow_quality import accepted, conversation_issue, same_answe
 from lib.domain.human_augmentation import human_generation_instruction
 from ..domain.imported_reasoning import imported_reasoning_metadata
 from ..domain.native_generation import native_generation_enabled
+from ..domain.native_answer_examples import dialogue_turn_audit
 from ..domain.native_dialogue_continuation import native_dialogue_progress_blocker
 from ..domain.generation_control import generation_controls_metadata
 from ..domain.public_experience import public_experience_provenance
@@ -420,6 +421,8 @@ class GenerateMultiturnDialogue:
                                 {"dialogue_contexts": []} if turn_index else {})}
                         native_row = generate_native_turn(self._port, self.recipe, stage="multiturn", unit=native_unit,
                             messages=answer_messages, style=style, source_text=evidence,
+                            draft=(not continuation and attempt == 0 and not (dialogue.contract or {})
+                                .get("human_design", {}).get("seed", {}).get("revision_context")),
                             source_scope="selected_lines" if dialogue.selected_evidence_blocks is not None else "prepared_source",
                             identity=unit["id"] + ":native-turn:" + digest([turn_index, attempt, turn_identity]),
                             response_policy=((planned_step or {}).get("response_policy") if turn_index else
@@ -596,7 +599,7 @@ class GenerateMultiturnDialogue:
                                         "continue_with_release_blocker" if native_release_blocker else "ordinary"}
                                    if native and self.recipe.get("native_dialogue_progress_version") in {1, 2} else {}),
                                 **reasoning_provenance(selected_reasoning),
-                                **({"native_generation": native_row["native_generation"],
+                                **({"native_generation": dialogue_turn_audit(native_row["native_generation"]),
                                     "provided_source_context": native_row["provided_source_context"]} if native else {}),
                                 **({"style_check": style_check} if style_check is not None else {}),
                                 **({"surface_repetition": surface_repetition} if dialogue.adaptive_dialogue else {}),

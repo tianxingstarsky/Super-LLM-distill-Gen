@@ -12,7 +12,7 @@ import re
 from filelock import FileLock
 
 from lib.contexts.workflows.domain.experience_evolution import FORMAT_VERSION, digest, validate_scope, validate_experience_text
-from lib.contexts.workflows.domain.reasoning_bank import memory_context_assignments, no_new_memory
+from lib.contexts.workflows.domain.reasoning_bank import memory_context_assignments, no_new_memory, verdict_only
 from ..domain.guided_final_experience import FINAL_TEACHER_ROLE, is_final_teacher_edition
 from lib.io_utils import atomic_json
 
@@ -40,6 +40,9 @@ def recorded_episode(observation, user_outcome=None):
         raise ValueError("reasoning_bank_conversation_required")
     check = (episode.get("review_observation", {}).get("verdict")
              or episode.get("review", {}).get("verdict"))
+    tutor = episode.get("tutor_projection_version") == 1
+    if tutor and user_outcome is not None:
+        raise ValueError("tutor_assessment_already_bound_to_delivery")
     if user_outcome is not None:
         if user_outcome not in {"success", "failure"}:
             raise ValueError("reasoning_bank_invalid_user_outcome")
@@ -53,7 +56,7 @@ def recorded_episode(observation, user_outcome=None):
     teacher_followup = episode.get("guided_teacher_followup_projection_version") == 1
     if (teacher_final or teacher_followup) and user_outcome is not None:
         raise ValueError("final_teacher_assessment_must_be_bound_to_the_recorded_proposal")
-    chronological = agent_trace or guided_trace or teacher_draft or teacher_final or teacher_followup
+    chronological = tutor or agent_trace or guided_trace or teacher_draft or teacher_final or teacher_followup
     thoughts, actions = [], []
     assistant_indexes = [index for index, message in enumerate(messages) if message.get("role") == "assistant"]
     for position, index in enumerate(assistant_indexes):
@@ -70,6 +73,14 @@ def recorded_episode(observation, user_outcome=None):
         actions.append(json.dumps(action, ensure_ascii=False))
     query = (messages[:assistant_indexes[0]] if chronological and assistant_indexes else
              [message for message in messages if message.get("role") != "assistant"])
+    if tutor:
+        return {"id": episode["id"], "query": json.dumps(query, ensure_ascii=False),
+            "think_list": thoughts, "action_list": actions, "status": "success" if check["keep"] else "fail",
+            "assessment_source": {"kind": "operator_assessed_tutor_answer", "independently_verified": False,
+                                  "scope": "final_answer_only"},
+            "feedback": "Operator evidence about the final delivery only. Earlier drafts and review suggestions "
+                        "may be wrong.\n" + check["reason"],
+            "tutor_projection_version": 1, "tutor_source": deepcopy(episode["tutor_source"])}
     return {"id": episode["id"], "query": json.dumps(query, ensure_ascii=False),
         "think_list": thoughts, "action_list": actions,
         "status": "success" if check["keep"] else "fail",
@@ -106,6 +117,13 @@ class GoogleReasoningBank:
             raise ValueError("reasoning_bank_no_memory_to_adopt")
         if parent and parent["scope"] != scope:
             raise ValueError("experience_evolution_parent_scope_mismatch")
+        tutor_profile = episode.get("tutor_source", {}).get("profile_sha256")
+        if tutor_profile and scope != "answer":
+            raise ValueError("tutor_experience_requires_answer_scope")
+        if parent:
+            profiles = {e.get("tutor_source", {}).get("profile_sha256") for e in parent["episodes"]}
+            if (tutor_profile or profiles - {None}) and profiles != {tutor_profile}:
+                raise ValueError("tutor_experience_parent_profile_mismatch")
         final_teacher = episode.get("guided_final_projection_version") == 1
         teacher_followup = bool(episode.get("guided_teacher_followup_projection_version"))
         if parent and teacher_followup != any(e.get("guided_teacher_followup_projection_version") == 1 for e in parent["episodes"]):
@@ -116,6 +134,12 @@ class GoogleReasoningBank:
         identity = {"scope": scope, "episode": episode, "binding": self.binding, "parent_id": parent_id}
         if policy:
             identity["memory_policy"] = policy
+        if (policy and policy["version"] == "1.2.0"
+                and episode["assessment_source"]["kind"] == "recorded_model_autoeval"):
+            raw = observation.get("episode", observation)
+            verdict = raw.get("review_observation", {}).get("verdict") or raw["review"]["verdict"]
+            if verdict_only(verdict.get("reason", "")):
+                identity["skip_reason"] = "verdict_without_evidence"
         source_hash = digest(identity)
         receipt = self.repository.root / "official-editions" / (source_hash + ".json")
         receipt.parent.mkdir(exist_ok=True)
@@ -140,6 +164,14 @@ class GoogleReasoningBank:
                             [{**call, "reused": True} for call in original["model_request_receipt"]]}
                     return {**outcome, "result_sha256": digest(outcome)}
                 return original
+            if "skip_reason" in identity:
+                outcome = {"status": "no_update", "scope": scope, "parent_id": parent_id,
+                    "source_receipt": {"observation_sha256": digest(observation)},
+                    "source_sha256": source_hash, "memory_policy": policy, "reason": identity["skip_reason"],
+                    "model_request_receipt": [], "upstream_result": None}
+                outcome["result_sha256"] = digest(outcome)
+                atomic_json(receipt, outcome)
+                return outcome
             generation_scope = FINAL_TEACHER_ROLE if final_teacher else "disclosure_teacher" if teacher_followup else scope
             result = (self.inductor.induce(episode, generation_scope=generation_scope,
                 current_memory=parent["text"] if parent else "") if policy else self.inductor.induce(episode))
@@ -156,7 +188,7 @@ class GoogleReasoningBank:
             text = validate_experience_text("\n\n".join(items))
             context_assignment = ({"dialogue_context_assignment_version": 1,
                 "dialogue_context_assignments": _dialogue_context_assignments(items)}
-                if policy and policy["version"] == "1.1.0" else {})
+                if policy and policy["version"] in ("1.1.0", "1.2.0") else {})
             edition = self.repository.save({"format_version": FORMAT_VERSION, "scope": scope,
                 "status": "candidate", "label": "Google ReasoningBank", "parent_id": parent_id,
                 "base_text": parent["text"] if policy and parent else "", "text": text,

@@ -456,6 +456,10 @@ class CheckpointedModelRequest:
                         response_details["author_session"] = author_session(
                             client, binding, request_messages, [], stage=model_stage or runtime.stage,
                             role=role, max_tokens=binding.get("max_output_tokens"), temperature=0.7)
+                    elif prompt_id == "workflow.cot_native_joint" and request.data.get("native_answer_examples"):
+                        # A follow-up omits private historical reasoning. Audit the
+                        # actual request without treating it as a resumable session.
+                        response_details["native_draft_request"] = request_messages
                 elif prompt_id == "workflow.cot_native_answer":
                     # Prefix completion returns the real visible answer,
                     # not a model-owned JSON envelope. No text is invented

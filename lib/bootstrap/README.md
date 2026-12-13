@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+``tutor_dialogue.tutor_experience`` 验证教师收据并预览终稿，``learn_tutor_experience`` 接收带摘要的显式验收，调用 Google ReasoningBank 生成候选。``tutor_dialogue(..., teacher_memory=(edition_id, item))`` 按编号试用一条候选。可用 ``memory_bank`` 指定隔离库，不依赖全局激活。
+
 新建 v8 任务对“完整 STOP 但只有新增推理、没有答案”允许一次独立的 Beta 答案前缀收尾；直接复用已保存推理，最多两个生成阶段。截断或无推理不触发收尾，失败不循环，旧任务缺少开关时不追加调用。
 
 `native_feedback_repairer` 按冻结版本装配原生返工。v8 将已有评审、完整原推理及冻结的可选反思起点交给一次 DeepSeek Beta 前缀请求；无读取反馈工具或新增评审。旧 v1–v7 保留原入口，未配置反思起点的旧任务不补默认值。
