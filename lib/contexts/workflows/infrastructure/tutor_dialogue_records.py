@@ -25,7 +25,7 @@ from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, va
 from ..domain.tutor_material import attach_exercise, unpack
 from .guided_llama import GuidedAdmissionTimeout
 from .tutor_images import freeze_image, local_file
-from .tutor_task_profile import validate_profile
+from .tutor_task_profile import is_geometry_sketch, validate_profile
 
 
 def _read(path):
@@ -43,22 +43,41 @@ def _now():
 def _revision(input_path, row, case, revise_from, parent, parent_digest, original):
     """Authenticate the previous draft and its optional rendered preview before scheduling any turns."""
     key = case["case_id"]
+    sketch = is_geometry_sketch(parent["task_profile"])
+    feedback = row.get("feedback", "" if sketch else None)
     if (not original or case["question"] != original["question"] or case.get("image") != original.get("image")
-            or "teacher_work" in case or not isinstance(row.get("feedback"), str) or not row["feedback"].strip()):
+            or "teacher_work" in case or not isinstance(feedback, str) or not (sketch or feedback.strip())):
         raise ValueError(f"Use the original exercise and supply separate inspection feedback: {key}")
     outcome, _ = replay_teacher_case(Path(revise_from), parent, original)
     draft = outcome["teacher_work"]
     if not draft.strip():
         raise ValueError(f"No completed parent draft: {key}")
-    revision = dict(parent=parent_digest, receipts=outcome["receipts"], draft=draft, feedback=row["feedback"])
+    revision = dict(parent=parent_digest, receipts=outcome["receipts"], draft=draft, feedback=feedback)
+    if sketch:
+        if outcome["status"] != "review_passed" or "render_report" not in row:
+            raise ValueError(f"An approved geometry sketch and its rendered layers are required: {key}")
+        revision["geometry_sketch"] = True
     if "render_report" in row:
         root = Path(input_path).parent
         file = local_file(root, row["render_report"])
         inspection = _read(file)
         preview = freeze_image(root, file.with_name("render.png").relative_to(root.resolve()).as_posix())
+        if sketch and "fragment" in inspection.get("geometry", {}):
+            fragment = inspection["geometry"]["fragment"]
+            start, end = fragment["start"], fragment["end"]
+            raw = draft.encode()
+            if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(raw)
+                    or not raw[start:end].startswith(b"<svg") or not raw[start:end].endswith(b"</svg>")):
+                raise ValueError(f"Invalid geometry sketch span: {key}")
+            draft = revision["draft"] = raw[start:end].decode()
         if (sha256(draft.encode()).hexdigest() != inspection["sha256"]
                 or sha256(b64decode(preview.split(",", 1)[1])).hexdigest() != inspection["png_sha256"]):
             raise ValueError("Render does not belong to the parent draft")
+        if sketch:
+            given = local_file(root, file.with_name("given.png").relative_to(root.resolve()).as_posix())
+            if (inspection.get("issues") != [] or
+                    sha256(given.read_bytes()).hexdigest() != inspection.get("geometry", {}).get("given_sha256")):
+                raise ValueError(f"Missing, failed or changed geometry inspection: {key}")
         revision.update(preview=preview, inspection=_digest(inspection))
     return revision
 

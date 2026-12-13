@@ -70,6 +70,20 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-olymp
 
 独立核对读图、假设、关键等式、单位和结论。官方解答与隐藏用例不要放进输入或前缀。仅返回选项、没有有效审查决定时保留 `invalid_review`。若只需补审，保留原题和图片，把原稿完整填入 `teacher_work`，在新目录用 `--teacher-drafts 1 --max-calls 1`。这次只记录补审的用量，统计成本要加上前序批次。
 
+#### 先画图再证明
+
+若需要从题图恢复几何关系或尝试辅助线，先用同一份原题做一次独立作图。作图和证明都用支持视觉的同一模型。安装 `requirements-tutor.txt` 和 [SVG 本地渲染工具](../../../scripts/design/README.md)，准备上文格式的 exercises.jsonl。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-geometry-draw.json --input exercises.jsonl --output .dataforge/sketch --teacher-drafts 1 --notebook
+node scripts/design/render_geometry.cjs --run .dataforge/sketch --output .dataforge/figures
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-geometry-proof.json --input .dataforge/figures/solve.jsonl --output .dataforge/solutions --teacher-drafts 1 --revise-from .dataforge/sketch
+```
+
+在 figures 目录逐题对照原题、`given.png` 和 `render.png`。检查顶点顺序、点线依赖及辅助点是否由条件独立构造。模型可用隔离笔记本核算坐标，数值吻合仍需一般性证明。若图不可信，可从解答清单中移出该行，沿用普通原卷解题路径。
+
+解题者看到自己的 SVG 和渲染图。独立审查只使用原题和正式证明，读者不应依赖草图才能读懂。两批用量分别计入。仅把 solutions 交给导出流程，验收时另查证明是否偷偷沿用了图上的特殊位置。普通解题命令不会触发制图。
+
 #### 代码与设计
 
 代码题的隐藏用例按题号保存为 JSON。签名顺序取自任务约定，`question_sha256` 使用原始题目 UTF-8 字节。准备正常输入、边界输入和能区分常见错误的反例。

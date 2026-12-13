@@ -3,6 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .tutor_dialogue_records import _digest, _read, replay_teacher_case
+from .tutor_task_profile import is_geometry_sketch
 
 
 def _checked_code(report, case, outcome):
@@ -45,6 +46,8 @@ def iter_deliveries(runs, code_reports=(), render_reports=()):
         profile = manifest.get("task_profile")
         if not profile:
             raise ValueError("Use a task-scoped teacher batch for dataset release")
+        if is_geometry_sketch(profile):
+            raise ValueError("A geometry sketch is intermediate work. Export the solution run instead.")
         batch = _digest(manifest)
         report = reports.pop(batch, None)
         checks = {}

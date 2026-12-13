@@ -908,6 +908,51 @@ def test_design_review_keeps_thinking_and_requires_the_rendered_draft(tmp_path):
         export_tutor([batch], [], sheet, tmp_path / "export")
 
 
+def test_geometry_sketch_is_working_material_only(tmp_path):
+    from hashlib import sha256
+    from pathlib import Path
+    from PIL import Image
+    from lib.bootstrap.tutor_export import inspect_tutor
+
+    profiles = Path(__file__).parents[1] / "configs"
+    source, drawing, solution = tmp_path / "input.jsonl", tmp_path / "draw", tmp_path / "solve"
+    case = dict(case_id="triangle", question="Prove the identity", image="exercise.png")
+    source.write_text(json.dumps(case))
+    for image, color in [("exercise", "red"), ("given", "blue"), ("render", "green")]:
+        Image.new("RGB", (10, 10), color).save(tmp_path / (image + ".png"))
+    sketch = "<svg><desc>草图</desc></svg>"
+    preamble = "Premature answer 上一轮"
+    endpoint = Endpoint(reply(preamble + sketch), reply("Drawing checked\nPASS A"),
+                        reply("Self-contained proof"), reply("Identity checked\nPASS A"))
+    endpoint.http = lambda url: {"modalities": {"vision": True}}
+    run_tutor_batch(endpoint, source, drawing, None, teacher_drafts=1,
+                    task_profile=profiles / "tutor-geometry-draw.json")
+    with pytest.raises(ValueError, match="intermediate"):
+        list(inspect_tutor([drawing], []))
+
+    source.write_text(json.dumps(dict(case, render_report="inspection.json")))
+    fragment = dict(start=len(preamble.encode()), end=len((preamble + sketch).encode()))
+    report = dict(sha256=sha256(sketch.encode()).hexdigest(), issues=[],
+                  geometry=dict(given_sha256="changed", fragment=fragment),
+                  png_sha256=sha256((tmp_path / "render.png").read_bytes()).hexdigest())
+    options = dict(task_profile=profiles / "tutor-geometry-proof.json", teacher_drafts=1, revise_from=drawing)
+    inspection = tmp_path / "inspection.json"
+    inspection.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="geometry inspection"):
+        run_tutor_batch(endpoint, source, solution, None, **options)
+    report["geometry"]["given_sha256"] = sha256((tmp_path / "given.png").read_bytes()).hexdigest()
+    inspection.write_text(json.dumps(report))
+    run_tutor_batch(endpoint, source, solution, None, **options)
+    author, judge = [request["messages"] for request in endpoint.sent[-2:]]
+    assert author[-2] == {"role": "assistant", "content": sketch}
+    assert preamble not in str(author)
+    assert author[-1]["name"] == "workflow"
+    assert author[-3]["content"][1] == judge[-1]["content"][1] != author[-1]["content"][1]
+    assert sketch not in str(judge) and "Self-contained proof" in str(judge)
+    decision, = inspect_tutor([solution], [])
+    assert decision["parent"] and decision["review"] == "review_passed"
+
+
 def test_checked_visual_revision_returns_to_author_only_and_replaces_the_parent(tmp_path):
     from hashlib import sha256
     from pathlib import Path

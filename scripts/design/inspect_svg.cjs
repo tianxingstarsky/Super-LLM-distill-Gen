@@ -126,8 +126,36 @@ function bounds(full, without, mask, width, height) {
   return { pixels, corePixels, hiddenCorePixels, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
 }
 
-async function inspect(source, spec = {}) {
+// Compare two renders of one validated tree. Never reconstruct the givens from a
+// second model response: points and labels must stay fixed when hiding auxiliaries.
+function geometryLayers(root) {
+  const top = root.children.filter(node => typeof node !== "string");
+  const groups = top.filter(node => node.name === "g");
+  const description = top.find(node => node.name === "desc");
+  if (groups.length !== 2 || groups[0].attributes.id !== "given" || groups[1].attributes.id !== "aux" ||
+      top.some(node => !["desc", "title", "rect", "g"].includes(node.name)) ||
+      !description || !content(description).trim()) {
+    throw new Error("Expected a construction description, given and aux layers");
+  }
+  return { given: groups[0], aux: groups[1], description: content(description).trim() };
+}
+
+async function inspect(source, spec = {}, { geometry = false } = {}) {
   checkSpec(spec);
+  // Some authors add prose or a proof around the drawing. Pass only the
+  // authenticated SVG to the next turn, never the accompanying answer.
+  let fragment;
+  if (geometry && typeof source === "string") {
+    const open = source.search(/<svg[\s>]/);
+    const close = source.indexOf("</svg>");
+    const end = close + "</svg>".length;
+    if (open < 0 || close <= open || /<svg[\s>]/.test(source.slice(open + 1)) ||
+        source.includes("</svg>", end)) throw new Error("Expected one complete geometry SVG");
+    if (open || end !== source.length) {
+      fragment = { start: Buffer.byteLength(source.slice(0, open)), end: Buffer.byteLength(source.slice(0, end)) };
+      source = source.slice(open, end);
+    }
+  }
   const { root, texts, rectangles, width, height, viewBox } = parse(source);
   const issues = [], warnings = [], labels = [];
   if (spec.width !== undefined && width !== spec.width || spec.height !== undefined && height !== spec.height) {
@@ -168,10 +196,21 @@ async function inspect(source, spec = {}) {
     }
     for (const missing of remaining) issues.push(`Missing text: ${missing}`);
   }
-  const png = await sharp(full, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const encode = pixels => sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const png = await encode(full);
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  return { png, report: { sha256: digest(source), png_sha256: digest(png), renderer: sharp.versions.rsvg, width, height, viewBox,
-    labels, rectangles, issues, warnings } };
+  const report = { sha256: digest(source), png_sha256: digest(png), renderer: sharp.versions.rsvg,
+    width, height, viewBox, labels, rectangles, issues, warnings };
+  if (!geometry) return { png, report };
+  const { given, aux, description } = geometryLayers(root);
+  const base = await raster(root, aux);
+  if (base.equals(full)) issues.push("Auxiliary layer has no visible effect");
+  const background = { ...root, children: root.children.filter(node => node !== aux && node !== given) };
+  if (base.equals(await raster(background))) issues.push("Given layer has no visible effect");
+  const givenPng = await encode(base);
+  report.geometry = { description, given_sha256: digest(givenPng) };
+  if (fragment) report.geometry.fragment = fragment;
+  return { png, givenPng, report };
 }
 
 async function main() {

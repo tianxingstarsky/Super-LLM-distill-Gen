@@ -1,6 +1,6 @@
 # 配置与模板
 
-本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。
+本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。几何题可先用 `tutor-geometry-draw.json` 画分层草图，再用 `tutor-geometry-proof.json` 证明。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。
 
 `tutor-notice.json` 是本地多轮教学的通知整理示例。复制后可以独立设置起草、交付、审查、示范和工具权限。见[切换任务类型](../lib/contexts/workflows/README.md#切换任务类型)。
 

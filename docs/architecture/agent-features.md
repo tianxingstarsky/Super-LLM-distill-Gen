@@ -2,6 +2,8 @@
 
 ## 多轮教学与自动审查
 
+[几何作图与证明](../../lib/contexts/workflows/README.md#先画图再证明)使用同一奥赛任务族。作图与证明配置分别是 `configs/tutor-geometry-draw.json` 和 `configs/tutor-geometry-proof.json`。渲染入口是 `scripts/design/render_geometry.cjs`。原作者在 `workflow_tutor_task.py` 接收 `geometry_sketch` 标识的草图和实际渲染。审查证明时只发原题与正文。作图批次不能直接作为解答导出。
+
 [题图、视觉返工与交付](../../lib/contexts/workflows/README.md#看图验收和返工)由任务配置指定作者与审查职责。工作流域的 `tutor_images.py` 和 `tutor_dialogue_records.py` 冻结输入并核对父稿，`teacher_election.py` 只把检查反馈附给原作者。`tutor_deliveries.py` 复算收据，通过组合根 `lib/bootstrap/tutor_export.py` 接上数据集域的 `tutor_release.py`，分别保存训练、评测和审计记录。
 
 本机实验入口是 `python -m lib.tutor_dialogue`。[运行方法与断点](../../lib/contexts/workflows/README.md#本机师生对话与自动审查) 中有输入示例。

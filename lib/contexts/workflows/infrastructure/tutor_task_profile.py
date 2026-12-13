@@ -23,6 +23,11 @@ _PROFILE = Draft202012Validator({
 })
 
 
+def is_geometry_sketch(profile):
+    """This stage delivers a diagram to the same author, not an answer to the exercise."""
+    return profile["id"] == "olympiad-vision" and profile["version"] == "geometry-draw-1.0"
+
+
 def validate_profile(profile):
     error = next(_PROFILE.iter_errors(profile), None)
     if error:

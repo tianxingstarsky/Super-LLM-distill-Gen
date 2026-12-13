@@ -80,7 +80,8 @@ class RunTeacherElection:
                    {"role": "user", "content": question}]
         if revision:
             preview = revision.get("preview")
-            draft, notes = revision_request(revision["draft"], revision["feedback"], preview)
+            draft, notes = revision_request(revision["draft"], revision["feedback"], preview,
+                                            geometry=revision.get("geometry_sketch", False))
             notes["content"] = exercise_material(notes["content"], preview)
             initial.extend([draft, notes])
         revisions = []

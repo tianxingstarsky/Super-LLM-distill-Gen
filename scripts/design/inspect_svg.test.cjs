@@ -15,6 +15,27 @@ test("the profile examples differ in visible lettering after composition", async
 });
 
 const fragment = body => `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="120">${body}</svg>`;
+test("hiding an auxiliary line restores the exact given drawing", async () => {
+  const given = '<g id="given"><path d="M10 10H110V110Z" stroke="#124" fill="none"/></g>';
+  const draw = body => inspect(fragment('<desc>Drop a perpendicular</desc>' + given +
+    '<g id="aux">' + body + '</g>'), {}, { geometry: true });
+  const plain = await inspect(fragment(given));
+  const { png, givenPng, report } = await draw('<path d="M110 10L60 60" stroke="red"/>');
+  const svg = fragment('<desc>作垂线</desc>' + given + '<g id="aux"><path d="M110 10L60 60" stroke="red"/></g>');
+  const surrounded = "原答 🎯\n" + svg + "\n备注";
+  const mixed = await inspect(surrounded, {}, { geometry: true });
+  const { start, end } = mixed.report.geometry.fragment;
+  assert.equal(Buffer.from(surrounded).subarray(start, end).toString(), svg);
+  assert.deepEqual(mixed.png, png);
+  await assert.rejects(inspect(svg + svg, {}, { geometry: true }), /one complete/);
+  assert.deepEqual(givenPng, plain.png);
+  assert.notDeepEqual(png, plain.png);
+  assert.equal(report.geometry.given_sha256, plain.report.png_sha256);
+  assert.deepEqual(report.issues, []);
+  assert.match((await draw("")).report.issues[0], /Auxiliary/);
+  await assert.rejects(inspect(fragment(given), {}, { geometry: true }), /layers/);
+});
+
 test("a visible label cannot replace missing copy, a mismatched canvas or required type size", async () => {
   const source = fragment('<g font-size="20"><text x="20" y="60">A &amp; B</text></g>');
   const { report } = await inspect(source, { texts: ["A & B", "A & B"], width: 600, minFontSize: 22 });
