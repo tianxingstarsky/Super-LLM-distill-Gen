@@ -230,7 +230,7 @@ class RecordedDialogue:
                     or saved["receipts"] != [_digest(_read(p)) for p in self.previous]):
                 raise ValueError("Missing or changed receipt in a completed dialogue")
 
-    def submit(self, index, role, messages, tools):
+    def submit(self, index, role, messages, tools, *, tool_choice="auto"):
         path = self.directory / f"{index:02}-{role}.json"
         messages = attach_exercise(messages, self.image)
         direct = role == "student" or (role == "teacher" and not self.teacher_thinking)
@@ -238,7 +238,7 @@ class RecordedDialogue:
                     stream=False, chat_template_kwargs=(
                         {"enable_thinking": False} if direct else {"reasoning_effort": "high"}))
         if tools:
-            body.update(tools=tools, tool_choice="auto")
+            body.update(tools=tools, tool_choice=tool_choice)
         send = True
         if index <= len(self.previous):
             if path != self.previous[index - 1]:

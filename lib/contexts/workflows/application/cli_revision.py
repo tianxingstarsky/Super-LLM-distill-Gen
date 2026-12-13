@@ -54,6 +54,11 @@ def approved_example(parent, source, answer, review, *, target):
 def evaluate_revision(parent, source, answer, *, check, style):
     if not answer.strip() or (source == parent["source"] and answer == parent["answer"]):
         raise ValueError("empty_or_unchanged_revision")
+    return measure_delivery(parent, source, answer, check=check, style=style)
+
+
+def measure_delivery(parent, source, answer, *, check, style):
+    """Use identical checks on the unchanged candidate and on any later replacement."""
     original, extension = check(source)
     profile = original.get("profile", {}).get("measurement")
     compatible = bool(original["checks_passed"] and extension["checks_passed"])

@@ -12,7 +12,7 @@ from lib.io_utils import atomic_json
 
 def run_cli_sandbox(*, out, backend, task, model=None, local_url=None, context_tokens=262144,
                     max_tokens=250000, max_calls=10, coaching=True, write_code=False, request=None,
-                    maintenance=False, handover_source=None, inspect_style=None, example=None):
+                    maintenance=False, handover_source=None, inspect_style=None, example=None, checkpoint=None):
     if task not in EXERCISES:
         raise ValueError("unknown_cli_exercise")
     if write_code and not model:
@@ -21,21 +21,22 @@ def run_cli_sandbox(*, out, backend, task, model=None, local_url=None, context_t
         raise ValueError("custom_request_requires_model_and_text")
     sandbox = CliPracticeSandbox(task, backend, write_code=write_code, handover_source=handover_source)
     directory = Path(out)
-    if directory.exists():
+    if directory.exists() and not checkpoint:
         raise FileExistsError(directory)
     sandbox.check_environment()
-    directory.mkdir(parents=True, exist_ok=False)
+    directory.mkdir(parents=True, exist_ok=bool(checkpoint))
     if model:
         from .cli_practice import local_cli_actor
         actor = local_cli_actor(directory, local_url=local_url, model=model,
                                 context_tokens=context_tokens, max_tokens=max_tokens,
-                                coaching=coaching, write_code=write_code, maintenance=maintenance, example=example)
-        trace, report = RunCliPractice(sandbox, actor, inspect_style=inspect_style).execute(
+                                coaching=coaching, write_code=write_code, maintenance=maintenance, example=example,
+                                resume=bool(checkpoint))
+        trace, report = RunCliPractice(sandbox, actor, inspect_style=inspect_style, checkpoint=checkpoint).execute(
             f"cli-{task}-{directory.name}", max_calls, request=request)
         if request is not None:
             report["request_origin"] = "supplied"
         report.update(model=model, coaching=coaching, write_code=write_code)
-        with (directory / "trace.jsonl").open("x", encoding="utf-8") as f:
+        with (directory / "trace.jsonl").open("w" if checkpoint else "x", encoding="utf-8") as f:
             print(json.dumps(trace, ensure_ascii=False), file=f)
     else:
         report = exercise_backend(sandbox)

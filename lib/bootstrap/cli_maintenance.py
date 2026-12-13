@@ -24,6 +24,12 @@ def _regression(task, source):
     return checks
 
 
+def check_handover(task, parent_source, source):
+    extension = CliPracticeSandbox(task, "linux", write_code=True, handover_source=parent_source)
+    extension.replace_module(source)
+    return _regression(task, source), check_submission(extension)
+
+
 def run_maintenance(*, task, out, model, request=None, approved_example=None, max_calls=10,
                     local_url="http://127.0.0.1:8080",
                     context_tokens=262144, max_tokens=250000):
@@ -71,9 +77,7 @@ def refine_delivery(*, run, arm, out, candidate=None):
         })
 
     def check(source):
-        extension = CliPracticeSandbox(task, "linux", write_code=True, handover_source=parent["source"])
-        extension.replace_module(source)
-        return _regression(task, source), check_submission(extension)
+        return check_handover(task, parent["source"], source)
 
     source, answer = proposed_files(candidate, parent)
     review = evaluate_revision(parent, source, answer, check=check, style=inspect_style)

@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`cli_production_run` 监听投递和处理服务故障，`cli_production_store` 保存队列与发布文件，`cli_production_jobs` 按任务保存阶段收据。独立纯函数检查使用 `cli_python_probe`，只在离线容器装载提交代码。输入合同与恢复方法见[代码样本队列](../../../../docs/architecture/cli-sandbox.md#无人值守的代码样本队列)。
+
 `CliPracticeSandbox` 负责每项操作的临时环境。只有 Linux 容器接收模型编写的文件内容。原生 macOS、Windows 只运行项目内置操作。验证命令见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
 
 `cli_style.inspect_style` 通过标准输入调用可选的 Ruff，仅返回诊断。`cli_revision_store` 从批次收据读取父稿，写出修订副本与独立验收结果。候选源码只交给 Linux 容器执行，负载测量在 `CliPracticeSandbox.profile_change` 中完成。

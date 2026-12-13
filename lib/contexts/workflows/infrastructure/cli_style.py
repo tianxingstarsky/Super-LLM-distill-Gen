@@ -1,4 +1,4 @@
-"""Ruff reads bounded module text on stdin. Never import or apply its fixes."""
+"""Ruff reads module text on stdin. Only the isolated production copy is formatted."""
 import json
 import shutil
 import subprocess
@@ -10,6 +10,16 @@ def _ruff(executable, *args, source=""):
     return subprocess.run(
         [executable, *args], input=source.encode(), capture_output=True, timeout=10, **quiet_process()
     )
+
+
+def format_candidate(source):
+    """Format a separate draft before verification, without applying lint fixes."""
+    executable = shutil.which("ruff")
+    if not executable:
+        raise ValueError("ruff_unavailable")
+    result = _ruff(executable, "format", "--isolated", "--no-cache", "--target-version", "py312",
+                   "-", source=source)
+    return result.stdout.decode() if result.returncode == 0 else source
 
 
 def inspect_style(source):

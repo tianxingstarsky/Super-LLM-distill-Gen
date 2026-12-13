@@ -29,8 +29,12 @@ p = json.load(sys.stdin)
 for filename, content in p["files"].items():
     pathlib.Path(filename).write_bytes(content.encode("utf-8"))
 with tempfile.TemporaryFile(dir=".") as out, tempfile.TemporaryFile(dir=".") as err:
-    run = subprocess.run([sys.executable, "-I", "-B", "-S", *p["argv"]],
-        stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=6)
+    try:
+        run = subprocess.run([sys.executable, "-I", "-B", "-S", *p["argv"]],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=6)
+    except subprocess.TimeoutExpired:
+        print(json.dumps(dict(exit_code=124, stdout="", stderr="task_timeout")))
+        raise SystemExit(0)
     def stream(f):
         f.seek(0)
         return f.read(16385).decode("utf-8", "replace")

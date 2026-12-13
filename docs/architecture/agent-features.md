@@ -4,6 +4,8 @@
 
 ## 多轮教学与自动审查
 
+[无人值守队列](cli-sandbox.md#无人值守的代码样本队列) 由 [cli_production.py](../../lib/bootstrap/cli_production.py) 装配。单稿处理归 `ProduceCliDelivery`，审查协议在 `lib/prompts/cli_maintenance.py`。审查工具只提交决定，不能执行命令。实际运行和验证交给沙箱。
+
 [代码接手与自选修订](cli-sandbox.md#让新的会话接手代码) 由 [cli_maintenance.py](../../lib/bootstrap/cli_maintenance.py) 装配。作者的多轮示范和跨题修订示范由 [cli_maintenance.py](../../lib/prompts/cli_maintenance.py) 持有。接手会话独立使用基础终端协议。修订副本不连接外部编辑者，不自动批准或回写训练记录。
 
 原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 分别维护 SFT 与整段对话审查员的提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。

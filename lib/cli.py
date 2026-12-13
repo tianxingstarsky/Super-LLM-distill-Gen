@@ -610,6 +610,18 @@ def cmd_agent_brief(args) -> int:
     return 0
 
 
+def cmd_agent_produce(args) -> int:
+    from lib.bootstrap.cli_production import run_production
+
+    try:
+        summary = run_production(**{k: v for k, v in vars(args).items() if k not in ("cmd", "func")})
+    except KeyboardInterrupt:
+        print("已停止。使用相同的输出目录恢复队列。", file=sys.stderr)
+        return 130
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if summary["accepted"] and not summary["pending"] else 1
+
+
 def cmd_agent_refine(args) -> int:
     from lib.bootstrap.cli_maintenance import refine_delivery
 
@@ -1398,12 +1410,20 @@ def build_parser():
     box = sub.add_parser("agent-sandbox", help="隔离运行内置代码任务，默认仅自检，无模型调用")
     box.add_argument("--backend", required=True, choices=("linux", "macos", "powershell"))
     box.add_argument("--model", help="指定本机模型后由模型自主操作")
+    production = sub.add_parser("agent-produce", help="本机无人值守验收、修订与隔离代码样本")
+    production.add_argument("--input", required=True, help="JSONL 文件或投递目录")
+    production.add_argument("--out", required=True, help="独立队列目录，重复指定时断点恢复")
+    production.add_argument("--model", required=True, help="本机模型名")
+    production.add_argument("--runs", help="允许读取的 agent-maintain 批次父目录")
+    production.add_argument("--watch-seconds", type=int, default=0, help="持续扫描间隔秒数，默认处理完退出")
+    production.set_defaults(func=cmd_agent_produce)
     for runner in (box, trial):
         runner.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
         runner.add_argument("--out", required=True, help="新建独立运行目录")
         runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
+    for runner in (box, trial, production):
         runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
-    for local in (brief, box, trial):
+    for local in (brief, box, trial, production):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)
         local.add_argument("--max-tokens", type=int, default=250000)
@@ -1419,7 +1439,8 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox", "agent-maintain", "agent-refine"):
+        if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox",
+                        "agent-maintain", "agent-refine", "agent-produce"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

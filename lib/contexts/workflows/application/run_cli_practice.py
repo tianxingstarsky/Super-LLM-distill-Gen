@@ -65,18 +65,34 @@ def check_submission(box):
 
 
 class RunCliPractice:
-    def __init__(self, sandbox, actor, *, inspect_style=None):
+    def __init__(self, sandbox, actor, *, inspect_style=None, checkpoint=None):
         self.sandbox, self.actor = sandbox, actor
         self.inspect_style = inspect_style
+        self.checkpoint = checkpoint
 
-    def _tested_revision(self, observation):
-        if not _successful(observation, 4):
-            return None
+    def _operation(self, index, function):
+        """Restore exactly what the next model turn saw, including the original timings."""
+        box = self.sandbox
+
+        def run():
+            observation = _perform(box, function)
+            if observation.get("command") == "test" and _successful(observation, 4):
+                self._attach_feedback(observation)
+            return observation
+
+        if not self.checkpoint:
+            return run()
+        receipt = self.checkpoint(f"action-{index}", [box.digest, function],
+                                  lambda: {"observation": run(), "source": box.source})
+        if receipt["source"] != box.source:
+            box.replace_module(receipt["source"])
+        return receipt["observation"]
+
+    def _attach_feedback(self, observation):
         if "compare" in self.sandbox.actions:
             observation["comparison"] = self.sandbox.run("compare")
         if self.inspect_style:
             observation["style_advice"] = self.inspect_style(self.sandbox.source)
-        return self.sandbox.digest
 
     def execute(self, name, max_calls=10, *, request=None):
         if not 1 <= max_calls <= 64:
@@ -103,9 +119,9 @@ class RunCliPractice:
                 if len(calls) != 1:
                     observation = {"exit_code": None, "error": "No actions ran. Submit one operation at a time."}
                 else:
-                    observation = _perform(box, call.get("function") or {})
+                    observation = self._operation(len(events) + 1, call.get("function") or {})
                 if observation.get("command") == "test":
-                    tested_revision = self._tested_revision(observation)
+                    tested_revision = box.digest if _successful(observation, 4) else None
                 events.append({"tool_call_id": identifier, "observation": observation})
                 history.append({"role": "tool", "tool_call_id": identifier,
                                 "content": json.dumps(observation, ensure_ascii=False)})

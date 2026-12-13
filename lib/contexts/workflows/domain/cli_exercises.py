@@ -262,6 +262,11 @@ EXERCISES = {
 }
 
 
+# State the declared input domain in the standalone question, even for short bug reports.
+EXERCISES["manifest"]["input_contract"] = (
+    "清单条目均有 name。rows 为非负整数、None 或缺失。"
+)
+
 # A public module contract is available to either author through inspection.
 # Examples alone cannot specify the lifetime of a reused call identifier.
 EXERCISES["receipts"]["contract"] = (

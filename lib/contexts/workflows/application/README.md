@@ -1,5 +1,7 @@
 # 工作流用例
 
+`ProduceCliDelivery` 只处理一份交付，分开初稿、修订、公开回归修正与训练投影。看不到验收依据的任务不能凭模型意见发布。验证见 `tests/test_cli_production.py`。
+
 `condense_agent_request` 从已核对的轨迹中选择用户发言，向改写端口只传入这些原话，返回带来源摘要、无执行权限的候选请求。与 `RunCliPractice` 的新会话分离。
 
 `RunCliPractice` 接收受限沙箱和模型决策端口。每轮一项操作，记录实际观察，将交付、模型复测和独立验收分开。`exercise_backend` 只验证平台。见 [CLI 代码练习](../../../../docs/architecture/cli-sandbox.md)。
