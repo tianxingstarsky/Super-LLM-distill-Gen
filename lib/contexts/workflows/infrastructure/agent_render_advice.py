@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from lib.prompts.agent_visual_guide import VERSION, visual_guide_messages
 from ..domain.agent_visual_guide import svg_text_elements, visual_findings, visual_guide_tool, visual_subject
 from ..domain.dialogue import dialogue_digest
+from ..domain.tutor_material import material
 from .tutor_dialogue_records import RecordedDialogue
 from .tutor_images import freeze_image
 
@@ -29,19 +30,46 @@ def bound_author_image(client, directory, image, payload):
     return _verified_image(directory, image, payload["visual_image_sha256"])
 
 
-def inspect_agent_render(endpoint, unit, *, directory, image, artifact_sha256, image_sha256, kind, output):
+def visual_study_dialogue(directory, studies):
+    """Read only host-chosen examples. Each critique stays with its own still."""
+    messages = []
+    for study in studies:
+        question, answer = study["question"], study["explanation"]
+        if not all(isinstance(s, str) and s.strip() for s in (question, answer)):
+            raise ValueError("agent_visual_study_incomplete")
+        picture = _verified_image(directory, study["image"], study["image_sha256"])
+        messages.extend([{"role": "user", "content": material(question, picture)},
+                         {"role": "assistant", "content": answer}])
+    return messages
+
+
+def inspect_agent_render(endpoint, unit, *, directory, image, artifact_sha256, image_sha256, kind, output,
+                         studies=(), inspection=None):
     """Accept only a host-supplied PNG/JPEG and the two fingerprints from the render job."""
     subject = visual_subject(unit)
     if subject["artifact_sha256"] != artifact_sha256 or kind not in {"graphic", "ui", "3d"}:
         raise ValueError("agent_render_artifact_mismatch")
     url = _verified_image(directory, image, image_sha256)
+    measurements = []
+    if inspection is not None:
+        if inspection.get("sha256") != artifact_sha256 or inspection.get("png_sha256") != image_sha256:
+            raise ValueError("agent_render_inspection_mismatch")
+        measurements = [{k: label[k] for k in ("text", "box", "contrast", "hiddenCorePixels") if k in label}
+                        for label in inspection["labels"]]
     if endpoint.http(endpoint.root + "/props").get("modalities", {}).get("vision") is not True:
         raise ValueError("agent_vision_not_confirmed")
     requests = [turn["content"] for turn in unit["messages"] if turn["role"] == "user"]
-    messages = visual_guide_messages(kind, requests, labels=svg_text_elements(unit["messages"][-1]["content"]))
+    # Reference objects leaked into findings when example images shared the
+    # review window. Only transferable criteria may follow the author here.
+    criteria = [study["criterion"] for study in studies]
+    if not all(isinstance(item, str) and item.strip() for item in criteria):
+        raise ValueError("agent_visual_criterion_incomplete")
+    messages = visual_guide_messages(kind, requests, labels=svg_text_elements(unit["messages"][-1]["content"]),
+                                     criteria=criteria, measurements=measurements)
     tools = [visual_guide_tool()]
     scope = {**subject, "image_sha256": image_sha256, "kind": kind, "prompt_version": VERSION,
-             "model": endpoint.model, "request_sha256": dialogue_digest([messages, tools])}
+             "model": endpoint.model, "request_sha256": dialogue_digest([messages, tools]),
+             "study_count": len(criteria)}
     path = Path(output) / dialogue_digest(scope)
     review = RecordedDialogue(path, endpoint, image=url)
     choice = review.submit(1, "reviewer", messages, tools)

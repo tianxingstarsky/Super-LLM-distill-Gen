@@ -1,5 +1,33 @@
 # 已记录 Agent 轨迹的流程与 CoT 优化
 
+## 从试错记录派生可核验的文件练习
+
+`lib.contexts.workflows.api.distill_verified_edits` 只操作内存中的文件文本。可处理有完整带行号首读、成功的唯一字面替换和完整末读的 OpenCode 轨迹。文件名只作为键使用。原工具、脚本、测试和写盘命令不会执行。行以 LF 拼接，不推断原始文件字节和末尾换行。
+
+先用 `proposal = distill_verified_edits(unit)` 查看 `plan`。逐次核对原写入和中途读回，再从干净的首读计算独立修改块。后一次写入覆盖的编辑由 `revises` 指向。仅凭覆盖关系不能认定早稿有错。没有完整读回、写入并发顺序不明、目标不唯一或前后矛盾，整组不出样。其他工具保留在原始历史中，不能凭剪枝结果声称完成项目。
+
+宿主用自己可信的行为核验器检查修改前后的特定行为。按验证范围另写练习题和结论，把“哪种情况会错、为什么、怎样避开”写成动作前的解释。例如，下划线使单词边界匹配漏掉带后缀的版本号，按题意应按子串判断。只有看到具体反例才把它当成失败经验。旧结论与旧工具输出都不挪用到新练习。
+
+```python
+from lib.contexts.workflows.api import distill_verified_edits
+
+proposal = distill_verified_edits(unit)
+if proposal["plan"]["status"] == "matched" and proposal.get("binding"):
+    # The trusted host provides this verifier. Never load one from the input.
+    evidence = verify_snapshot(proposal["plan"]["files"], proposal["binding"])
+    row = distill_verified_edits(unit, lesson=evidence)
+    if row["sample"] is not None:
+        write_training_example(row["sample"])
+```
+
+`lesson` 应由宿主传入。必填 `scope="isolated_file_edits"`、与该次文件和操作相符的 `binding`、`verdict="verified"`、`task`、`prevention`、`answer` 和非空 `checks`。每项包含 `case`、`expected`、`observed`。未验证、任一检查不符或其他版本的凭据均不产生样本。摘要能防串稿，不能替代核验器的可信度或保证测试覆盖。仅导出派生的 `sample`。其中的 `reasoning_content` 是有证据的教学解释，`edit_snapshot` 返回本次内存操作的内容。既有任务原文、原工具收据及默认导出不变。
+
+## 创作和验收分开学
+
+在下方原有接口中，宿主可读取 `configs/visual-studies/studies.json`，按需要选择条目。作者入口 `recorded_agent_optimizer` 可额外传入 `studies=selected` 和 `study_directory=Path("configs/visual-studies")`。仅在绑定本地模型与当前画面的视觉交接时装配图文课。原有轨迹编辑器依旧只交付修改建议和局部推理编辑，不会替用户改写源作品。
+
+验收入口 `guide_rendered_agent` 可传入相同的 `studies=selected` 和来自 [SVG 渲染工具](../../scripts/design/README.md)的 `inspection` 字典。指导员只读每题的 `criterion`。画面测量需同时匹配源码和图片摘要，修改后重新渲染。文字对比提示只用于排查局部风险，不担保主体正确或构图优秀。没有重新渲染、缺少侧视图或未操作交互的部分保留未验证。
+
 ## 代码轨迹与独立视觉指导
 
 在自动工作流中选择 Agent 上下文，导入已有会话或标准的带工具记录 JSONL，在 Agent 节点选“流程与 CoT 优化”。不运行数据集里的代码。推理缺失的处理沿用输入节点选项。新默认模板 1.4 在单次作者调用内示范保留有效试错、区分代码与画面、局部去重以及发现交付矛盾。示范与协议随任务冻结，早期任务和自定义正文不追加新示范。

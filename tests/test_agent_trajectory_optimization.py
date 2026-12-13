@@ -159,6 +159,23 @@ def test_visual_guidance_uses_actual_frame_and_cannot_cross_versions_or_leak_int
     view = requests[0]["messages"][-1]["content"]
     assert '"text": "甲"' in view[0]["text"] and view[1]["image_url"]["url"].startswith("data:image/png;")
     assert "pending" not in view[0]["text"]
+    study = {"question": "inspect a separate poster", "explanation": "example-only scenery",
+             "image": "unrelated.png", "criterion": "Check contact points"}
+    inspection = {"sha256": options["artifact_sha256"], "png_sha256": options["image_sha256"],
+                  "labels": [{"text": "甲", "contrast": {"weakPixels": 179}}]}
+    studied = inspect_agent_render(endpoint, original, **options, studies=[study], inspection=inspection)
+    context = json.dumps(requests[-1]["messages"])
+    assert studied["study_count"] == 1 and studied["request_sha256"] != advice["request_sha256"]
+    assert "Check contact points" in context and "weakPixels" in context
+    assert "example-only scenery" not in context and context.count("data:image/") == 1
+    from lib.contexts.workflows.infrastructure.agent_render_advice import visual_study_dialogue
+    example = {**study, "image": frame.name, "image_sha256": options["image_sha256"]}
+    question, explanation = visual_study_dialogue(tmp_path, [example])
+    assert question["content"][1] == view[1] and explanation["content"] == study["explanation"]
+    with pytest.raises(ValueError, match="image_mismatch"):
+        visual_study_dialogue(tmp_path, [{**example, "image_sha256": "stale"}])
+    with pytest.raises(ValueError, match="inspection_mismatch"):
+        inspect_agent_render(endpoint, original, **options, inspection={**inspection, "png_sha256": "old"})
     payloads = []
     port = SimpleNamespace(select_experience=lambda *_: {}, record_observation=lambda *_: {},
         edit_turn=lambda _, payload, __: payloads.append(payload) or {"assistant": submission()})

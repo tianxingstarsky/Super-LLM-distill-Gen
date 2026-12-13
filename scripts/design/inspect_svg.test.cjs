@@ -5,12 +5,27 @@ const assert = require("node:assert/strict");
 const { inspect } = require("./inspect_svg.cjs");
 const { examples } = require("../../configs/tutor-design.json");
 
-test("the profile examples differ in visible lettering after composition", async () => {
-  for (const example of examples) {
+test("the profile examples expose markup, lettering and chart errors in their own briefs", async () => {
+  const pair = topic => {
+    const cases = examples.filter(sample => sample.question.includes(topic));
+    assert.deepEqual(cases.map(sample => sample.verdict).sort(), ["pass", "revise"]);
+    return cases;
+  };
+  for (const example of pair("160×60")) {
+    if (example.verdict === "revise") await assert.rejects(inspect(example.draft), /one raw SVG/);
+    else assert.deepEqual((await inspect(example.draft, { width: 160, height: 60 })).report.issues, []);
+  }
+  for (const example of pair("东门入口")) {
     const { png, report } = await inspect(example.draft, { width: 400, height: 120, texts: ["东门入口"] });
     assert.equal(report.png_sha256, createHash("sha256").update(png).digest("hex"));
     assert.equal(report.labels[0].pixels > 0, example.verdict === "pass");
     assert.equal(report.issues.length === 0, example.verdict === "pass");
+  }
+  for (const example of pair("320×80")) {
+    const { report } = await inspect(example.draft, { width: 320, height: 80, texts: [] });
+    assert.deepEqual(report.issues, []);
+    const [a, b] = report.rectangles;
+    assert.equal(3 * a.width === 2 * b.width, example.verdict === "pass");
   }
 });
 
@@ -68,4 +83,28 @@ test("same-ink title and a venue crossing a gap in its background are not clear 
   const { report } = await inspect(source);
   assert.deepEqual(report.issues, ["No visible pixels: 退潮之后"]);
   assert.deepEqual(report.warnings, ["Partly hidden text: 海岸自然博物馆 · 一层"]);
+});
+
+test("contrast uses the actual backdrop and composited opacity, without changing acceptance", async () => {
+  const background = '<rect width="400" height="120" fill="#f0e6d0"/>';
+  const lettering = '<text x="20" y="80" font-size="72" fill="#f5eddd">Tide</text>';
+  const dark = lettering.replace("#f5eddd", "#16352b");
+  const measure = async body => {
+    const { report } = await inspect(fragment(body));
+    assert.deepEqual(report.issues, []);
+    return { ...report.labels[0].contrast, warnings: report.warnings };
+  };
+  for (const body of [background + lettering, background + '<g opacity="0.15">' + dark + '</g>']) {
+    const faint = await measure(body);
+    assert.ok(faint.sampledPixels > 0 && faint.meanRatio < 2);
+    assert.equal(faint.weakPixels, faint.sampledPixels);
+    assert.deepEqual(faint.warnings, ["Low text contrast: Tide"]);
+  }
+  const clear = await measure(background + dark);
+  assert.ok(clear.meanRatio > 8);
+  assert.deepEqual(clear.warnings, []);
+  const transparent = await measure(dark);
+  assert.equal(transparent.meanRatio, null);
+  assert.ok(transparent.unknownPixels > 0);
+  assert.deepEqual(transparent.warnings, ["Incomplete text contrast: Tide"]);
 });

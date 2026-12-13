@@ -1,5 +1,7 @@
 # 工作流用例
 
+`distill_verified_edits` 从完整的单次会话提出文件快照练习。宿主核验针对该版本的独立行为证据后，才可再次调用生成独立的 `sample`。只导出该字段，避免将旧失败命令或审查批注写入示范。原轨迹保持不变。用法和证据约定见[轨迹优化](../../../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
+
 `OptimizeRecordedAgent.execute` 可接收与末轮绑定的 `visual_advice`。画面缺陷进入待处理状态。新版作者只按结构化工具参数应用修改，独立旁白和原始回答分开归档。流程建议不能替代真实执行。
 
 `EditKnowledgeReasoning` 处理已启用局部编辑的原生知识问答。仅在当前轮存在可定位的来源旁白时，原回答者才会收到一次编辑请求。资料阅读、用户可见原文和无需修改的内容不产生此次调用。收据区分已局部编辑和待复核，保留原推理，程序对派生文本另行执行原有校验。正文错误仍由正常评审和返工处理。回归见 `tests/test_knowledge_reasoning_editor.py`。

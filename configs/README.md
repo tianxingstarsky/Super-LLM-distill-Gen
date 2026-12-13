@@ -1,5 +1,7 @@
 # 配置与模板
 
+[视觉指导课例](visual-studies/README.md)提供可编辑 SVG、实渲图、构图讲解和独立的观察要点。可按任务选用。
+
 同一份问题在有工具和纯文字环境中作答，使用 [tutor-adaptive.json](tutor-adaptive.json)。[运行方式及逐题权限](../lib/contexts/workflows/README.md#同题适配不同的-agent-环境)。
 
 本地教学可选 `tutor-code.json`、`tutor-design.json`、`tutor-olympiad.json`。几何题可先用 `tutor-geometry-draw.json` 画分层草图，再用 `tutor-geometry-proof.json` 证明。见[图题、代码、设计与验收](../lib/contexts/workflows/README.md#看图验收和返工)。

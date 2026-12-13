@@ -94,18 +94,34 @@ function parse(source) {
 // Rebuild XML exclusively from the accepted tree. The optional omission isolates
 // the actual contribution of a text element, including any later occlusion.
 const escape = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-function serialize(node, omit) {
+function serialize(node, omit, opaqueInk = false) {
   if (node === omit) return "";
   if (typeof node === "string") return escape(node);
-  const attrs = Object.entries(node.attributes).map(([key, value]) => ` ${key}="${escape(value)}"`).join("");
-  return `<${node.name}${attrs}>${node.children.map(n => serialize(n, omit)).join("")}</${node.name}>`;
+  const attrs = Object.entries(node.attributes).map(([key, value]) => {
+    // A translucent fill can still cover the full width of a stroke. Only the
+    // coverage mask ignores opacity. The two measured renders keep all layers.
+    if (opaqueInk && (key === "opacity" || key.endsWith("-opacity"))) value = "1";
+    if (opaqueInk && /^(fill|stroke|color)$/.test(key) && /^(?:#(?:\w{4}|\w{8})$|rgba|hsla)/i.test(value.trim())) {
+      value = "#000";
+    }
+    return ` ${key}="${escape(value)}"`;
+  }).join("");
+  return `<${node.name}${attrs}>${node.children.map(n => serialize(n, omit, opaqueInk)).join("")}</${node.name}>`;
 }
 function content(node) {
   return typeof node === "string" ? node : node.children.map(content).join("");
 }
-function bounds(full, without, mask, width, height) {
+const linear = Array.from({ length: 256 }, (_, channel) => {
+  const c = channel / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+function luminance(rgba, i) {
+  return 0.2126 * linear[rgba[i]] + 0.7152 * linear[rgba[i + 1]] + 0.0722 * linear[rgba[i + 2]];
+}
+function bounds(full, without, mask, coverage, width, height) {
   let x0 = width, y0 = height, x1 = -1, y1 = -1, pixels = 0;
   let corePixels = 0, hiddenCorePixels = 0;
+  let sampledPixels = 0, weakPixels = 0, unknownPixels = 0, sum = 0;
   for (let i = 0; i < full.length; i += 4) {
     if (!mask[i + 3]) continue;
     // Blending a glyph over an identical colour can still round a channel by one.
@@ -116,6 +132,18 @@ function bounds(full, without, mask, width, height) {
       if (!changed) hiddenCorePixels++;
     }
     if (!changed) continue;
+    // Skip antialiased edges and do not assume a white page behind a transparent SVG.
+    if (coverage[i + 3] >= 230) {
+      if (full[i + 3] !== 255 || without[i + 3] !== 255) {
+        unknownPixels++;
+      } else {
+        const a = luminance(full, i), b = luminance(without, i);
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        sum += ratio;
+        sampledPixels++;
+        if (ratio < 2) weakPixels++;
+      }
+    }
     const x = (i / 4) % width, y = Math.floor(i / 4 / width);
     x0 = Math.min(x0, x);
     y0 = Math.min(y0, y);
@@ -123,7 +151,9 @@ function bounds(full, without, mask, width, height) {
     y1 = Math.max(y1, y);
     pixels++;
   }
-  return { pixels, corePixels, hiddenCorePixels, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
+  const contrast = { sampledPixels, weakPixels, unknownPixels,
+    meanRatio: sampledPixels ? Number((sum / sampledPixels).toFixed(2)) : null };
+  return { pixels, corePixels, hiddenCorePixels, contrast, box: pixels ? [x0, y0, x1 + 1, y1 + 1] : null };
 }
 
 // Compare two renders of one validated tree. Never reconstruct the givens from a
@@ -162,16 +192,22 @@ async function inspect(source, spec = {}, { geometry = false } = {}) {
     issues.push("Canvas size differs from the brief");
   }
   if (spec.matchViewBox && viewBox?.join() !== [0, 0, width, height].join()) issues.push("viewBox mismatch");
-  const raster = (tree, omit) => sharp(Buffer.from(serialize(tree, omit)), { limitInputPixels: 5000000 })
+  const render = xml => sharp(Buffer.from(xml), { limitInputPixels: 5000000 })
     .timeout({ seconds: 8 }).ensureAlpha().raw().toBuffer();
+  const raster = (tree, omit) => render(serialize(tree, omit));
   const full = await raster(root);
   if (full.length !== width * height * 4) throw new Error("Unexpected raster size");
   for (const { node, isolated, size, font } of texts) {
     const text = content(node).trim();
-    const metrics = bounds(full, await raster(root, node), await raster(isolated), width, height);
-    const { pixels, box, corePixels, hiddenCorePixels } = metrics;
+    const ink = serialize(isolated), opaque = serialize(isolated, undefined, true);
+    const mask = await render(ink);
+    const coverage = ink === opaque ? mask : await render(opaque);
+    const metrics = bounds(full, await raster(root, node), mask, coverage, width, height);
+    const { pixels, box, corePixels, hiddenCorePixels, contrast } = metrics;
     if (!pixels) issues.push(`No visible pixels: ${text}`);
     else if (hiddenCorePixels > corePixels * 0.1) warnings.push(`Partly hidden text: ${text}`);
+    if (pixels && (!contrast.sampledPixels || contrast.unknownPixels)) warnings.push(`Incomplete text contrast: ${text}`);
+    if (contrast.weakPixels > contrast.sampledPixels * 0.1) warnings.push(`Low text contrast: ${text}`);
     if (spec.minFontSize && !(size >= spec.minFontSize)) issues.push(`Check font size: ${text}`);
     if (spec.fontFamily && font?.split(",")[0].trim().replaceAll(/['"]/g, "") !== spec.fontFamily) {
       issues.push(`Check font family: ${text}`);

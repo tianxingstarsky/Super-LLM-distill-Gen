@@ -35,9 +35,10 @@ def _author_messages(system, payload, coaching):
 
 
 class RecordedAgentOptimizationAdapter:
-    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None):
+    def __init__(self, runtime, google, evolution, *, render_directory=None, image=None, study_messages=()):
         self.runtime, self.google, self.evolution = runtime, google, evolution
         self.render_directory, self.image = render_directory, image
+        self.study_messages = study_messages
 
     def select_experience(self, unit, payload):
         frozen = self.runtime.recipe["agent_reasoning_memory"]
@@ -95,6 +96,8 @@ class RecordedAgentOptimizationAdapter:
             client = self.runtime.client("generation", stage="agent")
             preview = bound_author_image(client, self.render_directory, self.image, payload)
             messages = attach_exercise(messages, preview)
+            if self.study_messages:
+                messages[1:1] = deepcopy(self.study_messages)
         tools = [agent_optimization_tool()]
         request = self.runtime.checkpoint([unit["id"], "recorded_agent_optimization_request", 1,
             dialogue_digest(messages), dialogue_digest(tools)], lambda: {

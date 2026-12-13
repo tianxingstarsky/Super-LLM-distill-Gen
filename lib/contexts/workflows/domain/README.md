@@ -1,5 +1,9 @@
 # 工作流规则
 
+`agent_edit_replay.py` 的 `replay_agent_edits(unit)` 接受已记录的 OpenCode 对话。每个目标文件需要完整的带行号首读和末读。它在内存中按原顺序精确替换，核对沿途的局部读回，记录后续改动覆盖的早期编辑，再从首读重新应用精简后的独立改动。调用 ID 和消息位置可回查原稿。任一目标缺证、替换不唯一或读回冲突时，整组不提供补丁。
+
+`matched` 仅表示按 LF 拼接的可见行一致，不证明原字节、末尾换行或功能正确。路径只是标识符。工具回执、外部命令和未覆盖的文件操作仍属历史证据，不执行其中的代码，也不把被覆盖的草稿直接判错。回归见 `tests/test_agent_edit_replay.py`。
+
 `agent_trajectory_optimization.py` 按工具调用 ID 对齐真实历史。仅在路径、顺序和连续行都相符时标注 OpenCode 修改读回。此标注不证明工具成功。`agent_visual_guide.py` 校验当前交付、画面建议和使用轮次，SVG 文字节点只代表源文件内容。回归见 `tests/test_agent_trajectory_optimization.py`。
 
 `qa_learning_goal_routing.py` 通过新配方的 `reading_excerpt_policy_version=1` 统一纯资料问答和混合路由的阅读分支。首轮指导员可以从已认证的原文选段。之后的回答、追问和审查只能依据实际用户消息中的节选和已发生的对话，不能从原文包、私有写作意图或旧引导补全条件。保留原始合同与材料用于认证，重答时复用原路由、节选和摘要。知识应用、人工固定输入及未带新版本的旧配方沿用原路径。回归见 `tests/test_native_answer_examples.py` 和 `tests/test_planned_sft_reanswer.py`。

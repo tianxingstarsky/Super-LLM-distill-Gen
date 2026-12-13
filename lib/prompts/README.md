@@ -1,5 +1,7 @@
 # 版本化提示词
 
+视觉指导 1.3 在验收时分离教学图与当前图。创作者可用[图文课例](../../configs/visual-studies/README.md)学习构图和修改。验收依据当前图和测量，不把示范中的物件当成要求。
+
 `workflow_agent_trajectory_optimization.py` 的 1.4 版负责代码编辑、证据边界及流程建议，旧版保留。示范只进入默认作者请求。`agent_visual_guide.py` 独立处理单张渲染图的观察与建议，不能把早期批注或另一版成品当作当前画面。用法见 [轨迹优化](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
 
 ``workflow_native_examples.py`` 为默认原生 SFT 与多轮首稿提供按知识应用、节选阅读分开的问答示范。``workflow_tutor_task.py`` 从同一配置里分别组装首稿正例与完整退修对话，任务原题不作自身示例。``workflow_experience.py`` 的 1.2.0 用多轮示范区分有依据的修正、混合建议和证据不足，保留 1.0.0 和 1.1.0 的取用方式。
