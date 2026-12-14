@@ -618,6 +618,14 @@ def cmd_agent_repository(args) -> int:
     return 0 if all(r["status"] == "checks_passed" for r in results.values()) else 1
 
 
+def cmd_repository_learn(args) -> int:
+    from lib.bootstrap.cli_repository import learn_repository_attempts
+
+    proposal = learn_repository_attempts(**{k: v for k, v in vars(args).items() if k not in ("cmd", "func")})
+    print(json.dumps(proposal, ensure_ascii=False))
+    return 0
+
+
 def cmd_agent_produce(args) -> int:
     from lib.bootstrap.cli_production import run_production
 
@@ -1431,14 +1439,23 @@ def build_parser():
     repo.add_argument("--out", required=True, help="保留原始收据的独立批次目录")
     repo.add_argument("--model", required=True, help="本机模型名")
     repo.add_argument("--max-calls", type=int, default=64, help="每题最多模型调用数")
+    repo.add_argument("--library", help="本机仓库修复经验目录")
+    repo.add_argument("--lesson", action="append", default=[], help="明确选用的版本ID:条目编号，可重复")
     repo.set_defaults(func=cmd_agent_repository)
+    learn = sub.add_parser("agent-repository-learn", help="从已记录的仓库任务提炼可选经验")
+    learn.add_argument("--attempt", action="append", required=True, help="同题的单次任务目录，按尝试顺序传入")
+    learn.add_argument("--evidence", required=True, help="说明已证实的行为与缺陷，勿包含答案或私有用例")
+    learn.add_argument("--outcome", required=True, choices=("success", "failure"))
+    learn.add_argument("--library", required=True, help="隔离的仓库经验目录")
+    learn.add_argument("--model", required=True, help="本机模型名")
+    learn.set_defaults(func=cmd_repository_learn)
     for runner in (box, trial):
         runner.add_argument("--task", required=True, choices=("pagination", "manifest", "receipts"))
         runner.add_argument("--out", required=True, help="新建独立运行目录")
         runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
     for runner in (box, trial, production):
         runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
-    for local in (brief, box, trial, production, repo):
+    for local in (brief, box, trial, production, repo, learn):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)
         local.add_argument("--max-tokens", type=int, default=250000)
@@ -1455,7 +1472,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox",
-                        "agent-maintain", "agent-refine", "agent-produce", "agent-repository"):
+                        "agent-maintain", "agent-refine", "agent-produce", "agent-repository", "agent-repository-learn"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

@@ -99,6 +99,129 @@ class RepositoryDraft:
         return {"edited": path, "files_changed": len(self.changes)}
 
 
+class RepositoryHistory:
+    """Keep the edit tree small and attach observations to content, including after a restore."""
+
+    def __init__(self, draft):
+        self.draft = draft
+        self.initial = draft.changes.copy()
+        self.current = 0
+        self.revisions = [dict(revision=0, parent=None, digest=draft.digest)]
+        self.by_digest = {draft.digest: 0}
+        self.checks = {}
+        self.retired = []
+        self.observations = {}
+
+    def edit(self, **edit):
+        result = self.draft.edit(**edit)
+        if "edited" not in result:
+            return result
+        digest = self.draft.digest
+        if digest in self.by_digest:
+            self.current = self.by_digest[digest]
+            return dict(result, revisited=True)
+        revision = len(self.revisions)
+        self.revisions.append(dict(revision=revision, parent=self.current, digest=digest, edit=edit))
+        self.by_digest[digest] = self.current = revision
+        return result
+
+    def restore(self, revision):
+        if not 0 <= revision < len(self.revisions):
+            raise ValueError("unknown_revision")
+        # Retain one exact edit per revision instead of copying large modules on every change.
+        branch = []
+        node = self.revisions[revision]
+        while node["parent"] is not None:
+            branch.append(node["edit"])
+            node = self.revisions[node["parent"]]
+        restored = RepositoryDraft(self.draft.files, self.draft.package)
+        restored.changes = self.initial.copy()
+        for edit in reversed(branch):
+            restored.edit(**edit)
+        if restored.digest != self.revisions[revision]["digest"]:
+            raise ValueError("revision_replay_mismatch")
+        self.draft.changes = restored.changes
+        self.current = revision
+
+    def validate_check(self, code):
+        if len(self.checks) >= 2 and code not in self.checks:
+            return "Two retained checks already exist. Use retain=false for exploration."
+        try:
+            if any(isinstance(node, ast.Assert) for node in ast.walk(ast.parse(code))):
+                return None
+        except (ValueError, SyntaxError, RecursionError):
+            pass
+        return "Retain a Python script containing an assert. Use retain=false for exploration."
+
+    def retain(self, code):
+        if code not in self.checks:
+            number = len(self.retired) + len(self.checks) + 1
+            self.checks[code] = dict(check=number, revision=self.current, code=code)
+        return self.checks[code]["check"]
+
+    def retire(self, check, reason):
+        if not reason.strip():
+            raise ValueError("explain_which_expectation_was_wrong")
+        code = next((code for code, row in self.checks.items() if row["check"] == check), None)
+        if code is None:
+            raise ValueError("unknown_check")
+        self.retired.append(
+            dict(
+                self.checks.pop(code),
+                retired_revision=self.current,
+                reason=reason,
+                status=self.status(self.current, code),
+            )
+        )
+        return {"retired": check}
+
+    def status(self, revision, code):
+        run = self.observations.get((revision, code))
+        if run is None or run["exit_code"] not in (0, 1):
+            return "unknown"
+        return "passed" if run["exit_code"] == 0 else "failed"
+
+    def checked(self, revision):
+        return all(self.status(revision, code) == "passed" for code in self.checks)
+
+    def missing_checks(self):
+        return any((self.current, code) not in self.observations for code in self.checks)
+
+    def last_passing_revision(self, public):
+        for digest in reversed(public):
+            revision = self.by_digest[digest]
+            if revision and public[digest]["exit_code"] == 0 and self.checked(revision):
+                return revision
+        return None
+
+    def report(self, public, *, audit=False):
+        rows = []
+        for node in self.revisions:
+            revision, digest = node["revision"], node["digest"]
+            recent = revision >= len(self.revisions) - 16 or revision in (0, self.current)
+            if not audit and not recent and digest not in public:
+                continue
+            row = dict(node)
+            if not audit:
+                row.pop("digest")
+                row["path"] = row.pop("edit", {}).get("path")
+            row["public"] = "untested"
+            if digest in public:
+                row["public"] = {0: "passed", 1: "failed"}.get(public[digest]["exit_code"], "unknown")
+            row["checks"] = {str(c["check"]): self.status(revision, code) for code, c in self.checks.items()}
+            rows.append(row)
+        retained = [
+            dict(check, status=self.status(self.current, code)) for code, check in self.checks.items()
+        ]
+        if not audit:
+            for check in retained:
+                check["code"] = check["code"][:600]
+        report = dict(revisions=rows, retained_checks=retained, total_revisions=len(self.revisions))
+        if audit:
+            report.update(revision=self.current, digest=self.draft.digest, retired_checks=self.retired)
+        return report
+
+
 def _test_bodies(source):
     """Match selected pytest functions by qualified name, ignoring comments and line moves."""
     bodies = {}

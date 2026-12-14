@@ -9,11 +9,69 @@ from lib.contexts.workflows.application.repair_repository import RepairRepositor
 from lib.contexts.workflows.domain.cli_repository import RepositoryDraft, suite_evidence, repository_verdict
 from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles
 from lib.contexts.workflows.infrastructure.cli_repository_input import RepositoryPack
-from lib.prompts.cli_repository import repository_tools, SYSTEM
+from lib.prompts.cli_repository import repository_protocol, repository_tools, SYSTEM, VERSION
 
 
 def _run(output, code=0):
     return dict(stdout=output, stderr="", exit_code=code, truncated=False)
+
+
+def test_repository_learning_replays_actions_without_copying_the_private_task(tmp_path):
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.contexts.workflows.application.repository_learning import (
+        propose_repository_lesson, select_repository_lessons,
+    )
+    from lib.contexts.workflows.infrastructure.cli_repository_lessons import repository_attempts
+    from lib.contexts.workflows.infrastructure.tutor_dialogue_records import RecordedDialogue
+    from lib.prompts.cli_repository import repository_demonstrations
+
+    folder = tmp_path / "old" / "author" / "requests"
+    folder.mkdir(parents=True)
+    action = dict(role="assistant", tool_calls=[dict(id="r", type="function", function=dict(
+        name="read", arguments=json.dumps(dict(path="private_test_case.py", first=1, last=5))
+    ))])
+    endpoint = SimpleNamespace(model="fixture", cap=32000, request=lambda body: dict(
+        model="fixture", choices=[dict(message=action, finish_reason="tool_calls")]
+    ))
+    messages = [dict(role="user", content="private issue text")]
+    RecordedDialogue(folder, endpoint).submit(1, "assistant", messages, repository_tools(), tool_choice="required")
+    (tmp_path / "old/submission.json").write_text(
+        json.dumps(dict(calls=1, edits={}, tested_latest=False, answer=None)), encoding="utf-8"
+    )
+    attempts = repository_attempts([tmp_path / "old"])
+    seen = []
+
+    class Coach:
+        client = SimpleNamespace(close=lambda: None)
+
+        def chat(self, messages, **options):
+            seen.append(json.dumps(messages))
+            return "# Memory Item 1\n## Title Verify\n## Description Repair\n## Content Compare behaviour"
+
+    bank = google_reasoning_bank_application(
+        dict(backend="fixture", model="fixture"), root=tmp_path / "bank", user_key="test",
+        client_factory=lambda binding: (Coach(), "fixture"),
+    )
+    lesson = propose_repository_lesson(bank, attempts, outcome="failure", evidence="Only a read. No patch.")
+    assert len(seen) == 1 and "read" in seen[0]
+    assert "private issue" not in seen[0] and "private_test_case" not in seen[0]
+    key = lesson["id"] + ":1"
+    chosen = select_repository_lessons(bank.experience, [key])
+    assert chosen[0]["sha256"] == lesson["sha256"]
+    demo = repository_demonstrations(chosen)
+    assert "Compare behaviour" in demo[-1]["content"] and "No patch." not in str(demo)
+    with pytest.raises(ValueError, match="invalid_repository_lesson_item"):
+        select_repository_lessons(bank.experience, [key, key])
+    submission = tmp_path / "old/submission.json"
+    original = submission.read_text(encoding="utf-8")
+    submission.write_text(json.dumps(dict(json.loads(original), tested_latest="untrusted")), encoding="utf-8")
+    with pytest.raises(ValueError, match="repository_lesson_invalid_submission"):
+        repository_attempts([tmp_path / "old"])
+    submission.write_text(original, encoding="utf-8")
+    response = folder / "01-assistant.json"
+    response.write_text(response.read_text("utf-8").replace("private_test_case", "altered"), encoding="utf-8")
+    with pytest.raises(ValueError, match="changed receipt"):
+        repository_attempts([tmp_path / "old"])
 
 
 def test_only_exact_edits_to_implementation_survive():
@@ -190,3 +248,155 @@ def test_reserved_delivery_checks_the_whole_last_edit_group(tmp_path):
     sub = agent.run("update both", 2)
     assert sub["answer"] and sub["tested_latest"] and sub["calls"] == 2
     assert checked == [{"pkg/a.py": "x=2", "pkg/b.py": "x=2"}]
+
+
+def _repair(tmp_path, actions, public, experiment):
+    system, tools = repository_protocol(VERSION)
+    observations = []
+    examples = [dict(role="user", content="different issue"), dict(role="assistant", content="example")]
+
+    def submit(index, role, messages, tools, **kwargs):
+        if index == 1:
+            assert messages == [
+                dict(role="system", content=system),
+                *examples,
+                dict(role="user", content="repair pkg"),
+            ]
+        name, args = actions[index - 1]
+        call = dict(id=str(index), function=dict(name=name, arguments=json.dumps(args)))
+        return dict(finish_reason="tool_calls", message=dict(role=role, tool_calls=[call]))
+
+    agent = RepairRepository(
+        RepositoryDraft({"pkg/a.py": "a=1", "pkg/b.py": "b=1"}, "pkg"),
+        dialogue=SimpleNamespace(submit=submit),
+        system=system,
+        tools=tools,
+        public=public,
+        experiment=experiment,
+        checkpoint=JobFiles(tmp_path).checkpoint,
+        progress=lambda index, fn, result, draft: observations.append(result),
+        learning=True,
+        reserve_delivery=True,
+        demonstrations=examples,
+    )
+    return agent.run("repair pkg", len(actions)), observations
+
+
+def test_public_success_does_not_hide_a_regression_and_restore_recovers_the_tested_patch(tmp_path):
+    code = "from pkg.a import a\nassert a == 2"
+    submit = "finish", dict(answer="Updated a")
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("experiment", dict(code=code, retain=True)),
+        ("test", {}),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("test", {}),
+        submit,
+        ("history", {}),
+        ("restore", dict(revision=99)),
+        ("restore", dict(revision=1)),
+        ("edit", dict(path="pkg/b.py", before="1", after="2")),
+        ("edit", dict(path="pkg/b.py", before="2", after="1")),
+        submit,
+    ]
+    public, experiments = [], []
+
+    def regression(changes):
+        public.append(changes.copy())
+        return _run("1 passed in 0.2s")
+
+    def example(changes, script):
+        experiments.append((changes.copy(), script))
+        return _run("") if changes["pkg/a.py"] == "a=2" else _run("AssertionError", 1)
+
+    submission, feedback = _repair(tmp_path, actions, regression, example)
+    assert feedback[1]["check"] == 1
+    assert feedback[4]["exit_code"] == 0 and feedback[4]["last_passing_revision"] == 1
+    assert feedback[4]["retained_checks"][0]["status"] == "failed"
+    assert "error" in feedback[5]
+    assert feedback[6]["revisions"][2]["checks"] == {"1": "failed"}
+    assert feedback[7]["error"] and feedback[7]["revision"] == 2
+    assert feedback[8]["public_exit_code"] == 0
+    assert feedback[10]["revisited"] and submission["revision"] == 1
+    assert submission["answer"] and submission["edits"] == {"pkg/a.py": "a=2"}
+    assert submission["revisions"][3]["parent"] == 1
+    assert submission["digest"] == submission["revisions"][1]["digest"]
+    assert submission["retained_checks"][0]["status"] == "passed"
+    assert _repair(tmp_path, actions, regression, example) == (submission, feedback)
+    assert public == [{"pkg/a.py": "a=2"}, {"pkg/a.py": "a=3"}]
+    assert experiments == [(changes, code) for changes in public]
+    pack = SimpleNamespace(
+        runner="pytest",
+        targets=["public", "holdout"],
+        digest="input",
+        confirm=lambda: None,
+        check=lambda suite, changes: (
+            _run("1 failed in 0.2s", 1) if suite == "holdout" else _run("1 passed in 0.2s")
+        ),
+    )
+    assert evaluate_repository(pack, JobFiles(tmp_path), lambda: submission)["status"] == "holdout_failed"
+
+
+def test_restored_code_cannot_borrow_later_assertions_or_lock_in_a_bad_assumption(tmp_path):
+    code = "from pkg.a import a\nassert a == 3"
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("test", {}),
+        ("experiment", dict(code='print("assert")', retain=True)),
+        ("experiment", dict(code="assert False", retain=True)),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("experiment", dict(code=code, retain=True)),
+        ("restore", dict(revision=1)),
+        ("finish", dict(answer="stale")),
+        ("test", {}),
+        ("retire", dict(check=1, reason=" ")),
+        ("retire", dict(check=1, reason="The issue does not require 3.")),
+        ("finish", dict(answer="Restored and checked the narrower change.")),
+    ]
+
+    def example(changes, script):
+        if script == "assert False":
+            return _run("AssertionError", 1)
+        assert script == code
+        return _run("") if changes["pkg/a.py"] == "a=3" else _run("", 124)
+
+    submission, feedback = _repair(tmp_path, actions, lambda changes: _run("1 passed in 0.2s"), example)
+    assert "error" in feedback[2] and not feedback[3]["retained"]
+    assert "error" in feedback[7] and feedback[7]["retained_checks"][0]["status"] == "unknown"
+    assert feedback[8]["retained_checks"][0]["exit_code"] == 124 and "error" in feedback[9]
+    assert submission["answer"] == actions[-1][1]["answer"] and not submission["retained_checks"]
+    assert submission["retired_checks"] == [
+        dict(
+            check=1,
+            revision=2,
+            code=code,
+            retired_revision=1,
+            status="unknown",
+            reason=actions[10][1]["reason"],
+        )
+    ]
+
+
+def test_reserved_replay_is_bounded_and_available_after_eight_experiments(tmp_path):
+    scripts = ["from pkg.a import a\nassert a == 2", "from pkg.b import b\nassert b > 0"]
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        *(("experiment", dict(code=code, retain=True)) for code in scripts),
+        ("experiment", dict(code="assert 1", retain=True)),
+        *(("experiment", dict(code=f"print({n})", retain=False)) for n in range(7)),
+        ("edit", dict(path="pkg/b.py", before="1", after="2")),
+        ("finish", dict(answer="Checked both.")),
+    ]
+    executed = []
+
+    def example(changes, code):
+        executed.append(code)
+        return _run("")
+
+    submission, feedback = _repair(tmp_path, actions, lambda changes: _run("1 passed in 0.2s"), example)
+    assert "error" in feedback[3] and "error" in feedback[-3]
+    assert len(executed) == 10 and executed[-2:] == scripts
+    assert submission["answer"] and feedback[-2]["workspace_regression"]["retained_checks"] == [
+        {"check": 1, "status": "passed"},
+        {"check": 2, "status": "passed"},
+    ]

@@ -297,6 +297,17 @@ def _style_memory(title, contexts=None, *, content="Preserve the current user's 
             + "## Content " + content)
 
 
+def test_separate_line_context_heading_keeps_the_original_item_identity():
+    from lib.contexts.workflows.domain.experience_evolution import digest
+    from lib.contexts.workflows.domain.reasoning_bank import memory_context_assignments
+
+    item = _style_memory("Repair") + "\n## Contexts\ncommon"
+    assert memory_context_assignments([item]) == {digest(item): ["common"]}
+    for bad in ("", "unknown", "common,iterative", "common\n## Contexts iterative"):
+        with pytest.raises(ValueError, match="invalid_dialogue_context_assignment"):
+            memory_context_assignments([item.removesuffix("common") + bad])
+
+
 def _style_observation(identifier="style-memory-case"):
     return {"id": identifier, "conversation": {"messages": [
         {"role": "user", "content": "我先说一下背景，再一起考虑怎么调整。"},

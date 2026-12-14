@@ -11,17 +11,40 @@ from filelock import FileLock
 import httpx
 
 from lib.contexts.workflows.application.repair_repository import RepairRepository, evaluate_repository
+from lib.contexts.workflows.application.repository_learning import (
+    propose_repository_lesson, select_repository_lessons,
+)
 from lib.contexts.workflows.domain.cli_repository import RepositoryDraft
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
 from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles
 from lib.contexts.workflows.infrastructure.cli_repository_input import RepositoryPack
+from lib.contexts.workflows.infrastructure.cli_repository_lessons import repository_attempts
 from lib.io_utils import atomic_json
-from lib.prompts.cli_repository import FIRST_VERSION, VERSION, repository_protocol
+from lib.prompts.cli_repository import (
+    DELIVERY_VERSION, FIRST_VERSION, VERSION, repository_demonstrations, repository_protocol,
+)
 from lib.contexts.models.contracts import ModelQueueTimeout
-from .cli_practice import local_cli_dialogue
+from .cli_practice import local_cli_dialogue, loopback_url
+from .experience_evolution import experience_evolution_application
 
 
-def _author(pack, job, options, max_calls, protocol):
+def learn_repository_attempts(*, attempt, evidence, outcome, library, local_url, **options):
+    from .guided_teacher_feedback import local_teacher_induction
+
+    bank = local_teacher_induction(
+        Path(library), Path(__file__).resolve().parents[2],
+        local_url=loopback_url(local_url) + "/v1", chat_effort="xhigh", **options,
+    )
+    attempts = repository_attempts(attempt)
+    source = dict(attempts=attempts, outcome=outcome, evidence=evidence)
+    JobFiles(bank.repository.root / "repository-observations").checkpoint(
+        dialogue_digest([attempts, outcome, evidence]), source, lambda: source
+    )
+    proposal = propose_repository_lesson(bank, attempts, outcome=outcome, evidence=evidence)
+    return {k: proposal[k] for k in ("id", "status", "upstream_memory_items") if k in proposal}
+
+
+def _author(pack, job, options, max_calls, protocol, demonstrations):
     work = job.directory
     actions = Counter()
     first_edit = None
@@ -57,7 +80,9 @@ def _author(pack, job, options, max_calls, protocol):
         system=system,
         tools=tools,
         experiment=pack.experiment if protocol != FIRST_VERSION else None,
-        reserve_delivery=protocol == VERSION,
+        reserve_delivery=protocol in (DELIVERY_VERSION, VERSION),
+        learning=protocol == VERSION,
+        demonstrations=demonstrations,
         public=lambda edits: pack.check("public", edits),
         checkpoint=job.checkpoint,
         progress=progress,
@@ -76,7 +101,7 @@ def _author(pack, job, options, max_calls, protocol):
     return submission
 
 
-def run_repository_task(*, project, dependencies, out, max_calls, **options):
+def run_repository_task(*, project, dependencies, out, max_calls, library=None, lesson=(), **options):
     pack = RepositoryPack(project, dependencies)
     work = Path(out).resolve()
     if any(work.is_relative_to(p.resolve()) for p in (pack.source, pack.dependencies, pack.overlay)):
@@ -87,6 +112,10 @@ def run_repository_task(*, project, dependencies, out, max_calls, **options):
         path = work / "inputs.json"
         protocol = json.loads(path.read_bytes())["output"]["protocol"] if path.is_file() else VERSION
         system, tools = repository_protocol(protocol)
+        if lesson and (not library or protocol != VERSION):
+            raise ValueError("repository_lessons_require_library_and_new_run")
+        lessons = select_repository_lessons(experience_evolution_application(root=Path(library)), lesson) if lesson else []
+        demonstrations = repository_demonstrations(lessons) if protocol == VERSION else []
         manifest = dict(
             pack=pack.digest,
             protocol=protocol,
@@ -96,10 +125,14 @@ def run_repository_task(*, project, dependencies, out, max_calls, **options):
             context_tokens=options["context_tokens"],
             max_tokens=options["max_tokens"],
         )
+        if protocol == VERSION:
+            manifest.update(lesson_items=lessons, demonstration_sha256=dialogue_digest(demonstrations))
         if not (work / "inputs.json").exists() and any(p.name != "lock" for p in work.iterdir()):
             raise ValueError("repository_output_in_use")
         job.checkpoint("inputs", manifest, lambda: manifest)
-        summary = evaluate_repository(pack, job, lambda: _author(pack, job, options, max_calls, protocol))
+        summary = evaluate_repository(
+            pack, job, lambda: _author(pack, job, options, max_calls, protocol, demonstrations)
+        )
         summary["invocation_seconds"] = round(time.monotonic() - started, 3)
         atomic_json(work / "summary.json", summary)
         return summary

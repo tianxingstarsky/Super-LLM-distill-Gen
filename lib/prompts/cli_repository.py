@@ -2,7 +2,55 @@
 
 FIRST_VERSION = "repository-author/1"
 EXPERIMENT_VERSION = "repository-author/2"
-VERSION = "repository-author/3"
+DELIVERY_VERSION = "repository-author/3"
+VERSION = "repository-author/4"
+LESSON_QUERY = (
+    "Maintain an existing repository and resolve the complete original issue under a finite tool budget. "
+    "Use the action record and observed outcomes to learn transferable repair practices. "
+    "Missing observations are unknown. Do not infer concrete edits or specific tests."
+)
+
+# Teaching examples only. Their identifiers and observations have no authority in a live checkout.
+_PRACTICE = (
+    (
+        "A date parser should return a date for an empty time field. parse(s, lenient=True) works. Done?",
+        "That exercises a different entry point. I would run parse(s) unmodified, with an assertion on "
+        "the resulting value and type. I'd compare the same script before and after editing, then retain "
+        "the passing assertion and check an ordinary input to guard the old behaviour.",
+    ),
+    (
+        "A cache should avoid a second fetch. The second result equals the first. Is that enough?",
+        "A broken cache can return the right value twice by fetching twice. A counting fake can check "
+        "the calls as well as both return values. Changing the key should still cause a real fetch. "
+        "I'd keep those assertions together in experiment with retain=true, then test the revision.",
+    ),
+    (
+        "In a packaging exercise, revision 2 fixed empty filenames. Revision 3 also handles duplicates, "
+        "but its new path now drops a valid filename. Can you keep the work?",
+        "I'd inspect history and diff to isolate what revision 3 added. If the good part is separable, "
+        "restore revision 2, reapply just the duplicate handling and rerun both examples and public tests. "
+        "The broken branch remains recorded. Retiring the failing valid-name check would hide the regression.",
+    ),
+    (
+        "A further requirement is still unverified, and time is running out. Keep reading the repository?",
+        "I'd spend the next call on the missing behaviour at its public entry point. If it fails, "
+        "use that observation to make a focused correction or recover the last working revision. "
+        "Use test on the actual patch before finish. Report any uncovered behaviour explicitly.",
+    ),
+)
+
+
+def repository_demonstrations(lessons):
+    messages = []
+    for question, response in _PRACTICE:
+        messages.extend((dict(role="user", content=question), dict(role="assistant", content=response)))
+    for lesson in lessons:
+        messages.extend((
+            dict(role="user", content="What general practice is worth trying from this prior repair attempt? "
+                 + lesson["activity"]),
+            dict(role="assistant", content=lesson["text"]),
+        ))
+    return messages
 SYSTEM = (
     "You maintain a real Python project. Resolve the complete issue in this checkout. "
     "Use the repository tools to investigate and make the changes yourself. "
@@ -67,7 +115,7 @@ def repository_protocol(version):
     tools = repository_tools()
     if version == FIRST_VERSION:
         return SYSTEM, tools
-    if version not in (EXPERIMENT_VERSION, VERSION):
+    if version not in (EXPERIMENT_VERSION, DELIVERY_VERSION, VERSION):
         raise ValueError("unsupported_repository_protocol")
     search = tools[0]["function"]["parameters"]["properties"]
     search["path_filter"]["description"] = "Part of a path, a shell glob such as *.py, or empty."
@@ -85,10 +133,40 @@ def repository_protocol(version):
         "Batch related searches or edits and reserve time for regression checks and delivery. "
         "An unchanged test result is cached. Distinguish examples actually checked from assumptions."
     )
-    if version == VERSION:
+    if version in (DELIVERY_VERSION, VERSION):
         system += (
             " With one model call remaining the workspace checks any untested edits automatically. "
             "Use the final call to report what the patch really achieves and any unresolved cases. "
             "Submitting a patch does not certify its correctness."
+        )
+    if version == VERSION:
+        example = tools[-1]["function"]["parameters"]
+        example["properties"]["retain"] = {
+            "type": "boolean",
+            "description": "Save a passing original-requirement assertion for automatic replay on test. "
+            "Keep at most two scripts. Use false for exploratory prints.",
+        }
+        example["required"].append("retain")
+        tools += [
+            _tool("history", "Inspect saved revisions, public regressions and retained example outcomes."),
+            _tool(
+                "restore", "Return to a saved revision, keeping all branches available.",
+                revision=("integer", "Revision from history. Zero means the original checkout."),
+            ),
+            _tool(
+                "retire", "Withdraw a mistaken self-written assertion only if it conflicts with the actual issue.",
+                check=("integer", "Active retained check identifier."),
+                reason=("string", "Explain the mistaken assumption and what evidence supersedes it."),
+            ),
+        ]
+        system += (
+            " Earlier practice exchanges and lessons concern other work. Take the last user message "
+            "as the actual issue. Start from the unmodified checkout, with revision zero and no evidence. "
+            "Use the exact entry point, defaults and observable effects requested. Public tests protect "
+            "existing behaviour but can miss the entire issue. Use experiment to verify the requested change "
+            "and retain discriminating assertions. Test rechecks these on the current revision. "
+            "Use history and restore when an edit loses a verified property. Do not drop a real requirement. "
+            "There are eight exploratory runs. Print named observations with flush=True before slow work. "
+            "Group related tool calls when independent. Avoid spending the task reading tangential code."
         )
     return system, tools

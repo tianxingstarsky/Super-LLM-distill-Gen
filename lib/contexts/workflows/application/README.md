@@ -1,5 +1,7 @@
 # 工作流用例
 
+`repository_learning.py` 将已核实的尝试与明确结果交给隔离的 ReasoningBank，按版本和条目选择作者练习。仅新任务使用选中内容。验证见 `tests/test_cli_repository.py`。
+
 `RepairRepository` 消费一个问题，按需搜索、编辑并运行公开检查。`evaluate_repository` 单独执行基线和交卷后的验收，隐藏用例不进入作者会话。回归见 `tests/test_cli_repository.py`。
 
 `ProduceCliDelivery` 只处理一份交付，分开初稿、修订、公开回归修正与训练投影。看不到验收依据的任务不能凭模型意见发布。验证见 `tests/test_cli_production.py`。

@@ -89,6 +89,12 @@ def memory_context_assignments(items):
         markers = re.findall(r"(?mi)^##[ \t]+contexts(?=[ \t:]|$)[^\r\n]*$", item)
         if len(headings) > 1 or len(markers) != len(headings):
             raise ValueError("reasoning_bank_invalid_dialogue_context_assignment")
+        if headings == [""]:
+            # A Markdown heading may put its value on the next line. Keep the original item
+            # and its digest intact. An empty or unknown label still fails validation below.
+            value = re.search(r"(?m)^## Contexts[ \t]*\n([^\r\n]+)$", item)
+            if value:
+                headings = [value[1]]
         labels = [part.strip() for part in headings[0].split(",")] if headings else ["common"]
         try:
             assignments[digest(item)] = validate_memory_context_assignment(labels)

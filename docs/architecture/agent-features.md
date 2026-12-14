@@ -1,6 +1,6 @@
 # Agent 功能与维护入口
 
-[真实仓库长任务](cli-sandbox.md#真实仓库长任务) 使用 [仓库作者协议](../../lib/prompts/cli_repository.py)，由 [cli_repository.py](../../lib/bootstrap/cli_repository.py) 装配 `RepairRepository` 和 `evaluate_repository`。作者只拿到题面、基线源码视图和公开工具反馈，验收由程序单独运行。
+[真实仓库长任务](cli-sandbox.md#真实仓库长任务) 使用 [仓库作者协议](../../lib/prompts/cli_repository.py)，由 [cli_repository.py](../../lib/bootstrap/cli_repository.py) 装配 `RepairRepository` 和 `evaluate_repository`。作者按新任务清单接收练习、选中的通用经验、题面、基线源码视图和公开工具反馈，验收由程序单独运行。历史动作提炼和选用见 [repository_learning.py](../../lib/contexts/workflows/application/repository_learning.py)。
 
 代码轨迹编辑和可选视觉指导由 [agent_optimization.py](../../lib/bootstrap/agent_optimization.py) 装配。工作流模板 `workflow_agent_trajectory_optimization.py` 与单图指导 `agent_visual_guide.py` 分别维护。宿主按 [代码轨迹与独立视觉指导](agent-trajectory-evolution-2026-11-03.md#代码轨迹与独立视觉指导) 传入真实图像，不能把独立观察冒充工具执行或最终验收。
 

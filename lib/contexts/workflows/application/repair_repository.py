@@ -3,7 +3,7 @@
 import json
 
 from jsonschema import Draft202012Validator
-from ..domain.cli_repository import repository_verdict, suite_evidence
+from ..domain.cli_repository import RepositoryHistory, repository_verdict, suite_evidence
 from ..domain.dialogue import dialogue_digest
 
 
@@ -20,6 +20,8 @@ class RepairRepository:
         progress,
         experiment=None,
         reserve_delivery=False,
+        learning=False,
+        demonstrations=(),
     ):
         self.draft = draft
         self.dialogue, self.system, self.tools = dialogue, system, tools
@@ -33,12 +35,32 @@ class RepairRepository:
         self.experiment = experiment
         self.examples = set()
         self.reserve_delivery = reserve_delivery
+        self.history = RepositoryHistory(draft) if learning else None
+        self.demonstrations = demonstrations if learning else ()
 
     def _apply(self, name, args):
         if name == "search":
             return self.draft.search(**args, patterns=self.experiment is not None)
         if name == "experiment" and self.experiment:
-            return self._experiment(args["code"])
+            return self._experiment(**args)
+        if self.history:
+            if name == "history":
+                return self.history.report(self.runs)
+            if name == "retire":
+                return self.history.retire(**args)
+            if name in {"edit", "restore"}:
+                if name == "restore":
+                    self.history.restore(int(args["revision"]))
+                    result = {"restored": self.history.current, "files_changed": len(self.draft.changes)}
+                else:
+                    result = self.history.edit(**args)
+                digest = self.draft.digest
+                self.tested = digest if digest in self.runs else None
+                if self.tested:
+                    result["public_exit_code"] = self.runs[digest]["exit_code"]
+                if self.history.checks:
+                    result["retained_checks"] = self._checks()
+                return result
         if name in {"read", "edit"}:
             return getattr(self.draft, name)(**args)
         if name == "diff":
@@ -53,6 +75,11 @@ class RepairRepository:
                 return {
                     "error": "Public checks failed. Investigate the failure and test the corrected version."
                 }
+            if self.history and not self.history.checked(self.history.current):
+                return {
+                    "error": "Retained checks must pass on this revision. Run test or inspect history.",
+                    "retained_checks": self._checks(),
+                }
             self.answer = args["answer"]
             return {"submitted": True}
         raise ValueError("unknown_action")
@@ -66,17 +93,49 @@ class RepairRepository:
                 "public-" + digest, digest, lambda: self.public(self.draft.changes)
             )
         self.tested = digest
-        return {k: self.runs[digest][k] for k in ("exit_code", "stdout", "stderr", "truncated")}
+        result = {k: self.runs[digest][k] for k in ("exit_code", "stdout", "stderr", "truncated")}
+        if self.history:
+            for code in self.history.checks:
+                self._experiment(code, replay=True)
+            result["retained_checks"] = self._checks()
+            if result["exit_code"] or not self.history.checked(self.history.current):
+                result["last_passing_revision"] = self.history.last_passing_revision(self.runs)
+        return result
 
-    def _experiment(self, code):
+    def _checks(self):
+        checks = []
+        for code, check in self.history.checks.items():
+            status = self.history.status(self.history.current, code)
+            row = dict(check=check["check"], status=status)
+            run = self.history.observations.get((self.history.current, code))
+            if run and status != "passed":
+                row.update(exit_code=run["exit_code"], detail=(run["stderr"] or run["stdout"])[-1500:])
+            checks.append(row)
+        return checks
+
+    def _experiment(self, code, retain=False, *, replay=False):
         if not code.strip() or len(code) > 32000 or "\0" in code:
             return {"error": "Invalid Python example."}
+        if self.history and retain:
+            problem = self.history.validate_check(code)
+            if problem:
+                return {"error": problem}
         key = dialogue_digest([self.draft.digest, code])
-        if len(self.examples) >= 8 and key not in self.examples:
-            return {"error": "The example allowance is exhausted. Public tests remain available."}
-        self.examples.add(key)
-        result = self.checkpoint("example-" + key, key, lambda: self.experiment(self.draft.changes, code))
-        return {k: result[k] for k in ("exit_code", "stdout", "stderr", "truncated")}
+        run = self.history and self.history.observations.get((self.history.current, code))
+        if run is None:
+            if not replay:
+                if len(self.examples) >= 8 and key not in self.examples:
+                    return {"error": "The example allowance is exhausted. Public tests remain available."}
+                self.examples.add(key)
+            run = self.checkpoint("example-" + key, key, lambda: self.experiment(self.draft.changes, code))
+            if self.history:
+                self.history.observations[self.history.current, code] = run
+        result = {k: run[k] for k in ("exit_code", "stdout", "stderr", "truncated")}
+        if self.history and retain:
+            result["retained"] = run["exit_code"] == 0 or code in self.history.checks
+            if result["retained"]:
+                result["check"] = self.history.retain(code)
+        return result
 
     def _dispatch(self, function):
         name = function.get("name")
@@ -100,6 +159,7 @@ class RepairRepository:
             and self.draft.changes
             and self.tested == self.draft.digest
             and self.runs[self.tested]["exit_code"] == 0
+            and (not self.history or self.history.checked(self.history.current))
         ):
             return [t for t in self.tools if t["function"]["name"] == "finish"]
         return self.tools
@@ -112,12 +172,14 @@ class RepairRepository:
             result = self._dispatch(function)
         if self.experiment:
             result["remaining_calls"] = remaining
+        if self.history:
+            result["revision"] = self.history.current
         if (
             self.reserve_delivery
             and remaining == 1
             and call is calls[-1]
             and self.draft.changes
-            and self.tested != self.draft.digest
+            and (self.tested != self.draft.digest or (self.history and self.history.missing_checks()))
         ):
             result["workspace_regression"] = self._regression()
         self.progress(index, function, result, self.draft)
@@ -126,7 +188,11 @@ class RepairRepository:
     def run(self, problem, max_calls):
         if type(max_calls) is not int or not 1 <= max_calls <= 256:
             raise ValueError("invalid_repository_call_limit")
-        messages = [dict(role="system", content=self.system), dict(role="user", content=problem)]
+        messages = [
+            dict(role="system", content=self.system),
+            *self.demonstrations,
+            dict(role="user", content=problem),
+        ]
         ids = set()
         for index in range(1, max_calls + 1):
             available = self._tool_set(max_calls - index + 1)
@@ -154,7 +220,7 @@ class RepairRepository:
                 )
             if self.answer:
                 break
-        return {
+        submission = {
             "answer": self.answer,
             "calls": index,
             "edits": self.draft.changes,
@@ -162,6 +228,9 @@ class RepairRepository:
             "tested_latest": self.tested == self.draft.digest,
             "patch": self.draft.diff(),
         }
+        if self.history:
+            submission.update(self.history.report(self.runs, audit=True))
+        return submission
 
 
 def evaluate_repository(pack, job, author):

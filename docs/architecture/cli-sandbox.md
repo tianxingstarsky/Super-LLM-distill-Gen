@@ -28,6 +28,33 @@ python -m lib.cli agent-repository --project cases/calendar --dependencies cases
 - 批次 `summary.json` 逐题记录证据和调用量。用相同参数和输出目录恢复，已确认的响应按父记录和请求内容复用。遇到未确认请求、题包变化或依赖变化，排查原目录的收据，另开批次才能从头再测。保持输入目录只读，输出目录放在题包和依赖之外。
 - `checks_passed` 只代表所选测试通过，不保证修复覆盖所有语义，也不自动写入训练集。公开基准题保留为评测材料，避免污染后续训练。
 
+### 保留有效修改，检查原题
+
+新建任务使用 `repository-author/4`。开始前有四轮独立练习，分别讨论默认调用、副作用、退回有效版本和交卷。真实问题仍是最后一条用户消息。恢复时保留原任务的协议和请求，不能中途更换经验。
+
+- 每次编辑保存差异和父版本。用 `history` 找出已测过的版本，用 `restore` 回到指定编号，再保留其中的有效修改。0 代表干净基线。相同代码复用相同版本的检查结果。旧分支仍可查。
+- `experiment` 可以先用原题的公开入口复现问题。探索时用 `retain=false`。改动后用 `retain=true` 保留通过且含有断言的脚本，最多同时保留两份。后续 `test` 按当前代码复跑它们，不占手动实验次数。脚本超时或失败时无法带着该断言交卷。
+- 模型若对原要求理解有误，可以用 `retire` 说明原因并撤回自编断言。撤回记录、原脚本和当时状态保存在 `submission.json` 中。不能用它取消项目测试或留出验收。是否主动保留断言、选择哪个历史版本，取决于作者的实际工具调用。
+- `submission.json` 同时记录最终版本、完整修订树、公开回归和保留断言的状态。自编断言可能缺项，单看测试总数不能证明原始需求已经覆盖。
+
+### 从历史尝试中选用经验
+
+在任务完成后，用本机模型从同题的一次或多次尝试提炼候选。按顺序重复传入 `--attempt`。先独立核实结论，再填写依据。没有结论时保留原记录，暂不学习。不要把解法、具体隐藏条件或私有原文放进依据。
+
+```sh
+python -m lib.cli agent-repository-learn --attempt .dataforge/repository-trials/calendar --library .dataforge/repository-lessons --model LOCAL_MODEL_ID --outcome failure --evidence "The default entry point still failed although a custom option and the public tests passed."
+```
+
+程序核对本地对话收据，按时间提取工具名称、部分执行状态和交付信息，保留原收据摘要。代码、旧推理、工具输出原文和独立测试文件不会自动复制进学习请求。Google ReasoningBank 根据这份记录和操作者的依据生成候选。模型可能建议不更新。学习过程不改变权重，不自动启用候选，也不改变运行中任务。
+
+检查输出的条目，选择可以迁移的内容，给**新批次**指定同一经验库和版本。编号从 1 开始。可以传入 `--lesson VERSION_ID:1,3`，也可以重复传入不同版本。与原题绑定的补丁或具体答案不要选。省略 `--lesson` 时只使用内置练习。
+
+```sh
+python -m lib.cli agent-repository --project cases/calendar --dependencies cases/deps --out .dataforge/repository-next --model LOCAL_MODEL_ID --library .dataforge/repository-lessons --lesson VERSION_ID:1
+```
+
+每份选中的版本形成一轮实践问答。行为摘要和所选经验进入作者的上下文。用 `inputs.json` 核对采用的版本与条目，用 `author/requests/01-assistant.json` 查看实际消息。恢复时传入相同参数。用旧题对照时，要另选未见任务才能判断迁移效果。
+
 已有记录交给 `agent-trace` 离线索引。要观察模型动手排错时，使用单独的 `agent-sandbox`。它只接收内置项目名。不能输入外部轨迹中的命令、仓库路径或任意脚本。
 
 新任务的仓库作者协议 v3 会留出最后一次交付机会。还剩一次调用时，程序在容器内运行尚未检查的改动。当前版本通过公开回归后，最后一次调用只允许提交说明。未通过或没有提交仍保留候选补丁，所有独立验收保持不变。恢复 v1、v2 任务仍使用启动时的协议。
