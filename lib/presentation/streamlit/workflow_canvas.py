@@ -471,6 +471,16 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                 if english else "轨迹 CoT 编辑 → 程序一致性核对 → 打包；不增加独立评审调用。")
             return result
         if review_advisory_policy_version == 1 and (review_repair or {}).get("mode") == "auto":
+            if "guided_rounds" in review_repair:
+                limit = review_repair["guided_rounds"]
+                for node in result["nodes"]:
+                    if node["id"] == "review":
+                        node["label"] = "Guided review" if english else "逐步引导与复核"
+                        node["description"] = (f"Review the final draft. Up to {limit} targeted revisions for native answers."
+                            if english else f"核查推理与答案。原生回答最多引导 {limit} 次，每稿单独复核。")
+                result["labels"]["lineage"] = ("Review → revise if needed → recheck. Only approved drafts are exported."
+                    if english else "评审 → 按需定点重答 → 全文复核。只导出通过的版本。")
+                return _with_qa_mix_routes(result, qa_director)
             for node in result["nodes"]:
                 if node["id"] == "review":
                     node["label"] = "Advisory review" if language == "en" else "一次建议评审"

@@ -11,7 +11,7 @@ from lib.infrastructure.workflow_production import _quality_assessment_valid
 from lib.io_utils import atomic_json
 from lib.model_request_reliability import ModelRequestError
 from tests.test_soft_production import assert_final_report_agrees, enable_adaptive_director
-from tests.test_workflow_production import Generator, Reviewer, TEXT, create, model_request_data, verdict
+from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production, model_request_data, verdict
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -166,7 +166,7 @@ def test_low_yield_cannot_hide_unread_original_sources(tmp_path):
         path.write_text(TEXT + f"记录编号 {index}。", encoding="utf-8")
         sources.append(path)
     output = tmp_path / "output"
-    run_id = engine.create_run(output, sources=sources, targets=["sft"], max_units=100,
+    run_id = create_legacy_production(output, sources=sources, targets=["sft"], max_units=100,
         production={"version": 2, "quality_stop_version": 1, "goals": {"sft": 1000},
                     "round_size": 1, "low_acceptance_rounds": 2})
     workflow = ScriptedQuality(output, run_id, tmp_path, generator=Generator(), jev=Reviewer())
@@ -224,7 +224,7 @@ def test_unprocessed_source_limit_is_not_reported_as_quality_exhaustion(tmp_path
     source.write_text("\n".join(json.dumps({"text": TEXT + f"记录编号 {index}。"}, ensure_ascii=False)
                                 for index in range(3)), encoding="utf-8")
     output = tmp_path / "output"
-    run_id = engine.create_run(output, sources=[source], targets=["sft"], max_units=2,
+    run_id = create_legacy_production(output, sources=[source], targets=["sft"], max_units=2,
         production={"version": 2, "quality_stop_version": 1, "goals": {"sft": 1000},
                     "round_size": 1, "low_acceptance_rounds": 2})
     workflow = ScriptedQuality(output, run_id, tmp_path, generator=Generator(), jev=Reviewer())

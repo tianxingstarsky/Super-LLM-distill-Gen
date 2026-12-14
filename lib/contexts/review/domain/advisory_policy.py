@@ -17,6 +17,13 @@ def advisory_release_valid(row, payload, config, *, preference_review_version=No
             or not isinstance(observation, dict) or not observation or not isinstance(config, dict)):
         return False
     try:
+        if "guided_rounds" in config:
+            from lib.domain.workflow_quality import accepted, verdict
+            check = verdict(observation["verdict"])
+            if (row.get("status") != "eligible" or observation.get("status") != "observed"
+                    or not accepted(check) or receipt.get("verdict") != observation["verdict"]
+                    or min(check["scores"].values()) / 5 < config["score_threshold"]):
+                return False
         if preference_review_version is not None or "preference_review_version" in receipt:
             from .preference_comparison import comparison_evidence_digest
             from .reviewed_failure import validate_reviewed_failure_pair

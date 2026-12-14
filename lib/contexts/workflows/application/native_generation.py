@@ -38,6 +38,8 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
         source_text = ""
         source_scope = sample["answer_context_scope"]["source_scope"]
     contract = sample.get("qa_contract", {})
+    if recipe.get("guided_review") and stage in {"sft", "multiturn"}:
+        instruction += "\n" + recipe["guided_review"]["draft"]
     controls = {key: contract[key] for key in ("qa_type", "guidance", "learning_goal", "user_language", "answer_policy") if key in contract}
     if bound_reading_task(recipe, unit.get("qa_contract")):
         controls.pop("guidance", None)

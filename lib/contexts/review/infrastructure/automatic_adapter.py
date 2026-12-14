@@ -65,6 +65,10 @@ class CheckpointedReviewAdapter:
         from lib.bootstrap.node_generation import native_sft_optimizer
         return native_sft_optimizer(self._runtime).execute(original, evidence, observation, memory_receipt)
 
+    def optimize_native_dialogue(self, current, hint, instruction):
+        from lib.bootstrap.node_generation import native_sft_optimizer
+        return native_sft_optimizer(self._runtime, stage="multiturn").revise_turn(current, hint, instruction)
+
     def check_reasoning(self, record, evidence, key, config):
         from lib.bootstrap.reasoning_checklist import reasoning_checklist
         reasoning = record.get("reasoning", "")

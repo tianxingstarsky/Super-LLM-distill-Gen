@@ -247,7 +247,8 @@ class GenerateNativeCot:
         if (self.stage == "sft" and self.recipe.get("native_sft_review_evolution_version") == 1):
             plan = {"version": 1, "selected": False, "semantic_status": "deferred",
                 "model_called": False, "review_stage": "review", "coverage": "local_checks_only",
-                "selection": "single_review_with_optional_optimization",
+                "selection": ("guided_final_review" if self.recipe.get("guided_review")
+                              else "single_review_with_optional_optimization"),
                 **({"requested_policy": deepcopy(config["review_policy"])} if "review_policy" in config else {})}
         if feedback_receipt is not None:
             plan = {"version": 1, "selected": False, "semantic_status": "not_assessed",

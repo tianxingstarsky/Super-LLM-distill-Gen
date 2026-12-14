@@ -22,11 +22,11 @@ def directed_sft_generator(runtime) -> GenerateDirectedSft:
     return GenerateDirectedSft(CheckpointedGenerationAdapter(runtime), runtime.recipe)
 
 
-def native_sft_optimizer(runtime):
-    """Bind one replacement to the original SFT node while review owns the stage."""
+def native_sft_optimizer(runtime, *, stage="sft"):
+    """Bind each replacement to the original answer node while review owns the stage."""
     from lib.contexts.workflows.api import OptimizeNativeSft
     from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
-    return OptimizeNativeSft(CheckpointedDialogueAdapter(runtime, model_stage="sft"),
+    return OptimizeNativeSft(CheckpointedDialogueAdapter(runtime, model_stage=stage),
         runtime.recipe, runtime.state["id"])
 
 

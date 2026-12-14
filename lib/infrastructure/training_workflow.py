@@ -378,8 +378,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     reviewed_only = preference_goal and preference_design.get("reviewed_only") is True
     if reviewed_only and (not review_repair or review_repair["mode"] != "auto"):
         raise ValueError("reviewed_only_requires_automatic_review")
+    guided_quality = review_repair is not None and "guided_rounds" in review_repair and not repair_inputs
     native_sft_review_evolution_version = (1 if native_sft_review_evolution
-        and ("sft" in targets or reviewed_only) and not repair_inputs
+        and ("sft" in targets or reviewed_only or guided_quality and (preference_goal or "cot" in targets)) and not repair_inputs
         and qa_director.get("enabled") is True
         and node_generation.get("sft", {}).get("enabled") is True
         and node_generation["sft"].get("answer_mode") == "native_joint"
@@ -801,10 +802,13 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["dialogue_style_memory_selection"]["base_projection"] = projection
     if review_repair is not None:
         recipe["review_repair"] = review_repair
+        if guided_quality:
+            from lib.contexts.review.contracts import freeze_guided_review
+            recipe["guided_review"] = freeze_guided_review(recipe, examples=native_answer_examples)
         if preference_review_version:
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1
-            if preference_design.get("reuse_reviewed_failures") and native_sft_review_evolution_version:
+            if (preference_design.get("reuse_reviewed_failures") or guided_quality) and native_sft_review_evolution_version:
                 recipe["preference_source_review_version"] = 1
             if (native_answer_examples and node_prompt_templates["preference"]["workflow.preference_design_check"]
                     == render(get("workflow.preference_design_check", version="1.3.0"))):
@@ -2267,7 +2271,7 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                     and self.recipe.get("training_surface_protocol_version") in {1, 2}):
                                 from lib.infrastructure.workflow_review_repair import _row_training_surface_issue
                                 if issue := _row_training_surface_issue(target, row, self.recipe):
-                                    if (self.recipe.get("review_advisory_policy_version") == 1
+                                    if (self.recipe.get("review_advisory_policy_version") == 1 and not self.recipe.get("guided_review")
                                             and issue.startswith("training_surface_")):
                                         # Text-surface findings are opinions under the frozen
                                         # advisory policy. Content/shape and reasoning-presence
@@ -2317,7 +2321,7 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     if row.get("reason"):
                         reasons[row["reason"]] = reasons.get(row["reason"], 0) + 1
                 report["targets"][target] = {"eligible": len(training), "total": len(records), "reasons": reasons}
-                if self.recipe.get("review_advisory_policy_version") == 1:
+                if self.recipe.get("review_advisory_policy_version") == 1 and not self.recipe.get("guided_review"):
                     observations = {"policy": "single_pass_advisory", "reviewed": 0,
                                     "review_accepted": 0, "review_rejected": 0, "unavailable": 0,
                                     "released": 0}
@@ -2332,7 +2336,10 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                             observations["unavailable"] += 1
                         observations["released"] += record.get("status") == "eligible"
                     report["targets"][target]["advisory_review"] = observations
-                if self.recipe.get("native_sft_review_evolution_version") == 1 and target in {"sft", "cot"}:
+                if self.recipe.get("guided_review") and target in {"sft", "cot", "multiturn"}:
+                    from lib.contexts.review.contracts import guided_review_summary
+                    report["targets"][target]["guided_review"] = guided_review_summary(records)
+                elif self.recipe.get("native_sft_review_evolution_version") == 1 and target in {"sft", "cot"}:
                     from lib.contexts.review.contracts import native_sft_review_evolution_summary
                     report["targets"][target]["native_sft_review_evolution"] = native_sft_review_evolution_summary(records)
                 if target in review_plans:

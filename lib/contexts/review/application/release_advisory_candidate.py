@@ -56,6 +56,11 @@ class ReleaseAdvisoryCandidate:
             observation = self.port.review_once(target, row, self.port.evidence(row), "")
         row["review_observation"] = deepcopy(observation)
         check = observation.get("verdict")
+        if "guided_rounds" in self.config and not blocked and (
+                row.get("status") != "eligible" or observation.get("status") != "observed" or not check
+                or not accepted(check) or min(check["scores"].values()) / 5 < self.config["score_threshold"]):
+            blocked = True
+            row["reason"] = row.get("reason") or "guided_review_not_accepted"
         receipt = {"mode": "auto", "node": "review", "status": "rejected" if blocked else "released_advisory", "policy_version": 1,
             "attempts": 0, "candidate_sha256": candidate_hash, "config_sha256": candidate_digest(self.config),
             "observation_sha256": candidate_digest(observation),

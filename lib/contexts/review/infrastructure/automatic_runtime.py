@@ -109,7 +109,9 @@ class WorkflowReviewRepair:
         from lib.contexts.datasets.contracts import preferred_training_record, without_control_text_metadata
         from lib.contexts.workflows.contracts import native_generation_enabled
         from ..domain.reviewed_failure import native_failure_reuse_enabled
-        if (target == "sft" and native_generation_enabled(self.recipe, "sft")
+        if target in {"multiturn", "sft"} and self.recipe.get("guided_review") and native_generation_enabled(self.recipe, target):
+            payload = training_record(target, row)
+        elif (target == "sft" and native_generation_enabled(self.recipe, "sft")
                 and ("cot" in self.recipe.get("targets", ())
                      or (native_failure_reuse_enabled(self.recipe) and row.get("native_generation")))):
             # Review the full canonical reasoning even if the SFT export alone

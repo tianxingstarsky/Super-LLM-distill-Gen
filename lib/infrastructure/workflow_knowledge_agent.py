@@ -185,7 +185,8 @@ class WorkflowKnowledgeAgent:
             tools = KnowledgeArchiveTools(tools, store, session, exclude_operation=operation)
         client = self.client("generation", stage="director")
         use_tools = (self.recipe["qa_director"].get("tools_mode", "auto") == "auto"
-                     and getattr(client, "model_info", {}).get("tools") is not False)
+                     and callable(getattr(client, "tool_turn", None))
+                     and (getattr(client, "model_info", None) or {}).get("tools") is not False)
         schemas = tools.schemas() if use_tools else []
         binding = self.recipe.get("node_models", {}).get("director", {}).get("generation", {})
         context = binding.get("context_window_tokens", 131072)

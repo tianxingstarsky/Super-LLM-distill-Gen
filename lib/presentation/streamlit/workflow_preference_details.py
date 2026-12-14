@@ -23,6 +23,8 @@ def preference_stage_label(targets):
 def preference_route(node, review_repair=None):
     advisory = (review_repair or {}).get("mode") == "auto" and (review_repair or {}).get("max_rounds") == 0
     if advisory:
+        if "guided_rounds" in review_repair and node in {"review", "preference"}:
+            return "偏好对只比较一次。优选方向、正例质量和分差均达标后，按所选格式导出。"
         if node == "preference":
             return "本节点生成候选对 → 集中评审一次并保留意见 → 按所选类型分别导出。"
         if node == "review":

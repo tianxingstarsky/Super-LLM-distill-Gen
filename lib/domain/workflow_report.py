@@ -75,6 +75,16 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
         provenance["task_contract"] = {key: deepcopy(contract[key]) for key in (
             "qa_type", "answer_policy", "source_line_ranges", "knowledge_mode", "communication_goal") if key in contract}
     record = {key: deepcopy(row[key]) for key in ("id", "status", "reason", "source_id", "source_name") if key in row}
+    audit = row.get("guided_review")
+    if isinstance(audit, dict) and audit.get("version") == 1:
+        # No teacher memory, rejected drafts or internal prompts in a report page.
+        iterations = []
+        for attempt in audit["attempts"]:
+            observed = attempt["observation"]
+            iterations.append({"status": observed["status"], "turn": (attempt.get("hint") or {}).get("turn"),
+                "reason": (observed.get("verdict") or {}).get("reason") or observed.get("error"),
+                "checks": deepcopy(observed.get("checks", []))})
+        provenance["guided_review"] = {"stop": audit["stop"], "iterations": iterations}
     # A failed/incomplete candidate can still retain its real question. Empty
     # output is never reconstructed from prior history or provider reasoning.
     if body is None:

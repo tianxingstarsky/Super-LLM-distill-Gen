@@ -127,6 +127,8 @@ def parse_review_evolution(value):
 
 
 def review_evolution_system_instruction(observation):
+    if observation.get("guided_instruction"):
+        return observation["guided_instruction"]
     blocks = []
     proposal = observation.get("memory_proposal", {"status": "no_update", "memory_items": []})
     if proposal["status"] == "proposed":
@@ -203,6 +205,9 @@ def finalize_native_sft_review_evolution(original, observation, memory_receipt, 
 def native_sft_review_evolution_release_valid(row, payload, config):
     if not isinstance(row, dict):
         return False
+    if config and "guided_rounds" in config:
+        from .guided_review import guided_release_valid
+        return guided_release_valid(row, payload, config)
     receipt, archive = row.get("native_sft_review_evolution"), row.get("reviewed_first_draft")
     if not isinstance(receipt, dict) or not isinstance(archive, dict) or receipt.get("version") != 1:
         return False

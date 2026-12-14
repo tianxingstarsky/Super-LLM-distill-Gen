@@ -1,5 +1,7 @@
 # 审核用例
 
+`ReviewGuidedAnswer` 负责可选的逐稿引导。它通过已有审核端口保存每一稿、定位有依据的修正点，并在重答后重新检查所有轮次。接入点为 `ReviewCandidate`。批量收尾由 `ReviewGeneratedCollections` 验证收据，不再次调用评审。领域规则见 `../domain/guided_review.py`，回归见 `tests/test_guided_review.py`。
+
 新建自动偏好任务冻结 `preference_review_version=1` 后，`ReviewGeneratedCollections` 把同一来源流的 DPO、ORPO 和 RLAIF 合并为一次审查。每对由 `review_preference_once` 获取一次匿名 A/B 比较，按原标签绑定两份分数和评语。只有优选方向、正例质量、分差和负例依据均符合要求才交付，未决或无效提交保留原记录。生产汇总复用已绑定收据，不能重新购买比较。没有该版本的旧任务仍按原配置审核。
 
 当前新任务以 `review_advisory_policy_version=1` 为准：`ReleaseAdvisoryCandidate` 复用已有绑定评语或调用一次 `review_once`，保留原始拒绝/未决/错误后按策略输出，不启动返工、自检、焦点核查或付费格式重试。完整观察进入既有经验库；`released_advisory` 与评审通过分别记录。

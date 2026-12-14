@@ -13,23 +13,47 @@ def _field(workspace, name, default):
 
 
 def review_repair_snapshot(workspace: str) -> dict:
-    return {"mode": _field(workspace, "mode", "auto"),
-            "max_rounds": 0 if _field(workspace, "mode", "auto") == "auto" else int(_field(workspace, "rounds", 0)),
+    mode = _field(workspace, "mode", "auto")
+    guided = mode == "auto" and _field(workspace, "guided", False)
+    return {"mode": mode, "max_rounds": 0 if mode == "auto" else int(_field(workspace, "rounds", 0)),
+            **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
 
 def render_review_repair_settings(workspace: str, package_review: dict, *, save_field) -> dict:
     language = st.session_state.get("ui_language", "zh")
-    for name, default in (("mode", "auto"), ("rounds", 2), ("threshold", 80)):
+    en = language == "en"
+    for name, default in (("mode", "auto"), ("rounds", 2), ("threshold", 80), ("guided", False), ("guided-rounds", 2)):
         key = f"workflow-review-repair-{name}:{workspace}"
-        if key not in st.session_state:
-            st.session_state[key] = _field(workspace, name, default)
+        # A field that was hidden on the last run can have a saved value but
+        # no mounted widget. Send that value when the editor becomes visible.
+        st.session_state[key] = _field(workspace, name, default)
     mode_key = f"workflow-review-repair-mode:{workspace}"
     mode = st.segmented_control("Review mode" if language == "en" else "评审方式", ("auto", "human"), required=True,
         key=mode_key, format_func=lambda value: translate_label(
-            ("One advisory review" if language == "en" else "一次建议评审") if value == "auto" else "人工评分与修正", language),
+            ("Automatic" if en else "自动评审") if value == "auto" else "人工评分与修正", language),
         on_change=save_field, args=(workspace, mode_key))
     if mode == "auto":
+        guided = f"workflow-review-repair-guided:{workspace}"
+        if st.toggle("Guided revision and final review" if en else "逐步引导与复核",
+                     key=guided, on_change=save_field, args=(workspace, guided)):
+            st.caption("Review the reasoning and answer together. Only a verified final draft can be exported. "
+                       "Native SFT and dialogue can revise a specific answer. Other reviewed items can only pass or be held."
+                       if en else "推理和答案一起检查。原生 SFT 和多轮对话只重答有据可查的错误轮，随后复核全文。其他受审样本只判断是否通过。未通过的留在待处理。")
+            limit = f"workflow-review-repair-guided-rounds:{workspace}"
+            threshold = f"workflow-review-repair-threshold:{workspace}"
+            left, right = st.columns(2, gap="small")
+            with left:
+                count = st.number_input("Max revisions" if en else "最多引导次数", min_value=0, max_value=10,
+                                        key=limit, on_change=save_field, args=(workspace, limit))
+            with right:
+                st.number_input("Score per dimension (%)" if en else "各项最低分（%）", min_value=0,
+                                max_value=100, step=5, key=threshold, on_change=save_field, args=(workspace, threshold),
+                                help="The existing quality floor of 4/5 still applies." if en else "每项仍须至少达到 4/5，调低分数不会取消原有校验。")
+            st.caption((f"One initial review and up to {count} revisions with a fresh review each. "
+                        "Stop on acceptance, missing evidence or repeated output.") if en else
+                       f"首稿评审 1 次，最多再做 {count} 次重答和 {count} 次复核。通过、证据不足或内容重复时提前停止。")
+            return review_repair_snapshot(workspace)
         st.caption("Review once. For native SFT, accept the first answer or improve it once if needed, without another review. "
                    "The same review can also supply reusable experience. Other formats retain advisory delivery."
                    if language == "en" else "只评审一次。原生 SFT 首稿通过就交付；有实质问题才优化一次，第二稿不复审。通用经验由同次评审给出，其余格式保留建议评审后输出。")
@@ -45,12 +69,6 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
             key=rounds_key, disabled=mode == "human",
             on_change=save_field, args=(workspace, rounds_key),
             help="低于通过分数时，修正答案后重新评分。达到上限仍未通过的样本保留在待处理结果中。0 表示只评分。")
-    if mode == "human":
-        st.caption("人工在同一节点查看结果、评分并编辑内容；提交后保留独立版本，不调用模型改写。")
-    elif package_review.get("enabled"):
-        st.caption("本节点配置两个角色：JEV 模型负责评分，修正模型负责修改答案。修正后回到本节点再次评分。")
-    else:
-        st.caption("本节点的同一个模型负责评分和修正。修正分支修改当前候选，再返回评分；不会回到 SFT 生成节点。")
-    if mode == "auto" and st.session_state.get(f"workflow-director-enabled:{workspace}", False):
-        st.caption("指导员样本还会按实际训练输入核验上下文是否足够；未通过时走本节点修正分支。")
+    st.caption("Score and edit here. Submission saves a separate version without a model rewrite."
+               if en else "在本节点查看、评分并编辑内容。提交后保留独立版本，不调用模型改写。")
     return review_repair_snapshot(workspace)

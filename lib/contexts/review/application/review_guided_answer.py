@@ -1,0 +1,135 @@
+"""Bounded, evidence-led guidance. Only an inspected, complete draft can leave this branch."""
+from copy import deepcopy
+
+from lib.contexts.workflows.contracts import routed_reading_excerpt
+from lib.domain.learner_context import learner_messages
+from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
+from ..domain.candidate_content import candidate_digest as digest
+from ..domain.guided_review import answer_positions, guided_release_valid, next_hint, passes, unchanged_task
+
+
+class ReviewGuidedAnswer:
+    def __init__(self, port, recipe, config):
+        self.port, self.recipe, self.config = port, recipe, config
+
+    def execute(self, target, original):
+        if original.get("status") != "eligible":
+            return [{**original, "_review_target": target}]
+        messages = original.get("messages")
+        problem = conversation_issue(messages)
+        if not problem:
+            indices = answer_positions(messages)
+            if (not indices or indices[-1] != len(messages)-1
+                    or any(text_issue(messages[i].get("reasoning_content"))
+                           for i in (indices if target == "multiturn" else indices[-1:]))):
+                problem = "guided_native_response_incomplete"
+        if problem:
+            return [{**original, "_review_target": target, "status": "quarantined", "reason": problem}]
+        payload = self.port.payload(target, original)
+        if "guided_review" in original or "review_repair" in original:
+            if not guided_release_valid(original, payload, self.config):
+                return [{**original, "_review_target": target, "status": "quarantined",
+                         "reason": "guided_review_receipt_missing_or_changed"}]
+            return [{**original, "_review_target": target}]
+        evidence = self.port.evidence(original)
+        allowed = evidence
+        if self.recipe.get("reading_excerpt_policy_version") == 1:
+            excerpt = routed_reading_excerpt(self.recipe, original.get("qa_contract"), learner_messages(target, payload))
+            if excerpt is not None:
+                allowed = {"teacher_evidence": excerpt}
+        history, hints, seen = [], [], set()
+        current = original
+        for step in range(self.config["guided_rounds"] + 1):
+            seen.add(digest(payload))
+            observed = self.port.review_once(target, current, evidence, "guided_review_v1")
+            passed = passes(observed, self.config, payload)
+            entry = {"payload": payload, "observation": observed}
+            history.append(entry)
+            receipt = self._receipt(payload, observed, passed, step)
+            subject = {**current, "review_observation": observed, "review_repair": receipt,
+                       "status": "eligible" if passed else "quarantined"}
+            if not passed:
+                subject["reason"] = "guided_review_" + receipt["review_status"]
+            entry["experience"] = self.port.record_advisory_observation(target, subject)
+            if observed.get("status") != "observed":
+                stop = "review_" + observed["status"]
+                break
+            if passed or not observed["verdict"]["keep"]:
+                # Unsupported approval is an audit event, not a positive example.
+                entry["memory"] = self.port.record_review_memory(target, current, observed)
+            if passed:
+                stop = "accepted"
+                break
+            if observed["verdict"]["keep"]:
+                stop = "approval_not_supported"
+                break
+            if step == self.config["guided_rounds"]:
+                stop = "round_limit"
+                break
+            hint = next_hint(target, current, observed, allowed)
+            if not hint:
+                stop = "unsubstantiated_guidance"
+                break
+            if hint in hints:
+                stop = "repeated_guidance"
+                break
+            entry["hint"] = hint
+            hints.append(hint)
+            instruction = self.recipe["guided_review"]["author"] + "\n" + canonical(
+                [h for h in hints if h["index"] == hint["index"]])
+            try:
+                if target == "sft":
+                    signal = {"guided_instruction": instruction, "review_sha256": digest(observed)}
+                    replacement = self.port.optimize_native_sft(original, evidence, signal, entry["memory"])
+                else:
+                    replacement = self.port.optimize_native_dialogue(current, hint, instruction)
+            except ValueError as error:
+                if str(error) not in {"native_sft_optimization_author_session_required",
+                                     "native_sft_optimization_author_changed"}:
+                    raise
+                stop = str(error)
+                break
+            entry["revision"] = {k: v for k, v in replacement.items() if k != "record"}
+            updated = replacement.get("record")
+            if not unchanged_task(current, updated, hint["index"]):
+                stop = replacement.get("issue") or "incomplete_or_changed_task"
+                if updated:
+                    entry["failed_revision"] = updated
+                break
+            revised = self.port.payload(target, updated)
+            if digest(revised) in seen:
+                stop = "repeated_body"
+                break
+            current, payload = updated, revised
+
+        archive = {"record": deepcopy(original), "payload": history[0]["payload"],
+                   "observation": history[0]["observation"], "memory_receipt": history[0].get("memory"),
+                   "derived_snapshot": history[0].get("revision", {}).get("derived_snapshot")}
+        audit = {"version": 1, "attempts": history, "stop": stop, "target": target, "archive_sha256": digest(archive)}
+        row = {**subject, "_review_target": target, "guided_review": audit, "reviewed_first_draft": archive,
+               "experience_observation": entry["experience"],
+               "semantic_status": "model_assessed" if observed.get("status") == "observed" else "not_assessed",
+               "review_repair": {**receipt, "guided_sha256": digest(audit)}}
+        if not passed:
+            row["reason"] = "guided_review_" + stop
+        if target == "multiturn":
+            row["dialogue_progress"] = {**row.get("dialogue_progress", {}), "training_admission": row["status"]}
+            row["multiturn_advisory_review"] = {**row.get("multiturn_advisory_review", {}),
+                "status": receipt["status"], "model_called": bool(observed.get("checkpoint")),
+                "review_status": receipt["review_status"]}
+        if target == "sft":
+            row["native_sft_review_evolution"] = {
+                "version": 2, "candidate_sha256": digest(payload), "archive_sha256": digest(archive),
+                "first_draft_candidate_sha256": digest(archive["payload"]),
+                "action": ("revised" if step else "accepted") if passed else "not_optimized",
+                "issue": None if passed else stop}
+        return [row]
+
+    def _receipt(self, payload, observed, passed, step):
+        check = observed.get("verdict")
+        status = ("accepted" if passed else "rejected") if check else "not_assessed"
+        return {"mode": "auto", "node": "review", "status": status, "attempts": step,
+                "review_status": status if check else observed["status"], "assessment": "guided_review",
+                "candidate_sha256": digest(payload), "observation_sha256": digest(observed),
+                "config_sha256": digest(self.config), "history": [],
+                **({"verdict": check, "score": min(check["scores"].values()) / 5} if check else {})}

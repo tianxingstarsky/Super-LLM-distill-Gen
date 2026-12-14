@@ -37,6 +37,34 @@ def request_preference_review(runtime, key, role, payload):
     return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
 
 
+def request_guided_review(runtime, key, role, payload, practice):
+    from ..domain.guided_review import guided_schema, parse_guided_submission
+    name = "submit_guided_review"
+    system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
+    schema = guided_schema(payload["candidate"]["turns"])
+    client = runtime.client(role, stage="review")
+    if (getattr(client, "api_format", None) == "chat"
+            and (getattr(client, "model_info", None) or {}).get("tools") is True
+            and callable(getattr(client, "tool_turn", None))):
+        tool = {"type": "function", "function": {"name": name, "strict": True,
+            "description": "Inspect the complete draft. Identify a grounded correction only if needed.",
+            "parameters": schema}}
+        prepared = _practice_messages(system, {**practice, "opening": ""}, name)
+        prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
+        raw, details = _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
+    else:
+        raw = runtime.ask(key, role, "workflow.review_score", payload, model_stage="review",
+            prompt_stage="review", instruction=system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema),
+            allow_reasoning_fallback=False, structured_response_attempts=1)
+        details = {}
+    try:
+        return parse_guided_submission(raw), raw, details
+    except (KeyError, TypeError, ValueError) as error:
+        invalid = ModelJSONError(1)
+        invalid.response_details = details
+        raise invalid from error
+
+
 def request_review_evolution(runtime, key, role, payload, *, examples=None):
     schema = review_evolution_submission_schema()
     dialogue = payload.get("submission_contract") == "dialogue_verdict_flat_v1"

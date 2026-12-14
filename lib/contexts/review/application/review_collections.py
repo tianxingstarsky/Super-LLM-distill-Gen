@@ -4,6 +4,7 @@ from .automatic_ports import ReviewCollectionsPort
 from ..domain.repair import validate_review_repair, skips_post_generation_review
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.review_evolution import native_sft_review_evolution_enabled
+from ..domain.guided_review import guided_release_valid, requires_guided_review
 from lib.domain.workflow_reasoning_route import cot_updates_sft
 from lib.contexts.workflows.contracts import PREFERENCE_TARGETS, native_generation_enabled
 
@@ -81,6 +82,17 @@ class ReviewGeneratedCollections:
             record = item["record"]
             receipt = record.get("review_repair", {})
             advisory = self.recipe.get("review_advisory_policy_version") == 1
+            if (requires_guided_review(self.recipe, item["target"], record)
+                    and (port.finalizing or "guided_review" in record or receipt.get("assessment") == "guided_review")):
+                checked = {**record, "_review_target": item["target"]}
+                if record.get("status") == "eligible":
+                    try:
+                        payload = port.payload(item["target"], record)
+                    except (KeyError, ValueError, TypeError):
+                        payload = None
+                    if not guided_release_valid(record, payload, config):
+                        checked.update(status="quarantined", reason="guided_review_receipt_missing_or_changed")
+                return [checked]
             pair_version = (self.recipe.get("preference_review_version")
                             if item["target"] in PREFERENCE_TARGETS else None)
             if pair_version == 1 and port.finalizing and record.get("status") != "eligible":

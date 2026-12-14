@@ -33,6 +33,10 @@ class ReviewCandidate:
             row["_review_target"] = target
             return [row]
         from ..domain.review_evolution import native_sft_review_evolution_enabled
+        from ..domain.guided_review import requires_guided_review
+        if target in {"sft", "multiturn"} and requires_guided_review(self.recipe, target, original):
+            from .review_guided_answer import ReviewGuidedAnswer
+            return ReviewGuidedAnswer(self._port, self.recipe, config).execute(target, original)
         if (target == "sft" and native_sft_review_evolution_enabled(self.recipe, original)
                 and config["mode"] == "auto"):
             from .review_native_sft import ReviewNativeSft

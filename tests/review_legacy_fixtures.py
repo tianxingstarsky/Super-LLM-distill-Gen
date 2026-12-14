@@ -14,6 +14,16 @@ from lib.prompts import get, render
 
 @pytest.fixture(autouse=True)
 def legacy_review_runs(monkeypatch):
+    _install_legacy_runs(monkeypatch, joint_author=False)
+
+
+@pytest.fixture(autouse=True)
+def legacy_scored_runs(monkeypatch):
+    """Replay the scored repair engine with its original joint author and pair labels."""
+    _install_legacy_runs(monkeypatch, joint_author=True)
+
+
+def _install_legacy_runs(monkeypatch, *, joint_author):
     create = engine.create_run
 
     @wraps(create)
@@ -21,6 +31,20 @@ def legacy_review_runs(monkeypatch):
         run_id = create(output, *args, **kwargs)
         path = engine.run_path(output, run_id)
         recipe = engine.read_json(path / "recipe.json")
+        if joint_author:
+            # The tests bind Workflow.sft and expect a scored repair, not
+            # current director calls, advisory release or A/B comparison.
+            if not kwargs.get("qa_director") and recipe.get("qa_director", {}).get("enabled"):
+                recipe["qa_director"] = engine.validate_qa_director(None)
+                recipe.pop("qa_learning_goal_mix_seed", None)
+                recipe.pop("reading_excerpt_policy_version", None)
+            if recipe.get("preference_design_prompt_version") == 1:
+                recipe["node_prompt_templates"]["preference"].pop("workflow.preference_design_check")
+            for field in ("review_advisory_policy_version", "preference_review_version",
+                          "preference_review_transport_version", "preference_review_examples",
+                          "preference_design_version", "preference_design_prompt_version", "preference_design",
+                          "preference_source_review_version"):
+                recipe.pop(field, None)
         recipe.update(review_context_protocol_version=1, training_surface_protocol_version=1)
         for field in ("turn_review_protocol_version", "reasoning_revision_protocol_version", "reasoning_required",
                       "claim_review_protocol_version", "claim_review_adversarial_protocol_version",

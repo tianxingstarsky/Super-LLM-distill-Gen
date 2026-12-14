@@ -120,6 +120,28 @@ class Reviewer:
         return json.dumps(verdict("BAD " not in json.dumps(data["answer"], ensure_ascii=False)))
 
 
+def create_legacy_production(output, **options):
+    """Reopen the joint question/answer contract that the Generator fixture speaks.
+
+    New jobs must still enable a director. Keep the old receipt and cancellation
+    scenarios pinned to their original single-author request counts.
+    """
+    from lib.io_utils import atomic_json
+    run_id = engine.create_run(output, **options)
+    path = engine.run_path(output, run_id)
+    recipe = engine.read_json(path / "recipe.json")
+    if set(options["targets"]) & {"sft", "cot", "dpo", "orpo", "rlaif"}:
+        assert recipe["qa_director"]["enabled"]
+        recipe["qa_director"] = engine.validate_qa_director(None)
+        for field in ("qa_learning_goal_mix_seed", "reading_excerpt_policy_version"):
+            recipe.pop(field, None)
+        atomic_json(path / "recipe.json", recipe)
+        state = engine.read_json(path / "state.json")
+        state["recipe_hash"] = engine.digest(recipe)
+        atomic_json(path / "state.json", state)
+    return run_id
+
+
 def create(tmp_path, *, goals=None, source=True, targets=("sft",), **production):
     paths = []
     if source:
@@ -127,7 +149,7 @@ def create(tmp_path, *, goals=None, source=True, targets=("sft",), **production)
         path.write_text(TEXT, encoding="utf-8")
         paths = [path]
     output = tmp_path / "output"
-    run_id = engine.create_run(output, sources=paths, brief="" if source else "维护问答生成",
+    run_id = create_legacy_production(output, sources=paths, brief="" if source else "维护问答生成",
         targets=targets, max_units=100, production={"goals": goals if goals is not None else {"sft": 3},
             "round_size": 2, "min_acceptance_rate": 0, **production})
     return output, run_id, engine.run_path(output, run_id)

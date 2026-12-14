@@ -82,7 +82,11 @@ def _native_failure(sample, config):
                 or checkpoint["key"] != key or checkpoint["checkpoint_sha256"] != candidate_digest(["call", key])
                 or checkpoint["response_sha256"] != candidate_digest(raw)):
             return None
-        parsed = parse_review_evolution_submission(raw)
+        if "guided_rounds" in config:
+            from .guided_review import parse_guided_submission
+            parsed = parse_guided_submission(raw)
+        else:
+            parsed = parse_review_evolution_submission(raw)
         if any(canonical(observation[name]) != canonical(value) for name, value in parsed.items()):
             return None
         # Lack of grounding alone is not a task or process failure.
@@ -115,6 +119,11 @@ def find_reviewed_native_failure(sample, *, recipe):
         "id", "parent_id", "source_id", "source_context", "qa_contract", "provided_source_context",
         "messages", "control_text_config", "control_text_node", "reviewed_first_draft",
         "native_sft_review_evolution", "semantic_status", "review_repair", "status") if key in sample}
+    if "guided_review" in sample:
+        revision.update(guided_review=deepcopy(sample["guided_review"]),
+                        review_observation=deepcopy(sample["review_observation"]))
+        # Preserve the exact reviewed task identity, including an explicitly empty tool list.
+        revision.update({key: deepcopy(sample[key]) for key in ("family_id", "tools") if key in sample})
     revision["native_generation"] = {key: sample["native_generation"][key] for key in (
         "version", "raw_reasoning_preserved", "content_sha256")}
     return {"response": [deepcopy(initial)], "source": {"version": 2, "kind": "reviewed_failure",

@@ -12,7 +12,7 @@ from lib.contexts.workflows.contracts import TARGETS, TRAINING_FIELDS
 def validate_review_repair(value):
     if value is None:
         return None
-    if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", "native_regeneration", "reference_sources"}
+    if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", "native_regeneration", "reference_sources", "guided_rounds"}
             or value.get("mode", "auto") not in {"auto", "human"}):
         raise ValueError("invalid_review_repair")
     if (type(value.get("native_regeneration", False)) is not bool
@@ -20,14 +20,19 @@ def validate_review_repair(value):
         raise ValueError("invalid_native_regeneration")
     if type(value.get("reference_sources", False)) is not bool:
         raise ValueError("invalid_review_reference_sources")
-    rounds, threshold = value.get("max_rounds", 2), value.get("score_threshold", .8)
+    rounds = value.get("max_rounds", 0 if "guided_rounds" in value else 2)
+    threshold = value.get("score_threshold", .8)
     if (type(rounds) is not int or not 0 <= rounds <= 5 or type(threshold) not in {int, float}
             or not isfinite(threshold) or not 0 <= threshold <= 1):
         raise ValueError("invalid_review_repair")
     if value.get("native_regeneration") and rounds == 0:
         raise ValueError("native_regeneration_requires_review_round")
+    if "guided_rounds" in value and (type(value["guided_rounds"]) is not int
+            or not 0 <= value["guided_rounds"] <= 10 or value.get("mode", "auto") != "auto"
+            or value.get("native_regeneration") or rounds != 0):
+        raise ValueError("invalid_guided_review_rounds")
     return {"mode": value.get("mode", "auto"), "max_rounds": rounds, "score_threshold": float(threshold),
-            **({name: value[name] for name in ("native_regeneration", "reference_sources") if name in value})}
+            **({name: value[name] for name in ("native_regeneration", "reference_sources", "guided_rounds") if name in value})}
 
 
 def validate_repair_inputs(value, config=None):

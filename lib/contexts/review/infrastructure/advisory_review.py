@@ -28,6 +28,7 @@ def review_once(runtime, target, row, evidence, instruction):
     failures are not semantic advice and propagate instead of being swallowed.
     """
     candidate = runtime._review_payload(target, row)
+    guided = instruction == "guided_review_v1" and target in {"sft", "multiturn"} and runtime.recipe.get("guided_review")
     pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
     if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
@@ -51,7 +52,7 @@ def review_once(runtime, target, row, evidence, instruction):
     examples = (runtime.recipe.get("native_review_examples") if evolving else
                 runtime.recipe.get("dialogue_review_examples") if target == "multiturn" else None)
     dialogue_tool = pair_tool = False
-    if ((target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
+    if ((not guided and target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
             or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
         client = runtime.client(role, stage="review")
         tools_enabled = (getattr(client, "api_format", None) == "chat"
@@ -65,6 +66,15 @@ def review_once(runtime, target, row, evidence, instruction):
     if evolving:
         payload["assessment"] = "single_pass_review_evolution"
         payload["submission_contract"] = "review_evolution_flat_v1"
+    if guided:
+        from ..domain.guided_review import review_document
+        examples = guided
+        payload.update(assessment="guided_review", submission_contract="guided_v1", instruction="")
+        payload["candidate"] = {"turns": review_document(candidate["messages"])}
+        if candidate.get("tools"):
+            payload["candidate"]["tools"] = candidate["tools"]
+        if evidence and evidence.get("teacher_evidence"):
+            payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
@@ -84,7 +94,10 @@ def review_once(runtime, target, row, evidence, instruction):
     def observe():
         runtime.check_cancel()
         try:
-            if pair_tool:
+            if guided:
+                from .review_evolution_request import request_guided_review
+                parsed, raw, details = request_guided_review(runtime, key, role, payload, examples)
+            elif pair_tool:
                 from .review_evolution_request import request_preference_review
                 raw, details = request_preference_review(runtime, key, role, payload)
             elif pair:
@@ -102,7 +115,7 @@ def review_once(runtime, target, row, evidence, instruction):
             return {"status": "invalid", "error": _safe_error(error, "advisory_response_invalid"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **({"response_details": deepcopy(error.response_details)}
-                       if (evolving or dialogue_tool or pair_tool) and getattr(error, "response_details", None) else {})}
+                       if (guided or evolving or dialogue_tool or pair_tool) and getattr(error, "response_details", None) else {})}
         except (ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
             return {"status": "unavailable", "error": _safe_error(error, "advisory_request_unavailable"),
                     "request_sha256": request_hash, "request_key": deepcopy(key)}
@@ -110,6 +123,10 @@ def review_once(runtime, target, row, evidence, instruction):
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
+        if guided:
+            checkpoint["candidate_sha256"] = digest(candidate)
+            return {"status": "observed", "checkpoint": checkpoint, "raw_response": raw,
+                    **parsed, "response_details": details}
         if pair:
             # The application validates the full comparison against the original
             # responses. Keep even unusable JSON without a second model request.

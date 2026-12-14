@@ -556,6 +556,40 @@ def _body_html(body, labels):
     return ''.join(parts)
 
 
+def _guided_review_notice(audit, language):
+    if not audit:
+        return ""
+    en = language == "en"
+    stop = audit["stop"]
+    labels = {
+        "accepted": ("Final review passed", "终稿复核通过"),
+        "approval_not_supported": ("Approval lacks matching evidence", "评审证据与原文不一致"),
+        "unsubstantiated_guidance": ("No grounded correction", "修改依据不足"),
+        "review_invalid": ("Invalid review response", "评审返回无效"),
+        "review_unavailable": ("Review unavailable", "评审不可用"),
+        "incomplete_or_changed_task": ("Incomplete revision or changed task", "新稿不完整或任务发生变化"),
+        "round_limit": ("Revision limit reached", "达到引导上限"),
+        "repeated_body": ("Repeated draft", "稿件重复"),
+        "repeated_guidance": ("Repeated guidance", "引导重复"),
+    }
+    title = labels.get(stop, (stop, stop))[0 if en else 1]
+    entries = []
+    for index, entry in enumerate(audit["iterations"], 1):
+        header = f"Draft {index}" if en else f"第 {index} 稿"
+        if entry["turn"]:
+            header += f' · Revise turn {entry["turn"]}' if en else f' · 引导第 {entry["turn"]} 轮'
+        rows = ['<b>' + _escape(header) + '</b>', _prose(entry["reason"] or entry["status"])]
+        for check in entry["checks"]:
+            refs = " → ".join(dict.fromkeys(check[field] for field in (
+                "request", "premise", "inference", "claim") if field in check))
+            rows.append("<small>" + _escape(refs) + "</small>" + _prose(check["test"]))
+        entries.append('<div class="turn">' + ''.join(rows) + '</div>')
+    help_text = ("U · user  /  R · reasoning  /  A · answer" if en else "U 用户条件　R 推理　A 答案")
+    return ('<details class="check"><summary>' + _escape(title) + ' · ' + str(len(entries))
+            + (' drafts' if en else ' 稿') + '</summary><p class="muted">' + help_text
+            + '</p>' + ''.join(entries) + '</details>')
+
+
 def _imported_reasoning_notice(provenance, language):
     """Explain per-turn import treatment without promoting it to an assessment."""
     receipt = provenance.get("conversation_reasoning")
@@ -631,6 +665,8 @@ def render_report_html(overview: dict, page: dict, *, language: str = "zh") -> s
             '<p class="empty">' + _escape(labels["empty"]) + '</p>' + _body_html(
                 {key: value for key, value in row["record"].items() if key in {"question", "messages", "prompt"}}, labels))
         checks = []
+        if guided := row.get("provenance", {}).get("guided_review"):
+            checks.append(_guided_review_notice(guided, language))
         transfer = row.get("style_transfer")
         if isinstance(transfer, dict) and isinstance(transfer.get("original"), dict):
             original = transfer["original"]

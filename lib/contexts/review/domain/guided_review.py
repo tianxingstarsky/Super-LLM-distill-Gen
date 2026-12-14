@@ -1,0 +1,275 @@
+"""Evidence-bound hints and final-body approval for opt-in native generation."""
+import re
+
+from lib.domain.workflow_quality import accepted, text_issue
+from lib.contexts.datasets.contracts import without_control_text_metadata
+from lib.prompts.workflow_guided_review import (
+    GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
+)
+from .candidate_content import candidate_digest as digest
+from .review_evolution import (
+    native_sft_review_evolution_enabled, parse_review_evolution_submission, review_evolution_submission_schema,
+)
+
+_FIELDS = ("turn", "anchor", "defect", "retain")
+
+
+def requires_guided_review(recipe, target, row):
+    """Use the same eligibility boundary at review, resume and export."""
+    if not recipe.get("guided_review") or target not in {"sft", "cot", "multiturn"}:
+        return False
+    if "guided_review" in row or row.get("review_repair", {}).get("assessment") == "guided_review":
+        return True
+    if target == "multiturn":
+        turns = row.get("turn_reviews") or ()
+        return bool(turns) and all(turn.get("native_generation") for turn in turns)
+    if target == "cot":
+        return row.get("reasoning_route") == "sft_native_projection"
+    return native_sft_review_evolution_enabled(recipe, row)
+
+
+def freeze_guided_review(recipe, *, examples):
+    from lib.prompts import get, render
+    from .native_review_examples import _example
+    template = recipe["node_prompt_templates"]["review"]["workflow.review_score"]
+    builtin = template in [render(get("workflow.review_score", version=v)) for v in ("1.28.0", "1.29.0")]
+    practice = []
+    if examples and builtin:
+        for case, turn, checks, keep, reason, defect, anchor, retain, note in GUIDED_PRACTICE_V1:
+            practice.append([case, {**_example(keep, reason, notes=[note] if note else []),
+                "turn": turn, "checks": checks,
+                "anchor": anchor, "defect": defect, "retain": retain}])
+    return {"version": 1, "author": GUIDED_AUTHOR_V1, "draft": GUIDED_DRAFT_V1, "system": GUIDED_REVIEW_V1,
+            "custom": "" if builtin else template, "pairs": practice, "closing": GUIDED_SUBMIT_V1}
+
+
+def guided_schema(turns=()):
+    schema = review_evolution_submission_schema()
+    fields = {name: {"type": "string"} for name in ("premise", "inference", "claim", "test")}
+    for field, channel in (("premise", "user"), ("inference", "reasoning"), ("claim", "answer")):
+        refs = [key for turn in turns for key, content in turn[channel].items() if content.strip()]
+        if 0 < len(refs) <= 150:
+            fields[field]["enum"] = refs
+    if len(turns) > 1:
+        fields["request"] = {**fields["premise"], "description": "User request in the turn being answered."}
+    schema["properties"]["checks"] = {"type": "array", "items": {"type": "object",
+        "properties": fields, "required": list(fields), "additionalProperties": False}}
+    schema["required"].append("checks")
+    for field in _FIELDS:
+        schema["properties"][field] = ({"type": "integer", "minimum": 0} if field == "turn"
+                                       else {"type": "string"})
+        schema["required"].append(field)
+    return schema
+
+
+def parse_guided_submission(raw):
+    if not isinstance(raw, dict) or set(raw) != set(guided_schema()["required"]):
+        raise ValueError("invalid_guided_submission")
+    focus = {field: raw[field] for field in _FIELDS}
+    if type(focus["turn"]) is not int or focus["turn"] < 0 or any(
+            not isinstance(focus[k], str) or "\x00" in focus[k] for k in _FIELDS[1:]):
+        raise ValueError("invalid_guided_focus")
+    if not isinstance(raw["checks"], list):
+        raise ValueError("invalid_guided_checks")
+    checks = []
+    fields = {"premise", "inference", "claim", "test"}
+    for item in raw["checks"]:
+        if (not isinstance(item, dict) or set(item) - {"turn", "request"} != fields
+                or any(text_issue(item[k]) for k in fields)):
+            raise ValueError("invalid_guided_checks")
+        # The evidence IDs already encode the turn. Never guess a missing
+        # reference or silently correct an explicitly contradictory turn.
+        request = item.get("request", item["premise"])
+        if not isinstance(request, str):
+            raise ValueError("invalid_guided_request")
+        match = re.fullmatch(r"U([1-9][0-9]*)\.[1-9][0-9]*", request)
+        if not match:
+            raise ValueError("invalid_guided_premise")
+        turn = int(match[1])
+        if "turn" in item and (type(item["turn"]) is not int or item["turn"] != turn):
+            raise ValueError("contradictory_guided_turn")
+        checks.append({**item, "turn": turn})
+    parsed = parse_review_evolution_submission({k: v for k, v in raw.items() if k not in focus and k != "checks"})
+    return {**parsed, "focus": focus, "checks": checks}
+
+
+def passes(observation, config, payload):
+    check = observation.get("verdict")
+    return bool(observation.get("status") == "observed" and check and accepted(check)
+                and min(check["scores"].values()) / 5 >= config["score_threshold"]
+                and not any(observation["focus"].values()) and not observation["task_notes"]
+                and checks_grounded(payload["messages"], observation["checks"]))
+
+
+def _numbered(text, prefix):
+    # Delimiters remain attached. Concatenating the values restores every character.
+    pieces = re.split(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])", text)
+    return {f"{prefix}.{i}": part for i, part in enumerate(pieces, 1)}
+
+
+def review_document(messages):
+    """Keep chronology, but separate each speaker and both native answer channels."""
+    turns, context, user = [], [], None
+    for message in messages:
+        if message["role"] == "user":
+            if user is not None:
+                context.append(user)
+            user = message
+        elif message["role"] == "assistant" and not message.get("tool_calls"):
+            n = len(turns) + 1
+            turns.append({"turn": n, "context": context,
+                "user": _numbered(user["content"] if user else "", f"U{n}"),
+                "reasoning": _numbered(message.get("reasoning_content", ""), f"R{n}"),
+                "answer": _numbered(message["content"], f"A{n}")})
+            context, user = [], None
+        else:
+            context.append(message)
+    return turns
+
+
+def checks_grounded(messages, checks):
+    turns = {turn["turn"]: turn for turn in review_document(messages)}
+    if not turns or set(turns) != {check["turn"] for check in checks}:
+        return False
+    for check in checks:
+        turn = turns[check["turn"]]
+        # The question belongs to this turn. A premise can be a condition the
+        # user established earlier, never a future message or an assistant claim.
+        premise = check["premise"]
+        request = check.get("request", premise)
+        if (not turn["user"].get(request, "").strip()
+                or not any(t["user"].get(premise, "").strip() for i, t in turns.items() if i <= check["turn"])
+                or not turn["reasoning"].get(check["inference"], "").strip()
+                or not turn["answer"].get(check["claim"], "").strip()):
+            return False
+    return True
+
+
+def answer_positions(messages):
+    return [i for i, m in enumerate(messages) if m["role"] == "assistant" and not m.get("tool_calls")]
+
+
+def next_hint(target, row, observation, evidence):
+    """Ground each intervention before showing it to the answering model."""
+    check = observation["verdict"]
+    focus = observation["focus"]
+    if check["keep"] or not observation["task_notes"] or not focus["turn"]:
+        return None
+    messages = row["messages"]
+    positions = answer_positions(messages)
+    if focus["turn"] > len(positions) or target == "sft" and focus["turn"] != len(positions):
+        return None
+    index = positions[focus["turn"] - 1]
+    response = messages[index]
+    channels = (response["content"], response.get("reasoning_content", ""))
+    if (not focus["defect"].strip() or not any(focus["defect"] in text for text in channels)
+            or focus["retain"] and not any(focus["retain"] in text for text in channels)):
+        return None
+    anchor = focus["anchor"]
+    users = [m["content"] for m in messages[:index] if m["role"] == "user"]
+    if not anchor.strip():
+        return None
+    if any(anchor in message for message in users):
+        origin = "user"
+    elif anchor in ((evidence or {}).get("teacher_evidence") or ""):
+        origin = "evidence"
+    else:
+        return None
+    hint = {"turn": focus["turn"], "index": index, "origin": origin, "anchor": anchor,
+            "preserve": focus["retain"]}
+    if index != positions[-1]:
+        # Free-form feedback may quote later turns. Only forward authenticated
+        # excerpts available to this author at the time of the original answer.
+        hint["reconsider"] = focus["defect"]
+    else:
+        hint["guidance"] = list(observation["task_notes"])
+    return hint
+
+
+def unchanged_task(original, updated, index):
+    if (not updated or updated.get("status") != "eligible"
+            or any(updated.get(key) != original.get(key) for key in (
+                "source_id", "source_context", "qa_contract", "tools", "family_id"))):
+        return False
+    before, after = original["messages"], updated["messages"]
+    return (len(before) == len(after) and before[:index] == after[:index] and before[index+1:] == after[index+1:]
+            and after[index]["role"] == "assistant" and not text_issue(after[index].get("content"))
+            and not text_issue(after[index].get("reasoning_content")))
+
+
+def guided_release_valid(row, payload, config):
+    """An export must agree with the final inspected body and the full correction history."""
+    try:
+        audit = row["guided_review"]
+        receipt = row["review_repair"]
+        archive = row["reviewed_first_draft"]
+        history = audit["attempts"]
+        observed = history[-1]["observation"]
+        if (audit["version"] != 1 or receipt["guided_sha256"] != digest(audit)
+                or receipt["mode"] != "auto" or receipt["node"] != "review" or receipt["assessment"] != "guided_review"
+                or receipt["observation_sha256"] != digest(observed) or receipt["review_status"] != "accepted"
+                or receipt["score"] != min(observed["verdict"]["scores"].values()) / 5
+                or receipt["candidate_sha256"] != digest(payload) or receipt["config_sha256"] != digest(config)
+                or audit["archive_sha256"] != digest(archive) or not 1 <= len(history) <= config["guided_rounds"] + 1
+                or receipt["attempts"] != len(history) - 1 or audit["target"] not in ("sft", "multiturn")
+                or history[0]["payload"] != archive["payload"] or history[0]["observation"] != archive["observation"]
+                or any(row.get(k) != archive["record"].get(k) for k in (
+                    "source_id", "qa_contract", "source_context", "tools", "family_id"))):
+            return False
+        tools = {"tools": row["tools"]} if row.get("tools") else {}
+        canonical = without_control_text_metadata({"messages": row["messages"], **tools})
+        if row.get("reasoning_route") == "sft_native_projection":
+            messages = row["messages"]
+            if audit["target"] != "sft" or payload != {**tools, "question": messages[:-1], "answer": messages[-1]["content"],
+                           "reasoning": [messages[-1]["reasoning_content"]]}:
+                return False
+            payload = canonical
+        if (history[-1]["payload"] != payload or payload != canonical
+                or row.get("review_observation") != observed):
+            return False
+        if audit["target"] == "sft":
+            lineage = row["native_sft_review_evolution"]
+            if (lineage["version"] != 2 or lineage["candidate_sha256"] != digest(payload)
+                    or lineage["archive_sha256"] != audit["archive_sha256"]
+                    or lineage["action"] != ("revised" if len(history) > 1 else "accepted")
+                    or row["messages"][:-1] != archive["record"]["messages"][:-1]):
+                return False
+        if (audit["stop"] != "accepted" or row["status"] != "eligible" or receipt["status"] != "accepted"
+                or row["semantic_status"] != "model_assessed" or not passes(observed, config, payload)
+                or receipt["verdict"] != observed["verdict"]):
+            return False
+        for i, attempt in enumerate(history):
+            obs = attempt["observation"]
+            if (obs["status"] != "observed" or obs["checkpoint"]["response_sha256"] != digest(obs["raw_response"])
+                    or obs["checkpoint"]["candidate_sha256"] != digest(attempt["payload"])
+                    or any(obs[k] != v for k, v in parse_guided_submission(obs["raw_response"]).items())):
+                return False
+            if i:
+                earlier = history[i-1]
+                position = earlier["hint"]["index"]
+                current, previous = attempt["payload"]["messages"], earlier["payload"]["messages"]
+                if (passes(earlier["observation"], config, earlier["payload"]) or not 0 <= position < len(previous)
+                        or previous[position]["role"] != "assistant" or current[position]["role"] != "assistant"
+                        or previous[:position] != current[:position] or previous[position+1:] != current[position+1:]):
+                    return False
+        return True
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, UnicodeError):
+        return False
+
+
+def guided_review_summary(records):
+    summary = dict(candidates=0, first_pass=0, revised_pass=0, held=0, assessed_drafts=0, stop_reasons={})
+    for row in records:
+        audit = row.get("guided_review")
+        if not audit:
+            continue
+        summary["candidates"] += 1
+        summary["assessed_drafts"] += sum(a["observation"].get("status") == "observed" for a in audit["attempts"])
+        if audit["stop"] == "accepted" and row.get("status") == "eligible":
+            summary["first_pass" if len(audit["attempts"]) == 1 else "revised_pass"] += 1
+        else:
+            summary["held"] += 1
+            reasons = summary["stop_reasons"]
+            reason = audit["stop"] if audit["stop"] != "accepted" else row.get("reason") or "export_blocked"
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return summary

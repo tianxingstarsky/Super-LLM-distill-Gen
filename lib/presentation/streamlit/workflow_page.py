@@ -2446,6 +2446,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 run_summary += " · " + translate("人工问答增强" if human_enabled else "对话指导员", language)
             review_summary = ("CPT 清洗后直接打包" if cpt_only else
                               "人工评分与修正" if review_repair["mode"] == "human" else
+                              ("Guided review" if language == "en" else "逐步引导与复核") if "guided_rounds" in review_repair else
                               "One advisory review" if language == "en" else "一次建议评审，随后输出")
             run_summary += " · " + translate(review_summary, language)
             if evaluation_uploads:

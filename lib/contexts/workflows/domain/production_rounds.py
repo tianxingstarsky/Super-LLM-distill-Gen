@@ -121,7 +121,7 @@ def quality_assessment_valid(row):
     if isinstance(row.get("agent_optimization"), dict) and row["agent_optimization"].get("version") == 1:
         return False
     if (isinstance(row.get("native_sft_review_evolution"), dict)
-            and row["native_sft_review_evolution"].get("version") == 1
+            and row["native_sft_review_evolution"].get("version") in {1, 2}
             and row.get("semantic_status") == "not_assessed"):
         return False
     if (row.get("request_error") or row.get("generation_failure_kind") == "invalid_output"

@@ -1,5 +1,7 @@
 # 工作流用例
 
+`OptimizeNativeSft` 复用原回答节点和已冻结的资料。单轮沿用题目、资料范围和任务约定，多轮通过 `revise_turn` 只替换指定的助手轮。评审、停止条件及最终交付判断归审核域。入口见 `lib/bootstrap/node_generation.py`，回归见 `tests/test_guided_review.py` 和 `tests/test_native_sft_review_evolution_application.py`。
+
 `paper_recognition.py` 隔离视觉初读和两稿核对，只交付经明确核验的候选。`answer_contrast.py` 检查知识或资料问答的原始回答、问题和证据边界。回归见 `tests/test_paper_recognition.py`。
 
 `RunRepositoryQueue` 分开调度同题探索与新经验的跨题对照。`evolve_repository.py` 分别处理同题多份轨迹和不同问题的失败批次。候选经验不会替当前任务交卷。验证见 `tests/test_repository_worker.py`。

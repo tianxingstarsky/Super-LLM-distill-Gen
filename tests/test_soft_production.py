@@ -9,7 +9,7 @@ from lib.domain.workflow_production import validate_production, production_batch
 from lib.domain.workflow_qa_director import validate_qa_director
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
-from tests.test_workflow_production import Generator, Reviewer, TEXT, create, model_request_data
+from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production, model_request_data
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -152,7 +152,7 @@ def test_source_processing_limit_is_reported_as_unprocessed_work(tmp_path):
     source.write_text(json.dumps({"text": TEXT}, ensure_ascii=False) + "\n" +
                       json.dumps({"text": "保养结束后关闭设备，并把维修时间记录在日志中。"}, ensure_ascii=False), encoding="utf-8")
     output = tmp_path / "output"
-    run_id = engine.create_run(output, sources=[source], targets=["sft"], max_units=1,
+    run_id = create_legacy_production(output, sources=[source], targets=["sft"], max_units=1,
                               production={"version": 2, "goals": {"sft": 3}})
     path = engine.run_path(output, run_id)
     state = engine.Workflow(output, run_id, tmp_path, generator=Generator(), jev=Reviewer()).execute()
@@ -276,7 +276,7 @@ def test_low_initial_yield_does_not_skip_later_useful_source_units(tmp_path):
         path.write_text(TEXT + f"文档编号为 {number}，检修时应核对编号。", encoding="utf-8")
         paths.append(path)
     output = tmp_path / "output"
-    run_id = engine.create_run(output, sources=paths, targets=["sft"], max_units=100,
+    run_id = create_legacy_production(output, sources=paths, targets=["sft"], max_units=100,
         production={"version": 2, "goals": {"sft": 100}, "round_size": 1,
                     "min_acceptance_rate": .2, "low_acceptance_rounds": 1})
     path = engine.run_path(output, run_id)
