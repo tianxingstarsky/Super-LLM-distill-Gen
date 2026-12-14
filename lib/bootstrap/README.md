@@ -1,6 +1,6 @@
 # 组合根：找到服务，再选择实现
 
-`paper_recognition.py` 装配本机视觉识别、程序稿与对照经验。`visual_latex.py` 可把审核过的双稿收据接到图文发布器。见[论文实验](../../docs/academic-transcription.md)。
+`paper_recognition.py` 装配本机视觉识别、程序稿与对照经验。`scan_papers` 从整篇 PDF 自动选框、检查视觉输入并筛选训练对。`visual_latex.py` 将核验过的收据接到图文发布器。见[论文实验](../../docs/academic-transcription.md)。
 
 `cli_repository_worker.run_repository_worker` 组装单写队列、离线仓库验证和本机经验库。启动与恢复见[持续处理仓库任务](../../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
 

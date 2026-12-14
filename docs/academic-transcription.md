@@ -1,8 +1,31 @@
 # 论文裁图、双稿核对与 LaTeX 训练
 
-用论文里的一个公式、一个完整表格或一段正文作为一个识别单元。先从 PDF 独立提取文字和位置，再给本机视觉模型一张不带答案的原图。第二次请求把同一张图、视觉初稿和程序稿交给模型核对。这样可以回看一次修整究竟补回了什么。
+一个识别单元可以是一段正文、一个公式或一张完整的表。程序先独立提取 PDF 文字和位置，视觉模型只看图做初读。需要校订时，第二次请求将同一张图、视觉初稿和程序稿交给模型核对。全部收据留在本地。
 
-## 先看清，再识别
+## 从整篇 PDF 自动制作训练对
+
+在项目环境安装 `requirements.txt`。准备本地 PP-DocLayoutV3 的 Python 环境和 ONNX 模型目录，启动本机 Strata 的 Qwen4 视觉服务。将环境变量 `LAYOUT_PYTHON` 指向版面检测环境的解释器，`LAYOUT_MODEL` 指向模型目录，`VISION_MODEL` 填服务实际加载的模型名。
+
+创建 UTF-8 的 `papers/source.jsonl`，每行一篇。只填文件、来源和分组，无需指定页码、裁图或坐标。文件相对于清单。同一论文整篇留在一个分组，避免同文泄漏。示例中的授权、作者和网址须换成真实信息。
+
+```jsonl
+{"paper_id":"paper-a","pdf":"a.pdf","title":"Paper A","authors":["Author A"],"license":"CC BY 4.0","url":"https://example.org/a.pdf","split":"train"}
+{"paper_id":"paper-b","pdf":"b.pdf","title":"Paper B","authors":["Author B"],"license":"CC BY 4.0","url":"https://example.org/b.pdf","split":"validation"}
+```
+
+```powershell
+python -m lib.paper_recognition scan --input papers/source.jsonl --output runs/paper-pairs --model $env:VISION_MODEL --training-only
+```
+
+日常制作训练对推荐 `--training-only`。程序先检查独立证据，遇到缺失字符、无法消歧的断词、无法核对结构的公式或表格等情况，记录 `deferred` 和原因，省去这部分视觉推理。要查看这些区域的初读和校订效果，移除该参数并使用新的输出目录。两种模式使用相同的入库条件。每次扫描只复用当前页的文字层和缩图，每个区域仍单独检查可读性。
+
+1. 程序逐页检测版面，按字框修整边界，把编号并入对应公式。插图、页码等也在 `inputs/layout.jsonl` 留有记录，只有正文类文字、表格和公式进入转录清单。检查 `inputs/layout.jsonl` 中的页状态能区分无可用坐标和有区域的页面。
+2. 按 Strata 视觉预算测量整页缩图中的目标，再从原 PDF 重渲染。二次测量仍不清晰时不调用模型。视觉初稿若与 PDFium 字符和 pdfplumber 版面文字逐字吻合，可直接完成正文核对。保留数字、大小写和标点，跨行断词还要有同文唯一拼写佐证。证据允许校订时最多追加一次同图比对。
+3. 自动入库要求实际编码网格匹配且转录可独立核对。简单表格须经过双稿校订，按 PDF 字框逐格比对内容和粗体，边框和横线样式不在保证范围。复杂表格、行内数学和独立公式暂不自动放行。程序稿与视觉稿一致也无法单独证明上下标、根式或分式层级正确。
+4. 中断后用同一命令恢复。修改来源、模式、模型或视觉预算时换新目录。查看 `progress.json` 跟踪进度，`decisions.jsonl` 逐条列出判定、原因和调用，`summary.json` 分开统计检测、候选、重渲染、实际调用和入库。复用收据时计入原调用一次。
+5. 先按图像和转录去重。训练与验证均有合格样本时，`release/` 生成两份 JSONL、图像、审计记录及摘要。恢复时会逐条核对发布内容与本次批准的收据。单侧没有合格样本时保留 `approved.json`，不拆同一论文来凑验证集。可另用下文的 `check` 检查目标训练模型的缩图效果。
+
+## 已经有选框时单独识别
 
 在项目环境安装 `requirements.txt`，启动支持图片的本地聊天服务。准备 UTF-8 的 `papers/regions.jsonl`，每行一个对象。PDF、裁图路径相对于清单，页码从 1 开始，矩形为 PDF 左上角起算的点坐标。一个表尽量包含完整表头和行列。跨行公式必须包含前后两行。
 

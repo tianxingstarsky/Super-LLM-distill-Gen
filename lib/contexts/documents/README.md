@@ -4,6 +4,8 @@
 
 入口为 [api.py](api.py) 的 `PrepareDocumentCorpus`；纯分块与 TeX 合同经 `contracts.py` 共享。旧 `lib/doc2corpus.py` 仍可用。
 
+整篇论文的自动选区由组合根接入 [discover_paper](infrastructure/paper_discovery.py)，按物理页输出待识别区域，保留识别范围外的图形、页码、重复项和未定位页。各区域的清晰度与训练适用性由下游单独核对。
+
 - [domain](domain/README.md)：文本规范化、结构分块、TeX 保留与语料结果。
 - [application](application/README.md)：协调文本读取、分块与跨文档去重。
 - [infrastructure](infrastructure/README.md)：本地格式读取、文件输出及可选 Docling 实现。

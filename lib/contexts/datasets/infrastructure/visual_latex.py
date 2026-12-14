@@ -83,7 +83,7 @@ def _source_evidence(manifest, db):
     return verify, hashes.get(manifest.name)
 
 
-def _crop(raw, box, *, screen_source=False):
+def _crop(raw, box, *, screen_source=False, text_only=False):
     from PIL import Image
 
     with Image.open(BytesIO(raw)) as source:
@@ -97,7 +97,7 @@ def _crop(raw, box, *, screen_source=False):
     if abs(width - scale * (x1 - x0)) > 2 or abs(height - scale * (y1 - y0)) > 2:
         raise ValueError("Crop aspect ratio does not match bbox")
     if screen_source:
-        quality = visual_readability(image)
+        quality = visual_readability(image, text_only=text_only)
         if quality["status"] != "clear":
             raise ValueError(f"Crop needs readability review: {', '.join(quality['issues'])}")
     pixels = sha256(str(image.size).encode())
@@ -171,7 +171,8 @@ def write_visual_latex_release(manifest, output, *, readings=None):
                     raise ValueError("Inspected region or source changed since comparison")
                 raw = approved["image"]
                 provenance.update(approval=approved["approval"], source_sha256=original)
-            image, pixels = _crop(raw, box, screen_source=True)
+            prose = region["kind"] == "paragraph" and provenance.get("approval", {}).get("policy") == "paper-auto/1"
+            image, pixels = _crop(raw, box, screen_source=True, text_only=prose)
             (root / image).write_bytes(raw)
             return {"image": image, "source_image": region["image"], "pdf_sha256": pdf_hash,
                     "pixels_sha256": pixels, **provenance}

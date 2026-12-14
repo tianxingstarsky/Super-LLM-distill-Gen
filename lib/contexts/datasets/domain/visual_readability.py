@@ -8,13 +8,15 @@ def _runs(mask):
     return np.flatnonzero(np.diff(np.pad(mask, (1, 1)))).reshape(-1, 2)
 
 
-def _glyph_height(ink):
+def _glyph_height(ink, *, text_only):
     """Estimate typical ink height from occupied column groups within each text band."""
     import numpy as np
 
-    # Ignore long table rules which can join otherwise independent rows or columns.
-    ink[ink.mean(axis=1) > .5, :] = False
-    ink[:, ink.mean(axis=0) > .5] = False
+    # A bold stem often spans most of a one-line heading. Removing it as a
+    # table border leaves only serifs and spuriously tiny glyphs.
+    if not text_only:
+        ink[ink.mean(axis=1) > .5, :] = False
+        ink[:, ink.mean(axis=0) > .5] = False
     heights = []
     for top, bottom in _runs(ink.any(axis=1)):
         band = ink[top:bottom]
@@ -32,11 +34,12 @@ def _percentile(histogram, fraction):
     return int(counts.searchsorted(fraction * counts[-1]))
 
 
-def visual_readability(image, *, rendered_size=None, glyph_height=None):
+def visual_readability(image, *, rendered_size=None, glyph_height=None, text_only=False):
     """Return an advisory screen for a PIL image, in source and effective input pixels.
 
     Source glyph height is the typical visible letter height, not font points or
     the height of the whole formula. Enlarging pixels never restores lost detail.
+    Use text_only for isolated prose or headings without table rules.
     """
     import numpy as np
     from PIL import Image
@@ -65,7 +68,7 @@ def visual_readability(image, *, rendered_size=None, glyph_height=None):
         pixels = np.asarray(gray, dtype=np.int16)
         if glyph_height is None:
             ink = pixels < (low + high) / 2
-            glyph_height = _glyph_height(~ink if ink.mean() > .5 else ink)
+            glyph_height = _glyph_height(~ink if ink.mean() > .5 else ink, text_only=text_only)
             if glyph_height is not None:
                 source = "estimated"
         if contrast < 64:

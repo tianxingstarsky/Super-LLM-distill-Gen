@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryFile
 
-from lib.contexts.datasets.contracts import visual_readability
+from lib.contexts.datasets.contracts import visual_latex_prompt, visual_readability
 
 
 def qwen_processed_image(batch, image_processor):
@@ -40,7 +40,7 @@ def qwen_processed_image(batch, image_processor):
     return Image.fromarray(rgb.round().clamp(0, 255).to(torch.uint8).cpu().numpy())
 
 
-def _processor_readability(image, batch, processor):
+def _processor_readability(image, batch, processor, *, text_only=False):
     # Qwen's grid describes spatial patches before token merging. A larger merge
     # factor reduces token count, not the pixel dimensions of the processed image.
     patch = processor.image_processor.patch_size
@@ -52,10 +52,10 @@ def _processor_readability(image, batch, processor):
             or grid[1] * grid[2] != batch["pixel_values"].shape[0]):
         raise ValueError("Image grid does not match visual patches and tokens")
     size = grid[2] * patch, grid[1] * patch
-    quality = visual_readability(image, rendered_size=size)
+    quality = visual_readability(image, rendered_size=size, text_only=text_only)
     quality["original_size"] = quality.pop("size")
     processed = qwen_processed_image(batch, processor.image_processor)
-    measured = visual_readability(processed)
+    measured = visual_readability(processed, text_only=text_only)
     measured["rgb_sha256"] = sha256(processed.tobytes()).hexdigest()
     quality["processed"] = measured
     if measured["status"] != "clear":
@@ -133,7 +133,8 @@ def prepare_visual_latex(release, model, summary, max_length, *, encode_pair, ou
                     try:
                         row = json.loads(line)
                         batch, pixels = encode(row)
-                        entry = _processor_readability(pixels, batch, processor)
+                        prose = row["messages"][0]["content"] == visual_latex_prompt("paragraph")
+                        entry = _processor_readability(pixels, batch, processor, text_only=prose)
                         _record_readability(audit, dict(entry, line=number, image=row["images"][0]))
                     except (ValueError, OSError) as exc:
                         raise ValueError(f"{name} line {number}: {exc}") from exc

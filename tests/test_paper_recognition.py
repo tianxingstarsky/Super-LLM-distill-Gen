@@ -97,6 +97,43 @@ def _endpoint(*responses):
     return SimpleNamespace(model="vision", cap=32768, request=request, calls=calls)
 
 
+@pytest.mark.parametrize("training_only", [False, True])
+def test_scan_projects_only_independent_matches_and_resumes_with_no_model_calls(tmp_path, monkeypatch, training_only):
+    from test_document_model_parser import text_pdf
+    from lib.bootstrap import paper_recognition
+    from lib.contexts.documents.infrastructure import paper_discovery
+    from lib.contexts.workflows.infrastructure import paper_recognition as records
+
+    manifest, output = tmp_path / "papers.jsonl", tmp_path / "run"
+    with manifest.open("w", encoding="utf8") as stream:
+        for i, split in enumerate(("train", "validation")):
+            text_pdf(tmp_path, pages=(f"Data version {i}",), name=f"p{i}.pdf")
+            print(json.dumps(dict(paper_id=f"p{i}", pdf=f"p{i}.pdf", title=f"Volume {i}", split=split,
+                                  url=f"https://example.org/{i}", license="CC BY 4.0")), file=stream)
+
+    endpoint = _endpoint("Data version 0", "Data version 4", "Data version 1")
+    monkeypatch.setattr(paper_recognition, "_local_vision", lambda *a: (endpoint, StrataVision(300)))
+    monkeypatch.setattr(paper_discovery, "_layout", lambda *a: {1: dict(
+        size=[1224, 1584], boxes=[dict(label="text", coordinate=[65, 69, 245, 107], score=.9),
+                                 dict(label="display_formula", coordinate=[60, 240, 205, 285], score=.9)])})
+    monkeypatch.setattr(records, "observed_grid", lambda image, grid: dict(status="matched", grid=grid))
+    for _ in range(2):
+        report = paper_recognition.scan_papers(manifest=manifest, destination=output, model="vision",
+                                               training_only=training_only,
+                                               local_url="http://localhost", layout_python=None, layout_model=None)
+        assert report["total"]["pages"] == 2 and report["total"]["rechecked"] == 1
+        assert report["total"]["deferred" if training_only else "unclear"] == 2
+        assert report["release"]["counts"] == {"train": 1, "validation": 1}
+    assert len(endpoint.calls) == 3
+    assert "Data version 1" not in json.dumps(endpoint.calls[1])
+    pair = json.loads((output / "release/validation.jsonl").read_bytes())
+    assert pair["messages"][-1]["content"] == "Data version 1"
+    (output / "inputs/p0-1.png").write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="page image changed"):
+        paper_recognition.scan_papers(manifest=manifest, destination=output, model="vision",
+                                      local_url="http://localhost", layout_python=None, layout_model=None)
+
+
 @pytest.mark.parametrize("revision,status", [
     ("KEEP_ORIGINAL", "requires_correction"),
     (r"\[x=1\tag{2}\]", "unverified"),

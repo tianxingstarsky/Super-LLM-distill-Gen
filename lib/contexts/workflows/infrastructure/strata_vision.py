@@ -56,15 +56,17 @@ class StrataVision:
         padded.paste(rgb, (left, top))
         return padded, (left, top, left + size[0], top + size[1])
 
-    def inspect(self, image, *, page_box=None):
+    def inspect(self, image, *, page_box=None, text_only=False):
         """Measure ink in the requested region, excluding letterbox padding."""
-        canvas, box = self.preview(image)
+        return self.measure_preview(*self.preview(image), page_box=page_box, text_only=text_only)
+
+    def measure_preview(self, canvas, box, *, page_box=None, text_only=False):
         x, y, r, b = box
         if page_box:
             x0, top, x1, bottom = page_box
             box = (x + floor((r-x)*x0), y + floor((b-y)*top),
                    x + ceil((r-x)*x1), y + ceil((b-y)*bottom))
-        score = visual_readability(canvas.crop(box))
+        score = visual_readability(canvas.crop(box), text_only=text_only)
         return dict(score, profile="strata-qwen4/1", max_tokens=self.max_tokens, min_tokens=self.min_tokens,
                     grid=[d // ALIGN for d in canvas.size], canvas=list(canvas.size), content=[r-x, b-y],
                     region=list(box), rgb_sha256=sha256(canvas.tobytes()).hexdigest())

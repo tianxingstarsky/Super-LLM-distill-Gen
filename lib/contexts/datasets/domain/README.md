@@ -19,6 +19,7 @@ least 16 levels, divided by contrast, with a review threshold of 0.45.
 Without input dimensions only the source crop is assessed. A clear screen
 cannot certify small subscripts, every cell or the transcription. See
 [readability checks](../../../../tests/test_visual_readability.py).
+Use `text_only=True` for isolated prose and titles to preserve bold stems. Mixed regions and existing receipts keep the original table rule filter.
 
 `reasoning_repetition.py` measures repeated substantive lines for truncated guided drafts. Its training check requires consecutive repetitions of the same sequence of prose. It keeps character offsets for inspection and checks each normalized assistant target independently. Code fences, tables, standalone equations and requested repetitions in the visible answer are protected.
 

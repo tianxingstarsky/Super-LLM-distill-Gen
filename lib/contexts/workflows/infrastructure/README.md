@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`paper_batch.py` 冻结整篇扫描的来源、版面和选框。按稿件收集拼写证据，按区域记录未识别、需复核和可入库的原因。恢复时核对原始页图和每条发布记录的来源。入口见 [scan](../../../../docs/academic-transcription.md)，回归见 `tests/test_paper_recognition.py`。
+
 `paper_recognition.py` 检查发送前的清晰度，管理两份独立推理收据与原图摘要，重新打开时验证输入和输出。训练数据通过组合根投影。
 
 `strata_vision.py` 读取当前本机 Qwen4 视觉进程的单图预算，重建缩图与补边，并用对应图像的 SVE1 头核对实际网格。整页图按目标矩形从 PDF 重渲染，说明见[论文识别](../../../../docs/academic-transcription.md)。

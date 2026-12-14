@@ -43,6 +43,19 @@ def test_review_small_ink_at_either_resolution_without_credit_for_enlargement():
     assert "rendered_glyph_too_narrow" in narrow["issues"]
 
 
+def test_single_line_title_keeps_bold_stems_and_still_requires_legible_pixels():
+    font = ImageFont.load_default(size=46)
+    left, top, right, bottom = font.getbbox("Abstract", stroke_width=1)
+    title = Image.new("L", (right - left + 4, bottom - top + 4), 255)
+    ImageDraw.Draw(title).text((2 - left, 2 - top), "Abstract", font=font, fill=0, stroke_width=1)
+    reading = visual_readability(title, text_only=True)
+    assert reading["status"] == "clear" and 20 <= reading["glyph_height"] <= title.height
+    tiny = title.resize((32, 7), Image.Resampling.LANCZOS)
+    assert visual_readability(tiny, text_only=True)["status"] == "review"
+    assert "rendered_glyph_too_small" in visual_readability(title, text_only=True, rendered_size=tiny.size)["issues"]
+    assert "blurred" in visual_readability(title.filter(ImageFilter.GaussianBlur(2)), text_only=True)["issues"]
+
+
 def test_blurred_or_upscaled_ink_requires_review_even_after_sharpening():
     source = _equation()
     blur = source.filter(ImageFilter.GaussianBlur(2))

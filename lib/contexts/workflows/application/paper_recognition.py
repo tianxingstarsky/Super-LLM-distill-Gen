@@ -8,6 +8,7 @@ from lib.contexts.documents.contracts import mark_disagreements
 from lib.prompts.workflow_paper_transcription import PAPER_COMPARISON, PAPER_TRANSCRIPTION, READING, RECONCILE, STRUCTURE
 from ..domain.tutor_material import material
 from ..domain.experience_evolution import digest
+from ..domain.paper_evidence import assess_text_agreement, assess_transcription
 from ..domain.reasoning_bank import verdict_only
 
 
@@ -30,7 +31,8 @@ def transcription_request(kind, *, guided, examples=(), advice=""):
     return messages
 
 
-def read_region(region, image, *, submit, guided=True, examples=(), memory=None, program=None):
+def read_region(region, image, *, submit, guided=True, examples=(), memory=None, program=None,
+                automatic=False):
     kind = region["kind"]
     image_sha = image_identity(image)
     if memory and kind not in memory["kinds"]:
@@ -46,7 +48,16 @@ def read_region(region, image, *, submit, guided=True, examples=(), memory=None,
     comparison = {}
     if program:
         state = "unavailable"
-        if not issues and transcript.strip() and program["status"] == "extracted":
+        opinion = None
+        if automatic and kind == "paragraph" and transcript.strip() and not issues:
+            opinion = assess_text_agreement(program, transcript)
+        if opinion and opinion["eligible"]:
+            state = "exact"
+        elif opinion and not opinion["comparable"] and opinion["reason"] != "unverified_markup":
+            # Repeating a model call cannot restore missing independent evidence.
+            state = "insufficient_evidence"
+            issues.append(opinion["reason"])
+        elif not issues and transcript.strip() and program["status"] == "extracted":
             evidence = {k: program[k] for k in ("text", "layout", "cells", "marks") if k in program}
             request = [{"role": "system", "content": RECONCILE + STRUCTURE[kind]},
                        {"role": "user", "content": f"原图类型 {kind}。请对照原图核对下列两稿。\n" +
@@ -84,18 +95,23 @@ def read_region(region, image, *, submit, guided=True, examples=(), memory=None,
 def approved_transcripts(observations):
     """Release exactly the assessed text and pixels, never a later edit or the input's label."""
     for row, decision, image in observations:
+        if (row.get("decision") == "exact" or decision.get("policy") == "paper-auto/1") and not assess_transcription(row)["eligible"]:
+            raise ValueError("Automatic approval requires independent transcription evidence")
         evidence = decision.get("evidence")
         if (decision.get("sha256") != digest(row) or decision.get("outcome") != "success"
                 or not isinstance(evidence, str) or verdict_only(evidence)
                 or row["status"] != "unverified" or row["issues"] or row["finish_reason"] != "stop"
-                or row.get("decision") not in ("revised", "retained")
+                or row.get("decision") not in ("revised", "retained", "exact")
                 or row["readability"]["final"]["status"] != "clear"):
             raise ValueError("Only explicitly approved, legible and reconciled readings can be released")
+        approval = dict(reading_sha256=decision["sha256"], protocol=row["comparison"],
+                        decision=row["decision"], evidence=evidence.strip())
+        if decision.get("policy") == "paper-auto/1":
+            approval["policy"] = decision["policy"]
         yield dict(id=row["id"], paper_id=row["paper_id"], page=row["page"], kind=row["kind"],
                    bbox=row["program"]["bbox"], pdf_sha256=row["program"]["pdf_sha256"],
                    source_sha256=row["readability"]["source_sha256"], image=image,
-                   latex=row["transcript"], approval=dict(reading_sha256=decision["sha256"],
-                   protocol=row["comparison"], decision=row["decision"], evidence=evidence.strip()))
+                   latex=row["transcript"], approval=approval)
 
 
 def learn_transcription(bank, observations):
