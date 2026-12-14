@@ -24,7 +24,7 @@ def test_answer_from_facts_uses_new_history_and_rejects_misaligned_batches(tmp_p
     monkeypatch.setattr(TutorEndpoint, "validate", lambda self: None)
     monkeypatch.setattr(TutorEndpoint, "request", respond)
     monkeypatch.setattr("lib.bootstrap.open_conversation._native_slot_pool", lambda *a, **kw: None)
-    cfg = dict(source=source, facts_path=facts, batch_size=2, model="local", url="http://localhost:8080",
+    cfg = dict(source=source, facts_path=facts, batch_size=2, guided_rounds=None, model="local", url="http://localhost:8080",
                cache=tmp_path / "cache", variants=0, per_answer=1)
     output = tmp_path / "fresh"
     summary = expand_conversations(**cfg, output=output)
@@ -39,6 +39,75 @@ def test_answer_from_facts_uses_new_history_and_rejects_misaligned_batches(tmp_p
     facts.write_text("书店周日休息。", encoding="utf8")
     with pytest.raises(FileNotFoundError, match="missing receipt"):
         expand_conversations(**cfg, output=tmp_path / "different", offline=True)
+
+
+def test_paired_open_dialogue_keeps_native_reasoning_private_and_checks_every_turn(tmp_path, monkeypatch):
+    source, facts = tmp_path / "q.jsonl", tmp_path / "facts.txt"
+    source.write_text("\n".join(json.dumps(seed) for seed in (
+        {"seed_id": "partial", "questions": ["明天开吗？"]},
+        {"seed_id": "hours", "questions": ["哪天休息？", "那周日呢？"]})), encoding="utf8")
+    facts.write_text("周一休息。周日正常营业。", encoding="utf8")
+    calls = []
+    checks = [{"turn": i, "quote": f"A{i}.1", "test": "开门日期符合说明。", "ok": True} for i in (1, 2)]
+    passed = dict(checks=checks, anchor="", retain="", guidance="")
+    full = [dict(c, inference=f"R{c['turn']}.1, R{c['turn']}.2") for c in checks]
+    replies = iter([
+        dict(content="周一。", reasoning_content="先看休息日。周一休息。"),
+        dict(content="周日正常营业。", reasoning_content="追问周日。可以来。"),
+        dict(content=json.dumps(dict(passed, checks=full))), dict(content=json.dumps(passed)),
+    ])
+
+    def respond(self, body):
+        if body["messages"][-1]["content"] == "明天开吗？":
+            return {"model": self.model, "choices": [{"finish_reason": "length",
+                    "message": {"reasoning_content": "未完成的内容", "content": "明"}}]}
+        calls.append(body)
+        return {"model": self.model, "choices": [{"finish_reason": "stop", "message": next(replies)}]}
+
+    monkeypatch.setattr(TutorEndpoint, "validate", lambda self: None)
+    monkeypatch.setattr(TutorEndpoint, "request", respond)
+    monkeypatch.setattr("lib.bootstrap.open_conversation._native_slot_pool", lambda *a, **kw: None)
+    cfg = dict(source=source, facts_path=facts, model="local", url="http://localhost:8080",
+               cache=tmp_path / "cache", variants=0, per_answer=1)
+    output = tmp_path / "paired"
+    assert expand_conversations(**cfg, output=output)["counts"] == {"incomplete_native_answer": 1, "train": 1}
+    assert len(calls) == 4 and all(c["chat_template_kwargs"]["enable_thinking"] for c in calls)
+    assert "那周日呢" not in str(calls[0]) and "先看休息日" not in str(calls[1])
+    assert "先看休息日" in str(calls[2]) and "先看休息日" not in str(calls[3])
+    train = json.loads((output / "train.jsonl").read_bytes())
+    direct = json.loads((output / "train.answer-only.jsonl").read_bytes())
+    assert [m.pop("reasoning_content") for m in train["messages"][1::2]] == ["先看休息日。周一休息。", "追问周日。可以来。"]
+    assert direct["messages"] == train["messages"]
+    assert expand_conversations(**cfg, output=tmp_path / "offline", offline=True)["replayed"] == 5
+
+    from lib.contexts.review.contracts import inspect_delivery
+    full[0]["inference"] = "R1.1, R2.1"
+    with pytest.raises(ValueError, match="invalid_delivery_check"):
+        inspect_delivery(dict(passed, checks=full), json.loads((output / "train.jsonl").read_bytes()), reasoning=True)
+
+
+def test_earlier_revision_uses_only_original_excerpts_and_no_private_labels():
+    from lib.contexts.review.contracts import delivery_feedback, grounded_revision_hint, inspect_delivery
+    from lib.prompts.answer_delivery import revision_context
+    record = {"messages": [
+        {"role": "user", "content": "定制方填谁？"},
+        {"role": "assistant", "content": "- **甲**是开发方。\n- **乙**提供基座。\n一定会退回。"},
+        {"role": "user", "content": "后来通过了。"},
+        {"role": "assistant", "content": "收到。"},
+    ]}
+    check = {"turn": 1, "ok": False, "quote": "A1.3", "test": "无法确认一定退回。"}
+    raw = dict(checks=[check, dict(check, turn=2, quote="A2.1", test="已回应", ok=True)],
+               anchor="定制方填谁？", guidance="后来通过了。", retain="甲是开发方。乙提供基座。")
+    for retain in (raw["retain"], "A1.1 开发方、A1.2 基座来源"):
+        submission = inspect_delivery(dict(raw, retain=retain), record)
+        feedback = delivery_feedback(submission, record)
+        hint = grounded_revision_hint("multiturn", record, feedback, {})
+        context = revision_context([hint])
+        assert "**甲**是开发方。" in context and "**乙**提供基座。" in context
+        assert "一定会退回" in context and "缺少充分依据" in context
+        assert all(key not in context for key in ("reconsider", "preserve", "anchor", "后来通过", "A1.1"))
+    misplaced = inspect_delivery(dict(raw, retain="A2.1 后续答复"), record)
+    assert not grounded_revision_hint("multiturn", record, delivery_feedback(misplaced, record), {})
 
 
 def test_variants_preserve_both_answers_and_holdout_and_replay_locally(tmp_path, monkeypatch):

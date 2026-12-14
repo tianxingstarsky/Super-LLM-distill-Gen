@@ -2,7 +2,9 @@
 import re
 
 from lib.domain.workflow_quality import accepted, text_issue
-from lib.contexts.datasets.contracts import without_control_text_metadata
+from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
+from lib.prompts.answer_delivery import AUTHOR_V1, DELIVERY_V1, DELIVERY_VERSION, REVISION_V2
+from .answer_delivery import inspect_delivery, review_document
 from lib.prompts.workflow_guided_review import (
     GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
@@ -39,8 +41,12 @@ def freeze_guided_review(recipe, *, examples):
             practice.append([case, {**_example(keep, reason, notes=[note] if note else []),
                 "turn": turn, "checks": checks,
                 "anchor": anchor, "defect": defect, "retain": retain}])
-    return {"version": 1, "author": GUIDED_AUTHOR_V1, "draft": GUIDED_DRAFT_V1, "system": GUIDED_REVIEW_V1,
-            "custom": "" if builtin else template, "pairs": practice, "closing": GUIDED_SUBMIT_V1}
+    snapshot = {"version": 1, "author": GUIDED_AUTHOR_V1, "draft": GUIDED_DRAFT_V1, "system": GUIDED_REVIEW_V1,
+                "custom": "" if builtin else template, "pairs": practice, "closing": GUIDED_SUBMIT_V1}
+    if recipe["review_repair"].get("paired_answers"):
+        snapshot.update(version=2, delivery=DELIVERY_V1, delivery_version=DELIVERY_VERSION,
+                        draft=AUTHOR_V1, author=REVISION_V2)
+    return snapshot
 
 
 def guided_schema(turns=()):
@@ -101,32 +107,6 @@ def passes(observation, config, payload):
                 and checks_grounded(payload["messages"], observation["checks"]))
 
 
-def _numbered(text, prefix):
-    # Delimiters remain attached. Concatenating the values restores every character.
-    pieces = re.split(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])", text)
-    return {f"{prefix}.{i}": part for i, part in enumerate(pieces, 1)}
-
-
-def review_document(messages):
-    """Keep chronology, but separate each speaker and both native answer channels."""
-    turns, context, user = [], [], None
-    for message in messages:
-        if message["role"] == "user":
-            if user is not None:
-                context.append(user)
-            user = message
-        elif message["role"] == "assistant" and not message.get("tool_calls"):
-            n = len(turns) + 1
-            turns.append({"turn": n, "context": context,
-                "user": _numbered(user["content"] if user else "", f"U{n}"),
-                "reasoning": _numbered(message.get("reasoning_content", ""), f"R{n}"),
-                "answer": _numbered(message["content"], f"A{n}")})
-            context, user = [], None
-        else:
-            context.append(message)
-    return turns
-
-
 def checks_grounded(messages, checks):
     turns = {turn["turn"]: turn for turn in review_document(messages)}
     if not turns or set(turns) != {check["turn"] for check in checks}:
@@ -149,7 +129,7 @@ def answer_positions(messages):
     return [i for i, m in enumerate(messages) if m["role"] == "assistant" and not m.get("tool_calls")]
 
 
-def next_hint(target, row, observation, evidence):
+def next_hint(target, row, observation, evidence, *, facts=""):
     """Ground each intervention before showing it to the answering model."""
     check = observation["verdict"]
     focus = observation["focus"]
@@ -162,14 +142,17 @@ def next_hint(target, row, observation, evidence):
     index = positions[focus["turn"] - 1]
     response = messages[index]
     channels = (response["content"], response.get("reasoning_content", ""))
+    retained = focus["retain"] if isinstance(focus["retain"], list) else [focus["retain"]]
     if (not focus["defect"].strip() or not any(focus["defect"] in text for text in channels)
-            or focus["retain"] and not any(focus["retain"] in text for text in channels)):
+            or any(part and not any(part in text for text in channels) for part in retained)):
         return None
     anchor = focus["anchor"]
     users = [m["content"] for m in messages[:index] if m["role"] == "user"]
     if not anchor.strip():
         return None
-    if any(anchor in message for message in users):
+    if facts and anchor in facts:
+        origin = "confirmed_facts"
+    elif any(anchor in message for message in users):
         origin = "user"
     elif anchor in ((evidence or {}).get("teacher_evidence") or ""):
         origin = "evidence"
@@ -205,7 +188,8 @@ def guided_release_valid(row, payload, config):
         archive = row["reviewed_first_draft"]
         history = audit["attempts"]
         observed = history[-1]["observation"]
-        if (audit["version"] != 1 or receipt["guided_sha256"] != digest(audit)
+        paired = config.get("paired_answers") is True
+        if (audit["version"] != (2 if paired else 1) or receipt["guided_sha256"] != digest(audit)
                 or receipt["mode"] != "auto" or receipt["node"] != "review" or receipt["assessment"] != "guided_review"
                 or receipt["observation_sha256"] != digest(observed) or receipt["review_status"] != "accepted"
                 or receipt["score"] != min(observed["verdict"]["scores"].values()) / 5
@@ -244,11 +228,22 @@ def guided_release_valid(row, payload, config):
                     or obs["checkpoint"]["candidate_sha256"] != digest(attempt["payload"])
                     or any(obs[k] != v for k, v in parse_guided_submission(obs["raw_response"]).items())):
                 return False
+            if paired and passes(obs, config, attempt["payload"]):
+                delivery = attempt["delivery"]
+                visible = formal_answer_record(attempt["payload"])
+                checked = inspect_delivery(delivery["raw_response"], visible)
+                checkpoint = delivery["checkpoint"]
+                if (delivery["status"] != "observed" or any(delivery[k] != v for k, v in checked.items())
+                        or checkpoint["response_sha256"] != checked["response_sha256"]
+                        or checkpoint["candidate_sha256"] != checked["candidate_sha256"]
+                        or checked["passed"] != (i == len(history)-1)):
+                    return False
             if i:
                 earlier = history[i-1]
                 position = earlier["hint"]["index"]
                 current, previous = attempt["payload"]["messages"], earlier["payload"]["messages"]
-                if (passes(earlier["observation"], config, earlier["payload"]) or not 0 <= position < len(previous)
+                if ((not paired and passes(earlier["observation"], config, earlier["payload"]))
+                        or not 0 <= position < len(previous)
                         or previous[position]["role"] != "assistant" or current[position]["role"] != "assistant"
                         or previous[:position] != current[:position] or previous[position+1:] != current[position+1:]):
                     return False
@@ -265,6 +260,9 @@ def guided_review_summary(records):
             continue
         summary["candidates"] += 1
         summary["assessed_drafts"] += sum(a["observation"].get("status") == "observed" for a in audit["attempts"])
+        if audit.get("version") == 2:
+            summary["answer_only_reviews"] = summary.get("answer_only_reviews", 0) + sum(
+                "delivery" in a for a in audit["attempts"])
         if audit["stop"] == "accepted" and row.get("status") == "eligible":
             summary["first_pass" if len(audit["attempts"]) == 1 else "revised_pass"] += 1
         else:

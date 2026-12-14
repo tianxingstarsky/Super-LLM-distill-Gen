@@ -3,8 +3,10 @@ from copy import deepcopy
 
 from lib.contexts.workflows.contracts import routed_reading_excerpt
 from lib.domain.learner_context import learner_messages
+from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
+from ..domain.answer_delivery import delivery_feedback
 from ..domain.guided_review import answer_positions, guided_release_valid, next_hint, passes, unchanged_task
 
 
@@ -17,11 +19,12 @@ class ReviewGuidedAnswer:
             return [{**original, "_review_target": target}]
         messages = original.get("messages")
         problem = conversation_issue(messages)
+        paired = self.config.get("paired_answers") is True
         if not problem:
             indices = answer_positions(messages)
             if (not indices or indices[-1] != len(messages)-1
                     or any(text_issue(messages[i].get("reasoning_content"))
-                           for i in (indices if target == "multiturn" else indices[-1:]))):
+                           for i in (indices if paired or target == "multiturn" else indices[-1:]))):
                 problem = "guided_native_response_incomplete"
         if problem:
             return [{**original, "_review_target": target, "status": "quarantined", "reason": problem}]
@@ -45,7 +48,17 @@ class ReviewGuidedAnswer:
             passed = passes(observed, self.config, payload)
             entry = {"payload": payload, "observation": observed}
             history.append(entry)
+            feedback = observed
+            if paired and passed:
+                delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1")
+                entry["delivery"] = delivery
+                passed = delivery.get("status") == "observed" and delivery.get("passed") is True
+                if not passed and delivery.get("status") == "observed":
+                    feedback = delivery_feedback(delivery, payload)
             receipt = self._receipt(payload, observed, passed, step)
+            if "delivery" in entry and not passed:
+                receipt["review_status"] = "delivery_" + (
+                    "rejected" if delivery["status"] == "observed" else delivery["status"])
             subject = {**current, "review_observation": observed, "review_repair": receipt,
                        "status": "eligible" if passed else "quarantined"}
             if not passed:
@@ -60,13 +73,17 @@ class ReviewGuidedAnswer:
             if passed:
                 stop = "accepted"
                 break
-            if observed["verdict"]["keep"]:
+            if "delivery" in entry and delivery["status"] != "observed":
+                stop = receipt["review_status"]
+                break
+            if feedback["verdict"]["keep"]:
                 stop = "approval_not_supported"
                 break
             if step == self.config["guided_rounds"]:
                 stop = "round_limit"
                 break
-            hint = next_hint(target, current, observed, allowed)
+            hint = next_hint(target, current, feedback, allowed,
+                             facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
             if not hint:
                 stop = "unsubstantiated_guidance"
                 break
@@ -75,12 +92,13 @@ class ReviewGuidedAnswer:
                 break
             entry["hint"] = hint
             hints.append(hint)
-            instruction = self.recipe["guided_review"]["author"] + "\n" + canonical(
-                [h for h in hints if h["index"] == hint["index"]])
+            support = [h for h in hints if h["index"] == hint["index"]]
+            instruction = self.recipe["guided_review"]["author"] + "\n" + (
+                revision_context(support) if paired else canonical(support))
             try:
                 if target == "sft":
-                    signal = {"guided_instruction": instruction, "review_sha256": digest(observed)}
-                    replacement = self.port.optimize_native_sft(original, evidence, signal, entry["memory"])
+                    signal = {"guided_instruction": instruction, "review_sha256": digest(entry.get("delivery", observed))}
+                    replacement = self.port.optimize_native_sft(original, evidence, signal, entry.get("memory"))
                 else:
                     replacement = self.port.optimize_native_dialogue(current, hint, instruction)
             except ValueError as error:
@@ -105,7 +123,8 @@ class ReviewGuidedAnswer:
         archive = {"record": deepcopy(original), "payload": history[0]["payload"],
                    "observation": history[0]["observation"], "memory_receipt": history[0].get("memory"),
                    "derived_snapshot": history[0].get("revision", {}).get("derived_snapshot")}
-        audit = {"version": 1, "attempts": history, "stop": stop, "target": target, "archive_sha256": digest(archive)}
+        audit = {"version": 2 if paired else 1, "attempts": history, "stop": stop, "target": target,
+                 "archive_sha256": digest(archive)}
         row = {**subject, "_review_target": target, "guided_review": audit, "reviewed_first_draft": archive,
                "experience_observation": entry["experience"],
                "semantic_status": "model_assessed" if observed.get("status") == "observed" else "not_assessed",

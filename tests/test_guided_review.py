@@ -61,9 +61,13 @@ def setup_guided(monkeypatch):
     port.optimize_native_sft = optimizer.execute
     port.optimize_native_dialogue = optimizer.revise_turn
     grades = []
+    port.submissions = []
     def submit(*args, **kwargs):
+        name = args[3][0]["function"]["name"]
+        assert name in {"submit_guided_review", "submit_answer_delivery"}
+        port.submissions.append((name, args[2]))
         return {"assistant": {"content": "", "tool_calls": [{"function": {
-            "name": "submit_guided_review", "arguments": json.dumps(grades.pop(0))}}]}}
+            "name": name, "arguments": json.dumps(grades.pop(0))}}]}}
     monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
                         lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
     first, = GenerateDirectedSft(author, port.recipe).execute(directed_source())
@@ -163,3 +167,35 @@ def test_guidance_bounds_are_explicit():
     assert validate_review_repair({"guided_rounds": 2})["max_rounds"] == 0
     with pytest.raises(ValueError):
         validate_review_repair({"guided_rounds": 2, "max_rounds": 1})
+
+
+def test_final_answer_cannot_borrow_from_reasoning_and_only_accepted_pair_is_written(setup_guided, tmp_path):
+    from lib.bootstrap.datasets import write_paired_answer_files
+
+    port, first, grades, author = setup_guided
+    config = port.recipe["review_repair"]
+    config["paired_answers"] = True
+    port.recipe["guided_review"].update(version=2, delivery="仅核对实际交付", delivery_version="answer-delivery/1")
+    reject = {"checks": [{"turn": 1, "ok": False, "quote": "A1.1", "test": "正式答复漏了断电。"}],
+              "anchor": "维护前必须断电", "guidance": "确保正式答复也包含前提。", "retain": ""}
+    accept = {"checks": [{"turn": 1, "ok": True, "quote": "A1.1", "test": "正式答复先断电再检查。"}],
+              "anchor": "", "guidance": "", "retain": ""}
+    grades.extend([grade(True), reject, grade(True), accept])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert final["status"] == "eligible" and len(author.calls) == 2
+    assert [name for name, _ in port.submissions] == ["submit_guided_review", "submit_answer_delivery"] * 2
+    for name, request in port.submissions:
+        if name == "submit_answer_delivery":
+            turns = json.loads(request[-1]["content"])["candidate"]["turns"]
+            assert all("reasoning" not in turn for turn in turns)
+            assert "确保正式答复也包含前提" not in str(request)
+    assert guided_release_valid(final, port.payload("sft", final), config)
+    report = write_paired_answer_files(tmp_path, "sft", [{**first, "status": "quarantined"}, final], port.recipe)
+    assert report["dialogs"] == report["turns"] == 1
+    full, direct = [json.loads((tmp_path / name).read_text(encoding="utf8")) for name in report["files"].values()]
+    assert full["messages"][-1].pop("reasoning_content") == REASONING
+    assert full["messages"] == direct["messages"] and direct["messages"][-1]["content"] == ANSWER
+    assert direct["training_control"]["effort"] == "low"
+    final["guided_review"]["attempts"][-1]["delivery"]["raw_response"]["checks"][0]["quote"] = "A1.2"
+    with pytest.raises(ValueError, match="unverified_paired_answer"):
+        write_paired_answer_files(tmp_path, "sft", [final], port.recipe)

@@ -4,6 +4,8 @@ from .domain.candidate_content import preserve_provider_reasoning
 from .domain.candidate_content import _payload_issue as candidate_payload_issue
 from .domain.advisory_policy import advisory_release_valid
 from .domain.guided_review import freeze_guided_review, guided_review_summary, guided_release_valid, requires_guided_review
+from .domain.guided_review import next_hint as grounded_revision_hint
+from .domain.answer_delivery import delivery_document, delivery_schema, inspect_delivery, delivery_feedback
 from .domain.generation_control_history import retire_generation_controls
 from .domain.claim_windows import validate_windowed_claim_audit, project_review_window_hints
 from .domain.consolidated_claim_review import (

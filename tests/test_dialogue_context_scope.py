@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,11 +28,13 @@ def recorded_context():
 
 
 def make_worker(tmp_path, author, *, version=1, stage="sft", native=True, brief=None, separated=False,
-                experience=None, instruction_scope=1, constraint_version=1, facts=None):
+                experience=None, instruction_scope=1, constraint_version=1, facts=None, guided=False):
     output = tmp_path / "out"
     options = {"node_generation": {stage: {"enabled": True, "answer_mode": "native_joint"}}} if native else {}
     if experience is not None:
         options["agent_experience"] = {"reasoning": {"enabled": True, "text": experience}}
+    if guided:
+        options["review_repair"] = {"mode": "auto", "guided_rounds": 2}
     rid = engine.create_run(output, brief=brief or recorded_context()["english"]["unit"]["text"],
         targets=[stage], open_qa_facts=facts,
         qa_director={"enabled": True, "planning_mode": "adaptive", "question_separation": separated}, **options)
@@ -76,6 +79,21 @@ def test_open_facts_reach_author_but_never_replace_history_or_escape_into_traini
     assert row["provided_source_context"]["open_qa"]["version"] == 1
     exported = training_record("cot", row)
     assert facts not in json.dumps(exported) and exported["reasoning"] == [fixture["response"]["reasoning"]]
+
+
+def test_new_guided_facts_workflow_isolates_answer_check_without_tools(tmp_path):
+    from lib.contexts.workflows.infrastructure.model_request_adapter import CheckpointedModelRequest
+    facts = "The bookstore opens at nine."
+    worker = make_worker(tmp_path, RecordedNativeAuthor({}), facts=facts, guided=True)
+    assert worker.recipe["review_repair"]["paired_answers"]
+    system = worker.recipe["guided_review"]["delivery"]
+    request = SimpleNamespace(prompt_id="workflow.review_score", instruction=system,
+                              data={"assessment": "answer_delivery", "candidate": {"turns": []}})
+    sent = CheckpointedModelRequest(worker, {}).messages(None, request)
+    assert [m["role"] for m in sent] == ["system", "user"]
+    assert sent[0]["content"].startswith(system) and sent[0]["content"].count(facts) == 1
+    assert worker.recipe["guided_review"]["system"] not in sent[0]["content"]
+    assert json.loads(sent[1]["content"]) == request.data
 
 
 class RecordedNativeAuthor:

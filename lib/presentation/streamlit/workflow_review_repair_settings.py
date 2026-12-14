@@ -12,18 +12,25 @@ def _field(workspace, name, default):
         f"workflow-form-draft:{workspace}", {}).get(key, default))
 
 
-def review_repair_snapshot(workspace: str) -> dict:
+def _default_guidance(workspace, targets):
+    from .workflow_generation_settings import generation_mode
+    return any(generation_mode(workspace, node) == "native_joint"
+               for node in (targets or ()) if node in {"sft", "multiturn"})
+
+
+def review_repair_snapshot(workspace: str, targets=()) -> dict:
     mode = _field(workspace, "mode", "auto")
-    guided = mode == "auto" and _field(workspace, "guided", False)
+    guided = mode == "auto" and _field(workspace, "guided", _default_guidance(workspace, targets))
     return {"mode": mode, "max_rounds": 0 if mode == "auto" else int(_field(workspace, "rounds", 0)),
             **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
 
-def render_review_repair_settings(workspace: str, package_review: dict, *, save_field) -> dict:
+def render_review_repair_settings(workspace: str, package_review: dict, *, save_field, targets=()) -> dict:
     language = st.session_state.get("ui_language", "zh")
     en = language == "en"
-    for name, default in (("mode", "auto"), ("rounds", 2), ("threshold", 80), ("guided", False), ("guided-rounds", 2)):
+    native = _default_guidance(workspace, targets)
+    for name, default in (("mode", "auto"), ("rounds", 2), ("threshold", 80), ("guided", native), ("guided-rounds", 2)):
         key = f"workflow-review-repair-{name}:{workspace}"
         # A field that was hidden on the last run can have a saved value but
         # no mounted widget. Send that value when the editor becomes visible.
@@ -37,9 +44,12 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
         guided = f"workflow-review-repair-guided:{workspace}"
         if st.toggle("Guided revision and final review" if en else "逐步引导与复核",
                      key=guided, on_change=save_field, args=(workspace, guided)):
-            st.caption("Review the reasoning and answer together. Only a verified final draft can be exported. "
-                       "Native SFT and dialogue can revise a specific answer. Other reviewed items can only pass or be held."
-                       if en else "推理和答案一起检查。原生 SFT 和多轮对话只重答有据可查的错误轮，随后复核全文。其他受审样本只判断是否通过。未通过的留在待处理。")
+            if native:
+                st.caption("Generate with thinking. Check the full draft, then verify the visible answer separately. "
+                           "Export the same approved answer with and without reasoning."
+                           if en else "开思考生成，先审完整推导，再隐藏推理单独验收正式回答。通过后，同一份答案导出含推理版和纯直答版。")
+            else:
+                st.caption("Only approved drafts can be exported." if en else "通过复核的稿件才可导出。")
             limit = f"workflow-review-repair-guided-rounds:{workspace}"
             threshold = f"workflow-review-repair-threshold:{workspace}"
             left, right = st.columns(2, gap="small")
@@ -50,9 +60,8 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
                 st.number_input("Score per dimension (%)" if en else "各项最低分（%）", min_value=0,
                                 max_value=100, step=5, key=threshold, on_change=save_field, args=(workspace, threshold),
                                 help="The existing quality floor of 4/5 still applies." if en else "每项仍须至少达到 4/5，调低分数不会取消原有校验。")
-            st.caption((f"One initial review and up to {count} revisions with a fresh review each. "
-                        "Stop on acceptance, missing evidence or repeated output.") if en else
-                       f"首稿评审 1 次，最多再做 {count} 次重答和 {count} 次复核。通过、证据不足或内容重复时提前停止。")
+            st.caption((f"Up to {count} targeted revisions. Stop on acceptance, missing evidence or repeated output.") if en else
+                       f"最多定点重答 {count} 次，每稿重新核对。通过、证据不足或内容重复时停止。")
             return review_repair_snapshot(workspace)
         st.caption("Review once. For native SFT, accept the first answer or improve it once if needed, without another review. "
                    "The same review can also supply reusable experience. Other formats retain advisory delivery."

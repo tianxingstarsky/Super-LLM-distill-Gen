@@ -12,19 +12,21 @@ from .guided_answers import _native_slot_pool
 
 
 def expand_conversations(*, source, output, cache, url, model, variants, per_answer,
-                         offline=False, exclude_path=None, facts_path=None, batch_size=1):
+                         offline=False, exclude_path=None, facts_path=None, batch_size=1, guided_rounds=2):
     client = None
     if variants or facts_path:
         if not model or urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Set a model ID and a local loopback server")
-        endpoint = TutorEndpoint(url, model, None, 32768, local=True, context=90000, thinking=False,
+        endpoint = TutorEndpoint(url, model, None, 32768, local=True, context=90000,
+                                 thinking=bool(facts_path and guided_rounds is not None),
                                  pool=None if offline else _native_slot_pool(Path.cwd(), url, slots=1))
         if not offline:
             endpoint.validate()
         client = LocalConversationModel(endpoint, cache, offline=offline)
     if facts_path:
         facts = Path(facts_path).read_text(encoding="utf-8-sig")
-        expand = AnswerOpenConversations(client, facts=facts, batch_size=batch_size, per_answer=per_answer)
+        expand = AnswerOpenConversations(client, facts=facts, batch_size=batch_size, per_answer=per_answer,
+                                         guided_rounds=guided_rounds)
     else:
         expand = ExpandOpenConversations(client, variants=variants, per_answer=per_answer)
     return publish_conversations(expand, source, output, exclude_path=exclude_path, fresh=bool(facts_path))

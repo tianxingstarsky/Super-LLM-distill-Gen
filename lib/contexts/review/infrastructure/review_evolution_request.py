@@ -37,20 +37,38 @@ def request_preference_review(runtime, key, role, payload):
     return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
 
 
+def request_answer_delivery(runtime, key, role, payload, practice):
+    """Fresh reviewer context, without the rationale or a previous grade."""
+    from ..domain.answer_delivery import delivery_document, delivery_schema, inspect_delivery
+    candidate = payload["candidate"]
+    document = delivery_document(candidate)
+    payload = {**payload, "candidate": document}
+    return _guided_check(runtime, key, role, payload, practice["system"],
+        name="submit_answer_delivery", description="Check the visible response to each user turn.",
+        schema=delivery_schema(turns=document["turns"]), parse=lambda raw: inspect_delivery(raw, candidate))
+
+
 def request_guided_review(runtime, key, role, payload, practice):
     from ..domain.guided_review import guided_schema, parse_guided_submission
-    name = "submit_guided_review"
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
-    schema = guided_schema(payload["candidate"]["turns"])
+    return _guided_check(runtime, key, role, payload, system, practice=practice,
+        name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
+        schema=guided_schema(payload["candidate"]["turns"]), parse=parse_guided_submission)
+
+
+def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
     client = runtime.client(role, stage="review")
     if (getattr(client, "api_format", None) == "chat"
             and (getattr(client, "model_info", None) or {}).get("tools") is True
             and callable(getattr(client, "tool_turn", None))):
         tool = {"type": "function", "function": {"name": name, "strict": True,
-            "description": "Inspect the complete draft. Identify a grounded correction only if needed.",
-            "parameters": schema}}
-        prepared = _practice_messages(system, {**practice, "opening": ""}, name)
-        prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
+            "description": description, "parameters": schema}}
+        if practice:
+            prepared = _practice_messages(system, {**practice, "opening": ""}, name)
+            prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
+        else:
+            prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
+                        {"role": "user", "content": canonical(payload)}]
         raw, details = _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
     else:
         raw = runtime.ask(key, role, "workflow.review_score", payload, model_stage="review",
@@ -58,7 +76,7 @@ def request_guided_review(runtime, key, role, payload, practice):
             allow_reasoning_fallback=False, structured_response_attempts=1)
         details = {}
     try:
-        return parse_guided_submission(raw), raw, details
+        return parse(raw), raw, details
     except (KeyError, TypeError, ValueError) as error:
         invalid = ModelJSONError(1)
         invalid.response_details = details

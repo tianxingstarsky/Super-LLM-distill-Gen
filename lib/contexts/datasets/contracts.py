@@ -2,7 +2,9 @@
 from lib.contexts.datasets.domain.visual_latex import restore_column_spec, visual_latex_issues, visual_latex_prompt
 from lib.contexts.datasets.domain.visual_readability import visual_readability
 from lib.contexts.datasets.domain.delivery import delivery_manifest_matches, has_deliverable_results
-from lib.contexts.datasets.domain.training_projection import preferred_training_record
+from lib.contexts.datasets.domain.training_projection import (
+    formal_answer_record, paired_training_records, preferred_training_record,
+)
 from lib.contexts.datasets.domain.control_text_projection import (
     mark_training_control_text, without_control_text_metadata, with_source_control_text,
 )

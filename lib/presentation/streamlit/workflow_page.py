@@ -63,7 +63,7 @@ from lib.presentation.streamlit.conversation_reasoning_controls import (
 )
 from lib.presentation.streamlit.workflow_generation_settings import (
     STYLE_LABELS, TRIM_LABELS, generation_snapshot, generation_issues, generation_summary, reasoning_route_description,
-    render_generation_settings, render_generation_mode, integrate_cot_draft,
+    render_generation_settings, render_generation_mode, generation_mode, integrate_cot_draft,
     render_trim_toggle, render_trim_settings, trim_snapshot, trim_has_issue,
 )
 from lib.presentation.streamlit.workflow_prompt_settings import (
@@ -1818,7 +1818,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 # screen validates only the model and workflow configuration.
                 qa_director = {**qa_director, "human_augmentation": {"enabled": False}}
         package_review = package_review_snapshot(ws)
-        review_repair = review_repair_snapshot(ws)
+        review_repair = review_repair_snapshot(ws, targets if source_mode != "Agent 上下文" else ())
         source_cleaning = uses_shared_source_cleaning(targets, source_mode=source_mode)
         draft_generation = generation_snapshot(ws, ["sft", "multiturn"])
         native_generation_version = int(any(config.get("answer_mode") == "native_joint" for config in draft_generation.values()))
@@ -1873,7 +1873,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             document_parser["binding"] = saved_binding
     conversation_reasoning = (conversation_reasoning_snapshot(ws) if source_mode == "Agent 上下文" else None)
     package_review = package_review_snapshot(ws)
-    review_repair = review_repair_snapshot(ws)
+    review_targets = targets if source_mode != "Agent 上下文" else ()
+    review_repair = review_repair_snapshot(ws, review_targets)
     cpt_processing = (cpt_processing_snapshot(ws) if "cpt" in graph_nodes and source_mode != "开放需求"
                       else {"mode": "native"} if "cpt" in graph_nodes else None)
     if targets:
@@ -1991,6 +1992,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             node_tabs = _setup_node_tabs(ws, selected_node, has_prompts=has_prompts)
             with node_tabs["settings"]:
                 render_generation_mode(selected_node, ws, save_field=_save_draft_value)
+                if (selected_node in {"sft", "multiturn"} and selected_node in review_targets
+                        and generation_mode(ws, selected_node) == "native_joint" and "guided_rounds" in review_repair):
+                    st.caption("Approved answers also export in two files. Both share the same reply. Only one includes reasoning."
+                               if st.session_state.get("ui_language") == "en" else
+                               "通过复核后另存两份训练文件。两份正式回答完全相同，直答版只去掉推理。")
                 if selected_node == "agent":
                     render_agent_processing(ws, agent_capabilities, getattr(application, "check_agent_sandbox", None),
                                             save_field=_save_draft_value)
@@ -2005,7 +2011,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     if selected_node == "package":
                         st.caption("这里生成训练数据；ORPO 训练与 RLAIF 强化学习训练在外部完成。")
                 if selected_node == "review" and not agent_only_optimization:
-                    review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value)
+                    review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
+                                                                  targets=review_targets)
                     if "rlaif" in targets:
                         st.caption("RLAIF 的 AI 评分、评语与评价维度在这里生成，并随结果保存。")
                     if review_repair["mode"] == "auto":

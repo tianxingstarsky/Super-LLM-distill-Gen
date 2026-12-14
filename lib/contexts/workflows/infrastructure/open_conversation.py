@@ -9,7 +9,6 @@ from time import monotonic
 
 from lib.io_utils import atomic_json
 from lib.prompts.open_conversation import VERSION, conversation_request
-from lib.prompts.open_qa import OPEN_QA_VERSION
 from ..domain.open_conversation import DialogueSeed, OpenQuestions
 
 
@@ -30,7 +29,19 @@ class LocalConversationModel:
         return self.complete(messages, review=variants is not None)
 
     def complete(self, messages, *, review, version=VERSION):
-        body = self.endpoint.payload(messages, None)
+        message, key, cached = self._response(messages, review=review, version=version)
+        return message["content"], key, cached
+
+    def native_turn(self, messages, *, version, schema=None):
+        message, key, _ = self._response(messages, review=schema is not None, version=version,
+                                         schema=schema, thinking=True)
+        return message, key
+
+    def _response(self, messages, *, review, version, schema=None, thinking=False):
+        body = self.endpoint.payload(messages, schema)
+        if thinking:
+            body["chat_template_kwargs"] = {"enable_thinking": True}
+            body["reasoning_format"] = "deepseek"
         body["temperature"] = 0.0 if review else 0.9
         key = _digest([version, self.endpoint.root, body])
         path = self.cache / f"{key}.json"
@@ -41,28 +52,28 @@ class LocalConversationModel:
                     or _digest(receipt["response"]) != receipt["digest"]):
                 raise ValueError(f"Invalid open conversation receipt {key}")
             self.hits += 1
-            content = _checked_content(receipt["response"], self.endpoint.model)
+            response = receipt["response"]
         else:
             if self.offline:
                 raise FileNotFoundError(f"Offline run needs missing receipt {key}")
             started = monotonic()
             response = self.endpoint.request(body)
             self.calls += 1
-            content = _checked_content(response, self.endpoint.model)
+        if response.get("model") != self.endpoint.model:
+            raise ValueError("Unexpected open conversation model")
+        choice = response["choices"][0]
+        message = choice["message"]
+        content = message.get("content")
+        complete = (choice["finish_reason"] == "stop" and isinstance(content, str) and content.strip()
+                    and not message.get("tool_calls") and message.get("role", "assistant") == "assistant")
+        if not complete and not thinking:
+            raise ValueError("Incomplete open conversation response")
+        if not cached:
             receipt = dict(key=key, request=body, response=response, version=version,
                            digest=_digest(response), seconds=monotonic() - started)
             atomic_json(path, receipt)
-        return content, key, cached
-
-
-def _checked_content(response, model):
-    choice = response["choices"][0]
-    if choice["finish_reason"] != "stop" or response.get("model") != model:
-        raise ValueError("Incomplete open conversation response or unexpected model")
-    content = choice["message"]["content"]
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("Missing open conversation text")
-    return content
+        # Keep a truncated native result in the receipt, never in a supervised turn.
+        return message if complete else None, key, cached
 
 
 def _seeds(path, parse):
@@ -95,6 +106,8 @@ def publish_conversations(expand, source, output, *, exclude_path=None, fresh=Fa
                 raise ValueError("Expected a file of sample IDs from the generated index")
         with ExitStack() as stack:
             names = ("train", "train_index", "discarded")
+            if fresh and expand.guided_rounds is not None:
+                names += ("train.answer-only",)
             if not fresh:
                 names += ("holdout", "holdout_index", "batches")
             streams = {name: stack.enter_context((release / f"{name}.jsonl").open("w", encoding="utf-8"))
@@ -111,7 +124,7 @@ def publish_conversations(expand, source, output, *, exclude_path=None, fresh=Fa
 
             report = expand.run(seeds, write, exclude=exclude)
         model = expand.model
-        report.update(version=f"open-qa/{OPEN_QA_VERSION}" if fresh else VERSION,
+        report.update(version=expand.version if fresh else VERSION,
                       model=model.endpoint.model if model else None,
                       calls=model.calls if model else 0, replayed=model.hits if model else 0)
         atomic_json(release / "summary.json", report)

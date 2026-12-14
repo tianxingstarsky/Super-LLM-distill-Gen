@@ -806,6 +806,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["agent_experience"] = snapshot_agent_experience(agent_experience)
                 recipe["dialogue_style_memory_selection"]["base_projection"] = projection
     if review_repair is not None:
+        if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):
+            review_repair = {**review_repair, "paired_answers": True}
         recipe["review_repair"] = review_repair
         if guided_quality:
             from lib.contexts.review.contracts import freeze_guided_review
@@ -2326,6 +2328,10 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     if row.get("reason"):
                         reasons[row["reason"]] = reasons.get(row["reason"], 0) + 1
                 report["targets"][target] = {"eligible": len(training), "total": len(records), "reasons": reasons}
+                if target in {"sft", "multiturn"} and (self.recipe.get("review_repair") or {}).get("paired_answers"):
+                    from lib.bootstrap.datasets import write_paired_answer_files
+                    report["targets"][target]["paired_answers"] = write_paired_answer_files(
+                        destination, target, records, self.recipe)
                 if self.recipe.get("review_advisory_policy_version") == 1 and not self.recipe.get("guided_review"):
                     observations = {"policy": "single_pass_advisory", "reviewed": 0,
                                     "review_accepted": 0, "review_rejected": 0, "unavailable": 0,

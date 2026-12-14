@@ -3,6 +3,7 @@ from pathlib import Path
 
 from lib.contexts.datasets.api import DatasetApplication
 from lib.contexts.datasets.infrastructure.driver import FilesystemDatasetDriver
+from lib.contexts.datasets.infrastructure.paired_answer_files import write_paired_answer_files
 
 
 def dataset_application(root: Path, output: Path) -> DatasetApplication:

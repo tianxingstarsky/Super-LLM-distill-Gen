@@ -176,6 +176,13 @@ class CheckpointedModelRequest:
     def _base_messages(self, client, request):
         runtime = self.runtime
         data, instruction = request.data, request.instruction
+        # Guided checks carry their own output schema. The generic scoring prompt
+        # would add a conflicting verdict and demonstrations to a blind review.
+        if (request.prompt_id == "workflow.review_score" and instruction
+                and (runtime.recipe.get("guided_review") or {}).get("version") == 2
+                and data.get("assessment") in {"guided_review", "answer_delivery"}):
+            from lib.domain.workflow_quality import canonical
+            return [{"role": "system", "content": instruction}, {"role": "user", "content": canonical(data)}]
         if request.prompt_id in {"workflow.sft_answer", "workflow.sft_directed", "workflow.multiturn_assistant"}:
             from ..domain.dialogue_context import project_answer_context
             source = data.get("source_context")

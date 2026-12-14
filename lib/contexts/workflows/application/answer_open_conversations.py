@@ -2,12 +2,13 @@
 from collections import Counter
 from itertools import islice
 
-from lib.contexts.datasets.contracts import with_training_control
+from lib.contexts.datasets.contracts import formal_answer_record, paired_training_records, with_training_control
 from lib.prompts.open_qa import OPEN_QA_VERSION, batch_messages
 
 from ..domain.open_conversation import numbered_replies, question_key
 from ..domain.open_qa import checked_facts
 from .open_conversation import _sample_id
+from .guide_open_conversation import NATIVE_OPEN_VERSION, guide_open_conversation
 
 
 def answer_batch(model, facts, conversations):
@@ -44,7 +45,7 @@ def answer_batch(model, facts, conversations):
 class AnswerOpenConversations:
     """Write fresh replies and keep all unmatched or unreviewed conversations out of training."""
 
-    def __init__(self, model, *, facts, batch_size, per_answer):
+    def __init__(self, model, *, facts, batch_size, per_answer, guided_rounds=2):
         if type(batch_size) is not int or not 1 <= batch_size <= 64:
             raise ValueError("Expected 1 to 64 independent dialogues per request")
         if type(per_answer) is not int or per_answer < 1:
@@ -53,6 +54,10 @@ class AnswerOpenConversations:
         self.facts = checked_facts(facts)
         self.batch_size = batch_size
         self.per_answer = per_answer
+        if guided_rounds is not None and (type(guided_rounds) is not int or not 0 <= guided_rounds <= 10):
+            raise ValueError("invalid_guided_review_rounds")
+        self.guided_rounds = guided_rounds
+        self.version = NATIVE_OPEN_VERSION if guided_rounds is not None else f"open-qa/{OPEN_QA_VERSION}"
 
     def run(self, seeds, write, *, exclude=frozenset()):
         source = seeds()
@@ -65,10 +70,14 @@ class AnswerOpenConversations:
                     raise ValueError(f"Duplicate conversation or seed ID at {item.seed_id}")
                 seen_ids.add(item.seed_id)
                 seen_questions.add(key)
-            samples = answer_batch(self.model, self.facts, [item.questions for item in batch])
+            if self.guided_rounds is None:
+                samples = answer_batch(self.model, self.facts, [item.questions for item in batch])
+            else:
+                samples = (guide_open_conversation(self.model, self.facts, seed.questions, self.guided_rounds)
+                           for seed in batch)
             for item, sample in zip(batch, samples, strict=True):
                 messages = sample["messages"]
-                sample_id = _sample_id(messages)
+                sample_id = _sample_id(formal_answer_record({"messages": messages})["messages"])
                 status = sample["status"]
                 replies = tuple(question_key(m["content"]) or m["content"] for m in messages[1::2])
                 if status == "accepted":
@@ -81,7 +90,13 @@ class AnswerOpenConversations:
                 if status == "accepted":
                     answers[replies] += 1
                     counts["train"] += 1
-                    write("train", with_training_control({"messages": messages}, "low"))
+                    if self.guided_rounds is None:
+                        write("train", with_training_control({"messages": messages}, "low"))
+                    else:
+                        full, direct = paired_training_records({"messages": messages})
+                        write("train", full)
+                        write("train.answer-only", direct)
+                        receipt["line"] = counts["train"]
                     write("train_index", receipt)
                 else:
                     counts[status] += 1

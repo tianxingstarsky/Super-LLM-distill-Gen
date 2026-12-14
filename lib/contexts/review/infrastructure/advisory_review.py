@@ -28,7 +28,9 @@ def review_once(runtime, target, row, evidence, instruction):
     failures are not semantic advice and propagate instead of being swallowed.
     """
     candidate = runtime._review_payload(target, row)
-    guided = instruction == "guided_review_v1" and target in {"sft", "multiturn"} and runtime.recipe.get("guided_review")
+    delivery = instruction == "answer_delivery_v1"
+    guided = (instruction in ("guided_review_v1", "answer_delivery_v1")
+              and target in {"sft", "multiturn"} and runtime.recipe.get("guided_review"))
     pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
     if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
@@ -48,7 +50,7 @@ def review_once(runtime, target, row, evidence, instruction):
             candidate={labels.get(key, key): value for key, value in candidate.items()})
     evolving = (target == "sft" and runtime.recipe.get("native_sft_review_evolution_version") == 1)
     role = "jev" if runtime.recipe.get("package_review", {}).get("enabled") else "generation"
-    control_context = None if pair else build_control_text_review_context(target, row, candidate)
+    control_context = None if pair or guided else build_control_text_review_context(target, row, candidate)
     examples = (runtime.recipe.get("native_review_examples") if evolving else
                 runtime.recipe.get("dialogue_review_examples") if target == "multiturn" else None)
     dialogue_tool = pair_tool = False
@@ -66,7 +68,16 @@ def review_once(runtime, target, row, evidence, instruction):
     if evolving:
         payload["assessment"] = "single_pass_review_evolution"
         payload["submission_contract"] = "review_evolution_flat_v1"
-    if guided:
+    if delivery:
+        from lib.contexts.datasets.contracts import formal_answer_record
+        candidate = formal_answer_record(candidate)
+        # A change limited to private reasoning reuses the same visible review.
+        # Do not expose task planning, earlier verdicts or author instructions.
+        examples = {"system": guided["delivery"], "version": guided["delivery_version"],
+                    "open_qa": runtime.recipe.get("open_qa")}
+        payload = {"assessment": "answer_delivery", "target": target, "candidate": candidate,
+                   "source_evidence": (evidence or {}).get("teacher_evidence") or ""}
+    elif guided:
         from ..domain.guided_review import review_document
         examples = guided
         payload.update(assessment="guided_review", submission_contract="guided_v1", instruction="")
@@ -94,7 +105,10 @@ def review_once(runtime, target, row, evidence, instruction):
     def observe():
         runtime.check_cancel()
         try:
-            if guided:
+            if delivery:
+                from .review_evolution_request import request_answer_delivery
+                parsed, raw, details = request_answer_delivery(runtime, key, role, payload, examples)
+            elif guided:
                 from .review_evolution_request import request_guided_review
                 parsed, raw, details = request_guided_review(runtime, key, role, payload, examples)
             elif pair_tool:
