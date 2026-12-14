@@ -1171,7 +1171,7 @@ def build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     from lib.presentation.open_conversation_cli import configure as configure_open_conversations
-    configure_open_conversations(sub.add_parser("open-conversations", help="按核对过的答案扩充单轮与多轮用户表达"))
+    configure_open_conversations(sub.add_parser("open-conversations", help="按已确认事实和用户语境生成开放式单轮与多轮问答"))
     from lib.presentation.training_cli import configure as configure_training_validation
     configure_training_validation(sub.add_parser("train-validate",
         help="本地原模型/SFT/CPT→SFT 对照（需独立训练环境，默认仅预检）"))

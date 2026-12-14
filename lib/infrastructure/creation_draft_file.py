@@ -8,7 +8,7 @@ import stat
 import uuid
 
 from filelock import FileLock
-from lib.domain.creation_draft import CreationDraftConflict, validate_creation_draft
+from lib.domain.creation_draft import MAX_DRAFT_FIELDS, CreationDraftConflict, validate_creation_draft
 from lib.io_utils import atomic_json
 
 MAX_DRAFT_BYTES = 2 * 1024 * 1024
@@ -112,7 +112,7 @@ class CreationDraftFile:
         cannot change the comparison while another session finishes its edit.
         """
         changes = validate_creation_draft(changes)
-        if (not isinstance(expected, dict) or len(expected) > 128
+        if (not isinstance(expected, dict) or len(expected) > MAX_DRAFT_FIELDS
                 or any(not isinstance(key, str) or ':' not in key or len(key) > 512
                        or any(ord(character) < 32 for character in key) for key in expected)):
             raise ValueError('invalid_creation_draft')

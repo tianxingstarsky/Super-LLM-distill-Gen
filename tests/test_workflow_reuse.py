@@ -28,6 +28,15 @@ def source(path, *, name=None):
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size}
 
 
+def test_reuse_restores_confirmed_facts_separately_and_clears_stale_facts():
+    facts = "This product ships from two regions."
+    saved = recipe(open_qa={"version": 1, "facts": facts})
+    values = recipe_to_draft(saved, "New", "w", [])["values"]
+    assert values["workflow-open-facts:w"] == facts
+    assert values["workflow-open-brief:w"] == saved["brief"]
+    assert recipe_to_draft(recipe(), "Old", "w", [])["values"]["workflow-open-facts:w"] == ""
+
+
 def test_copy_preserves_probability_precision_and_keeps_legacy_mixed_policy():
     old = recipe(qa_director={'enabled': True, 'learning_goal': 'mixed'})
     legacy = recipe_to_draft(old, 'Legacy', 'w', [])['values']

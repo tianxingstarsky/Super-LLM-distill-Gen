@@ -3,6 +3,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from lib.contexts.workflows.application.open_conversation import ExpandOpenConversations
+from lib.contexts.workflows.application.answer_open_conversations import AnswerOpenConversations
 from lib.contexts.workflows.infrastructure.open_conversation import (
     LocalConversationModel, publish_conversations,
 )
@@ -11,9 +12,9 @@ from .guided_answers import _native_slot_pool
 
 
 def expand_conversations(*, source, output, cache, url, model, variants, per_answer,
-                         offline=False, exclude_path=None):
+                         offline=False, exclude_path=None, facts_path=None, batch_size=1):
     client = None
-    if variants:
+    if variants or facts_path:
         if not model or urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Set a model ID and a local loopback server")
         endpoint = TutorEndpoint(url, model, None, 32768, local=True, context=90000, thinking=False,
@@ -21,5 +22,9 @@ def expand_conversations(*, source, output, cache, url, model, variants, per_ans
         if not offline:
             endpoint.validate()
         client = LocalConversationModel(endpoint, cache, offline=offline)
-    expand = ExpandOpenConversations(client, variants=variants, per_answer=per_answer)
-    return publish_conversations(expand, source, output, exclude_path=exclude_path)
+    if facts_path:
+        facts = Path(facts_path).read_text(encoding="utf-8-sig")
+        expand = AnswerOpenConversations(client, facts=facts, batch_size=batch_size, per_answer=per_answer)
+    else:
+        expand = ExpandOpenConversations(client, variants=variants, per_answer=per_answer)
+    return publish_conversations(expand, source, output, exclude_path=exclude_path, fresh=bool(facts_path))

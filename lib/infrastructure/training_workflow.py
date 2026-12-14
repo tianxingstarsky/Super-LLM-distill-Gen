@@ -210,7 +210,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
-               knowledge_edit=False):
+               knowledge_edit=False, open_qa_facts=None):
     if type(knowledge_edit) is not bool:
         raise ValueError("invalid_knowledge_edit")
     if type(native_answer_examples) is not bool:
@@ -557,8 +557,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     director_changed = prepared_director != qa_director
     qa_director = prepared_director
     goal_mix_parent = reanswer_parent
+    parents = {}
     if repair_inputs and not reanswer_parent:
-        parents = {}
         for supplied in repair_inputs:
             context = supplied.get("checkpoint_context", {})
             if context.get("version") in {1, 2}:
@@ -575,6 +575,10 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             # Rework keeps the sealed question's original routing policy. New
             # probabilities configure future questions, never these old tasks.
             qa_director = deepcopy(goal_mix_parent["qa_director"])
+    from lib.contexts.workflows.contracts import freeze_open_qa
+    open_qa = freeze_open_qa(open_qa_facts, targets=targets, brief=brief, has_sources=bool(snapshots),
+        human=human["enabled"], repair=bool(repair_inputs),
+        parents=[reanswer_parent] if reanswer_parent else parents.values())
     reading_policy = (goal_mix_parent or {}).get("reading_excerpt_policy_version")
     if not repair_inputs and not recorded_conversations and qa_director.get("enabled") and (
             qa_director.get("learning_goal") == "document_reading" or qa_director.get("learning_goal_mix") is not None):
@@ -613,6 +617,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         snapshots.append({"name": "人工设计问答", "file": destination.name, "kind": "human_design",
                           "sha256": file_hash(destination), "bytes": destination.stat().st_size})
     recipe = {"version": recipe_version, "policy": POLICY, "sources": snapshots, "brief": brief.strip(),
+              **({"open_qa": open_qa} if open_qa else {}),
               "targets": targets, "backend": backend, "model": model, "judge_backend": judge_backend,
               "judge_model": judge_model, "jev_backend": jev_backend, "jev_model": jev_model,
               "max_units": max_units, "chunk_chars": chunk_chars, "tasks": tasks,

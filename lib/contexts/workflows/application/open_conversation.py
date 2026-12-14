@@ -1,4 +1,4 @@
-"""Prepare fact-locked dialogue variants from attributed, prechecked answer turns."""
+"""Compatibility mode for explicit reuse of prechecked answers."""
 from collections import Counter
 from hashlib import sha256
 import json

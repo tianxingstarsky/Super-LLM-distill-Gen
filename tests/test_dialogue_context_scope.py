@@ -27,13 +27,14 @@ def recorded_context():
 
 
 def make_worker(tmp_path, author, *, version=1, stage="sft", native=True, brief=None, separated=False,
-                experience=None, instruction_scope=1, constraint_version=1):
+                experience=None, instruction_scope=1, constraint_version=1, facts=None):
     output = tmp_path / "out"
     options = {"node_generation": {stage: {"enabled": True, "answer_mode": "native_joint"}}} if native else {}
     if experience is not None:
         options["agent_experience"] = {"reasoning": {"enabled": True, "text": experience}}
     rid = engine.create_run(output, brief=brief or recorded_context()["english"]["unit"]["text"],
-        targets=[stage], qa_director={"enabled": True, "planning_mode": "adaptive", "question_separation": separated}, **options)
+        targets=[stage], open_qa_facts=facts,
+        qa_director={"enabled": True, "planning_mode": "adaptive", "question_separation": separated}, **options)
     path = engine.run_path(output, rid)
     recipe = engine.read_json(path / "recipe.json")
     assert recipe["dialogue_context_scope_version"] == 1
@@ -58,6 +59,23 @@ def make_worker(tmp_path, author, *, version=1, stage="sft", native=True, brief=
     with session.exclusive():
         session.verify_pinned_inputs()
     return worker
+
+
+def test_open_facts_reach_author_but_never_replace_history_or_escape_into_training(tmp_path):
+    fixture = recorded_context()["english"]
+    unit, history = deepcopy(fixture["unit"]), deepcopy(fixture["messages"])
+    author = RecordedNativeAuthor(fixture["response"])
+    facts = "Orchard produced the edition. River published the base."
+    worker = make_worker(tmp_path, author, facts=facts)
+    row = generate_native_turn(CheckpointedGenerationAdapter(worker), worker.recipe,
+        stage="sft", unit=unit, messages=history, style={}, source_text=unit["text"],
+        source_scope="available_context")
+    sent, = author.calls
+    assert sent[0]["role"] == "system" and sent[0]["content"].count(facts) == 1
+    assert sent[-len(history):] == history and unit["text"] not in json.dumps(sent, ensure_ascii=False)
+    assert row["provided_source_context"]["open_qa"]["version"] == 1
+    exported = training_record("cot", row)
+    assert facts not in json.dumps(exported) and exported["reasoning"] == [fixture["response"]["reasoning"]]
 
 
 class RecordedNativeAuthor:
@@ -192,10 +210,12 @@ def test_non_native_actual_adapter_cannot_restore_private_scene_as_fallback_memo
     assert len(author.calls) == 1
 
 
-@pytest.mark.parametrize("version", [None, 1])
-@pytest.mark.parametrize("constraint_version", [None, 1])
+@pytest.mark.parametrize("version, constraint_version, facts", [
+    (None, None, None), (1, None, None), (None, 1, None), (1, 1, None),
+    (1, 1, "A private profile held by the author only."),
+])
 def test_director_receives_original_examples_and_fallible_state_without_program_certification(
-        tmp_path, version, constraint_version):
+        tmp_path, version, constraint_version, facts):
     fixture = recorded_context()["chinese"]
     payload = fixture["payload"]
     response = deepcopy(fixture["response"])
@@ -217,7 +237,7 @@ def test_director_receives_original_examples_and_fallible_state_without_program_
 
     author = RecordedDirector()
     worker = make_worker(tmp_path, author, version=version, stage="multiturn", native=False,
-                         brief=payload["teacher_evidence"], constraint_version=constraint_version)
+                         brief=payload["teacher_evidence"], constraint_version=constraint_version, facts=facts)
     unit = {"id": "recorded-chinese-state", "source_id": "brief", "kind": "brief", "synthetic": True,
             "text": payload["teacher_evidence"], "qa_contract": deepcopy(payload["qa_contract"])}
     # Feed a known misleading summary from the previous recorded response back
@@ -227,6 +247,9 @@ def test_director_receives_original_examples_and_fallible_state_without_program_
     before = deepcopy((unit, previous, messages))
     step = worker.next_dialogue_step(unit, messages, previous)
     actual = task_payload(author.calls[0])
+    if facts:
+        assert facts not in json.dumps(author.calls[0])
+        assert json.dumps(actual["user_message_indices"]) in author.calls[0][0]["content"]
     assert actual["dialogue_messages"] == messages
     assert actual["previous_dialogue_state"] == previous
     assert actual["teacher_evidence"] == unit["text"]

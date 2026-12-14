@@ -440,6 +440,8 @@ def _stage_configuration(key, recipe, state):
         details = {"来源": [UntranslatedText(row.get("name", row.get("file", "未知来源"))) for row in recipe.get("sources", [])] or ["开放需求"],
                 "最大处理单元": recipe.get("max_units"), "分块目标字符数": recipe.get("chunk_chars"),
                 "隐私与结构规则": "疑似密钥、无效结构和超长单元进入隔离"}
+        if recipe.get("open_qa"):
+            details["已确认事实"] = UntranslatedText(recipe["open_qa"]["facts"])
         policy = recipe.get("conversation_reasoning")
         if policy:
             details["缺失推理处理"] = REASONING_POLICY_LABELS[policy["mode"]]
@@ -1724,6 +1726,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     _restore_selection(ws, source_key, "文档资料", source_modes)
     source_mode = st.segmented_control(
         "选择来源类型", source_modes,
+        format_func=lambda mode: "开放问答与需求" if mode == "开放需求" else mode,
         default=None, key=source_key, on_change=_change_source_mode, args=(ws, source_key),
         help="按来源选择合适的输入；文档或 Agent 记录还可以附加生成要求。",
     ) or "文档资料"
@@ -2111,11 +2114,16 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                             and document_parser.get("mode") in {"native", "model"} and document_preview is not None)
     with st.container(key=f"workbench-create:{ws}"):
         web_research, web_unavailable = None, False
+        open_qa_facts = ""
+        open_dialogue = source_mode == "开放需求" and not human_enabled and qa_director.get("enabled")
         knowledge_source_names = {}
         with source_slot, st.container(border=True, key="workbench-source-panel"):
             st.html('<span id="workflow-source-entry" aria-hidden="true"></span>')
-            section_heading("模板算术题" if arithmetic_only else "添加来源",
-                            "未填写时使用默认主题。此分支不读取或解析上传资料。" if arithmetic_only else "选择本次资料与补充要求。", "▤")
+            if open_dialogue:
+                section_heading("开放式问答", "指导员设计提问，助手根据用户的语言、语气和对话历史逐轮作答。", "▤")
+            else:
+                section_heading("模板算术题" if arithmetic_only else "添加来源",
+                                "未填写时使用默认主题。此分支不读取或解析上传资料。" if arithmetic_only else "选择本次资料与补充要求。", "▤")
             if document_parser.get("unconfirmed"):
                 _render_setup_issue(ws, "ingest", "图片输入能力尚未确认，点击核实模型能力", kind="vision")
             if arithmetic_only:
@@ -2123,15 +2131,27 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 brief = _draft_brief("题目主题（可选）", key=f"workflow-math-theme:{ws}")
             elif source_mode == "开放需求":
                 uploaded, selected = [], []
-                st.caption("启动后进入人工增强窗口，在同一页面反复设计问答、检查结果并提交修正意见。" if human_enabled else
-                           "描述任务、领域和使用场景，系统会规划并生成候选。")
+                if not open_dialogue:
+                    st.caption("启动后进入人工增强窗口，在同一页面反复设计问答、检查结果并提交修正意见。" if human_enabled else
+                               "描述任务、领域和使用场景，系统会规划并生成候选。")
                 if human_enabled:
                     with st.popover("回流限制"):
                         st.number_input("同一结果的回流次数上限", min_value=1, max_value=10, value=3,
                                         key=f"human-revision-limit:{ws}")
                         st.caption("每次回流都需人工提交。达到上限后停止修订，避免反复消耗模型额度。")
-                brief = _draft_brief("补充生成要求（可选）" if human_enabled else "开放性需求", key=f"workflow-open-brief:{ws}", placeholder="例如：为设备维护助手生成中文训练数据，覆盖故障诊断、多轮追问与操作解释。")
-                with (st.expander("联网资料（可选）") if human_enabled else
+                if open_dialogue:
+                    goal, background = st.columns(2)
+                    with goal:
+                        brief = _draft_brief("对话目标", key=f"workflow-open-brief:{ws}", height=126,
+                            placeholder="例如，模拟不同用户询问助手的来历，追问它与开发团队、底层模型的关系。")
+                    with background:
+                        open_qa_facts = _draft_brief("已确认事实（可选）", key=f"workflow-open-facts:{ws}", height=126,
+                            placeholder="填写名称、归属和已知边界。例如，谁开发了助手，谁发布了基座，哪些信息尚未公开。").strip()
+                    st.caption("只填事实，无需标准回答。填写后，规划、回答与评审共用这些事实，模拟用户不会收到事实清单。")
+                else:
+                    brief = _draft_brief("补充生成要求（可选）" if human_enabled else "开放性需求", key=f"workflow-open-brief:{ws}", placeholder="例如：为设备维护助手生成中文训练数据，覆盖故障诊断、多轮追问与操作解释。")
+                with (st.expander("联网资料（可选）", expanded=bool(st.session_state.get(
+                        f"workflow-web-research-enabled:{ws}"))) if human_enabled or open_dialogue else
                       st.container(border=True, key=f"workbench-web-research:{ws}")):
                     search_connection = application.web_research_capabilities()
                     web_research, web_unavailable = _draft_web_control(
@@ -2357,13 +2377,16 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 st.html('<a class="df-source-issue" href="#workflow-source-entry">' +
                         html.escape(translate_label(source_copy, language)) + ' ' +
                         html.escape(translate_label("返回来源设置", language)) + ' ↗</a>')
-            brief_issue = text_issue(brief) if brief else None
+            facts_issue = text_issue(open_qa_facts) if open_qa_facts else None
+            brief_issue = facts_issue or (text_issue(brief) if brief else None)
             if brief_issue:
                 issue_copy = {
                     "potential_secret": "需求可能包含密钥，请检查并移除后继续。",
                     "potential_personal_data": "需求可能包含个人信息，请检查并移除后继续。",
                     "invalid_encoding": "需求含损坏字符，请修正后继续。",
                 }.get(brief_issue, "请填写有效的需求文本，或清空可选补充要求。")
+                if facts_issue:
+                    issue_copy = "已确认事实可能含有密钥、个人信息或损坏字符，请检查后继续。"
                 language = st.session_state.get("ui_language", "zh")
                 st.html('<a class="df-source-issue" href="#workflow-source-entry">' +
                         html.escape(translate_label(issue_copy, language)) + ' ' +
@@ -2484,6 +2507,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 if source_missing:
                     st.caption("人工设计不能替代 CPT 等目标的真实资料，请切换来源并上传文档。" if human_needs_real_source else
                                "先补全指导员节点中的人工问题与参考答案。" if human_enabled and not human_ready else
+                               "先填写上方的对话目标。" if open_dialogue else
                                "先填写上方的开放性需求。" if source_mode == "开放需求" else
                                "先在上方上传或选择本次资料。")
                 if human_mode_unavailable:
@@ -2541,6 +2565,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     human_options = {"initial_draft": human_snapshot(ws),
                                      "max_revision_depth": int(st.session_state.get(f"human-revision-limit:{ws}", 3))} if human_enabled else {}
                     run_id = create(**human_options, sources=sources, brief=brief, name=name, targets=targets,
+                                        **({"open_qa_facts": open_qa_facts} if open_qa_facts else {}),
                                         node_models=model_application.snapshot(graph_nodes, model_source_mode, bindings,
                                                                                node_generation=node_generation, package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,
                                                                                agent_trajectory_optimization=agent_trajectory_optimization, targets=targets),

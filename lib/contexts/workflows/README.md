@@ -1,6 +1,6 @@
 # 工作流
 
-[按既有答案扩写开放对话](../../../docs/open-conversations.md)由 `application/open_conversation.py` 编排，`domain/open_conversation.py` 管理角色轮次、配对和去重，`infrastructure/open_conversation.py` 保存收据并发布文件。
+[开放式问答](../../../docs/open-conversations.md)在普通和批量工作流内复用原有指导员、原生 SFT、多轮与评审调度。事实归 `domain/open_qa.py`，只进入授权角色的请求。对已有问法重新作答由 `application/answer_open_conversations.py` 编排，原 `application/open_conversation.py` 负责保留原答的兼容模式，两者共用 `infrastructure/open_conversation.py` 的本地收据与发布流程。
 
 [学术转录与同题对照](../../../docs/academic-transcription.md)介绍独立视觉稿、程序稿、原图校订和知识问答的对照提炼。
 

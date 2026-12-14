@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`open_qa.py` 管理开放问答 v1 的角色说明和批量回答协议。场景、已确认事实与学习者实际发言分开传递。主体名称属于任务输入。原 `open_conversation.py` 仅为保留已有回答的模式服务。
+
 `workflow_paper_transcription.py` 分开维护视觉初读、程序对照与经验提炼。`workflow_native_examples.py` 的第 3 版增加对技术名称、作用范围和表格留白的示范。
 
 `cli_repository.py` 的 `repository-exploration/2` 区分独立探索和原稿复核，为复核者单独说明修订 0 与检查编号。`repository-contrast/2` 指定未来的代码作者为经验使用者，说明同向结果能支持什么结论。原有队列按各自协议恢复。用法见 [MaTTS 同题对照](../../docs/architecture/cli-sandbox.md#用-matts-比较同一道题的多次尝试)。

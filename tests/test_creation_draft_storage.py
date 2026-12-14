@@ -19,6 +19,7 @@ from tests.test_workflow_draft import SCRIPT
     ('workflow-web-research-enabled:w', True),
     ('workflow-web-research-more:w', 'x' * 701),
     ('workflow-open-brief:w', 'x' * 20001), ('workflow-name', 'No workspace'),
+    ('workflow-open-facts:w', 'x' * 20001),
     ('workflow-sft-output-style:w', 'DROP'), ('workflow-sft-output-style:w', True),
     ('workflow-sft-output-style:w', None), ('workflow-sft-output-style:w', ['drop']),
     ('workflow-generation-style:w:sft', 'unknown'), ('workflow-generation-style:w:trim', 'concise'),
@@ -324,12 +325,14 @@ def test_new_ui_session_restores_bulk_settings_goals_and_cleared_brief(tmp_path)
     ui.multiselect(key='workflow-sources:fixture:文档资料').set_value(['fixture.txt']).run()
     ui.segmented_control(key='workflow-source-mode:fixture').set_value('开放需求').run()
     ui.text_area(key='workflow-open-brief:fixture').set_value('设备维护对话').run()
+    ui.text_area(key='workflow-open-facts:fixture').set_value('服务中心周三休息。').run()
     fresh = AppTest.from_string(script).run()
     assert not fresh.exception
     assert fresh.number_input(key='workflow-count:fixture').value == 50000
     assert fresh.number_input(key='workflow-batch-size:fixture').value == 250
     assert fresh.pills(key='workflow-targets:fixture:自动推荐').value == ['orpo', 'rlaif']
     assert fresh.text_area(key='workflow-open-brief:fixture').value == '设备维护对话'
+    assert fresh.text_area(key='workflow-open-facts:fixture').value == '服务中心周三休息。'
     fresh.text_area(key='workflow-open-brief:fixture').set_value('').run()
     again = AppTest.from_string(script).run()
     assert again.text_area(key='workflow-open-brief:fixture').value == ''

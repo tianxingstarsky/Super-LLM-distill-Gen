@@ -140,6 +140,40 @@ class CheckpointedModelRequest:
         return render(runtime.historical_prompt(prompt_id))
 
     def messages(self, client, request):
+        messages = self._base_messages(client, request)
+        profile = self.runtime.recipe.get("open_qa")
+        if not profile:
+            return messages
+        from ..domain.open_qa import apply_open_qa
+        prompt = request.prompt_id
+        if prompt == "workflow.plan":
+            role = "planner"
+        elif prompt == "workflow.qa_director":
+            if request.data.get("request_phase") == "next_turn":
+                # This turn voices the next user. Demonstrations can have a
+                # different system prefix and therefore different user indices.
+                from lib.prompts.open_qa import followup_guidance
+                guidance = followup_guidance(request.data.get("user_message_indices"))
+                return [{**messages[0], "content": messages[0]["content"] + "\n\n" + guidance}, *messages[1:]]
+            role = "director"
+        elif prompt in _READING_AUTHOR_PROMPTS - {"workflow.trim"} or prompt in {
+                "workflow.cot_native_joint", "workflow.review_repair"}:
+            role = "author"
+        elif prompt in {"workflow.review_score", "workflow.review_reference", "workflow.jev_score",
+                "workflow.sft_directed_check", "workflow.multiturn_directed_check",
+                "workflow.multiturn_consistency", "workflow.preference_directed_check",
+                "workflow.preference_design_check"}:
+            role = "reviewer"
+        else:
+            # In particular, a simulated user must not get a copy of the answerer's facts.
+            return messages
+        # Count the actual dialogue, not the few-shot demonstrations.
+        history = request.data.get("learner_messages") or request.data.get("prompt") or []
+        followup = role == "author" and isinstance(history, list) and any(
+            isinstance(item, dict) and item.get("role") == "assistant" for item in history)
+        return apply_open_qa(profile, role, messages, followup=followup)
+
+    def _base_messages(self, client, request):
         runtime = self.runtime
         data, instruction = request.data, request.instruction
         if request.prompt_id in {"workflow.sft_answer", "workflow.sft_directed", "workflow.multiturn_assistant"}:

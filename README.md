@@ -132,7 +132,7 @@ Start with one goal. Combine goals when your collection needs more than one form
 | :--- | :--- |
 | **CPT** | Clean reading material for continued pretraining. |
 | **SFT** | Instructions and answers. Single-turn or multi-turn conversations. |
-| **[Open conversations](docs/open-conversations.md)** | Keep trusted answers. Explore different ways people ask and follow up. |
+| **[Open conversations](docs/open-conversations.md)** | Share the facts once. Replies adapt to each user's language, tone and follow-up questions. |
 | **DPO · ORPO** | Preferred and rejected answers for the same prompt. |
 | **RLAIF** | Examples with AI feedback. |
 | **CoT** | Reasoning and answers you can inspect together. |

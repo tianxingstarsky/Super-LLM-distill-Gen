@@ -106,4 +106,8 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
     row["generation_check"] = "native_channels_and_scoped_source_context"
     row["evidence_level"] = ("learner_dialogue_only_not_independently_verified"
         if sample.get("answer_context_scope") else "source_context_provided_not_independently_verified")
+    if recipe.get("open_qa"):
+        from ..domain.open_qa import fact_receipt
+        row["provided_source_context"]["open_qa"] = fact_receipt(recipe["open_qa"])
+        row["evidence_level"] = "operator_facts_not_independently_verified"
     return row

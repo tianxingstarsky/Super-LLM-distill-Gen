@@ -1,5 +1,5 @@
 """Persist one local author or alignment response per exact request."""
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,7 +9,8 @@ from time import monotonic
 
 from lib.io_utils import atomic_json
 from lib.prompts.open_conversation import VERSION, conversation_request
-from ..domain.open_conversation import DialogueSeed
+from lib.prompts.open_qa import OPEN_QA_VERSION
+from ..domain.open_conversation import DialogueSeed, OpenQuestions
 
 
 def _digest(value):
@@ -26,9 +27,12 @@ class LocalConversationModel:
 
     def request(self, turns, *, count=None, variants=None):
         messages = conversation_request(turns, count=count, variants=variants)
+        return self.complete(messages, review=variants is not None)
+
+    def complete(self, messages, *, review, version=VERSION):
         body = self.endpoint.payload(messages, None)
-        body["temperature"] = 0.0 if variants is not None else 0.9
-        key = _digest([VERSION, self.endpoint.root, body])
+        body["temperature"] = 0.0 if review else 0.9
+        key = _digest([version, self.endpoint.root, body])
         path = self.cache / f"{key}.json"
         cached = path.is_file()
         if cached:
@@ -45,7 +49,7 @@ class LocalConversationModel:
             response = self.endpoint.request(body)
             self.calls += 1
             content = _checked_content(response, self.endpoint.model)
-            receipt = dict(key=key, request=body, response=response, version=VERSION,
+            receipt = dict(key=key, request=body, response=response, version=version,
                            digest=_digest(response), seconds=monotonic() - started)
             atomic_json(path, receipt)
         return content, key, cached
@@ -61,17 +65,17 @@ def _checked_content(response, model):
     return content
 
 
-def _seeds(path):
+def _seeds(path, parse):
     with path.open("r", encoding="utf-8-sig") as stream:
         for i, line in enumerate(stream, 1):
             if line.strip():
                 try:
-                    yield DialogueSeed.parse(json.loads(line))
+                    yield parse(json.loads(line))
                 except ValueError as exc:
                     raise ValueError(f"Invalid seed line {i}: {exc}") from exc
 
 
-def publish_conversations(expand, source, output, *, exclude_path=None):
+def publish_conversations(expand, source, output, *, exclude_path=None, fresh=False):
     output = Path(output).resolve()
     if output.exists():
         raise FileExistsError("Choose a new directory for this release")
@@ -81,6 +85,8 @@ def publish_conversations(expand, source, output, *, exclude_path=None):
         release.mkdir()
         frozen = release / "seeds.jsonl"
         copyfile(source, frozen)
+        if fresh:
+            (release / "facts.txt").write_text(expand.facts, encoding="utf-8")
         exclude = set()
         if exclude_path:
             copyfile(exclude_path, release / "exclude.txt")
@@ -88,15 +94,25 @@ def publish_conversations(expand, source, output, *, exclude_path=None):
             if any(len(key) != 64 or set(key) - set("0123456789abcdef") for key in exclude):
                 raise ValueError("Expected a file of sample IDs from the generated index")
         with ExitStack() as stack:
+            names = ("train", "train_index", "discarded")
+            if not fresh:
+                names += ("holdout", "holdout_index", "batches")
             streams = {name: stack.enter_context((release / f"{name}.jsonl").open("w", encoding="utf-8"))
-                       for name in ("train", "holdout", "train_index", "holdout_index", "discarded", "batches")}
+                       for name in names}
 
             def write(name, record):
                 streams[name].write(json.dumps(record, ensure_ascii=False) + "\n")
 
-            report = expand.run(lambda: _seeds(frozen), write, exclude=exclude)
+            parse = OpenQuestions.parse if fresh else DialogueSeed.parse
+            # Close a partly consumed source on offline receipt misses too. An
+            # open handle prevents Windows from removing the staged release.
+            def seeds():
+                return stack.enter_context(closing(_seeds(frozen, parse)))
+
+            report = expand.run(seeds, write, exclude=exclude)
         model = expand.model
-        report.update(version=VERSION, model=model.endpoint.model if model else None,
+        report.update(version=f"open-qa/{OPEN_QA_VERSION}" if fresh else VERSION,
+                      model=model.endpoint.model if model else None,
                       calls=model.calls if model else 0, replayed=model.hits if model else 0)
         atomic_json(release / "summary.json", report)
         release.rename(output)

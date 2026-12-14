@@ -1,10 +1,44 @@
-"""Regression checks for the local, answer-preserving open dialogue workflow."""
+"""Open dialogue production, including the explicit answer-preserving mode."""
 import json
 
 import pytest
 
 from lib.bootstrap.open_conversation import expand_conversations
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
+
+
+def test_answer_from_facts_uses_new_history_and_rejects_misaligned_batches(tmp_path, monkeypatch):
+    source, facts = tmp_path / "questions.jsonl", tmp_path / "facts.txt"
+    facts.write_text("书店工作日九点开门，周末十点。", encoding="utf8")
+    source.write_text("\n".join(json.dumps({"seed_id": str(i), "questions": turns}) for i, turns in
+        enumerate([["书店早上几点开？", "那周日呢？"], ["请写一则营业通知。"], ["还有其他门店吗？"], ["店名？"]])),
+        encoding="utf8")
+    replies = iter(["[1] 平时早上九点。\n[2] 营业通知\n工作日九点、周末十点开门。",
+                    "[1] 周日十点，晚一小时。", "[1] Y\n[2] Y", "[2] 乱序\n[1] 不能错配"])
+    calls = []
+
+    def respond(self, body):
+        calls.append(body["messages"])
+        return {"model": self.model, "choices": [{"finish_reason": "stop", "message": {"content": next(replies)}}]}
+
+    monkeypatch.setattr(TutorEndpoint, "validate", lambda self: None)
+    monkeypatch.setattr(TutorEndpoint, "request", respond)
+    monkeypatch.setattr("lib.bootstrap.open_conversation._native_slot_pool", lambda *a, **kw: None)
+    cfg = dict(source=source, facts_path=facts, batch_size=2, model="local", url="http://localhost:8080",
+               cache=tmp_path / "cache", variants=0, per_answer=1)
+    output = tmp_path / "fresh"
+    summary = expand_conversations(**cfg, output=output)
+    assert summary["counts"] == {"train": 2, "invalid_numbering": 2}
+    rows = [json.loads(line) for line in (output / "train.jsonl").read_text(encoding="utf8").splitlines()]
+    assert "周日" not in calls[0][-1]["content"]
+    assert json.loads(calls[1][-1]["content"]) == {"1": rows[0]["messages"][:-1]}
+    assert "平时早上九点" in calls[1][-1]["content"]
+    assert rows[1]["messages"][-1]["content"] == "营业通知\n工作日九点、周末十点开门。"
+    assert all(facts.read_text(encoding="utf8") in request[0]["content"] for request in calls)
+    assert expand_conversations(**cfg, output=tmp_path / "offline", offline=True)["replayed"] == 4
+    facts.write_text("书店周日休息。", encoding="utf8")
+    with pytest.raises(FileNotFoundError, match="missing receipt"):
+        expand_conversations(**cfg, output=tmp_path / "different", offline=True)
 
 
 def test_variants_preserve_both_answers_and_holdout_and_replay_locally(tmp_path, monkeypatch):

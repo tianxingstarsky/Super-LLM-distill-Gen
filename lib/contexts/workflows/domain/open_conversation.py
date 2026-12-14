@@ -1,10 +1,36 @@
-"""Expand one conversational intent without giving the author control of answers."""
+"""Keep variations of a question separate from newly authored conversations."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import re
 import unicodedata
+
+from lib.domain.workflow_quality import text_issue
+
+
+@dataclass(frozen=True)
+class OpenQuestions:
+    seed_id: str
+    questions: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, row):
+        if not isinstance(row, dict) or set(row) != {"seed_id", "questions"}:
+            raise ValueError("Expected seed_id and questions only")
+        questions = row["questions"]
+        if (text_issue(row["seed_id"]) or not isinstance(questions, list) or not questions
+                or any(text_issue(q) or "<|" in q for q in questions)):
+            raise ValueError("Expected an ID and non-empty user utterances")
+        return cls(row["seed_id"], tuple(questions))
+
+
+def numbered_replies(text, count):
+    """A malformed batch must never shift an answer onto a different question."""
+    parts = re.split(r"(?m)^[ \t]*\[(\d+)\][ \t]*", text.strip())
+    if parts[0] or parts[1::2] != [str(i) for i in range(1, count + 1)]:
+        return [None] * count
+    return [None if text_issue(part) or "<|" in part else part.strip() for part in parts[2::2]]
 
 
 def question_key(text):

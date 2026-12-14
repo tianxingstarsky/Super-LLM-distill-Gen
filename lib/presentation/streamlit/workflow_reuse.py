@@ -152,6 +152,7 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
     if not independent_math:
         values[f"workflow-open-brief:{workspace}" if mode == "开放需求" else
                f"workflow-source-brief:{workspace}:{mode}"] = recipe.get("brief", "")
+    values[f"workflow-open-facts:{workspace}"] = (recipe.get("open_qa") or {}).get("facts", "")
     style = recipe.get("sft_output_style")
     if style is None:
         preferences = recipe.get("generation_preferences") or {}

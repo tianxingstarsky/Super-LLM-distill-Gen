@@ -134,7 +134,9 @@ def _review_submission(runtime, key, role, prepared, tool, dialogue, schema):
 
 def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
+    from lib.contexts.workflows.contracts import apply_open_qa
     name = tool["function"]["name"]
+    prepared = apply_open_qa(getattr(runtime, "recipe", {}).get("open_qa"), "reviewer", prepared, submission=name)
     try:
         response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, prepared, [tool],
             model_stage="review", strict=True, capture_details=True,

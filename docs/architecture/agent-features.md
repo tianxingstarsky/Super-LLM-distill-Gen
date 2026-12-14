@@ -1,6 +1,6 @@
 # Agent 功能与维护入口
 
-[开放对话扩写](../open-conversations.md)的用户模拟与配对核对归 `lib/prompts/open_conversation.py`，组合根为 `lib/bootstrap/open_conversation.py`。模型仅生成用户侧变体，工作流从底稿提取助手原话，按原任务区分训练与留验。
+[开放式问答](../open-conversations.md)的角色说明归 `lib/prompts/open_qa.py`。工作流用 `domain/open_qa.py` 冻结本次事实，`model_request_adapter.py` 按规划、出题、追问、作答和核对分配信息，严格工具评审经 `review_evolution_request.py` 接入。离线重答由 `lib/bootstrap/open_conversation.py` 装配。原 `lib/prompts/open_conversation.py` 仅用于明确要求保留旧答的扩写。
 
 论文视觉转录使用 [workflow_paper_transcription.py](../../lib/prompts/workflow_paper_transcription.py)。视觉初读与两稿核对有独立版本。[组合根](../../lib/bootstrap/paper_recognition.py)连接本地模型、PDF 适配器和同题对照。审查依据与可见内容边界见[使用说明](../academic-transcription.md)。
 

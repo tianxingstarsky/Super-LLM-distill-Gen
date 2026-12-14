@@ -48,6 +48,7 @@ DECIMAL_FIELDS = {'workflow-package-review-percent': (MIN_PACKAGE_REVIEW_PERCENT
                   'workflow-package-review-escalation': (0, 100),
                   'workflow-production-budget': (0, 1_000_000_000)}
 TEXT_FIELDS = {'workflow-name': 100, 'workflow-open-brief': 20000, 'workflow-math-theme': 20000,
+               'workflow-open-facts': 20000,
                'workflow-docling-artifacts': 4096, 'workflow-docling-ocr-models': 4096,
                'workflow-docling-languages': 120, 'workflow-docling-runtime': 4096,
                'workflow-docling-inline-runtime': 4096,
@@ -141,8 +142,13 @@ def _human_seeds(value):
     return True
 
 
+# A single workbench retains its node settings across several source types.
+# Model bindings and the serialized document have independent size limits.
+MAX_DRAFT_FIELDS = 512
+
+
 def validate_creation_draft(values):
-    if not isinstance(values, dict) or len(values) > 128:
+    if not isinstance(values, dict) or len(values) > MAX_DRAFT_FIELDS:
         raise ValueError('invalid_creation_draft')
     scopes = set()
     for key, value in values.items():
