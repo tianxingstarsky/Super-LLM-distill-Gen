@@ -1,5 +1,7 @@
 # 工作流
 
+[按既有答案扩写开放对话](../../../docs/open-conversations.md)由 `application/open_conversation.py` 编排，`domain/open_conversation.py` 管理角色轮次、配对和去重，`infrastructure/open_conversation.py` 保存收据并发布文件。
+
 [学术转录与同题对照](../../../docs/academic-transcription.md)介绍独立视觉稿、程序稿、原图校订和知识问答的对照提炼。
 
 [持续处理仓库任务](../../../docs/architecture/cli-sandbox.md#持续处理仓库任务) 将主任务交付、候选经验试用和跨题采用分开。队列恢复及版本隔离见 `tests/test_repository_worker.py`。

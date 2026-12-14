@@ -1,0 +1,25 @@
+"""Connect the open-conversation author to the existing local server and queue."""
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from lib.contexts.workflows.application.open_conversation import ExpandOpenConversations
+from lib.contexts.workflows.infrastructure.open_conversation import (
+    LocalConversationModel, publish_conversations,
+)
+from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
+from .guided_answers import _native_slot_pool
+
+
+def expand_conversations(*, source, output, cache, url, model, variants, per_answer,
+                         offline=False, exclude_path=None):
+    client = None
+    if variants:
+        if not model or urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Set a model ID and a local loopback server")
+        endpoint = TutorEndpoint(url, model, None, 32768, local=True, context=90000, thinking=False,
+                                 pool=None if offline else _native_slot_pool(Path.cwd(), url, slots=1))
+        if not offline:
+            endpoint.validate()
+        client = LocalConversationModel(endpoint, cache, offline=offline)
+    expand = ExpandOpenConversations(client, variants=variants, per_answer=per_answer)
+    return publish_conversations(expand, source, output, exclude_path=exclude_path)

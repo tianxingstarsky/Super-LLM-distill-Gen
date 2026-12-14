@@ -1170,6 +1170,8 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="df", description="Super-LLM-distill-Gen CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    from lib.presentation.open_conversation_cli import configure as configure_open_conversations
+    configure_open_conversations(sub.add_parser("open-conversations", help="按核对过的答案扩充单轮与多轮用户表达"))
     from lib.presentation.training_cli import configure as configure_training_validation
     configure_training_validation(sub.add_parser("train-validate",
         help="本地原模型/SFT/CPT→SFT 对照（需独立训练环境，默认仅预检）"))
@@ -1500,7 +1502,7 @@ def main() -> int:
     try:
         if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox",
                         "agent-maintain", "agent-refine", "agent-produce", "agent-repository", "agent-repository-learn",
-                        "agent-repository-worker"):
+                        "agent-repository-worker", "open-conversations"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)
