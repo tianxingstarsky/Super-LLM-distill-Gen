@@ -20,7 +20,9 @@ def main(argv=None):
     read.add_argument("--max-tokens", type=int)
     read.add_argument("--vision-only", action="store_true", help="Skip the independent PDF reading and comparison")
     read.add_argument("--max-image-pixels", dest="max_pixels", type=int, default=2_097_152,
-                      help="Client pixel ceiling. Set it no higher than your server's vision limit.")
+                      help="Client pixel ceiling for the submitted PNG, before server-side vision preprocessing")
+    read.add_argument("--strata-vision-tokens", type=int,
+                      help="Mirror the local Qwen4 image token cap if the reader cannot be detected automatically")
     learn = actions.add_parser("learn", help="Induce a private MaTTS candidate from opposite outcomes")
     learn.set_defaults(run=learn_readings)
     learn.add_argument("--assessments", type=Path, required=True)

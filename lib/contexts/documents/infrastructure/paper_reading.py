@@ -21,6 +21,7 @@ def read_paper_region(pdf, page, bbox, kind):
         raise ValueError("PDF region outside the requested page")
     native = inspect_math_region(glyphs, dict(l=x0, t=y0, r=x1, b=y1, coord_origin="TOPLEFT"))
     reading = dict(pdf_sha256=glyphs["source_sha256"], page=page, bbox=list(bbox),
+                   page_size=[glyphs["width"], glyphs["height"]],
                    extractor="pdfium+pdfplumber/1", text="", layout="", marks={})
     if native["status"] == "unsupported_coordinate_space":
         return dict(reading, status=native["status"])

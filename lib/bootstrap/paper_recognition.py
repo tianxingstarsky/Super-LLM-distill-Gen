@@ -6,6 +6,7 @@ from lib.contexts.documents.infrastructure.paper_reading import read_paper_regio
 from lib.contexts.workflows.application.paper_recognition import learn_transcription
 from lib.contexts.workflows.application.answer_contrast import learn_answer_contrast
 from lib.contexts.workflows.infrastructure.paper_recognition import assessed_answers, assessed_readings, read_paper_images
+from lib.contexts.workflows.infrastructure.strata_vision import local_reader
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from .google_reasoning_bank import google_reasoning_bank_application
 from .guided_answers import _native_slot_pool
@@ -24,7 +25,7 @@ def _transcription_memory(library, identifier):
 
 
 def transcribe_regions(*, manifest, destination, local_url, model, direct, selected, examples,
-                       memory_id, library, max_tokens, vision_only, max_pixels):
+                       memory_id, library, max_tokens, vision_only, max_pixels, strata_vision_tokens=None):
     url = urlsplit(local_url)
     if (url.hostname not in ("localhost", "127.0.0.1", "::1") or url.scheme not in ("http", "https")
             or url.username or url.password or url.query or url.fragment):
@@ -38,9 +39,10 @@ def transcribe_regions(*, manifest, destination, local_url, model, direct, selec
     if modalities is not None and "image" not in modalities:
         raise ValueError("Server does not advertise image input for this model")
     endpoint.configure_output(destination, max_tokens)
+    reader = local_reader(url.port or (443 if url.scheme == "https" else 80), model, strata_vision_tokens)
     return read_paper_images(endpoint, manifest, destination, guided=not direct, selected=selected,
                              examples=examples, memory=memory, read_program=None if vision_only or direct else read_paper_region,
-                             render_program=render_paper_region, max_pixels=max_pixels)
+                             render_program=render_paper_region, max_pixels=max_pixels, reader=reader)
 
 
 def learn_readings(*, assessments, library, local_url, model, answers=False):

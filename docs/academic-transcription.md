@@ -15,10 +15,22 @@ python -m lib.paper_recognition read --input papers/regions.jsonl --model $env:V
 ```
 
 - `kind` 取 `equation`、`table` 或 `paragraph`。同一文件中的 `latex` 以及其他标注不会进入当前题请求。结构提示默认开启。用 `--vision-only` 只产出视觉稿。用 `--direct` 对照无示范、不开思考的直接识别。每个实验使用独立输出目录，同一目录只复用请求一致的收据。
-- `--max-image-pixels` 控制发包前的像素上限。默认 2,097,152。若服务端另有缩图限制，按较小值设置。服务没有提供视觉处理结果时，不能把发包尺寸当作视觉编码器的实际输入尺寸。
+- `--max-image-pixels` 控制发包前的像素上限，默认 2,097,152。视觉服务还有独立的单图预算。加大发包像素不一定能增加模型看见的细节。
 - 主字太小、模糊、低对比度或空白会触发复核。存在可用文字层时尝试从原 PDF 在同一矩形重新渲染一次。仍不可读的区域记作 `requires_better_image`，不发识别请求。此时应找更清楚的扫描件，或缩小范围后重做，避免剪掉相关上下标、单位和注释。
 - PDF 的原始字符顺序、保留列位的文本、可提取的表格网格与公式标记一并作为对照。字符层可能有编码问题。缺文字层、模型未能判定、输出截断或结构冲突时保留已有稿件待复核。没有发现这些问题也只记为 `unverified`。
 - 每个区域目录内有 `reading.json`、`01-teacher.json` 和实际发生核对时的 `recheck/01-teacher.json`。分别查看 `draft.program`、`draft.visual_draft`、`draft.transcript`、`draft.readability`。调用与耗时按原始收据统计，恢复不产生相同的二次消费。收据包含图像和模型原始输出，仅本地留存。
+
+## 按本机 Strata 的视觉预算检查 Qwen4
+
+清单中的图片默认已经裁好。若手头只有整页图，给该行加上 `"image_scope":"page"`，仍须提供原 PDF、页码和目标矩形。整页图须与 PDF 同页、同方向、无额外裁边。一个矩形对应一个识别任务，位置可以来自已有版面解析。整页模式需要启用程序提取，不与 `--direct` 或 `--vision-only` 合用。
+
+程序先估算整页缩放后目标区域的字高、边缘与对比度，再从原 PDF 单独渲染矩形，把单图预算留给这一处。已有裁图在缩放后不可读时也会尝试重渲染。复查仍不清晰就保留失败依据，跳过识别。扫描图缺失的笔画不能靠放大恢复。跨行公式保留整行关系，过密表格可按行组重新选框并保留表头。
+
+本机 Qwen4 自动读取当前端口对应的 Strata 视觉子进程参数。若进程尚未拉起或权限不足，核对实际配置后可显式传入 `--strata-vision-tokens 300`。数值仅用于镜像当前配置，不会调高引擎限额。未识别且未指定时只有客户端清晰度指标。旧收据按原配置重放，更换视觉配置请另用输出目录。
+
+- `draft.readability.initial.strata` 与 `final.strata` 分别记录处理前后按服务端算法重建的视觉输入。`canvas` 包含补边，`content` 排除补边，`size` 是待识别区域，`glyph_height` 是估计字高。计算依据为 [Strata 图像预处理](https://github.com/Niko1221/Strata/blob/84b1e8307f5447a2f4a86113b9dedf1556db9506/terminal/tools/vision/own/image_prep.cpp#L41-L60)和[缩放实现](https://github.com/Niko1221/Strata/blob/84b1e8307f5447a2f4a86113b9dedf1556db9506/terminal/tools/vision/own/image_resize.cpp#L143-L213)。
+- `draft.readability.encoder` 只读与发包图像摘要匹配的本机 SVE1 缓存头。`matched` 表示实测网格与预测一致，不证明转录正确。缓存缺失或来源不唯一时记 `unobserved`，无法声称实测。网格冲突或缓存结构无效会转入 `requires_correction`。
+- 简单表格的两稿都漏掉列声明，且行数与各行列数完全一致时，程序只补排版声明。`draft.model_transcript` 保留核对稿原文，`draft.format_repair` 记录修整版本。含跨行、跨列或嵌套结构的表格不会自动补列。
 
 ## 从核验过的双稿制作训练集
 

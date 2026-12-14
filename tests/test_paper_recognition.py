@@ -6,10 +6,74 @@ from PIL import Image, ImageDraw, ImageFont
 import pytest
 
 from lib.bootstrap.visual_latex import build_visual_latex
+from lib.contexts.datasets.contracts import restore_column_spec, visual_latex_issues
 from lib.contexts.workflows.application.answer_contrast import learn_answer_contrast
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
 from lib.contexts.workflows.domain.experience_evolution import digest
 from lib.contexts.workflows.infrastructure.paper_recognition import assessed_readings, read_paper_images
+from lib.contexts.workflows.infrastructure.strata_vision import StrataVision, observed_grid
+
+
+def test_qwen4_preprocessing_matches_strata_native_grids(tmp_path):
+    import struct
+
+    reader = StrataVision(300)
+    # Real SVE1 observations for the full page and two different crop aspect ratios.
+    assert reader.canvas((1786, 2526)) == (448, 640)
+    assert reader.canvas((3739, 823)) == (1152, 256)
+    canvas, box = reader.preview(Image.new("RGB", (1781, 479), "white"))
+    assert canvas.size == (1056, 256) and box == (52, 0, 1004, 256)
+    assert canvas.getpixel((51, 80)) == (0, 0, 0) and canvas.getpixel((52, 80)) == (255, 255, 255)
+    name = "a" * 32
+    folder = tmp_path / "strata-vision-test"
+    folder.mkdir()
+    header = folder / (name + ".sve")
+    header.write_bytes(struct.pack("<4s4I", b"SVE1", 280, 14, 20, 1) + bytes(280 * 4))
+    assert observed_grid(name, [14, 20], root=tmp_path)["status"] == "matched"
+    assert observed_grid(name, [20, 14], root=tmp_path)["status"] == "mismatch"
+    header.write_bytes(header.read_bytes()[:20])
+    assert observed_grid(name, [14, 20], root=tmp_path)["status"] == "invalid"
+
+
+def test_page_preflight_isolates_region_and_never_submits_failed_rerenders(tmp_path):
+    page = Image.new("RGB", (1600, 2000), "white")
+    ImageDraw.Draw(page).text((200, 400), "letter height 16", font=ImageFont.load_default(size=16), fill="black")
+    page.save(tmp_path / "p.png")
+    page.save(tmp_path / "p.pdf")
+    region = dict(id="p", paper_id="paper", kind="paragraph", page=1, image="p.png",
+                  image_scope="page", pdf="p.pdf", bbox=[40, 90, 140, 120])
+    manifest = tmp_path / "regions.jsonl"
+    manifest.write_text(json.dumps(region), encoding="utf8")
+    endpoint = _endpoint("letter height 16", "KEEP_ORIGINAL")
+
+    def run(directory, crop):
+        read_paper_images(endpoint, manifest, directory, guided=True, reader=StrataVision(300),
+                          read_program=lambda *args: dict(status="extracted", marks={}, text="letter height 16",
+                                                         page_size=[400, 500], bbox=region["bbox"]),
+                          render_program=lambda *args: crop)
+        return json.loads((directory / digest("p") / "reading.json").read_bytes())["draft"]
+
+    assert run(tmp_path / "low", page)["status"] == "requires_better_image"
+    assert not endpoint.calls
+    local = Image.new("RGB", (500, 150), "white")
+    ImageDraw.Draw(local).text((30, 30), "letter height 16", font=ImageFont.load_default(size=40), fill="black")
+    draft = run(tmp_path / "clear", local)
+    assert draft["readability"]["initial"]["strata"]["status"] == "review"
+    assert draft["readability"]["final"]["strata"]["status"] == "clear"
+    assert draft["readability"]["source_sha256"] != draft["image_sha256"]
+    assert draft["readability"]["rerendered"] and len(endpoint.calls) == 2
+
+
+def test_missing_table_preamble_requires_both_flat_grids_to_agree():
+    bad = r"\begin{tabular} A & B & C \\ 2 & 73.0 & 5 \\ \end{tabular}"
+    revised = bad.replace("73.0", "73.3")
+    assert "table_preamble_missing" in visual_latex_issues("table", bad)
+    fixed = restore_column_spec(bad, revised)
+    assert fixed.replace("{lcc}", "") == revised and fixed != revised
+    assert not visual_latex_issues("table", fixed)
+    assert restore_column_spec(bad.replace("& B", ""), revised) == revised
+    nested = bad.replace("A", r"\multicolumn{2}{c}{A}")
+    assert restore_column_spec(nested, nested) == nested
 
 
 @pytest.fixture

@@ -42,11 +42,39 @@ def visual_latex_issues(kind: str, transcript: str) -> list[str]:
         issues.append("expected_display_math")
     if kind == "table" and not (source.startswith(r"\begin{tabular}") and source.endswith(r"\end{tabular}")):
         issues.append("expected_tabular")
-    elif kind == "table" and _unused_columns(source):
-        issues.append("table_column_count_disagrees")
+    elif kind == "table":
+        if not re.match(r"\\begin\{tabular\}\s*(?:\[[tbc]\]\s*)?\{(?!\s*\})", source):
+            issues.append("table_preamble_missing")
+        elif _unused_columns(source):
+            issues.append("table_column_count_disagrees")
     if kind == "paragraph" and source.startswith("$$") and source.endswith("$$"):
         issues.append("paragraph_in_display_math")
     return issues
+
+
+def restore_column_spec(visual, reconciled):
+    """Complete a missing preamble only if both flat drafts agree on every row width."""
+    header, footer = r"\begin{tabular}", r"\end{tabular}"
+
+    def layout(text):
+        text = text.strip()
+        if not text.startswith(header) or not text.endswith(footer):
+            return None
+        body = text[len(header):-len(footer)].strip()
+        if body.startswith(("{", "[")) or re.search(r"%|\\(?:begin|end|verb|cr|multi|span|omit|newline|tabularnewline)", body):
+            return None
+        body = re.sub(r"\\(?:hline|toprule|midrule|bottomrule)\b", "", body)
+        rows = [line.strip() for line in body.split(r"\\")]
+        if rows and not rows[-1]:
+            rows.pop()
+        counts = [row.replace(r"\&", "").count("&") + 1 for row in rows]
+        if len(counts) >= 2 and len(set(counts)) == 1 and counts[0] > 1:
+            return len(counts), counts[0]
+
+    shape = layout(reconciled)
+    if shape and layout(visual) == shape:
+        return reconciled.replace(header, header + "{l" + "c" * (shape[1] - 1) + "}", 1)
+    return reconciled
 
 
 def _unused_columns(source):

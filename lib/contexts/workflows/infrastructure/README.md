@@ -2,6 +2,8 @@
 
 `paper_recognition.py` 检查发送前的清晰度，管理两份独立推理收据与原图摘要，重新打开时验证输入和输出。训练数据通过组合根投影。
 
+`strata_vision.py` 读取当前本机 Qwen4 视觉进程的单图预算，重建缩图与补边，并用对应图像的 SVE1 头核对实际网格。整页图按目标矩形从 PDF 重渲染，说明见[论文识别](../../../../docs/academic-transcription.md)。
+
 `cli_repository_queue.py` 在共用的 SQLite 投递队列上保存题目计划、各版本用量和采用决定。原始响应只保存在任务目录。启动器与恢复见[持续处理仓库任务](../../../../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
 
 `cli_repository_lessons` 通过只读重放核对同题尝试、公开工具收据与续接父稿。`GoogleReasoningBank.learn_contrast` 将同题记录交给上游 MaTTS 并保存候选或无更新收据。完整请求仍保留在任务目录。回归见 `tests/test_repository_trajectory.py` 和 `tests/test_google_reasoning_bank.py`。

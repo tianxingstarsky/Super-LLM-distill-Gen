@@ -3,6 +3,8 @@
 `visual_latex.py` defines the shared transcription request, non-executing LaTeX
 checks, inspected region contract and learner-visible pair. Recognition and
 training use the same prompt and structural checks through `datasets/contracts.py`.
+For flat tables, `restore_column_spec` can fill in a missing column specification
+only when both drafts have the same rectangular grid. Cell text stays intact.
 See [release checks](../../../../tests/test_visual_latex.py).
 
 `visual_readability.py` screens a decoded PIL text crop without file access or

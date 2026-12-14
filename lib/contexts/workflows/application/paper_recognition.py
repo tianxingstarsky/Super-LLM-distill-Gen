@@ -3,7 +3,7 @@ from hashlib import sha256
 from base64 import b64decode
 import json
 
-from lib.contexts.datasets.contracts import visual_latex_issues, visual_latex_prompt
+from lib.contexts.datasets.contracts import restore_column_spec, visual_latex_issues, visual_latex_prompt
 from lib.contexts.documents.contracts import mark_disagreements
 from lib.prompts.workflow_paper_transcription import PAPER_COMPARISON, PAPER_TRANSCRIPTION, READING, RECONCILE, STRUCTURE
 from ..domain.tutor_material import material
@@ -66,6 +66,11 @@ def read_region(region, image, *, submit, guided=True, examples=(), memory=None,
         comparison = {"comparison": PAPER_COMPARISON, "program": program, "decision": state,
                       "visual_draft": choice["message"].get("content") or ""}
         issues.extend(mark_disagreements(program["marks"], transcript))
+        if kind == "table" and state in ("retained", "revised"):
+            formatted = restore_column_spec(comparison["visual_draft"], transcript)
+            if formatted != transcript:
+                comparison.update(model_transcript=transcript, format_repair="flat-tabular/1")
+                transcript = formatted
     issues.extend(visual_latex_issues(kind, transcript))
     return {"id": region["id"], "paper_id": region["paper_id"], "page": region["page"],
             "kind": kind, "image_sha256": image_sha, "protocol": PAPER_TRANSCRIPTION if guided else "direct/1",

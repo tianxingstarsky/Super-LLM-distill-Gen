@@ -9,12 +9,13 @@ from math import sqrt
 from filelock import FileLock
 
 from lib.io_utils import atomic_json
-from lib.contexts.datasets.contracts import visual_readability
+from lib.contexts.datasets.contracts import restore_column_spec, visual_readability
 from ..application.paper_recognition import image_identity, read_region
 from ..domain.experience_evolution import digest
 from ..domain.tutor_material import unpack
 from .tutor_dialogue_records import RecordedDialogue, _digest
 from .tutor_images import freeze_image, local_file
+from .strata_vision import observed_grid
 
 
 def _regions(path):
@@ -40,19 +41,33 @@ def _examples(path, region, image):
     return []
 
 
-def prepare_crop(image, program, max_pixels, rerender=None):
+def prepare_crop(image, program, max_pixels, rerender=None, *, reader=None, page=False):
     """Measure the actual encoded crop, retry from a PDF only, never upscale a bitmap."""
     from PIL import Image
 
-    def measure(source):
+    def measure(source, *, full_page=False):
         scale = min(1, sqrt(max_pixels / (source.width * source.height)))
         if scale < 1:
             size = tuple(max(1, int(d * scale)) for d in source.size)
             source = source.resize(size, Image.Resampling.LANCZOS)
+        bounds = None
+        if full_page:
+            width, height = program["page_size"]
+            x0, y0, x1, y1 = program["bbox"]
+            bounds = (x0 / width, y0 / height, x1 / width, y1 / height)
         score = visual_readability(source)
+        visible = source.size
+        if reader:
+            visual = reader.inspect(source, page_box=bounds)
+            score["strata"] = visual
+            visible = tuple(min(a, b) for a, b in zip(source.size, visual["content"]))
+            if visual["status"] != "clear":
+                score["status"] = "review"
+                score["issues"].extend("strata_" + issue for issue in visual["issues"])
         if program and "small_type_pt" in program:
             x0, y0, x1, y1 = program["bbox"]
-            small_type = program["small_type_pt"] * min(source.width / (x1 - x0), source.height / (y1 - y0))
+            pdf_size = program["page_size"] if full_page else (x1-x0, y1-y0)
+            small_type = program["small_type_pt"] * min(a / b for a, b in zip(visible, pdf_size))
             score["small_type_px"] = round(small_type, 2)
             if small_type < 10:
                 score["status"] = "review"
@@ -61,11 +76,16 @@ def prepare_crop(image, program, max_pixels, rerender=None):
 
     if type(max_pixels) is not int or max_pixels < 1:
         raise ValueError("Expected a positive input pixel budget")
+    if page and (not program or not rerender or "page_size" not in program):
+        raise ValueError("A full-page input requires a PDF, region coordinates and local rendering")
     with Image.open(BytesIO(b64decode(image.split(",", 1)[1]))) as original:
-        crop, score = measure(original)
+        crop, score = measure(original, full_page=page)
         audit = dict(source_sha256=image_identity(image), source_size=list(original.size),
                      max_pixels=max_pixels, initial=score, rerendered=False)
-        if score["status"] != "clear" and rerender and program and program["status"] == "extracted":
+        if page or (score["status"] != "clear" and rerender and program and program["status"] == "extracted"):
+            if program["status"] == "unsupported_coordinate_space":
+                raise ValueError("Cannot locate the requested crop on this PDF page")
+            audit["reason"] = "low_readability" if score["status"] != "clear" else "isolate_region"
             crop, score = measure(rerender())
             audit["rerendered"] = True
         if crop is not original:
@@ -76,7 +96,7 @@ def prepare_crop(image, program, max_pixels, rerender=None):
 
 
 def read_paper_images(endpoint, manifest, destination, *, guided, selected=None, examples=None, memory=None,
-                      read_program=None, render_program=None, max_pixels=2_097_152):
+                      read_program=None, render_program=None, max_pixels=2_097_152, reader=None):
     if not guided and (examples or memory or read_program):
         raise ValueError("A direct reading cannot use demonstrations or learned advice")
     destination.mkdir(parents=True, exist_ok=True)
@@ -95,10 +115,27 @@ def read_paper_images(endpoint, manifest, destination, *, guided, selected=None,
         pdf = local_file(manifest.parent, row["pdf"]) if read_program else None
         program = read_program(pdf, row["page"], row["bbox"], row["kind"]) if read_program else None
         render = (lambda: render_program(pdf, program, max_pixels)) if program and render_program else None
-        image, quality = prepare_crop(image, program, max_pixels, render)
+        scope = row.get("image_scope", "region")
+        if scope not in ("page", "region"):
+            raise ValueError("Expected page or region for image_scope")
         directory = destination / digest(key)
         directory.mkdir(exist_ok=True)
         with FileLock(str(directory / "reading.lock")):
+            output = directory / "reading.json"
+            saved = json.loads(output.read_bytes()) if output.is_file() else None
+            if saved and saved["draft"].get("program") is not None and "page_size" not in saved["draft"]["program"]:
+                # A frozen, pre-profile reading cannot acquire a different input on replay.
+                if scope != "region" or not read_program:
+                    raise ValueError("Reading changed. Use a new output directory")
+                program.pop("page_size", None)
+            use_reader = reader
+            if saved:
+                frozen = saved["draft"]["readability"]["initial"].get("strata")
+                if frozen is None:
+                    use_reader = None
+                elif (not reader or (reader.min_tokens, reader.max_tokens) != (frozen["min_tokens"], frozen["max_tokens"])):
+                    raise ValueError("The Strata image profile changed. Use a new output directory")
+            image, quality = prepare_crop(image, program, max_pixels, render, reader=use_reader, page=scope == "page")
             receipts = []
 
             def submit(messages, image, *, recheck=False):
@@ -114,6 +151,12 @@ def read_paper_images(endpoint, manifest, destination, *, guided, selected=None,
             else:
                 draft = read_region(row, image, submit=submit, guided=guided, program=program,
                                     examples=_examples(examples, row, image) if examples else (), memory=memory)
+                if use_reader:
+                    quality["encoder"] = (saved["draft"]["readability"]["encoder"] if saved and saved["calls"]
+                                          else observed_grid(draft["image_sha256"], quality["final"]["strata"]["grid"]))
+                    if quality["encoder"]["status"] in ("invalid", "mismatch"):
+                        draft["issues"].append("strata_grid_mismatch")
+                        draft["status"] = "requires_correction"
             draft["readability"] = quality
             calls = [json.loads(file.read_bytes()) for file in receipts]
             tokens = Counter()
@@ -122,10 +165,11 @@ def read_paper_images(endpoint, manifest, destination, *, guided, selected=None,
             summary = {"draft": draft, "sha256": digest(draft), "model": endpoint.model,
                        "receipt_sha256": [_digest(call) for call in calls],
                        "calls": len(calls), "usage": dict(tokens), "seconds": sum(c["elapsed_seconds"] for c in calls)}
-            output = directory / "reading.json"
-            if output.exists() and json.loads(output.read_bytes()) != summary:
-                raise ValueError("Reading changed. Use a new output directory")
-            atomic_json(output, summary)
+            if saved:
+                if saved != summary:
+                    raise ValueError("Reading changed. Use a new output directory")
+            else:
+                atomic_json(output, summary)
             counts[draft["status"]] += 1
     if not seen or selected and seen != set(selected):
         raise ValueError("Missing requested paper regions")
@@ -158,8 +202,13 @@ def assessed_readings(path, *, with_image=False):
                     or not image or image_identity(image) != row["image_sha256"]):
                 raise ValueError("Reading receipt is incomplete or changed")
             outputs.append(response["choices"][0]["message"]["content"])
-        if (outputs[0] != row.get("visual_draft", row["transcript"])
-                or row["transcript"] != (outputs[-1].strip() if row.get("decision") == "revised" else outputs[0])
+        expected = outputs[-1].strip() if row.get("decision") == "revised" else outputs[0]
+        if "format_repair" in row:
+            if (row["kind"] != "table" or row["format_repair"] != "flat-tabular/1"
+                    or row["model_transcript"] != expected):
+                raise ValueError("Unexpected table repair")
+            expected = restore_column_spec(outputs[0], expected)
+        if (outputs[0] != row.get("visual_draft", row["transcript"]) or row["transcript"] != expected
                 or row.get("decision") == "retained" and outputs[-1].strip() not in ("KEEP_ORIGINAL", outputs[0].strip())):
             raise ValueError("Transcript does not match the recorded inference")
         if with_image:
