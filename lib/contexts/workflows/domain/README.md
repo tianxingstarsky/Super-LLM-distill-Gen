@@ -1,6 +1,6 @@
 # 工作流规则
 
-`repository_evolution.py` 区分可学习的失败和缺失证据，按相同题面、不同经验版本的配对结果判断是否采用。验证见 `tests/test_repository_evolution.py`。
+`repository_evolution.py` 决定同题探索范围和完整补丁的交付优先级，按新题的配对结果判断是否采用经验。`repository_trajectory.py` 将修订、公开核查与撤回记录投影成无源码的对照证据。验证见 `tests/test_repository_evolution.py` 和 `tests/test_repository_trajectory.py`。
 
 `RepositoryHistory` 在内存中保存编辑分支、按代码摘要区分的回归结果和保留断言，恢复指定版时重放该分支编辑并校验摘要。断言执行由应用层调用隔离环境。
 

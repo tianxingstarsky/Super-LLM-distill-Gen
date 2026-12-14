@@ -200,9 +200,10 @@ class RepositoryHistory:
         return {0: "passed", 1: "failed"}.get(public[digest]["exit_code"], "unknown")
 
     def last_passing_revision(self, public):
+        empty = dialogue_digest({})
         for digest in reversed(public):
             revision = self.by_digest[digest]
-            if revision and self.public_status(public, digest) == "passed" and self.checked(revision):
+            if digest != empty and self.public_status(public, digest) == "passed" and self.checked(revision):
                 return revision
         return None
 

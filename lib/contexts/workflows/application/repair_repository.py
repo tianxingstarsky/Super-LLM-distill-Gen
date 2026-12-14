@@ -25,6 +25,8 @@ class RepairRepository:
         runner="pytest",
         demonstrations=(),
         before_request=None,
+        resume_draft=None,
+        capture_draft=None,
     ):
         self.draft = draft
         self.dialogue, self.system, self.tools = dialogue, system, tools
@@ -40,9 +42,17 @@ class RepairRepository:
         self.reserve_delivery = reserve_delivery
         self.recovery = recovery
         self.before_request = before_request
+        self.capture_draft = capture_draft
+        self.previous_dialogue = ()
+        if resume_draft:
+            self.previous_dialogue = resume_draft["dialogue"]
+            draft.changes = resume_draft["edits"].copy()
         self.restoration = None
         self.failed_examples = set()
         self.history = RepositoryHistory(draft, runner=runner if recovery else None) if learning else None
+        if resume_draft:
+            for code in resume_draft["active_checks"]:
+                self.history.retain(code)
         self.demonstrations = demonstrations if learning else ()
 
     def _apply(self, name, args):
@@ -251,6 +261,7 @@ class RepairRepository:
         messages = [
             dict(role="system", content=self.system),
             *self.demonstrations,
+            *self.previous_dialogue,
             dict(role="user", content=problem),
         ]
         ids = set()
@@ -296,6 +307,14 @@ class RepairRepository:
             submission["evidence"] = self._evidence()
             if self.restoration:
                 submission["recovery"] = self.restoration
+        if self.capture_draft:
+            # This snapshot predates independent evaluation. No verdict or hidden test
+            # output can enter the next author's conversation through this channel.
+            self.capture_draft(
+                dialogue=messages[1 + len(self.demonstrations):],
+                edits=self.draft.changes.copy(),
+                active_checks=list(self.history.checks),
+            )
         return submission
 
 

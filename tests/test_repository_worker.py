@@ -1,5 +1,6 @@
 """Exercise the actual SQLite queues across restarts. No model or Docker calls."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -127,3 +128,66 @@ def test_crash_during_induction_and_adoption_never_change_an_inflight_plan(tmp_p
         with store.db:
             store.decide(new["id"], [], "reject")
         assert store.active() == ["edition:1"]
+
+
+def test_contrast_reserves_one_issue_without_consuming_failures_or_reusing_the_source(tmp_path):
+    with RepositoryQueue(tmp_path) as store:
+        store.initialize()
+        group = dict(issue=dialogue_digest("source"), episodes=[{"id": "a"}, {"id": "b"}])
+        with store.db:
+            store.remember(dict(issue="ordinary"))
+            store.remember(group)
+        cycle = store.begin_cycle(3)
+        assert cycle["failures"] == [group]
+        store.end_cycle(cycle["id"], ["contrast:1"])
+        assert store.progress()["waiting_failures"] == 1
+        source = store.plan("seen", SimpleNamespace(problem="source", digest="a"))
+        assert not source["trial"] and source["exclude_comparison"]
+        task = SimpleNamespace(problem="future", digest="b")
+        assert store.plan("future", task)["trial"]["sources"] == [group["issue"]]
+        with store.db:
+            store.remember(dict(issue=dialogue_digest("future")))
+        assert not store.plan("future", task)["trial"]
+
+
+def test_adaptive_recovers_only_a_checked_patch_and_counts_every_arm_once(tmp_path, monkeypatch):
+    settings = dict(_paths(tmp_path), matts="adaptive", evolve_after=0)
+    queue = settings["out"]
+    (settings["inbox"] / "batch.jsonl").write_text('{"project":"easy"}\n{"project":"hard"}\n')
+    monkeypatch.setattr(LocalRepositoryWorker, "load", lambda _, row: SimpleNamespace(
+        problem=row["project"], digest=dialogue_digest(row)
+    ))
+    attempts = []
+
+    def dispatch(pack, *, out, capture_draft=None, resume_draft=None, **kwargs):
+        attempts.append((pack.problem, out.name))
+        if capture_draft:
+            capture_draft(original=pack.problem)
+        else:
+            assert resume_draft == {"original": "hard"}
+        (out / "inputs.json").write_text('{"output":{}}')
+        requests = out / "author/requests"
+        requests.mkdir(parents=True)
+        (requests / "01-assistant.json").write_text(json.dumps(dict(
+            status="complete", response=dict(usage=dict(total_tokens=17)), elapsed_seconds=0.5
+        )))
+        good = dict(status="passed", total=2, failures=0, errors=0, skipped=0, exit_code=0, ok=True)
+        bad = dict(good, status="failed", failures=1, exit_code=1, ok=False)
+        failed = pack.problem == "hard" and out.name == "control"
+        return dict(
+            status="holdout_failed" if failed else "checks_passed",
+            baseline=dict(public=good, holdout=bad),
+            candidate=dict(public=good, holdout=bad if failed else good),
+            usage=JobFiles(out).usage(), activity=dict(submitted=True),
+            evidence=dict(public="passed", checks={}),
+        )
+
+    monkeypatch.setattr("lib.bootstrap.cli_repository_worker.run_repository_pack", dispatch)
+    report = run_repository_worker(**settings)
+    assert report == run_repository_worker(**settings)
+    assert attempts == [("easy", "control"), ("hard", "control"), ("hard", "refine")]
+    assert report["accepted"] == 2 and report["total_tokens"] == 51
+    assert report["exploration"] == dict(tasks=1, first_pass=0, recovered=1, unresolved=0)
+    assert "/refine/submission.json" in (queue / "accepted.jsonl").read_text()
+    with pytest.raises(ValueError, match="checkpoint_mismatch"):
+        run_repository_worker(**dict(settings, matts="parallel"))

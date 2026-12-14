@@ -91,7 +91,7 @@ _METRICS = ("calls", "total_tokens", "elapsed_seconds", "unconfirmed")
 def _arm_usage(folder):
     return {
         name: JobFiles(folder / name).usage()
-        for name in ("control", "trial")
+        for name in ("control", "trial", "independent", "refine")
         if (folder / name).is_dir()
     }
 
@@ -152,7 +152,11 @@ class RepositoryQueue(ProductionStore):
     def remember(self, failure):
         if failure:
             self.db.execute(
-                "INSERT OR IGNORE INTO observations(issue,observation) VALUES (?,?)",
+                """INSERT INTO observations(issue,observation) VALUES (?,?)
+                   ON CONFLICT(issue) DO UPDATE SET observation=excluded.observation
+                   WHERE observations.cycle IS NULL
+                   AND json_type(observations.observation, '$.episodes') IS NULL
+                   AND json_type(excluded.observation, '$.episodes') = 'array'""",
                 (failure["issue"], _canonical(failure)),
             )
 
@@ -182,6 +186,9 @@ class RepositoryQueue(ProductionStore):
 
     def plan(self, key, pack):
         issue = dialogue_digest(pack.problem)
+        known = self.db.execute(
+            "SELECT 1 FROM observations WHERE issue=?", (issue,)
+        ).fetchone()
         row = self.db.execute(
             "SELECT job,pack,plan FROM plans WHERE issue=? OR job=?", (issue, key)
         ).fetchone()
@@ -190,13 +197,15 @@ class RepositoryQueue(ProductionStore):
                 raise ValueError("duplicate_repository_issue")
             if row[1] != pack.digest:
                 raise ValueError("repository_pack_changed")
-            return json.loads(row[2])
-        known = self.db.execute(
-            "SELECT 1 FROM observations WHERE issue=?", (issue,)
-        ).fetchone()
-        plan = dict(
-            issue=issue, stable=self.active(), trial=None if known else self.trial()
-        )
+            frozen = json.loads(row[2])
+            if known and frozen["trial"]:
+                frozen["trial"] = None
+                frozen["exclude_comparison"] = True
+            return frozen
+        pending = self.trial()
+        plan = dict(issue=issue, stable=self.active(), trial=None if known else pending)
+        if known and pending:
+            plan["exclude_comparison"] = True
         with self.db:
             self.db.execute(
                 "INSERT INTO plans VALUES (?,?,?,?)",
@@ -207,12 +216,19 @@ class RepositoryQueue(ProductionStore):
     def begin_cycle(self, size, *, before_reserve=None):
         if not size or self.trial():
             return None
+        # Each contrast contains a complete same-issue group. Ordinary failures
+        # still need a full batch, and must never get folded into that group.
         rows = self.db.execute(
-            "SELECT seq,observation FROM observations WHERE cycle IS NULL ORDER BY seq LIMIT ?",
-            (size,),
+            "SELECT seq,observation FROM observations WHERE cycle IS NULL "
+            "AND json_type(observation,'$.episodes') IS NOT NULL ORDER BY seq LIMIT 1"
         ).fetchall()
-        if len(rows) < size:
-            return None
+        if not rows:
+            rows = self.db.execute(
+                "SELECT seq,observation FROM observations WHERE cycle IS NULL ORDER BY seq LIMIT ?",
+                (size,),
+            ).fetchall()
+            if len(rows) < size:
+                return None
         if before_reserve:
             before_reserve()
         stable = self.active()
@@ -278,8 +294,9 @@ class RepositoryQueue(ProductionStore):
         cycles = dict(
             self.db.execute("SELECT status,count(*) FROM cycles GROUP BY status")
         )
-        (waiting,) = self.db.execute(
-            "SELECT count(*) FROM observations WHERE cycle IS NULL"
+        waiting, contrasts = self.db.execute(
+            "SELECT count(*),count(json_type(observation,'$.episodes')) "
+            "FROM observations WHERE cycle IS NULL"
         ).fetchone()
         last = self.db.execute(
             "SELECT id,status,parent,lessons,comparisons,error FROM cycles ORDER BY id DESC LIMIT 1"
@@ -295,7 +312,8 @@ class RepositoryQueue(ProductionStore):
                 error=last[5],
             )
         return dict(
-            active=self.active(), latest=latest, cycles=cycles, waiting_failures=waiting
+            active=self.active(), latest=latest, cycles=cycles, waiting_failures=waiting - contrasts,
+            waiting_contrasts=contrasts,
         )
 
     def record_usage(self, key, arms):
@@ -340,6 +358,7 @@ class RepositoryQueue(ProductionStore):
         ):
             pending = _arm_usage(self.root / "jobs" / key)
             for name, usage in pending.items():
+                arms.setdefault(name, dict.fromkeys(_METRICS, 0))
                 for field in _METRICS:
                     arms[name][field] += usage[field]
             summary["unconfirmed_jobs"] += int(bool(_combined(pending)["unconfirmed"]))
@@ -347,6 +366,19 @@ class RepositoryQueue(ProductionStore):
         for usage in arms.values():
             usage["elapsed_seconds"] = round(usage["elapsed_seconds"], 3)
         summary.update(total, arms=arms)
+        if "independent" in arms or "refine" in arms:
+            # Include only settled searches. A control and its alternatives share one issue.
+            count, first, recovered = self.db.execute(
+                """SELECT count(*),
+                          count(CASE WHEN json_extract(record,'$.submission') LIKE '%/control/%' THEN 1 END),
+                          count(CASE WHEN json_extract(record,'$.submission') LIKE '%/independent/%'
+                                       OR json_extract(record,'$.submission') LIKE '%/refine/%' THEN 1 END)
+                   FROM jobs WHERE key IN
+                       (SELECT job FROM arm_usage WHERE arm IN ('independent','refine'))"""
+            ).fetchone()
+            summary["exploration"] = dict(
+                tasks=count, first_pass=first, recovered=recovered, unresolved=count - first - recovered
+            )
         for key, value in evolution["usage"].items():
             summary[key] += value
         summary["elapsed_seconds"] = round(summary["elapsed_seconds"], 3)

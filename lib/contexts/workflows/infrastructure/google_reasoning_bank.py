@@ -13,8 +13,10 @@ from filelock import FileLock
 
 from lib.contexts.workflows.domain.experience_evolution import FORMAT_VERSION, digest, validate_scope, validate_experience_text
 from lib.contexts.workflows.domain.reasoning_bank import memory_context_assignments, no_new_memory, verdict_only
+from ..application.repository_learning import repository_lesson_activity
 from ..domain.guided_final_experience import FINAL_TEACHER_ROLE, is_final_teacher_edition
 from lib.io_utils import atomic_json
+from lib.prompts.cli_repository import AUTHOR_PRACTICE, CONTRAST_EVIDENCE, CONTRAST_EVIDENCE_VERSION
 
 
 def _complete_memory_items(parts):
@@ -112,11 +114,36 @@ class GoogleReasoningBank:
         if scope == "review":
             raise ValueError("reasoning_bank_generation_scope_required")
         episode = recorded_episode(observation, user_outcome)
+        return self._learn_episodes(scope, [episode], parent_id=parent_id, observation=observation)
+
+    def learn_contrast(self, scope, episodes, *, parent_id=None):
+        """Persist one MaTTS proposal from distinct attempts with measured outcomes."""
+        validate_scope(scope)
+        if scope == "review":
+            raise ValueError("reasoning_bank_generation_scope_required")
+        if not isinstance(episodes, list) or len(episodes) < 2 or not all(isinstance(e, dict) for e in episodes):
+            raise ValueError("reasoning_bank_contrast_requires_same_task_alternatives")
+        episodes = deepcopy(episodes)
+        ids = [e.get("id") for e in episodes]
+        if any(not isinstance(key, str) or not key.strip() for key in ids) or len(set(ids)) != len(ids):
+            raise ValueError("reasoning_bank_contrast_requires_distinct_episodes")
+        if any(not isinstance(e.get("feedback"), str) or not e["feedback"].strip() for e in episodes):
+            raise ValueError("reasoning_bank_contrast_requires_observed_feedback")
+        return self._learn_episodes(scope, episodes, parent_id=parent_id)
+
+    def _learn_episodes(self, scope, episodes, *, parent_id, observation=None):
+        contrast = observation is None
+        episode = episodes[0]
         parent = self.repository.get_version(parent_id) if parent_id else None
         if parent and no_new_memory(parent.get("text")):
             raise ValueError("reasoning_bank_no_memory_to_adopt")
         if parent and parent["scope"] != scope:
             raise ValueError("experience_evolution_parent_scope_mismatch")
+        repository_contrast = contrast and any("agent_episode_projection_version" in e for e in episodes)
+        if repository_contrast:
+            repository_lesson_activity(scope, episodes, contrast=True)
+            if parent:
+                repository_lesson_activity(scope, parent.get("episodes", []), contrast=parent.get("mode") == "contrast")
         tutor_profile = episode.get("tutor_source", {}).get("profile_sha256")
         if tutor_profile and scope != "answer":
             raise ValueError("tutor_experience_requires_answer_scope")
@@ -131,16 +158,30 @@ class GoogleReasoningBank:
         if parent and is_final_teacher_edition(parent) != final_teacher:
             raise ValueError("final_teacher_experience_parent_role_mismatch")
         policy = self.inductor.policy_identity
-        identity = {"scope": scope, "episode": episode, "binding": self.binding, "parent_id": parent_id}
+        identity = {"scope": scope, "binding": self.binding, "parent_id": parent_id}
+        if contrast:
+            identity.update(mode="contrast", episodes=episodes, parent_sha256=parent["sha256"] if parent else None)
+            if repository_contrast:
+                guidance = AUTHOR_PRACTICE
+                if all(e["status"] == episode["status"] for e in episodes):
+                    guidance += " " + CONTRAST_EVIDENCE
+                identity["contrast_evidence"] = {"version": CONTRAST_EVIDENCE_VERSION, "sha256": digest(guidance)}
+        else:
+            identity["episode"] = episode
         if policy:
             identity["memory_policy"] = policy
-        if (policy and policy["version"] == "1.2.0"
+        if (not contrast and policy and policy["version"] == "1.2.0"
                 and episode["assessment_source"]["kind"] == "recorded_model_autoeval"):
             raw = observation.get("episode", observation)
             verdict = raw.get("review_observation", {}).get("verdict") or raw["review"]["verdict"]
             if verdict_only(verdict.get("reason", "")):
                 identity["skip_reason"] = "verdict_without_evidence"
         source_hash = digest(identity)
+        source_receipt = {"observation_sha256": digest(episodes if contrast else observation)}
+        if contrast:
+            source_receipt.update(episode_ids=[e["id"] for e in episodes], source_sha256=source_hash)
+            if "contrast_evidence" in identity:
+                source_receipt["contrast_evidence"] = identity["contrast_evidence"]
         receipt = self.repository.root / "official-editions" / (source_hash + ".json")
         receipt.parent.mkdir(exist_ok=True)
         with FileLock(str(receipt) + ".lock"):
@@ -154,6 +195,8 @@ class GoogleReasoningBank:
                         raise ValueError("reasoning_bank_learning_receipt_changed")
                     return saved
                 original = self.repository.get_version(saved["edition_id"])
+                if contrast and original.get("source_receipt") != source_receipt:
+                    raise ValueError("reasoning_bank_learning_receipt_changed")
                 if policy and no_new_memory(original["text"]):
                     # Older builds persisted fenced no-change replies as editions. Preserve the original
                     # evidence, and replay its meaning without another inference or modifying that edition.
@@ -166,37 +209,49 @@ class GoogleReasoningBank:
                 return original
             if "skip_reason" in identity:
                 outcome = {"status": "no_update", "scope": scope, "parent_id": parent_id,
-                    "source_receipt": {"observation_sha256": digest(observation)},
+                    "source_receipt": source_receipt,
                     "source_sha256": source_hash, "memory_policy": policy, "reason": identity["skip_reason"],
                     "model_request_receipt": [], "upstream_result": None}
                 outcome["result_sha256"] = digest(outcome)
                 atomic_json(receipt, outcome)
                 return outcome
             generation_scope = FINAL_TEACHER_ROLE if final_teacher else "disclosure_teacher" if teacher_followup else scope
-            result = (self.inductor.induce(episode, generation_scope=generation_scope,
-                current_memory=parent["text"] if parent else "") if policy else self.inductor.induce(episode))
+            context = ({"generation_scope": generation_scope, "current_memory": parent["text"] if parent else ""}
+                       if policy or contrast else {})
+            if repository_contrast:
+                context.update(generation_scope="repository_author", evidence_note=guidance)
+            result = (self.inductor.contrast(episodes, **context) if contrast
+                      else self.inductor.induce(episode, **context))
             raw_items = result["memory"]["memory_items"]
-            if policy and no_new_memory("\n\n".join(raw_items)):
+            # Google's scaling main stores one Markdown response, unlike the single main's list.
+            if contrast:
+                if not isinstance(raw_items, str):
+                    raise ValueError("reasoning_bank_induction_output_invalid")
+                raw_items = [raw_items]
+            if (policy or contrast) and no_new_memory("\n\n".join(raw_items)):
                 outcome = {"status": "no_update", "scope": scope, "parent_id": parent_id,
-                    "source_receipt": {"observation_sha256": digest(observation)},
+                    "source_receipt": source_receipt,
                     "source_sha256": source_hash, "memory_policy": policy,
                     "upstream_result": result, "model_request_receipt": result["model_calls"]}
+                if contrast:
+                    outcome.update(mode="contrast", episodes=episodes)
                 outcome["result_sha256"] = digest(outcome)
                 atomic_json(receipt, outcome)
                 return outcome
-            items = (_complete_memory_items(raw_items) if policy else [text for text in raw_items if text.strip()])
+            items = (_complete_memory_items(raw_items) if policy or contrast else [text for text in raw_items if text.strip()])
             text = validate_experience_text("\n\n".join(items))
             context_assignment = ({"dialogue_context_assignment_version": 1,
                 "dialogue_context_assignments": _dialogue_context_assignments(items)}
                 if policy and policy["version"] in ("1.1.0", "1.2.0") else {})
             edition = self.repository.save({"format_version": FORMAT_VERSION, "scope": scope,
                 "status": "candidate", "label": "Google ReasoningBank", "parent_id": parent_id,
-                "base_text": parent["text"] if policy and parent else "", "text": text,
+                "base_text": context.get("current_memory", ""), "text": text,
                 "summary": "Generalized upstream memory induction" if policy else "Original upstream memory induction",
-                "rules": [], "episodes": [episode], "source_receipt": {"observation_sha256": digest(observation)},
+                "rules": [], "episodes": episodes, "source_receipt": source_receipt,
                 "instruction": "", "quality": "upstream_model_proposed_not_verified",
                 "upstream_memory_items": items, "upstream": result["upstream"],
                 "model_request_receipt": result["model_calls"], "upstream_result": result,
+                **({"mode": "contrast"} if contrast else {}),
                 **context_assignment})
             atomic_json(receipt, {"edition_id": edition["id"], "source_sha256": source_hash})
             return edition

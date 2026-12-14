@@ -4,7 +4,9 @@ from .evolve_repository import propose_repository_evolution, repository_trial_le
 from ..domain.repository_evolution import (
     comparable_repository_control,
     compare_repository_trials,
+    exploration_arms,
     repository_evolution_decision,
+    select_repository_arm,
 )
 
 
@@ -13,10 +15,11 @@ class RepositoryStopRequested(Exception):
 
 
 class RunRepositoryQueue:
-    def __init__(self, *, worker, evolve_after, trial_size):
+    def __init__(self, *, worker, evolve_after, trial_size, matts="off"):
         self.worker = worker
         self.evolve_after = evolve_after
         self.trial_size = trial_size
+        self.matts = matts
 
     def learn(self, store):
         cycle = store.begin_cycle(
@@ -55,21 +58,30 @@ class RunRepositoryQueue:
             try:
                 pack = self.worker.load(row)
                 plan = store.plan(key, pack)
-                control = self.worker.run(key, pack, "control", plan["stable"])
+                # An edition trial always compares two single attempts. Neither its
+                # examples nor its patch can participate in stable delivery.
+                explore = self.matts != "off" and not plan["trial"] and not plan.get("exclude_comparison")
+                draft = {}
+                capture = dict(capture_draft=draft.update) if explore else {}
+                control = self.worker.run(key, pack, "control", plan["stable"], **capture)
                 status = control["summary"]["status"]
-                if status == "checks_passed":
+                selected = "control" if status == "checks_passed" else None
+                arms = exploration_arms(self.matts, control["summary"]) if explore else ()
+                if arms:
+                    selected, failure = self.explore(key, pack, plan, control, draft, arms)
+                if selected:
                     record = dict(
                         key=key,
                         project=row["project"],
-                        status=status,
+                        status="checks_passed",
                         issue=plan["issue"],
                         pack=pack.digest,
                         lessons=plan["stable"],
-                        submission=f"jobs/{key}/control/submission.json",
+                        submission=f"jobs/{key}/{selected}/submission.json",
                     )
                 else:
                     issues.append(status)
-                    if self.evolve_after and control["summary"]["usage"]["calls"]:
+                    if not failure and self.evolve_after and control["summary"]["usage"]["calls"]:
                         failure = self.worker.failure(key, control)
             except RepositoryStopRequested:
                 raise
@@ -83,6 +95,36 @@ class RunRepositoryQueue:
             store.complete(key, record, issues, failure, decision)
             if not self.worker.stopping():
                 self.learn(store)
+
+    def explore(self, key, pack, plan, control, draft, arms):
+        attempts = {"control": control["summary"]}
+        errors = {}
+        for name in arms:
+            if self.worker.stopping():
+                raise RepositoryStopRequested()
+            try:
+                attempt = self.worker.run(
+                    key, pack, name, plan["stable"], exploration=name,
+                    resume_draft=draft if name == "refine" else None,
+                )
+                attempts[name] = attempt["summary"]
+            except RepositoryStopRequested:
+                raise
+            except Exception as error:
+                errors[name] = self.worker.job_error(key, name, error)
+        selected = select_repository_arm(attempts)
+        observation = None
+        if self.evolve_after and len(attempts) > 1:
+            try:
+                observation = self.worker.contrast(key, attempts)
+            except Exception as error:
+                errors["contrast"] = self.worker.job_error(key, "contrast", error)
+        self.worker.record_selection(
+            key, mode=self.matts, selected=selected, errors=errors,
+            outcomes={name: attempt["status"] for name, attempt in attempts.items()},
+            contrast=bool(observation),
+        )
+        return selected, observation
 
     def compare(self, key, pack, plan, control):
         trial = plan["trial"]

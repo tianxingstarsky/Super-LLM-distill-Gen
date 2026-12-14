@@ -110,6 +110,37 @@ def comparable_repository_control(summary):
     )
 
 
+def exploration_arms(mode, summary):
+    """Bound extra work. A technical failure cannot justify another model attempt."""
+    assessment = _assessment(summary)
+    if mode == "off" or not assessment or assessment["missing_tests"]:
+        return ()
+    edited = bool(summary["candidate"])
+    if mode == "adaptive":
+        if summary["status"] == "checks_passed":
+            return ()
+        return ("refine",) if edited else ("independent",)
+    branches = []
+    if mode in ("parallel", "both"):
+        branches.append("independent")
+    if edited and mode in ("sequential", "both"):
+        branches.append("refine")
+    return tuple(branches)
+
+
+def select_repository_arm(attempts):
+    """Prefer the incumbent. Never splice patches or accept a mere drop in failure count."""
+    original = attempts["control"]
+    for name, summary in attempts.items():
+        if (
+            summary["status"] == "checks_passed"
+            and summary["baseline"] == original["baseline"]
+            and comparable_repository_control(summary)
+        ):
+            return name
+    return None
+
+
 def compare_repository_trials(control, trial, *, source_issues):
     """Only a newly completed repair can win. A lost check in any group is a regression."""
     issue = control.get("issue")

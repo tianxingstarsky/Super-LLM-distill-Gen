@@ -21,7 +21,8 @@ from lib.contexts.workflows.infrastructure.cli_repository_input import Repositor
 from lib.contexts.workflows.infrastructure.cli_repository_lessons import repository_attempts
 from lib.io_utils import atomic_json
 from lib.prompts.cli_repository import (
-    DELIVERY_VERSION, FIRST_VERSION, LEARNING_VERSION, VERSION, repository_demonstrations, repository_protocol,
+    DELIVERY_VERSION, EXPLORATION, FIRST_VERSION, LEARNING_VERSION, MATTS_VERSION, VERSION,
+    repository_demonstrations, repository_protocol,
 )
 from lib.contexts.models.contracts import ModelQueueTimeout
 from .cli_practice import local_cli_dialogue, loopback_url
@@ -44,7 +45,8 @@ def learn_repository_attempts(*, attempt, evidence, outcome, library, local_url,
     return {k: proposal[k] for k in ("id", "status", "upstream_memory_items") if k in proposal}
 
 
-def _author(pack, job, options, max_calls, protocol, demonstrations, before_request):
+def _author(pack, job, options, max_calls, protocol, demonstrations, before_request,
+            system, tools, resume_draft, capture_draft):
     work = job.directory
     actions = Counter()
     first_edit = None
@@ -73,7 +75,6 @@ def _author(pack, job, options, max_calls, protocol, demonstrations, before_requ
         )
 
     dialogue = local_cli_dialogue(work / "author", resume=True, **options)
-    system, tools = repository_protocol(protocol)
     agent = RepairRepository(
         RepositoryDraft(pack.files, pack.package),
         dialogue=dialogue,
@@ -86,6 +87,8 @@ def _author(pack, job, options, max_calls, protocol, demonstrations, before_requ
         runner=pack.runner,
         demonstrations=demonstrations,
         before_request=before_request,
+        resume_draft=resume_draft,
+        capture_draft=capture_draft,
         public=lambda edits: pack.check("public", edits),
         checkpoint=job.checkpoint,
         progress=progress,
@@ -108,7 +111,9 @@ def run_repository_task(*, project, dependencies, **options):
     return run_repository_pack(RepositoryPack(project, dependencies), **options)
 
 
-def run_repository_pack(pack, *, out, max_calls, library=None, lesson=(), before_request=None, **options):
+def run_repository_pack(pack, *, out, max_calls, library=None, lesson=(), before_request=None,
+                        exploration=None, resume_draft=None, capture_draft=None, matts_version=MATTS_VERSION,
+                        **options):
     work = Path(out).resolve()
     if any(work.is_relative_to(p.resolve()) for p in (pack.source, pack.dependencies, pack.overlay)):
         raise ValueError("repository_output_inside_input")
@@ -117,7 +122,13 @@ def run_repository_pack(pack, *, out, max_calls, library=None, lesson=(), before
         started = time.monotonic()
         path = work / "inputs.json"
         protocol = json.loads(path.read_bytes())["output"]["protocol"] if path.is_file() else VERSION
-        system, tools = repository_protocol(protocol)
+        system, tools = repository_protocol(
+            protocol, continuing=exploration == "refine" and matts_version == MATTS_VERSION
+        )
+        if (exploration == "refine") != bool(resume_draft) or (exploration and protocol != VERSION):
+            raise ValueError("invalid_repository_exploration")
+        if exploration:
+            system += "\n\n" + EXPLORATION[exploration]
         learning = protocol in (LEARNING_VERSION, VERSION)
         if lesson and (not library or not learning):
             raise ValueError("repository_lessons_require_library_and_new_run")
@@ -134,11 +145,17 @@ def run_repository_pack(pack, *, out, max_calls, library=None, lesson=(), before
         )
         if learning:
             manifest.update(lesson_items=lessons, demonstration_sha256=dialogue_digest(demonstrations))
+        if exploration:
+            manifest["exploration"] = dict(
+                version=matts_version, arm=exploration,
+                parent=dialogue_digest(resume_draft) if resume_draft else None,
+            )
         if not (work / "inputs.json").exists() and any(p.name != "lock" for p in work.iterdir()):
             raise ValueError("repository_output_in_use")
         job.checkpoint("inputs", manifest, lambda: manifest)
         summary = evaluate_repository(
-            pack, job, lambda: _author(pack, job, options, max_calls, protocol, demonstrations, before_request)
+            pack, job, lambda: _author(pack, job, options, max_calls, protocol, demonstrations,
+                                      before_request, system, tools, resume_draft, capture_draft)
         )
         summary["invocation_seconds"] = round(time.monotonic() - started, 3)
         atomic_json(work / "summary.json", summary)

@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`cli_repository.py` 的 `repository-exploration/2` 区分独立探索和原稿复核，为复核者单独说明修订 0 与检查编号。`repository-contrast/2` 指定未来的代码作者为经验使用者，说明同向结果能支持什么结论。原有队列按各自协议恢复。用法见 [MaTTS 同题对照](../../docs/architecture/cli-sandbox.md#用-matts-比较同一道题的多次尝试)。
+
 `repository-author/5` 在跨题练习、历史修订与保留断言的基础上，为作者提供当前版本的检查结果与恢复机会。旧任务仍按原协议恢复。`repository_demonstrations` 将选用的经验按版本补充进练习。最后一条用户消息始终放当前问题。`repository-evolution/2` 引导本地经验提炼关注可验证的修复动作，采用条件独立管理。
 
 `cli_repository.py` 持有真实仓库作者的版本化工具协议。首次请求前冻结版本，恢复旧题时沿用原版本。工具结果中的剩余调用次数由本地程序计算。

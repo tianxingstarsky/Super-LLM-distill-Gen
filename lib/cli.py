@@ -18,7 +18,6 @@ import heapq
 import json
 import os
 import pathlib
-import subprocess
 import sys
 import tempfile
 
@@ -249,7 +248,7 @@ def cmd_review(args) -> int:
     """审核中心人工审核（单进程融合）：push（推送+评分建议）/ pull（拉回标注+按通过率放行 G3）/ summary。"""
     import lib.review as review_mod
 
-    gate = _gates()
+    _gates()
     if args.action == "push":
         from lib.infrastructure.sample_preview import RawSamplePreview
 
@@ -300,7 +299,7 @@ def cmd_monitor(args) -> int:
     if not runs_path.exists():
         print("暂无运行记录（执行 df import / df distill / df export 后生成）")
         return 0
-    runs = [json.loads(l) for l in runs_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    runs = [json.loads(line) for line in runs_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     print(f"本地运行审计 {len(runs)} 条（最近 {min(len(runs), args.n)} 条）：")
     for r in runs[-args.n :]:
         usage = r.get("usage") or {}
@@ -522,7 +521,8 @@ def cmd_dpo_enhance(args) -> int:
     import lib.dpo_enhance as dpe
 
     client, model = _client(args)
-    prompts = [json.loads(l)["prompt"] for l in pathlib.Path(args.input).read_text(encoding="utf-8").splitlines() if l.strip()][: args.n]
+    source = pathlib.Path(args.input)
+    prompts = [json.loads(line)["prompt"] for line in source.read_text(encoding="utf-8").splitlines() if line.strip()][: args.n]
     print(f"DPO 增强（模型 {model}，模式 {args.mode}，{len(prompts)} 条 prompt）…")
     if args.mode == "candidates":
         # 多模型采样（UltraFeedback 式）：默认模型 + judge 模型两个生成源，制造真实分差
@@ -532,8 +532,8 @@ def cmd_dpo_enhance(args) -> int:
         pairs = dpe.refine(client, prompts)
     else:  # hallucinate：输入含 answer/facts
         items = [
-            {"prompt": json.loads(l)["prompt"], "answer": json.loads(l).get("answer", ""), "facts": json.loads(l).get("facts", "")}
-            for l in pathlib.Path(args.input).read_text(encoding="utf-8").splitlines() if l.strip()
+            {"prompt": row["prompt"], "answer": row.get("answer", ""), "facts": row.get("facts", "")}
+            for row in (json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip())
         ][: args.n]
         pairs = dpe.hallucinate(client, items)
 
@@ -560,7 +560,7 @@ def cmd_dpo_merge(args) -> int:
         if not path.exists():
             continue
         try:
-            loaded = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            loaded = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         except json.JSONDecodeError:
             continue
         entries.extend(loaded)
@@ -818,9 +818,9 @@ def cmd_style_correct(args) -> int:
     client, model = _client(args, role="refine")  # 精炼角色：文笔要求高
     cfg = sf.load_rules(args.rules)
     samples = [
-        json.loads(l)
-        for l in pathlib.Path(args.input).read_text(encoding="utf-8").splitlines()
-        if l.strip()
+        json.loads(line)
+        for line in pathlib.Path(args.input).read_text(encoding="utf-8").splitlines()
+        if line.strip()
     ]
     print(f"风格强矫正（模型 {model}，{len(samples[:args.n])} 样本，规则 {len(cfg['rules'])} 条，示例 {len(cfg['exemplars'])} 对）…")
     result = sf.run(client, samples, cfg, rounds=args.rounds, threshold=args.threshold, limit=args.n)
@@ -930,10 +930,9 @@ def cmd_backend(args) -> int:
 
     if args.action == "add":
         models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
-        prices = None
         if args.prices:
             try:
-                prices = json.loads(args.prices)
+                json.loads(args.prices)
             except json.JSONDecodeError as e:
                 print(f"[未完成] --prices 不是合法 JSON：{e}", file=sys.stderr)
                 return 2
@@ -1462,6 +1461,10 @@ def build_parser():
     worker.add_argument("--max-calls", type=int, default=64, help="每题每个版本的模型调用上限")
     worker.add_argument("--watch-seconds", type=int, default=0, help="持续监听间隔，0 为清空队列后退出")
     worker.add_argument("--history", action="append", default=[], help="已核实失败的旧仓库任务目录，可重复")
+    worker.add_argument("--matts", choices=("off", "adaptive", "parallel", "sequential", "both"), default="off",
+                        help="同题扩展。adaptive 仅困难题再尝试一次，parallel 独立探索，sequential 沿原稿复核，both 两者各一次")
+    worker.add_argument("--contrast-history", nargs="+", action="append", default=[],
+                        help="同一题已经完成的多个运行目录，每组单独指定。只读回放，不重跑作者")
     worker.add_argument("--evolve-after", type=int, default=3, help="每批不同失败数，0 为停用进化")
     worker.add_argument("--trial-size", type=int, default=3, help="采用新经验所需的独立配对题数，至少 2")
     worker.add_argument("--min-free-mib", type=int, default=1024, help="低于此剩余空间时暂停派发，按 MiB 计算")

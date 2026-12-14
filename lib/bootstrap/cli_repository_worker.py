@@ -27,11 +27,15 @@ from lib.contexts.workflows.infrastructure.cli_repository_queue import (
     replay_failure,
     worker_heartbeat,
 )
+from lib.contexts.workflows.infrastructure.cli_repository_lessons import repository_contrast_observation
 from lib.contexts.workflows.infrastructure.cli_sandbox import CliPracticeSandbox
 from lib.contexts.workflows.infrastructure.guided_llama import MIN_CONTEXT, MIN_OUTPUT
 from lib.io_utils import atomic_json
 from lib.prompts.cli_repository import (
     EVOLUTION_VERSION,
+    EXPLORATION,
+    FIRST_MATTS_VERSION,
+    MATTS_VERSION,
     VERSION,
     repository_demonstrations,
     repository_protocol,
@@ -42,7 +46,8 @@ from .cli_repository import run_repository_pack
 
 
 class LocalRepositoryWorker:
-    def __init__(self, root, projects, dependencies, max_calls, options, min_free_mib):
+    def __init__(self, root, projects, dependencies, max_calls, options, min_free_mib,
+                 matts_version=MATTS_VERSION):
         self.root = root
         self.projects = projects
         self.dependencies = dependencies
@@ -50,6 +55,7 @@ class LocalRepositoryWorker:
         self.options = options
         self.library = root / "library"
         self.min_free = min_free_mib << 20
+        self.matts_version = matts_version
 
     def bank(self):
         from .guided_teacher_feedback import local_teacher_induction
@@ -147,7 +153,7 @@ class LocalRepositoryWorker:
     def load(self, row):
         return load_project(self.projects, self.dependencies, row)
 
-    def run(self, key, pack, arm, lessons):
+    def run(self, key, pack, arm, lessons, **exploration):
         self.progress(arm, key=key, lessons=lessons)
         job = JobFiles(self.root / "jobs" / key / arm)
         if job.usage()["unconfirmed"]:
@@ -159,6 +165,8 @@ class LocalRepositoryWorker:
             lesson=lessons,
             max_calls=self.max_calls,
             before_request=self.before_request,
+            matts_version=self.matts_version,
+            **exploration,
             **self.options,
         )
         manifest = json.loads((job.directory / "inputs.json").read_bytes())["output"]
@@ -168,6 +176,13 @@ class LocalRepositoryWorker:
 
     def failure(self, key, control):
         return replay_failure(self.root / "jobs" / key / "control", control["summary"])
+
+    def contrast(self, key, attempts):
+        directory = self.root / "jobs" / key
+        return repository_contrast_observation([directory / name for name in attempts])
+
+    def record_selection(self, key, **selection):
+        atomic_json(self.root / "jobs" / key / "selection.json", selection)
 
 
 def run_repository_worker(
@@ -185,6 +200,8 @@ def run_repository_worker(
     evolve_after=3,
     trial_size=3,
     history=(),
+    matts="off",
+    contrast_history=(),
     min_free_mib=1024,
 ):
     if not (
@@ -194,6 +211,8 @@ def run_repository_worker(
         and MIN_OUTPUT <= max_tokens < context_tokens
         and (evolve_after == 0 or 2 <= evolve_after <= 32)
         and 2 <= trial_size <= 100
+        and matts in ("off", "adaptive", "parallel", "sequential", "both")
+        and (not contrast_history or evolve_after)
         and context_tokens >= MIN_CONTEXT
         and min_free_mib >= 0
     ):
@@ -229,21 +248,37 @@ def run_repository_worker(
     root.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(root / "worker.lock"), timeout=0):
-            if not (root / "manifest.json").exists() and any(
+            path = root / "manifest.json"
+            if not path.exists() and any(
                 p.name != "worker.lock" for p in root.iterdir()
             ):
                 raise ValueError("missing_repository_worker_manifest")
+            version = MATTS_VERSION
+            if matts != "off":
+                if path.exists():
+                    frozen = json.loads(path.read_bytes())["output"].get("exploration", {})
+                    if frozen.get("version") == FIRST_MATTS_VERSION:
+                        version = FIRST_MATTS_VERSION
+                prompts = EXPLORATION if version == FIRST_MATTS_VERSION else [
+                    EXPLORATION, repository_protocol(VERSION, continuing=True)
+                ]
+                recipe["exploration"] = dict(mode=matts, version=version, prompt=dialogue_digest(prompts))
             JobFiles(root).checkpoint("manifest", recipe, lambda: recipe)
             worker = LocalRepositoryWorker(
-                root, projects, dependencies, max_calls, options, min_free_mib
+                root, projects, dependencies, max_calls, options, min_free_mib, version
             )
             service = RunRepositoryQueue(
-                worker=worker, evolve_after=evolve_after, trial_size=trial_size
+                worker=worker, evolve_after=evolve_after, trial_size=trial_size, matts=matts
             )
             with RepositoryQueue(root) as store:
                 store.initialize()
                 store.recover_learning()
                 with store.db:
+                    for directories in contrast_history:
+                        observation = repository_contrast_observation(directories)
+                        if not observation:
+                            raise ValueError("unverified_repository_contrast")
+                        store.remember(observation)
                     for directory in history:
                         failure = replay_failure(directory)
                         if not failure:

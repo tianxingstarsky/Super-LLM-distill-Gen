@@ -2,7 +2,7 @@
 
 `cli_repository_queue.py` 在共用的 SQLite 投递队列上保存题目计划、各版本用量和采用决定。原始响应只保存在任务目录。启动器与恢复见[持续处理仓库任务](../../../../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
 
-`cli_repository_lessons` 通过只读对话重放核对同题尝试，提供不含代码和工具日志正文的动作记录。完整请求仍保留在任务目录。回归见 `tests/test_cli_repository.py`。
+`cli_repository_lessons` 通过只读重放核对同题尝试、公开工具收据与续接父稿。`GoogleReasoningBank.learn_contrast` 将同题记录交给上游 MaTTS 并保存候选或无更新收据。完整请求仍保留在任务目录。回归见 `tests/test_repository_trajectory.py` 和 `tests/test_google_reasoning_bank.py`。
 
 `cli_repository_input` 载入可信题包，分离作者可见文件与验收文件。`cli_repository_box` 复用固定 Linux 镜像，在新容器执行公开回归、临时实验与交卷验收。运行方式见[真实仓库长任务](../../../../docs/architecture/cli-sandbox.md#真实仓库长任务)。
 

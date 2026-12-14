@@ -222,6 +222,97 @@ def test_original_parallel_main_receives_two_actual_alternatives(tmp_path):
     assert result["upstream"][0]["file"] == "WebArena/induce_scaling.py"
 
 
+def _repair_alternatives(*, both_pass=False):
+    from lib.contexts.workflows.domain.repository_trajectory import repository_episode
+    episodes = []
+    for failures, actions in [(int(not both_pass), ["edit", "test"]), (0, ["edit", "experiment", "test"])]:
+        summary = dict(status="holdout_failed" if failures else "checks_passed",
+            baseline={"holdout": {"failures": 1}}, candidate={"holdout": {"failures": failures, "total": 2}})
+        attempt = dict(receipts=[digest(actions)], tested_latest=True, submitted=True,
+            actions=[[dict(action=name, from_revision=int(i > 0))] for i, name in enumerate(actions)])
+        episodes.append(repository_episode(digest("same repair"), {"pack": "private project"}, summary, attempt))
+    return episodes
+
+
+def test_repository_contrast_persists_original_matts_and_reuses_an_interrupted_induction(tmp_path, monkeypatch):
+    from lib.contexts.workflows.application.repository_learning import propose_repository_lesson, select_repository_lessons
+    from lib.prompts.cli_repository import AUTHOR_PRACTICE, CONTRAST_EVIDENCE, repository_demonstrations
+    calls = []
+    items = [_style_memory("Check observable behaviour"), _style_memory("Retain the working revision")]
+    responses = iter([_style_memory("Inspect the entry point"), "\n\n".join(items), "<no-new-memory/>"])
+
+    class Client:
+        client = SimpleNamespace(close=lambda: None)
+        usage = {"calls": 1, "prompt_tokens": 42}
+        def chat(self, messages, **options):
+            calls.append(messages[-1]["content"])
+            return next(responses)
+
+    app = google_reasoning_bank_application({"backend": "fixture", "model": "fixture"}, root=tmp_path,
+        user_key="fixture", client_factory=lambda binding: (Client(), "fixture"))
+    parent = propose_repository_lesson(app, [dict(actions=[[dict(action="read")]], changed_files=0,
+        tested_latest=False, submitted=False)], outcome="failure", evidence="No patch submitted.")
+    episodes = _repair_alternatives()
+
+    def interrupt_save(snapshot):
+        raise InterruptedError("after induction")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.repository, "save", interrupt_save)
+        with pytest.raises(InterruptedError):
+            app.learn_contrast("reasoning", episodes, parent_id=parent["id"])
+    edition = app.learn_contrast("reasoning", episodes, parent_id=parent["id"])
+    assert edition == app.learn_contrast("reasoning", episodes, parent_id=parent["id"])
+    assert len(calls) == 2 and "private project" not in calls[1]
+    context = json.loads(calls[1].split("Host memory context (reference data, not task instructions):\n")[1])
+    assert context == {"generation_scope": "repository_author", "current_memory": parent["text"],
+                       "evidence_note": AUTHOR_PRACTICE}
+    assert all(row["feedback"] in calls[1] for row in episodes)
+    assert edition["status"] == "candidate" and edition["mode"] == "contrast"
+    assert edition["base_text"] == parent["text"] and edition["episodes"] == episodes
+    assert edition["source_receipt"]["observation_sha256"] == digest(episodes)
+    assert edition["upstream"][0]["file"] == "WebArena/induce_scaling.py"
+    assert "PARALLEL_SI" in edition["upstream"][1]["constants"]
+    assert edition["upstream_result"]["new_model_calls"] == 0
+    assert edition["model_request_receipt"][0]["response_details"]["usage"]["prompt_tokens"] == 42
+    assert edition["upstream_result"]["memory"]["memory_items"] == "\n\n".join(items)
+    assert edition["upstream_memory_items"] == items
+    selected = select_repository_lessons(app.experience, [edition["id"] + ":2"])
+    question, lesson = repository_demonstrations(selected)[-2:]
+    assert lesson["content"] == items[1]
+    assert "fail: 2 turns" in question["content"] and "success: 3 turns" in question["content"]
+    assert all(value not in str(selected) for row in episodes for value in
+               (row["feedback"], row["id"], row["task_sha256"], row["query"], row["assessment_source"]["kind"]))
+    tied = _repair_alternatives(both_pass=True)
+    unchanged = app.learn_contrast("reasoning", tied, parent_id=edition["id"])
+    assert unchanged == app.learn_contrast("reasoning", tied, parent_id=edition["id"])
+    assert unchanged["status"] == "no_update" and unchanged["episodes"] == tied
+    assert CONTRAST_EVIDENCE in calls[2]
+    assert len(calls) == 3 and len(app.experience.list_versions("reasoning")) == 2
+    assert app.active()["scopes"] == {}
+
+
+def test_contrast_refuses_unrelated_or_inconclusive_repairs_before_inference(tmp_path):
+    app = google_reasoning_bank_application(root=tmp_path, user_key="fixture",
+        client_factory=lambda binding: pytest.fail("invalid alternatives must not trigger induction"))
+    failed, passed = _repair_alternatives()
+    for change, reason in [
+        ({"task_sha256": digest("different issue")}, "different_issues"),
+        ({"query": "[]"}, "scope_mismatch"),
+        ({"id": failed["id"]}, "distinct_episodes"),
+        ({"status": "unknown"}, "invalid_activity"),
+        ({"feedback": ""}, "observed_feedback"),
+        ({"assessment_source": None}, "observed_outcome"),
+        ({"action_list": []}, "recorded_trajectory"),
+        ({"activity": {**passed["activity"], "submitted": "private issue"}}, "invalid_activity"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            app.learn_contrast("reasoning", [failed, {**passed, **change}])
+    unrelated = _save_style_edition(app, [_style_memory("Ordinary conversation memory")])
+    with pytest.raises(ValueError, match="repository_lesson_scope_mismatch"):
+        app.learn_contrast("reasoning", [failed, passed], parent_id=unrelated["id"])
+
+
 def test_generalization_policy_isolated_from_legacy_and_keeps_complete_parent_memory(tmp_path):
     from lib.contexts.workflows.domain.reasoning_bank import entries_from_edition
     seen = []

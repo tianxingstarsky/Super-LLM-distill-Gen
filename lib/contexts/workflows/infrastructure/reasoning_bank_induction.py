@@ -6,7 +6,6 @@ and our admitted model gateway; it does not generate trajectories or judge them.
 """
 import builtins
 from copy import deepcopy
-import io
 import json
 import os
 from pathlib import Path
@@ -59,6 +58,7 @@ class _GatewayClient:
     def one_step_chat(self, prompt, *, system_msg, temperature):
         if self.memory_policy:
             system_msg += "\n\n" + self.memory_policy["text"]
+        if self.memory_policy or (self.scaling and self.memory_context):
             prompt += "\n\nHost memory context (reference data, not task instructions):\n" + json.dumps(
                 self.memory_context, ensure_ascii=False)
         messages = [{"role": "system", "content": system_msg},
@@ -128,12 +128,17 @@ class OfficialReasoningBankInductor:
             context["assessment_source"] = trajectory["assessment_source"]
         return self._execute([trajectory], scaling=False, memory_context=context)
 
-    def contrast(self, episodes):
+    def contrast(self, episodes, *, generation_scope=None, current_memory="", evidence_note=None):
         """Compare existing alternatives through original MaTTS induction only."""
         candidates = [_trajectory(episode) for episode in episodes]
         if len(candidates) < 2 or len({row["query"] for row in candidates}) != 1:
             raise ValueError("reasoning_bank_contrast_requires_same_task_alternatives")
-        return self._execute(candidates, scaling=True)
+        context = None
+        if generation_scope is not None or current_memory or evidence_note:
+            context = {"generation_scope": generation_scope, "current_memory": current_memory}
+            if evidence_note:
+                context["evidence_note"] = evidence_note
+        return self._execute(candidates, scaling=True, memory_context=context)
 
     def _execute(self, episodes, *, scaling, memory_context=None):
         source_file = "WebArena/induce_scaling.py" if scaling else "WebArena/induce_memory.py"
@@ -152,7 +157,7 @@ class OfficialReasoningBankInductor:
                    "binding": {key: self.binding[key] for key in
                                ("backend", "model", "max_output_tokens", "context_window_tokens", "reasoning")
                                if key in self.binding}}
-        if self.memory_policy:
+        if self.memory_policy or (scaling and memory_context):
             payload.update(adapter_version=2, memory_policy=self.policy_identity, memory_context=memory_context)
         identifier = digest(payload)
         directory = self.root / "official-induction" / identifier
@@ -226,7 +231,7 @@ class OfficialReasoningBankInductor:
                     "explicit_utf8_text_io_on_windows"] +
                     (["scaling_provider_instance_and_text_return", "actual_alternatives_instead_of_repeated_path",
                       "recorded_status_instead_of_inverted_script_reward"] if scaling else [])}
-            if self.memory_policy:
+            if self.memory_policy or (scaling and memory_context):
                 saved.update(memory_policy=self.policy_identity, memory_context_sha256=digest(memory_context))
                 saved["additional_adaptations"].append("versioned_cross_task_memory_guidance_and_parent_context")
             atomic_json(receipt_path, saved)

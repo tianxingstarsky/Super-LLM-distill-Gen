@@ -2,6 +2,8 @@
 
 [持续处理仓库任务](cli-sandbox.md#持续处理仓库任务) 由 `cli_repository_worker.py` 装配，`RunRepositoryQueue` 编排主版本和候选版，`repository_evolution.py` 决定采用条件。`cli_repository.py` 的提炼提示词随新提案记录版本，作者通过多轮示范接收经验。
 
+[MaTTS 同题对照](cli-sandbox.md#用-matts-比较同一道题的多次尝试) 复用上述队列。`lib/prompts/cli_repository.py` 管理独立探索与续接原稿的指令。`repository_trajectory.py` 提取修订证据，`cli_repository_lessons.py` 核对来源，`GoogleReasoningBank.learn_contrast` 保存上游提案。任务交付与经验晋级各自判定。
+
 [真实仓库长任务](cli-sandbox.md#真实仓库长任务) 使用 [仓库作者协议](../../lib/prompts/cli_repository.py)，由 [cli_repository.py](../../lib/bootstrap/cli_repository.py) 装配 `RepairRepository` 和 `evaluate_repository`。作者按新任务清单接收练习、选中的通用经验、题面、基线源码视图和公开工具反馈，验收由程序单独运行。历史动作提炼和选用见 [repository_learning.py](../../lib/contexts/workflows/application/repository_learning.py)。
 
 代码轨迹编辑和可选视觉指导由 [agent_optimization.py](../../lib/bootstrap/agent_optimization.py) 装配。工作流模板 `workflow_agent_trajectory_optimization.py` 与单图指导 `agent_visual_guide.py` 分别维护。宿主按 [代码轨迹与独立视觉指导](agent-trajectory-evolution-2026-11-03.md#代码轨迹与独立视觉指导) 传入真实图像，不能把独立观察冒充工具执行或最终验收。

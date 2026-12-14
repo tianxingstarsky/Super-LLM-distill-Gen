@@ -5,6 +5,22 @@ EXPERIMENT_VERSION = "repository-author/2"
 DELIVERY_VERSION = "repository-author/3"
 LEARNING_VERSION = "repository-author/4"
 VERSION = "repository-author/5"
+FIRST_MATTS_VERSION = "repository-exploration/1"
+MATTS_VERSION = "repository-exploration/2"
+EXPLORATION = {
+    "independent": (
+        "Investigate the issue from the observable behaviour at the caller's boundary. "
+        "Look for a small counterexample that distinguishes plausible fixes. Use the "
+        "contract and observed results to decide what belongs in the implementation."
+    ),
+    "refine": (
+        "Resume the existing draft at revision 0. The previous observations are fallible. "
+        "Compare the actual diff and its assumptions against the original request, including "
+        "cases the previous checks might miss. Keep working behaviour. Change only what the "
+        "evidence warrants. The original active checks are retained, but the new workspace "
+        "needs its own test run before delivery."
+    ),
+}
 LESSON_QUERY = (
     "Maintain an existing repository and resolve the complete original issue under a finite tool budget. "
     "Use the action record and observed outcomes to learn transferable repair practices. "
@@ -122,7 +138,7 @@ def repository_tools():
     ]
 
 
-def repository_protocol(version):
+def repository_protocol(version, *, continuing=False):
     tools = repository_tools()
     if version == FIRST_VERSION:
         return SYSTEM, tools
@@ -162,7 +178,8 @@ def repository_protocol(version):
             _tool("history", "Inspect saved revisions, public regressions and retained example outcomes."),
             _tool(
                 "restore", "Return to a saved revision, keeping all branches available.",
-                revision=("integer", "Revision from history. Zero means the original checkout."),
+                revision=("integer", "Revision from this pass. Zero restores the inherited patch."
+                          if continuing else "Revision from history. Zero means the original checkout."),
             ),
             _tool(
                 "retire", "Withdraw a mistaken self-written assertion only if it conflicts with the actual issue.",
@@ -171,8 +188,14 @@ def repository_protocol(version):
             ),
         ]
         system += (
+            " The preceding attempt concerns the same issue. The last user message repeats the "
+            "original request. Revision zero is the inherited patch. Consult history for this "
+            "pass's revision and check identifiers. All active checks must pass in this workspace. "
+            if continuing else
             " Earlier practice exchanges and lessons concern other work. Take the last user message "
             "as the actual issue. Start from the unmodified checkout, with revision zero and no evidence. "
+        )
+        system += (
             "Use the exact entry point, defaults and observable effects requested. Public tests protect "
             "existing behaviour but can miss the entire issue. Use experiment to verify the requested change "
             "and retain discriminating assertions. Test rechecks these on the current revision. "
@@ -200,3 +223,18 @@ def repository_protocol(version):
             "and disclose missing coverage. Do not claim an unrecorded check."
         )
     return system, tools
+
+
+CONTRAST_EVIDENCE_VERSION = "repository-contrast/2"
+AUTHOR_PRACTICE = (
+    "The reader is the developer fixing a new repository issue, with no role in grading or memory "
+    "curation. Only propose actions this developer could use during a repair. Keep the trigger and "
+    "the observable effect together. A failed self-written assertion may expose a bad expectation "
+    "or an implementation defect. Reconcile it with the requested behaviour before recommending a "
+    "change. Do not turn unobserved causes or task-specific identifiers into advice."
+)
+CONTRAST_EVIDENCE = (
+    "All submitted revisions received the same outcome. These checks cannot rank the alternatives "
+    "or establish which action caused that outcome. If the records support no new transferable "
+    "lesson, the response may be <no-new-memory/>."
+)

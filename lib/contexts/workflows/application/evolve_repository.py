@@ -8,6 +8,10 @@ from .repository_learning import propose_repository_lesson, select_repository_le
 
 def propose_repository_evolution(bank, failures, *, parent_id=None):
     """One induction for the distinct problems in this batch, with no private test material."""
+    if any("episodes" in row for row in failures):
+        if len(failures) != 1:
+            raise ValueError("mixed_repository_contrast")
+        return bank.learn_contrast("reasoning", failures[0]["episodes"], parent_id=parent_id)
     distinct = {}
     for failure in failures:
         distinct.setdefault(failure["issue"], failure)

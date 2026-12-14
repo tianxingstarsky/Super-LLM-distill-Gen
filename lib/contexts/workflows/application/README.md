@@ -1,6 +1,6 @@
 # 工作流用例
 
-`RunRepositoryQueue` 选择主任务、候选对照和下一批学习的时机。`evolve_repository.py` 把不同问题的失败合并为一次 Google ReasoningBank 提案。候选不会替当前任务交卷。验证见 `tests/test_repository_worker.py`。
+`RunRepositoryQueue` 分开调度同题探索与新经验的跨题对照。`evolve_repository.py` 分别处理同题多份轨迹和不同问题的失败批次。候选经验不会替当前任务交卷。验证见 `tests/test_repository_worker.py`。
 
 `repository_learning.py` 将已核实的尝试与明确结果交给隔离的 ReasoningBank，按版本和条目选择作者练习。仅新任务使用选中内容。验证见 `tests/test_cli_repository.py`。
 
