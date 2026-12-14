@@ -60,6 +60,8 @@ def _question_key(record):
 class ProductionStore:
     """The caller holds the run lock. A terminal job cannot be edited or billed twice."""
 
+    delivery_key = staticmethod(_question_key)
+
     def __init__(self, root: Path):
         self.root = Path(root)
 
@@ -125,7 +127,7 @@ class ProductionStore:
         with self.db:
             if not issues:
                 try:
-                    question = _question_key(record)
+                    question = self.delivery_key(record)
                     output = _canonical(record)
                 except (KeyError, TypeError, ValueError):
                     issues = ["invalid_delivery"]

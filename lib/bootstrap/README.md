@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`cli_repository_worker.run_repository_worker` 组装单写队列、离线仓库验证和本机经验库。启动与恢复见[持续处理仓库任务](../../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
+
 `cli_repository.learn_repository_attempts` 连接本机模型与独立经验库。仓库作者只读取明确选择的版本，运行清单冻结条目和演示摘要。[学习与采用示例](../../docs/architecture/cli-sandbox.md#从历史尝试中选用经验)
 
 `cli_repository.run_repository_batch` 将本机对话、任务指纹、工具和仓库回归组装为[多文件修复实验](../../docs/architecture/cli-sandbox.md#真实仓库长任务)。完成记录与生产队列分开存储。

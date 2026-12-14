@@ -4,11 +4,48 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from ..domain.cli_repository import suite_evidence
 from ..domain.dialogue import dialogue_digest
+from .cli_production_jobs import JobFiles
 from .tutor_dialogue_records import RecordedDialogue
 
 _ACTIONS = frozenset({"read", "search", "edit", "test", "diff", "history", "experiment",
                       "restore", "retire", "finish"})
+
+
+def verified_previous_failure(folder):
+    """Authenticate the pack and edits against every saved test receipt without running the project."""
+    root = Path(folder)
+    summary = json.loads((root / "summary.json").read_bytes())
+    submission = json.loads((root / "submission.json").read_bytes())
+    manifest = json.loads((root / "inputs.json").read_bytes())["output"]
+    job = JobFiles(root)
+
+    def missing():
+        raise ValueError("repository_lesson_missing_checkpoint")
+
+    job.checkpoint("inputs", manifest, missing)
+    edits = submission["edits"]
+    if (
+        submission["digest"] != dialogue_digest(edits)
+        or summary["activity"] != submission["activity"]
+        or summary["activity"]["protocol"] != manifest["protocol"]
+        or summary.get("evidence") != submission.get("evidence")
+    ):
+        raise ValueError("repository_lesson_changed_submission")
+    # Earlier manifests lacked a runner field. A single parser must explain every group.
+    runners = {"pytest", "django"}
+    for phase, changes in (("baseline", {}), ("candidate", edits)):
+        groups = summary[phase]
+        receipts = {file.stem.removeprefix(phase + "-") for file in root.glob(phase + "-*.json")}
+        if receipts != groups.keys() or receipts - {"public", "holdout", "supplement", "additional"}:
+            raise ValueError("repository_lesson_changed_groups")
+        for group, counts in groups.items():
+            run = job.checkpoint(phase + "-" + group, [manifest["pack"], group, changes], missing)
+            runners = {runner for runner in runners if suite_evidence(runner, run) == counts}
+    if len(runners) != 1:
+        raise ValueError("repository_lesson_unverified_checks")
+    return summary
 
 
 def repository_actions(directory, *, expected_issue=None):

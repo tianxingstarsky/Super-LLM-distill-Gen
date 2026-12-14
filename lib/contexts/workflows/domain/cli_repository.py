@@ -102,8 +102,9 @@ class RepositoryDraft:
 class RepositoryHistory:
     """Keep the edit tree small and attach observations to content, including after a restore."""
 
-    def __init__(self, draft):
+    def __init__(self, draft, *, runner=None):
         self.draft = draft
+        self.runner = runner
         self.initial = draft.changes.copy()
         self.current = 0
         self.revisions = [dict(revision=0, parent=None, digest=draft.digest)]
@@ -149,8 +150,9 @@ class RepositoryHistory:
         try:
             if any(isinstance(node, ast.Assert) for node in ast.walk(ast.parse(code))):
                 return None
-        except (ValueError, SyntaxError, RecursionError):
-            pass
+        except (ValueError, SyntaxError, RecursionError) as error:
+            if self.runner:
+                return f"Invalid script. Correct and resubmit. {str(error)[:250]}"
         return "Retain a Python script containing an assert. Use retain=false for exploration."
 
     def retain(self, code):
@@ -187,10 +189,20 @@ class RepositoryHistory:
     def missing_checks(self):
         return any((self.current, code) not in self.observations for code in self.checks)
 
+    def check_statuses(self, revision):
+        return {str(c["check"]): self.status(revision, code) for code, c in self.checks.items()}
+
+    def public_status(self, public, digest):
+        if digest not in public:
+            return "untested"
+        if self.runner:
+            return suite_evidence(self.runner, public[digest])["status"]
+        return {0: "passed", 1: "failed"}.get(public[digest]["exit_code"], "unknown")
+
     def last_passing_revision(self, public):
         for digest in reversed(public):
             revision = self.by_digest[digest]
-            if revision and public[digest]["exit_code"] == 0 and self.checked(revision):
+            if revision and self.public_status(public, digest) == "passed" and self.checked(revision):
                 return revision
         return None
 
@@ -205,10 +217,8 @@ class RepositoryHistory:
             if not audit:
                 row.pop("digest")
                 row["path"] = row.pop("edit", {}).get("path")
-            row["public"] = "untested"
-            if digest in public:
-                row["public"] = {0: "passed", 1: "failed"}.get(public[digest]["exit_code"], "unknown")
-            row["checks"] = {str(c["check"]): self.status(revision, code) for code, c in self.checks.items()}
+            row["public"] = self.public_status(public, digest)
+            row["checks"] = self.check_statuses(revision)
             rows.append(row)
         retained = [
             dict(check, status=self.status(self.current, code)) for code, check in self.checks.items()

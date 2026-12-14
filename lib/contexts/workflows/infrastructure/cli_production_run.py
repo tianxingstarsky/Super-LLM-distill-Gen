@@ -8,9 +8,9 @@ import time
 
 import httpx
 
+from lib.contexts.models.contracts import ModelQueueTimeout
 from lib.io_utils import atomic_json
 from .cli_production_jobs import JobFiles
-from .guided_llama import GuidedAdmissionTimeout
 
 _UNAVAILABLE = (
     "docker_required",
@@ -25,6 +25,7 @@ _UNAVAILABLE = (
     "native context",
     "generation cap leaves",
     "cli_sandbox_timeout",
+    "insufficient_worker_disk",
 )
 
 
@@ -74,7 +75,18 @@ def _ingest(store, source, seen):
     return changed
 
 
+def _wait(root, seconds):
+    for _ in range(seconds):
+        if (root / "stop.request").is_file():
+            break
+        time.sleep(1)
+
+
 def consume_inbox(store, source, execute, watch_seconds):
+    return watch_inbox(store, source, lambda queue: _process(queue, execute), watch_seconds)
+
+
+def watch_inbox(store, source, process, watch_seconds):
     """A watcher reads atomically delivered files. Reopening a ledger deduplicates old rows."""
     seen = {}
     dirty = True
@@ -85,7 +97,7 @@ def consume_inbox(store, source, execute, watch_seconds):
                 atomic_json(store.root / "current.json", {"status": "stopped"})
                 return _publish(store, "stopped")
             if _ingest(store, source, seen) or dirty:
-                _process(store, execute)
+                process(store)
                 if (store.root / "stop.request").is_file():
                     continue
                 status = "watching" if watch_seconds else "finished"
@@ -95,9 +107,9 @@ def consume_inbox(store, source, execute, watch_seconds):
                 dirty = False
             if not watch_seconds:
                 return report
-            time.sleep(watch_seconds)
+            _wait(store.root, watch_seconds)
         except (
-            GuidedAdmissionTimeout,
+            ModelQueueTimeout,
             httpx.HTTPError,
             subprocess.TimeoutExpired,
             OSError,
@@ -113,5 +125,5 @@ def consume_inbox(store, source, execute, watch_seconds):
             if not watch_seconds:
                 raise ValueError("production_paused") from exc
             dirty = True
-            time.sleep(delay)
+            _wait(store.root, delay)
             delay = min(delay * 2, 120)

@@ -21,7 +21,10 @@ class RepairRepository:
         experiment=None,
         reserve_delivery=False,
         learning=False,
+        recovery=False,
+        runner="pytest",
         demonstrations=(),
+        before_request=None,
     ):
         self.draft = draft
         self.dialogue, self.system, self.tools = dialogue, system, tools
@@ -35,7 +38,11 @@ class RepairRepository:
         self.experiment = experiment
         self.examples = set()
         self.reserve_delivery = reserve_delivery
-        self.history = RepositoryHistory(draft) if learning else None
+        self.recovery = recovery
+        self.before_request = before_request
+        self.restoration = None
+        self.failed_examples = set()
+        self.history = RepositoryHistory(draft, runner=runner if recovery else None) if learning else None
         self.demonstrations = demonstrations if learning else ()
 
     def _apply(self, name, args):
@@ -71,9 +78,11 @@ class RepairRepository:
         if name == "finish":
             if not self.draft.changes or self.tested != self.draft.digest or not args["answer"].strip():
                 return {"error": "Submit a nonempty change, test its current version and provide a summary."}
-            if self.runs[self.tested]["exit_code"] != 0:
+            if not self._public_passed():
                 return {
                     "error": "Public checks failed. Investigate the failure and test the corrected version."
+                    if not self.recovery
+                    else "Public checks must pass with a complete test report."
                 }
             if self.history and not self.history.checked(self.history.current):
                 return {
@@ -83,6 +92,11 @@ class RepairRepository:
             self.answer = args["answer"]
             return {"submitted": True}
         raise ValueError("unknown_action")
+
+    def _public_passed(self):
+        if self.recovery:
+            return self.history.public_status(self.runs, self.draft.digest) == "passed"
+        return self.runs[self.tested]["exit_code"] == 0
 
     def _regression(self):
         digest = self.draft.digest
@@ -98,7 +112,7 @@ class RepairRepository:
             for code in self.history.checks:
                 self._experiment(code, replay=True)
             result["retained_checks"] = self._checks()
-            if result["exit_code"] or not self.history.checked(self.history.current):
+            if not self._public_passed() or not self.history.checked(self.history.current):
                 result["last_passing_revision"] = self.history.last_passing_revision(self.runs)
         return result
 
@@ -119,12 +133,18 @@ class RepairRepository:
         if self.history and retain:
             problem = self.history.validate_check(code)
             if problem:
+                if self.recovery:
+                    return {"error": problem, "retained": False, "status": "not_run"}
                 return {"error": problem}
         key = dialogue_digest([self.draft.digest, code])
         run = self.history and self.history.observations.get((self.history.current, code))
         if run is None:
             if not replay:
-                if len(self.examples) >= 8 and key not in self.examples:
+                if (
+                    len(self.examples) >= 8
+                    and key not in self.examples
+                    and not (retain and self._repair_available())
+                ):
                     return {"error": "The example allowance is exhausted. Public tests remain available."}
                 self.examples.add(key)
             run = self.checkpoint("example-" + key, key, lambda: self.experiment(self.draft.changes, code))
@@ -132,10 +152,36 @@ class RepairRepository:
                 self.history.observations[self.history.current, code] = run
         result = {k: run[k] for k in ("exit_code", "stdout", "stderr", "truncated")}
         if self.history and retain:
-            result["retained"] = run["exit_code"] == 0 or code in self.history.checks
+            result["retained"] = self.recovery or run["exit_code"] == 0 or code in self.history.checks
             if result["retained"]:
                 result["check"] = self.history.retain(code)
+            if self.recovery:
+                result["status"] = self.history.status(self.history.current, code)
+                if result["status"] != "passed":
+                    self.failed_examples.add(self.history.current)
+                    result["next"] = (
+                        "Inspect the failure. Fix the code and test, or retire a mistaken script "
+                        "with a reason before submitting its correction."
+                    )
         return result
+
+    def _repair_available(self):
+        return self.recovery and len(self.examples) == 8 and self.history.current in self.failed_examples
+
+    def _evidence(self):
+        revision = self.history.current
+        public = self.history.public_status(self.runs, self.draft.digest)
+        checks = self.history.check_statuses(revision)
+        failed = public == "failed" or "failed" in checks.values()
+        return dict(
+            revision=revision,
+            public=public,
+            checks=checks,
+            remaining_experiments=max(0, 8 - len(self.examples)),
+            remaining_tests=16 - len(self.runs),
+            repair_available=self._repair_available(),
+            restore_revision=self.history.last_passing_revision(self.runs) if failed else None,
+        )
 
     def _dispatch(self, function):
         name = function.get("name")
@@ -158,7 +204,7 @@ class RepairRepository:
             and remaining == 1
             and self.draft.changes
             and self.tested == self.draft.digest
-            and self.runs[self.tested]["exit_code"] == 0
+            and self._public_passed()
             and (not self.history or self.history.checked(self.history.current))
         ):
             return [t for t in self.tools if t["function"]["name"] == "finish"]
@@ -182,6 +228,20 @@ class RepairRepository:
             and (self.tested != self.draft.digest or (self.history and self.history.missing_checks()))
         ):
             result["workspace_regression"] = self._regression()
+        if self.recovery and call is calls[-1]:
+            evidence = self._evidence()
+            target = evidence["restore_revision"]
+            if self.reserve_delivery and remaining == 1 and target is not None:
+                self.restoration = dict(
+                    from_revision=self.history.current,
+                    to_revision=target,
+                    public=evidence["public"],
+                    checks=evidence["checks"],
+                )
+                self._apply("restore", {"revision": target})
+                result["recovery"] = self.restoration
+                evidence = self._evidence()
+            result["evidence"] = evidence
         self.progress(index, function, result, self.draft)
         return result
 
@@ -195,6 +255,8 @@ class RepairRepository:
         ]
         ids = set()
         for index in range(1, max_calls + 1):
+            if self.before_request:
+                self.before_request(index)
             available = self._tool_set(max_calls - index + 1)
             choice = self.dialogue.submit(index, "assistant", messages, available, tool_choice="required")
             message = choice["message"]
@@ -230,6 +292,10 @@ class RepairRepository:
         }
         if self.history:
             submission.update(self.history.report(self.runs, audit=True))
+        if self.recovery:
+            submission["evidence"] = self._evidence()
+            if self.restoration:
+                submission["recovery"] = self.restoration
         return submission
 
 
@@ -244,6 +310,7 @@ def evaluate_repository(pack, job, author):
     status = repository_verdict(baseline, {}, False)
     candidate = {}
     activity = {}
+    submission = {}
     if status == "incomplete":
         submission = author()
         activity = submission.get("activity", {})
@@ -258,4 +325,7 @@ def evaluate_repository(pack, job, author):
     usage = job.usage()
     if usage["unconfirmed"]:
         status = "unconfirmed"
-    return dict(status=status, baseline=baseline, candidate=candidate, usage=usage, activity=activity)
+    summary = dict(status=status, baseline=baseline, candidate=candidate, usage=usage, activity=activity)
+    if "evidence" in submission:
+        summary["evidence"] = submission["evidence"]
+    return summary

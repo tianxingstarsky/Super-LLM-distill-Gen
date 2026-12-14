@@ -9,7 +9,7 @@ from lib.contexts.workflows.application.repair_repository import RepairRepositor
 from lib.contexts.workflows.domain.cli_repository import RepositoryDraft, suite_evidence, repository_verdict
 from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles
 from lib.contexts.workflows.infrastructure.cli_repository_input import RepositoryPack
-from lib.prompts.cli_repository import repository_protocol, repository_tools, SYSTEM, VERSION
+from lib.prompts.cli_repository import LEARNING_VERSION, repository_protocol, repository_tools, SYSTEM, VERSION
 
 
 def _run(output, code=0):
@@ -250,8 +250,8 @@ def test_reserved_delivery_checks_the_whole_last_edit_group(tmp_path):
     assert checked == [{"pkg/a.py": "x=2", "pkg/b.py": "x=2"}]
 
 
-def _repair(tmp_path, actions, public, experiment):
-    system, tools = repository_protocol(VERSION)
+def _repair(tmp_path, actions, public, experiment, *, version=LEARNING_VERSION, runner="pytest"):
+    system, tools = repository_protocol(version)
     observations = []
     examples = [dict(role="user", content="different issue"), dict(role="assistant", content="example")]
 
@@ -276,6 +276,8 @@ def _repair(tmp_path, actions, public, experiment):
         checkpoint=JobFiles(tmp_path).checkpoint,
         progress=lambda index, fn, result, draft: observations.append(result),
         learning=True,
+        recovery=version == VERSION,
+        runner=runner,
         reserve_delivery=True,
         demonstrations=examples,
     )
@@ -400,3 +402,145 @@ def test_reserved_replay_is_bounded_and_available_after_eight_experiments(tmp_pa
         {"check": 1, "status": "passed"},
         {"check": 2, "status": "passed"},
     ]
+
+
+def test_failed_script_blocks_delivery_until_it_passes_on_the_corrected_code(tmp_path):
+    script = "from pkg.a import a\nassert a == 3, a"
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("experiment", dict(code=script, retain=True)),
+        ("test", {}),
+        ("finish", dict(answer="This revision passed.")),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("finish", dict(answer="Corrected and checked a.")),
+    ]
+
+    def example(changes, code):
+        assert code == script
+        return _run("") if changes["pkg/a.py"] == "a=3" else _run("AssertionError: 2", 1)
+
+    def public(changes):
+        return dict(_run(""), stderr="Ran 116 tests in 1s\n\nOK\n")
+
+    submission, feedback = _repair(tmp_path, actions, public, example, version=VERSION, runner="django")
+    assert feedback[1]["retained"] and feedback[1]["status"] == "failed"
+    assert feedback[2]["evidence"]["public"] == "passed"
+    assert feedback[2]["evidence"]["checks"] == {"1": "failed"} and "error" in feedback[3]
+    assert submission["answer"] == actions[-1][1]["answer"]
+    assert submission["revisions"][1]["checks"] == {"1": "failed"}
+    assert submission["evidence"]["checks"] == {"1": "passed"}
+
+
+def test_last_call_restores_only_a_patch_with_the_same_checks_verified(tmp_path):
+    script = "from pkg.a import a\nassert a == 2"
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("experiment", dict(code=script, retain=True)),
+        ("test", {}),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("test", {}),
+        ("history", {}),
+        ("finish", dict(answer="Kept a=2. The later change broke the assertion.")),
+    ]
+    tested = []
+
+    def example(changes, code):
+        tested.append(changes.copy())
+        return _run("") if changes["pkg/a.py"] == "a=2" else _run("AssertionError", 1)
+
+    def public(changes):
+        return _run("1 passed in 0.2s")
+
+    submission, feedback = _repair(tmp_path, actions, public, example, version=VERSION)
+    assert feedback[4]["evidence"]["restore_revision"] == 1
+    assert (
+        feedback[5]["recovery"]
+        == submission["recovery"]
+        == dict(from_revision=2, to_revision=1, public="passed", checks={"1": "failed"})
+    )
+    assert feedback[5]["evidence"]["revision"] == 1 and submission["edits"] == {"pkg/a.py": "a=2"}
+    assert submission["answer"] and submission["evidence"]["checks"] == {"1": "passed"}
+    assert _repair(tmp_path, actions, public, example, version=VERSION) == (submission, feedback)
+    assert tested == [{"pkg/a.py": "a=2"}, {"pkg/a.py": "a=3"}]
+
+
+@pytest.mark.parametrize("exit_code,expected", [(1, "failed"), (124, "unknown")])
+def test_unverified_old_revision_cannot_rescue_a_failed_or_timed_out_script(tmp_path, exit_code, expected):
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("test", {}),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("experiment", dict(code="from pkg.a import a\nassert a == 4", retain=True)),
+        ("finish", dict(answer="Unverified.")),
+    ]
+    submission, feedback = _repair(
+        tmp_path,
+        actions,
+        lambda changes: _run("1 passed in 0.2s"),
+        lambda changes, code: _run("", exit_code),
+        version=VERSION,
+    )
+    assert "recovery" not in submission and submission["revision"] == 2
+    assert not submission["answer"] and "error" in feedback[-1]
+    pack = SimpleNamespace(
+        runner="pytest",
+        targets=["public", "holdout"],
+        digest="input",
+        confirm=lambda: None,
+        check=lambda suite, changes: (
+            _run("1 failed in 0.2s", 1) if suite == "holdout" and not changes else _run("1 passed in 0.2s")
+        ),
+    )
+    summary = evaluate_repository(pack, JobFiles(tmp_path), lambda: submission)
+    assert summary["status"] == "incomplete" and summary["evidence"]["checks"] == {"1": expected}
+
+
+def test_skipped_public_run_cannot_support_delivery_or_restore(tmp_path):
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        ("test", {}),
+        ("finish", dict(answer="The exit code was zero.")),
+        ("edit", dict(path="pkg/a.py", before="2", after="3")),
+        ("finish", dict(answer="Unverified.")),
+    ]
+
+    def public(changes):
+        return _run("1 skipped in 0.2s") if changes["pkg/a.py"] == "a=2" else _run("1 failed in 0.2s", 1)
+
+    submission, feedback = _repair(tmp_path, actions, public, None, version=VERSION)
+    assert feedback[1]["evidence"]["public"] == "inconclusive" and "error" in feedback[2]
+    assert not submission["answer"] and "recovery" not in submission
+
+
+def test_last_experiment_import_error_allows_one_corrected_assertion(tmp_path):
+    incorrect = "from pkg.a import value\nassert value == 2"
+    corrected = "from pkg.a import a\nassert a == 2"
+    actions = [
+        ("edit", dict(path="pkg/a.py", before="1", after="2")),
+        *(("experiment", dict(code=f"print({n})", retain=False)) for n in range(7)),
+        ("experiment", dict(code=incorrect, retain=True)),
+        ("retire", dict(check=1, reason="The export is a, not value.")),
+        ("experiment", dict(code="assert (", retain=True)),
+        ("experiment", dict(code=corrected, retain=True)),
+        ("experiment", dict(code="assert True", retain=True)),
+        ("finish", dict(answer="Verified the actual export.")),
+    ]
+    executed = []
+
+    def example(changes, code):
+        executed.append(code)
+        return _run("ImportError: cannot import name 'value'", 1) if code == incorrect else _run("")
+
+    submission, feedback = _repair(
+        tmp_path,
+        actions,
+        lambda changes: _run("1 passed in 0.2s"),
+        example,
+        version=VERSION,
+    )
+    assert feedback[8]["evidence"]["repair_available"]
+    assert feedback[10]["status"] == "not_run" and not feedback[10]["retained"]
+    assert len(executed) == 9 and executed[-1] == corrected and "error" in feedback[-2]
+    assert submission["answer"] and submission["evidence"]["checks"] == {"2": "passed"}
+    assert submission["retired_checks"][0]["code"] == incorrect
+    assert submission["retired_checks"][0]["status"] == "failed"

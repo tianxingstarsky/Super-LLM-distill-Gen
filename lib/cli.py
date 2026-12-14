@@ -618,6 +618,17 @@ def cmd_agent_repository(args) -> int:
     return 0 if all(r["status"] == "checks_passed" for r in results.values()) else 1
 
 
+def cmd_repository_worker(args) -> int:
+    from lib.bootstrap.cli_repository_worker import run_repository_worker
+
+    try:
+        summary = run_repository_worker(**{k: v for k, v in vars(args).items() if k not in ("cmd", "func")})
+    except KeyboardInterrupt:
+        return 130
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
 def cmd_repository_learn(args) -> int:
     from lib.bootstrap.cli_repository import learn_repository_attempts
 
@@ -1442,6 +1453,19 @@ def build_parser():
     repo.add_argument("--library", help="本机仓库修复经验目录")
     repo.add_argument("--lesson", action="append", default=[], help="明确选用的版本ID:条目编号，可重复")
     repo.set_defaults(func=cmd_agent_repository)
+    worker = sub.add_parser("agent-repository-worker", help="监听本机仓库任务，隔离失败并对照验证新经验")
+    worker.add_argument("--inbox", required=True, help="投递 JSONL 的独立目录")
+    worker.add_argument("--projects", required=True, help="可信题包父目录")
+    worker.add_argument("--dependencies", required=True, help="离线依赖目录")
+    worker.add_argument("--out", required=True, help="队列、原始收据和独立经验库的目录")
+    worker.add_argument("--model", required=True, help="本机模型名")
+    worker.add_argument("--max-calls", type=int, default=64, help="每题每个版本的模型调用上限")
+    worker.add_argument("--watch-seconds", type=int, default=0, help="持续监听间隔，0 为清空队列后退出")
+    worker.add_argument("--history", action="append", default=[], help="已核实失败的旧仓库任务目录，可重复")
+    worker.add_argument("--evolve-after", type=int, default=3, help="每批不同失败数，0 为停用进化")
+    worker.add_argument("--trial-size", type=int, default=3, help="采用新经验所需的独立配对题数，至少 2")
+    worker.add_argument("--min-free-mib", type=int, default=1024, help="低于此剩余空间时暂停派发，按 MiB 计算")
+    worker.set_defaults(func=cmd_repository_worker)
     learn = sub.add_parser("agent-repository-learn", help="从已记录的仓库任务提炼可选经验")
     learn.add_argument("--attempt", action="append", required=True, help="同题的单次任务目录，按尝试顺序传入")
     learn.add_argument("--evidence", required=True, help="说明已证实的行为与缺陷，勿包含答案或私有用例")
@@ -1455,7 +1479,7 @@ def build_parser():
         runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
     for runner in (box, trial, production):
         runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
-    for local in (brief, box, trial, production, repo, learn):
+    for local in (brief, box, trial, production, repo, learn, worker):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)
         local.add_argument("--max-tokens", type=int, default=250000)
@@ -1472,7 +1496,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.cmd in ("workspace", "agent-trace", "agent-brief", "agent-sandbox",
-                        "agent-maintain", "agent-refine", "agent-produce", "agent-repository", "agent-repository-learn"):
+                        "agent-maintain", "agent-refine", "agent-produce", "agent-repository", "agent-repository-learn",
+                        "agent-repository-worker"):
             return args.func(args)
         ws_name = WS.resolve(getattr(args, "ws", None))
         OUT_DIR = WS.output_at(ROOT, ws_name)

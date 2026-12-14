@@ -1,5 +1,7 @@
 # 本地辅助脚本
 
+`python -m scripts.watch_repository_worker` 监督本机仓库队列进程。异常退出时从同一个目录恢复，启动配置错误时退出。运行与停止见[持续处理仓库任务](../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
+
 [diagnostics](diagnostics/README.md) 用于隔离的公开上下文对照，保存实际 HTTP 请求正文和原始响应；默认仅准备，显式执行时每条至多一次调用，不接管工作流业务逻辑。
 
 开源运行时调整只验证受影响路径，见 `docs/architecture/open-source-runtime-2026-10-26.md`。已撤回的框架迁移及当时的对照脚本存于本地 `.dataforge/oss-migration/withdrawn-langgraph/`，不作为当前实现或验收结果。

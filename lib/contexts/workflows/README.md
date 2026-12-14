@@ -1,5 +1,7 @@
 # 工作流
 
+[持续处理仓库任务](../../../docs/architecture/cli-sandbox.md#持续处理仓库任务) 将主任务交付、候选经验试用和跨题采用分开。队列恢复及版本隔离见 `tests/test_repository_worker.py`。
+
 管理一次生成任务的创建、执行、恢复、停止和过程查询。数据集交付与人工审核分别属于 datasets 和 review。
 
 ## 知识问答与资料问答

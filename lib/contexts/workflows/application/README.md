@@ -1,5 +1,7 @@
 # 工作流用例
 
+`RunRepositoryQueue` 选择主任务、候选对照和下一批学习的时机。`evolve_repository.py` 把不同问题的失败合并为一次 Google ReasoningBank 提案。候选不会替当前任务交卷。验证见 `tests/test_repository_worker.py`。
+
 `repository_learning.py` 将已核实的尝试与明确结果交给隔离的 ReasoningBank，按版本和条目选择作者练习。仅新任务使用选中内容。验证见 `tests/test_cli_repository.py`。
 
 `RepairRepository` 消费一个问题，按需搜索、编辑并运行公开检查。`evaluate_repository` 单独执行基线和交卷后的验收，隐藏用例不进入作者会话。回归见 `tests/test_cli_repository.py`。

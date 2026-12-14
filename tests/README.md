@@ -1,5 +1,7 @@
 # Python 回归
 
+`test_cli_repository.py` 检查修订恢复和自测证据，`test_repository_evolution.py` 检查历史收据与跨题采用，`test_repository_worker.py` 检查中断、隔离与状态恢复。离线替身用来验证队列行为，真实效果需另看配对项目的独立测试。
+
 `test_grpo_domain.py`、`test_grpo_validation.py`、`test_grpo_report.py` 验证可选 TRL
 对照的 epoch／采样约束、留出隔离、失败不推进、收据防篡改与未知结果展示。
 `test_trl_grpo_reward.py` 验证官方数学奖励的 Windows 执行边界及不可判定结果阻断。

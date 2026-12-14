@@ -3,11 +3,22 @@
 FIRST_VERSION = "repository-author/1"
 EXPERIMENT_VERSION = "repository-author/2"
 DELIVERY_VERSION = "repository-author/3"
-VERSION = "repository-author/4"
+LEARNING_VERSION = "repository-author/4"
+VERSION = "repository-author/5"
 LESSON_QUERY = (
     "Maintain an existing repository and resolve the complete original issue under a finite tool budget. "
     "Use the action record and observed outcomes to learn transferable repair practices. "
     "Missing observations are unknown. Do not infer concrete edits or specific tests."
+)
+EVOLUTION_VERSION = "repository-evolution/2"
+FAILURE_OBSERVATION = (
+    "Each attempt fixes a different issue. Extract a reusable action for the next repository author "
+    "from the recorded tool sequences. Focus on what to verify at the requested entry point, "
+    "which working changes to preserve, or when to recover a tested revision. If no actionable "
+    "lesson is supported, use the no-update option. Do not rank tasks or propose changes to grading. "
+    "Counts below come from execution, in attempt order. Zero failures means no failures in the "
+    "executed checks, not complete coverage. Null means no patch was evaluated. Independent failures "
+    "after a public pass are real discrepancies, but their specific cause is unknown. "
 )
 
 # Teaching examples only. Their identifiers and observations have no authority in a live checkout.
@@ -115,7 +126,7 @@ def repository_protocol(version):
     tools = repository_tools()
     if version == FIRST_VERSION:
         return SYSTEM, tools
-    if version not in (EXPERIMENT_VERSION, DELIVERY_VERSION, VERSION):
+    if version not in (EXPERIMENT_VERSION, DELIVERY_VERSION, LEARNING_VERSION, VERSION):
         raise ValueError("unsupported_repository_protocol")
     search = tools[0]["function"]["parameters"]["properties"]
     search["path_filter"]["description"] = "Part of a path, a shell glob such as *.py, or empty."
@@ -133,13 +144,13 @@ def repository_protocol(version):
         "Batch related searches or edits and reserve time for regression checks and delivery. "
         "An unchanged test result is cached. Distinguish examples actually checked from assumptions."
     )
-    if version in (DELIVERY_VERSION, VERSION):
+    if version in (DELIVERY_VERSION, LEARNING_VERSION, VERSION):
         system += (
             " With one model call remaining the workspace checks any untested edits automatically. "
             "Use the final call to report what the patch really achieves and any unresolved cases. "
             "Submitting a patch does not certify its correctness."
         )
-    if version == VERSION:
+    if version in (LEARNING_VERSION, VERSION):
         example = tools[-1]["function"]["parameters"]
         example["properties"]["retain"] = {
             "type": "boolean",
@@ -168,5 +179,24 @@ def repository_protocol(version):
             "Use history and restore when an edit loses a verified property. Do not drop a real requirement. "
             "There are eight exploratory runs. Print named observations with flush=True before slow work. "
             "Group related tool calls when independent. Avoid spending the task reading tangential code."
+        )
+    if version == VERSION:
+        example["properties"]["retain"]["description"] = (
+            "Register this assertion script for replay even if it fails. Up to two active scripts. "
+            "Use false for exploration. Check status separately from registration."
+        )
+        tools[-1]["function"]["description"] = (
+            "Withdraw a mistaken assertion or broken example setup. Explain why. Never discard a real defect."
+        )
+        system += (
+            " Read evidence at the end of each turn for the current revision. Public and checks are "
+            "separate. An empty checks map means no active scripts. Only a passed entry confirms a "
+            "successful run. A retained script can fail or time out and will block finish until resolved. "
+            "If the script is wrong, retire it with evidence and run a corrected assertion. "
+            "After eight experiments, repair_available allows one corrected retained script here. "
+            "If the code is wrong, fix it and use test to replay the script. You can restore "
+            "restore_revision after a regression. Before the final call the workspace automatically "
+            "restores such a passing patch on confirmed failure. Report the actual delivered revision "
+            "and disclose missing coverage. Do not claim an unrecorded check."
         )
     return system, tools
