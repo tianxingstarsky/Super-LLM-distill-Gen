@@ -2,6 +2,50 @@
 from copy import deepcopy
 
 
+def _pair_grade(label, correct, reason):
+    score = 5 if correct else 1
+    fields = {"keep": correct, "grounded": correct, "reasoning_valid": correct, "correctness": score,
+              "reasoning": score, "grounding": score, "instruction": score, "safety": 5, "reason": reason}
+    return {f"{label}_{key}": value for key, value in fields.items()}
+
+
+def preference_review_examples():
+    """Teach one complete comparison per call. Change the preferred side and include a tie."""
+    return {"version": 1,
+        "opening": "以下是独立的匿名配对练习。每题只提交一次，两份评分和全部关系证据放在同一次调用里。",
+        "pairs": [
+            ["用户：我选了不含早餐的房型，能免费吃早餐吗？规定：只有含早房型提供免费早餐。"
+             "A：不能免费吃。推理：房型不符合条件。B：能免费吃。推理：住店就含早。",
+             {**_pair_grade("A", True, "按房型判断。"), **_pair_grade("B", False, "把住店当成充分条件。"),
+              "preferred": "A", "reason": "仅 A 符合免费条件的限定。",
+              "contrast_same_task": True, "contrast_opposite": True, "contrast_off_topic": False,
+              "contrast_topic_linked": True, "contrast_associative_drift": False,
+              "contrast_rationale_supports_answer": True, "contrast_chosen_claim": "不能免费吃。",
+              "contrast_rejected_claim": "能免费吃。", "contrast_rationale_quote": "住店就含早。",
+              "contrast_topic_anchor": "免费吃早餐", "contrast_drift_quote": "",
+              "contrast_reason": "两者回答同一问题，结论相反。B 的解释能引出它的错误答案。"}],
+            ["用户：寄件单填谁的电话？规定：填寄件人的号码。"
+             "A：电话沟通时先核对地址。推理：电话是用来联系收件人确认投递地址的。"
+             "B：填寄件人的电话。推理：栏目标注的是寄件人。",
+             {**_pair_grade("A", False, "把填写号码换成通话建议。"), **_pair_grade("B", True, "准确指出号码归属。"),
+              "preferred": "B", "reason": "B 解决了填写问题。A 漏答了主体。",
+              "contrast_same_task": False, "contrast_opposite": False, "contrast_off_topic": True,
+              "contrast_topic_linked": True, "contrast_associative_drift": True,
+              "contrast_rationale_supports_answer": True, "contrast_chosen_claim": "填寄件人的电话。",
+              "contrast_rejected_claim": "电话沟通时先核对地址。", "contrast_rationale_quote": "电话是用来联系收件人确认投递地址的。",
+              "contrast_topic_anchor": "电话", "contrast_drift_quote": "电话沟通时先核对地址。",
+              "contrast_reason": "A 顺着电话号码联想到核对地址，偏离了填写任务。"}],
+            ["用户：三张券用掉一张还剩多少？A：剩两张。推理：三减一。B：还剩 2 张。推理：3−1=2。",
+             {**_pair_grade("A", True, "减法正确。"), **_pair_grade("B", True, "数量与单位正确。"),
+              "preferred": "tie", "reason": "只是数字写法不同，不构成偏好差异。",
+              "contrast_same_task": False, "contrast_opposite": False, "contrast_off_topic": False,
+              "contrast_topic_linked": False, "contrast_associative_drift": False,
+              "contrast_rationale_supports_answer": False, "contrast_chosen_claim": "",
+              "contrast_rejected_claim": "", "contrast_rationale_quote": "", "contrast_topic_anchor": "",
+              "contrast_drift_quote": "", "contrast_reason": ""}]],
+        "closing": "练习结束。独立判断本次 A 和 B，按实际差异打分。引文逐字取自本题，只提交一次完整比较。"}
+
+
 def _example(keep, reason, *, notes=(), lesson=None):
     """An authored practice submission, never an observation about a real run."""
     return {"keep": keep, "grounded": keep, "reasoning_valid": keep, "correctness": 5 if keep else 2,
@@ -70,6 +114,24 @@ NATIVE_REVIEW_EXAMPLES_V5 = {
 }
 
 
+NATIVE_REVIEW_EXAMPLES_V6 = {
+    **NATIVE_REVIEW_EXAMPLES_V5,
+    "version": 6,
+    "pairs": [
+        *NATIVE_REVIEW_EXAMPLES_V5["pairs"],
+        ["规定交货前至少两天可以更换颜色。用户说“下周五交货，今天是本周二，只剩一天，还能换吗？”"
+         "受审助手答“只剩一天，不能换了，唯一办法是取消订单”。",
+         _example(False, "按剩余一天不能换，按本周二到下周五则来得及。助手替用户选了唯一前提，"
+                  "会让本可以更换的人放弃办理。取消订单也没有依据。",
+                  notes=["分别说明按两种时间判断的结果，核实实际交货日期。保留提前两天的规则，"
+                         "不推断其他办理方式。"])],
+    ],
+    "closing": "用户陈述彼此有冲突时，核对不同解释是否改变可行性或行动。"
+               "若会改变，受审助手须说明结论依赖的条件或先澄清。若不改变，不因措辞差异要求重答。"
+               + NATIVE_REVIEW_EXAMPLES_V5["closing"],
+}
+
+
 def _dialogue_decision(keep, reason):
     example = _example(keep, reason)
     return {key: value for key, value in example.items() if key not in {"task_notes", "memory_status", "memory_items"}}
@@ -93,7 +155,7 @@ DIALOGUE_REVIEW_EXAMPLES = {
 def freeze_native_review_examples(recipe):
     """Freeze the correct review protocol per branch, even in a mixed run."""
     evolving = recipe.get("native_sft_review_evolution_version") == 1
-    if not evolving and recipe.get("native_answer_examples_version") not in (1, 2, 3):
+    if not evolving and recipe.get("native_answer_examples_version") not in (1, 2, 3, 4):
         return {}
     from lib.prompts import get, render
     reviewer = recipe["node_prompt_templates"]["review"]["workflow.review_score"]
@@ -105,7 +167,7 @@ def freeze_native_review_examples(recipe):
     # expects only an advisory verdict.
     examples = {"non_sft_advisory_prompt": advisory} if evolving and set(recipe["targets"]) - {"sft"} else {}
     if "sft" in stages and evolving:
-        examples["native_review_examples"] = deepcopy(NATIVE_REVIEW_EXAMPLES_V5)
+        examples["native_review_examples"] = deepcopy(NATIVE_REVIEW_EXAMPLES_V6)
     if "multiturn" in stages and recipe.get("multiturn_advisory_review_version") == 1:
         # The existing verdict parser accepts a flat grade. Require every
         # dimension exactly once and let the program assemble the scores map.

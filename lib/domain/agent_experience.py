@@ -13,9 +13,9 @@ import hashlib
 from lib.domain.workflow_quality import canonical
 
 
-AGENT_EXPERIENCE_VERSION = 6
+AGENT_EXPERIENCE_VERSION = 7
 MAX_EXPERIENCE_BYTES = 32 * 1024
-EXPERIENCE_SCOPES = ("director", "question", "answer", "reasoning", "review", "cpt")
+EXPERIENCE_SCOPES = ("director", "question", "answer", "reasoning", "review", "cpt", "preference")
 EXPERIENCE_KIND = "procedural_guidance_not_evidence"
 
 # Published v1–v5 text for historical replay; current defaults use v6 below.
@@ -313,6 +313,11 @@ _SOURCE_NOTE_V6 = """通用处理原则
 """
 _TEXT_VERSIONS[6] = {scope: text.replace(_SOURCE_NOTE, _SOURCE_NOTE_V6, 1)
     for scope, text in _TEXT_VERSIONS[5].items()}
+_TEXT_VERSIONS[7] = {**_TEXT_VERSIONS[6], "preference": _SOURCE_NOTE_V6 + """
+只在当前问题和相同的可见条件下写对照回答。按选定的对照方式找出容易混淆的判断，保留那些本来就成立的条件和推导。
+对照的价值来自可以指出的差异。例如，把必要条件误当充分条件，会改变建议是否成立。相关话题的自然联想也可能逐渐偏离用户真正需要的决定。
+不要把历史样例里的具体错误当成当前事实，不改题，不虚构新的用户要求，不靠语气、长短或排版暗示哪一项更好。正常回答中不要模仿对照错误。
+"""}
 
 _PROMPT_SCOPES = {
     "workflow.reading_scene": "director", "workflow.reading_user": "question",
@@ -321,7 +326,7 @@ _PROMPT_SCOPES = {
     "workflow.question_user": "question", "workflow.multiturn_user": "question",
     "workflow.sft": "answer", "workflow.sft_styled": "answer", "workflow.sft_directed": "answer",
     "workflow.sft_answer": "answer", "workflow.multiturn_assistant": "answer",
-    "workflow.alternative": "answer", "workflow.cot_native_answer": "answer",
+    "workflow.alternative": "preference", "workflow.cot_native_answer": "answer",
     "workflow.cot_generate": "reasoning", "workflow.cot_rationale": "reasoning", "workflow.trim": "reasoning",
     "workflow.document_parse": "cpt", "workflow.document_vision": "cpt",
     "workflow.cpt_clean": "cpt", "workflow.cpt_review": "cpt", "workflow.corpus": "cpt",
@@ -353,16 +358,21 @@ def _version(version):
     return version
 
 
-def experience_scope(prompt_id):
+def experience_scope(prompt_id, *, version=AGENT_EXPERIENCE_VERSION):
     """Map concrete processing prompts, not node names, to one matching role."""
     if prompt_id == "workflow.agent_trajectory_optimization":
         return "reasoning"
+    if prompt_id == "workflow.alternative" and _version(version) < 7:
+        return "answer"
     return _PROMPT_SCOPES.get(prompt_id) if isinstance(prompt_id, str) else None
 
 
 def default_experience_text(scope, *, version=AGENT_EXPERIENCE_VERSION):
     """Return literal full default text. Braces and whitespace are not rendered."""
-    return _TEXT_VERSIONS[_version(version)][_scope(scope)]
+    texts = _TEXT_VERSIONS[_version(version)]
+    if _scope(scope) not in texts:
+        raise ValueError("invalid_agent_experience_scope")
+    return texts[scope]
 
 
 def validate_agent_experience(value=None, *, version=AGENT_EXPERIENCE_VERSION):
@@ -376,10 +386,10 @@ def validate_agent_experience(value=None, *, version=AGENT_EXPERIENCE_VERSION):
     version = _version(version)
     if value is None:
         value = {}
-    if not isinstance(value, dict) or set(value) - set(EXPERIENCE_SCOPES):
+    if not isinstance(value, dict) or set(value) - _TEXT_VERSIONS[version].keys():
         raise ValueError("invalid_agent_experience")
     result = {}
-    for scope in EXPERIENCE_SCOPES:
+    for scope in _TEXT_VERSIONS[version]:
         config = value.get(scope, {})
         if not isinstance(config, dict) or set(config) - {"enabled", "text"}:
             raise ValueError("invalid_agent_experience")
@@ -420,7 +430,7 @@ def validate_agent_experience_snapshot(value):
     try:
         version = _version(value["version"])
         scopes = value["scopes"]
-        if value["kind"] != EXPERIENCE_KIND or not isinstance(scopes, dict) or set(scopes) != set(EXPERIENCE_SCOPES):
+        if value["kind"] != EXPERIENCE_KIND or not isinstance(scopes, dict) or scopes.keys() != _TEXT_VERSIONS[version].keys():
             raise ValueError("invalid_fields")
         configs = {}
         for scope, config in scopes.items():

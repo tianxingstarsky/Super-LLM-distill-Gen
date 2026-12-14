@@ -86,6 +86,30 @@ def record(path):
     return engine.read_json(path / "artifacts/multiturn.records.json")[0]
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_user_actor_practices_continuation_and_stop_only_after_an_answer(tmp_path, custom):
+    actor = Writer(stop_after=1)
+    prompts = {"multiturn": {"workflow.multiturn_user": "沿用我的提问模板。"}} if custom else None
+    run_id = engine.create_run(tmp_path, brief="整理设备操作流程。", targets=["multiturn"],
+        native_answer_examples=True, node_prompts=prompts)
+    worker = engine.Workflow(tmp_path, run_id, tmp_path, generator=actor)
+    worker.stage = "multiturn"
+    history = [{"role": "user", "content": "如何检查设备？"}, {"role": "assistant", "content": SOURCE}]
+    for turn, previous in enumerate(([], history), start=1):
+        action = worker.ask(["question", turn], "generation", "workflow.multiturn_user",
+            {"turn": turn, "total_turns": 3, "previous_messages": previous})
+        assert user_actor_action(action)["end"] == (turn == 2)
+    first, second = actor.calls
+    assert "买套票能省多少" not in str((first, actor.user_calls))
+    assert actor.user_calls[1]["previous_messages"] == history
+    if custom:
+        assert "沿用我的提问模板" in second[0]["content"] and "买套票能省多少" not in str(second)
+    else:
+        examples = [user_actor_action(json.loads(m["content"])) for m in second if m["role"] == "assistant"]
+        assert [example["end"] for example in examples] == [False, True, False]
+        assert "买套票能省多少" in examples[0]["message"]
+
+
 @pytest.mark.parametrize("flag", ["end", "stop"])
 def test_goal_met_ends_without_fake_user_or_extra_answer_but_keeps_whole_review(tmp_path, flag):
     output, run_id, path = create(tmp_path)

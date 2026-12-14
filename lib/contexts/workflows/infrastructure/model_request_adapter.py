@@ -206,6 +206,13 @@ class CheckpointedModelRequest:
             pinned_prompt = examples["prompt"]
         elif advisory:
             pinned_prompt = runtime.recipe.get("non_sft_advisory_prompt", pinned_prompt)
+        if prompt_id == "workflow.alternative" and runtime.recipe.get("preference_examples"):
+            from ..domain.preference_examples import preference_examples
+            examples = preference_examples(runtime.recipe, request.data)
+        if (prompt_id in {"workflow.multiturn_user", "workflow.qa_director"}
+                and runtime.recipe.get("dialogue_followup_examples")):
+            from ..domain.native_answer_examples import dialogue_followup_examples
+            examples = dialogue_followup_examples(runtime.recipe, prompt_id, request.data)
         system = base_system + "\n" + pinned_prompt
         stable_instruction, dynamic_review_instruction = instruction, None
         if (isinstance(data, dict) and data.get("claim_review_protocol_version") == 4
@@ -374,6 +381,14 @@ class CheckpointedModelRequest:
             edit_instruction = style_edit_instruction(edit_base)
             if not any(m.get("role") == "system" and m.get("content") == edit_instruction for m in request_messages):
                 request_messages.append({"role": "system", "content": edit_instruction})
+        if role == "generation" and runtime.recipe.get("structured_answer_examples"):
+            from ..domain.native_answer_examples import structured_draft_examples
+            draft = structured_draft_examples(runtime.recipe, prompt_id, request.data,
+                excerpt_only=reading_task_contract is not None)
+            if draft:
+                # Do not count practice as source memory, dispatch or learner history.
+                request_messages[0]["content"] += "\n" + draft["opening"]
+                request_messages[1:1] = draft["turns"]
         if examples:
             # Keep the real evidence and candidate together, after the private practice turns.
             practice = [{"role": "system", "content": examples["opening"]}]

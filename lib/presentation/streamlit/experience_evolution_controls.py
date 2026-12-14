@@ -11,13 +11,16 @@ from lib.presentation.streamlit.i18n import UntranslatedText
 
 
 def _binding(workspace, scope, prompt_id):
+    active_node = st.session_state.get(f"workflow-setup-node:{workspace}")
     node = ("agent" if prompt_id == "workflow.agent_trajectory_optimization" else
+            "preference" if prompt_id == "workflow.alternative" else
             "multiturn" if prompt_id.startswith("workflow.reading_") else
+            active_node if prompt_id == "workflow.cot_native_joint" and active_node in {"sft", "multiturn"} else
             "cot" if prompt_id.startswith("workflow.cot_") else
             "trim" if prompt_id == "workflow.trim" else
-            st.session_state.get(f"workflow-setup-node:{workspace}"))
+            active_node)
     node = node or {"director": "director", "question": "director", "answer": "sft",
-                    "reasoning": "cot", "review": "review", "cpt": "cpt"}.get(scope)
+                    "reasoning": "cot", "review": "review", "cpt": "cpt", "preference": "preference"}.get(scope)
     key = f"workflow-node-bindings:{workspace}"
     saved = st.session_state.get(f"workflow-form-draft:{workspace}", {}).get(key, {})
     bindings = st.session_state.get(key, saved)
@@ -297,6 +300,13 @@ def render_experience_evolution(workspace, scope, prompt_id, *, text_key, enable
                 disabled=not st.session_state.get(selection_key), width="stretch",
                 on_click=_load_version, args=(app, prefix, en))
 
+        if scope == "preference":
+            st.caption("Use reviewed pairs only. A useful negative is still a wrong answer. "
+                       "Adoption affects contrast writing on future tasks only." if en else
+                       "只从已比较的回答对学习。负例设计有效不代表它答对了。采用后只影响新任务的对照写作。")
+            _render_candidate(app, workspace, scope, prefix, text_key, enabled_key, save_field, en)
+            return
+
         # Existing workbench imports already hold a durable, authenticated
         # staging id. Reusing it avoids converting the database again.
         preview = st.session_state.get(f"conversation-import:{workspace}:preview")
@@ -401,15 +411,19 @@ def render_experience_evolution(workspace, scope, prompt_id, *, text_key, enable
                 _remember(prefix, candidate)
             except Exception as error:
                 st.error(_error(error, en))
-        if candidate := st.session_state.get(prefix + ":candidate"):
-            st.caption(("Model proposal, not quality certification. Edit it before adopting."
-                        if en else "模型提案不代表质量通过，可编辑后再采用。")
-                       if candidate.get("status") == "candidate" else
-                       ("Saved style edition; not independently verified." if en else "已保存的风格版本；未独立验证。"))
-            st.text_area("Edition preview" if en else "版本预览", key=prefix + ":text", height=180, max_chars=32768)
-            if candidate.get("rules"):
-                st.json({"rules": candidate["rules"], "source_receipt": candidate.get("source_receipt", {})}, expanded=False)
-            st.button("Use as current experience" if en else "采用为当前经验", key=prefix + ":adopt", width="stretch",
-                on_click=_adopt, args=(app, workspace, scope, prefix, text_key, enabled_key, save_field, en))
-        if error := st.session_state.get(prefix + ":error"):
-            st.error(error)
+        _render_candidate(app, workspace, scope, prefix, text_key, enabled_key, save_field, en)
+
+
+def _render_candidate(app, workspace, scope, prefix, text_key, enabled_key, save_field, en):
+    if candidate := st.session_state.get(prefix + ":candidate"):
+        st.caption(("Model proposal, not quality certification. Edit it before adopting."
+                    if en else "模型提案不代表质量通过，可编辑后再采用。")
+                   if candidate.get("status") == "candidate" else
+                   ("Saved style edition; not independently verified." if en else "已保存的风格版本；未独立验证。"))
+        st.text_area("Edition preview" if en else "版本预览", key=prefix + ":text", height=180, max_chars=32768)
+        if candidate.get("rules"):
+            st.json({"rules": candidate["rules"], "source_receipt": candidate.get("source_receipt", {})}, expanded=False)
+        st.button("Use as current experience" if en else "采用为当前经验", key=prefix + ":adopt", width="stretch",
+            on_click=_adopt, args=(app, workspace, scope, prefix, text_key, enabled_key, save_field, en))
+    if error := st.session_state.get(prefix + ":error"):
+        st.error(error)

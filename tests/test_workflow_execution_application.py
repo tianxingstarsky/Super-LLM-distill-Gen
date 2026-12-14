@@ -119,6 +119,31 @@ def test_director_consumes_clean_candidates_and_suppresses_duplicate_generation(
     assert runtime.published["multiturn"].name == "multiturn"
 
 
+def test_reviewed_sft_reaches_pairing_and_delivery_in_both_batch_modes():
+    from lib.contexts.workflows.application.generate_production_batch import GenerateProductionBatch
+    targets = {"sft", "dpo", "orpo", "rlaif"}
+    runtime = MemoryBatchRuntime(targets, director=True)
+    runtime.plan = lambda: BatchGenerationPlan(runtime.targets, True, review_before_pairing=True)
+    reviewed = OpaqueBatch("reviewed-sft")
+
+    def review(records):
+        assert records.name == "sft"
+        runtime.events.append("review-source")
+        return reviewed, OpaqueBatch("eligible-sft")
+
+    runtime.review_preference_sources = review
+    GenerateDatasetBatch(runtime).execute()
+    assert runtime.published["sft"] is reviewed
+    runtime.begin = lambda: None
+    runtime.trim_reasoning = lambda collections: None
+    recipe = {"targets": list(targets), "preference_source_review_version": 1, "qa_director": {"enabled": True}}
+    collections = GenerateProductionBatch(runtime, recipe).execute(runtime.inputs.generation_candidates,
+        runtime.inputs.source_records, targets)
+    assert collections["sft"] is reviewed
+    assert [event for event in runtime.events if event in {"review-source", "preference"}] == [
+        "review-source", "preference", "review-source", "preference"]
+
+
 @pytest.mark.parametrize("targets", [{"cot"}, {"sft", "cot", "orpo"}])
 def test_native_cot_export_never_schedules_another_generation_stage(targets):
     from lib.contexts.workflows.application.generate_production_batch import GenerateProductionBatch

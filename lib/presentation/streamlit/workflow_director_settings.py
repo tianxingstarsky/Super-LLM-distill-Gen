@@ -193,16 +193,16 @@ def render_director_settings(workspace: str, *, save_field) -> None:
     language = st.session_state.get("ui_language", "zh")
     learning_goal = _render_learning_goal_controls(workspace, language, save_field)
     examples_key = f"workflow-native-answer-examples:{workspace}"
-    st.session_state[examples_key] = _field(workspace, examples_key, False)
+    st.session_state[examples_key] = _field(workspace, examples_key, True)
     st.toggle("Teach with worked examples" if language == "en" else "启用多轮示范",
         key=examples_key, on_change=save_field, args=(workspace, examples_key),
-        help=("Default native SFT and multi-turn prompts use three examples. Reviewers get separate examples. "
-              "This adds input tokens, with no extra calls or training rows."
-              if language == "en" else "默认原生 SFT 和多轮回答各参考三组示范。单轮与整段对话的审查各用独立示范。"
-              "会增加输入用量，不增加调用次数，示范不导出。自定义模板保持原样。"))
+        help=("SFT, dialogue and preference writers use separate examples with the default prompts. "
+              "This uses extra input tokens. Examples are never exported or billed as separate calls."
+              if language == "en" else "SFT、多轮对话、偏好对照分别使用对应示范。会增加输入用量，不增加调用次数。"
+              "示范不导出，自定义模板保持原样。"))
     if st.session_state[examples_key]:
-        st.caption("Examples include a follow-up that changes one condition. Reviewers use separate cases."
-                   if language == "en" else "示范包含追问与条件变更，审查员使用独立的正反例。")
+        st.caption("Dialogue examples track changing conditions. Only the contrast writer sees negative examples."
+                   if language == "en" else "多轮示范演示追问和条件变更。偏好负例示范只给对照回答作者。")
     if learning_goal != "document_reading":
         edit_key = f"workflow-knowledge-edit:{workspace}"
         st.session_state[edit_key] = _field(workspace, edit_key, False)

@@ -30,7 +30,28 @@ def test_opt_in_rejects_nonboolean_and_skips_custom_author_templates(tmp_path):
         node_prompts={"sft": {"workflow.cot_native_joint": custom}})
     recipe = engine.read_json(engine.run_path(tmp_path, rid) / "recipe.json")
     assert "native_answer_examples_version" not in recipe
+    assert "structured_answer_examples" not in recipe
     assert recipe["node_prompt_templates"]["sft"]["workflow.cot_native_joint"] == custom
+
+
+@pytest.mark.parametrize("stage", ["sft", "multiturn"])
+def test_json_authors_receive_complete_practice_without_changing_real_dialogue(tmp_path, stage):
+    from test_separated_dialogue_generation import config, public_messages, records, run
+
+    state, path, author, questioner, reviewer = run(tmp_path, targets=[stage], conversation_turns=2,
+        qa_director=config(learning_goal="knowledge_application"), native_answer_examples=True)
+    assert state["status"] == "completed", state.get("error")
+    frozen = engine.read_json(path / "recipe.json")["structured_answer_examples"]
+    row, = records(path, stage)
+    assert frozen["version"] == 4 and len(author.answers) == (2 if stage == "multiturn" else 1)
+    pairs = frozen["catalog"][stage]["knowledge_application"]
+    for index, sent in enumerate(author.answers):
+        assert [m["role"] for m in sent[:8]] == ["system", *["user", "assistant"] * 3, "system"]
+        assert [m["content"] for m in sent[1:7]] == [text for pair in pairs for text in pair]
+        assert sent[7]["content"] == frozen["catalog"]["closing"]
+        history = public_messages(row["messages"][:2 * index + 1])
+        assert sent[-len(history):] == history
+    assert pairs[0][0] not in str((row, author.plans, author.steps, questioner.calls, reviewer.calls))
 
 
 def test_knowledge_author_removes_only_private_aside_and_resumes_projection(tmp_path):
@@ -98,8 +119,9 @@ def test_routed_reading_keeps_private_source_out_and_does_not_teach_a_replacemen
     task = port.calls[0][3]
     sent = native_cot_messages("Read the excerpt.", task, "")
     assert "这段额外材料" not in str(sent) and str(sent).count(excerpt) == 1
+    assert recipe["native_answer_examples_version"] == 4
     assert [message["content"] for message in sent[1:7:2]] == [
-        pair[0] for pair in recipe["native_answer_examples"]["document_reading"]]
+        pair[0] for pair in recipe["native_answer_examples"]["sft"]["document_reading"]]
     assert sent[8:] == task["prompt"] == row["question"]
     generate_native_turn(port, recipe, stage="sft", unit=unit, messages=row["question"],
         style={}, source_text=unit["text"], source_scope="prepared_source", instruction="重新核对条件。")

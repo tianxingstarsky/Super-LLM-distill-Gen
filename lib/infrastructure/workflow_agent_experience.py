@@ -13,7 +13,7 @@ def experience_system(recipe: dict, prompt_id: str) -> str:
         return ""
     if recipe.get("agent_experience_version") != 1:
         return ""
-    scope = experience_scope(prompt_id)
+    scope = experience_scope(prompt_id, version=recipe.get("agent_experience", {}).get("version"))
     if scope is None:
         return ""
     try:

@@ -53,7 +53,7 @@ def test_new_run_pins_experience_and_reuse_copies_the_exact_body(tmp_path, nativ
                             agent_experience={"answer": {"enabled": True, "text": text}})
     recipe = json.loads((engine.run_path(output, rid) / "recipe.json").read_text(encoding="utf-8"))
     assert recipe["agent_experience_version"] == 1
-    assert recipe["agent_experience"]["version"] == 6
+    assert recipe["agent_experience"]["version"] == 7
     assert all("Codex" not in scope["text"] for scope in recipe["agent_experience"]["scopes"].values())
     assert recipe["agent_experience"]["scopes"]["reasoning"]["text"] == default_experience_text("reasoning")
     if native:
@@ -79,6 +79,17 @@ def test_each_role_gets_only_its_own_guidance_and_legacy_run_gets_none():
     assert experience_system(recipe, "workflow.rationale_check") == ""
     assert experience_system({}, "workflow.cot_rationale") == ""
     assert experience_system(recipe, "unsupported.prompt") == ""
+
+
+def test_contrast_writer_is_separate_without_changing_old_answer_prompts():
+    config = {"answer": {"text": "POSITIVE_ONLY"}}
+    recipe = {"agent_experience_version": 1, "agent_experience": snapshot_agent_experience(config, version=6)}
+    assert "POSITIVE_ONLY" in experience_system(recipe, "workflow.alternative")
+    recipe["agent_experience"] = snapshot_agent_experience({**config, "preference": {"text": "CONTRAST_ONLY"}})
+    contrast = experience_system(recipe, "workflow.alternative")
+    assert "CONTRAST_ONLY" in contrast and "POSITIVE_ONLY" not in contrast
+    for name in ("workflow.sft", "workflow.cot_native_joint", "workflow.preference_design_check"):
+        assert "CONTRAST_ONLY" not in experience_system(recipe, name)
 
 
 def test_actual_model_request_puts_experience_in_system_not_task(tmp_path):

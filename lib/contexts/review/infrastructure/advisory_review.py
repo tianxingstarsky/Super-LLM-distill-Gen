@@ -28,7 +28,8 @@ def review_once(runtime, target, row, evidence, instruction):
     failures are not semantic advice and propagate instead of being swallowed.
     """
     candidate = runtime._review_payload(target, row)
-    if runtime.recipe.get("reading_excerpt_policy_version") == 1 and target in {"sft", "multiturn", "cot"}:
+    pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
+    if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
         if excerpt is not None:
             # Full evidence stays authenticated in the repair branch. A
@@ -38,19 +39,29 @@ def review_once(runtime, target, row, evidence, instruction):
         "candidate": candidate, "source_evidence": deepcopy(evidence),
         "task_design_metadata": learner_contract(row.get("qa_contract")),
         "instruction": instruction or ""}
+    if pair:
+        from ..domain.preference_comparison import comparison_labels
+        labels = comparison_labels(row["id"])
+        payload.update(assessment="single_pass_preference", target="preference",
+            contrast_required=not row.get("preference_negative_source"),
+            candidate={labels.get(key, key): value for key, value in candidate.items()})
     evolving = (target == "sft" and runtime.recipe.get("native_sft_review_evolution_version") == 1)
     role = "jev" if runtime.recipe.get("package_review", {}).get("enabled") else "generation"
-    control_context = build_control_text_review_context(target, row, candidate)
+    control_context = None if pair else build_control_text_review_context(target, row, candidate)
     examples = (runtime.recipe.get("native_review_examples") if evolving else
                 runtime.recipe.get("dialogue_review_examples") if target == "multiturn" else None)
-    dialogue_tool = False
-    if target == "multiturn" and examples and examples.get("tool_prompt") and not control_context:
+    dialogue_tool = pair_tool = False
+    if ((target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
+            or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
         client = runtime.client(role, stage="review")
-        dialogue_tool = (getattr(client, "api_format", None) == "chat"
+        tools_enabled = (getattr(client, "api_format", None) == "chat"
             and (getattr(client, "model_info", None) or {}).get("tools") is True
             and callable(getattr(client, "tool_turn", None)))
+        dialogue_tool, pair_tool = tools_enabled and not pair, tools_enabled and pair
         if dialogue_tool:
             payload["submission_contract"] = "dialogue_verdict_flat_v1"
+        if pair_tool:
+            payload["submission_contract"] = "preference_comparison_flat_v1"
     if evolving:
         payload["assessment"] = "single_pass_review_evolution"
         payload["submission_contract"] = "review_evolution_flat_v1"
@@ -59,7 +70,12 @@ def review_once(runtime, target, row, evidence, instruction):
     identity = {"payload": payload}
     if examples:
         identity["review_examples"] = examples
-    if target != "sft" and runtime.recipe.get("non_sft_advisory_prompt"):
+    if pair:
+        identity.update(preference_review_version=1, candidate_id=row["id"],
+                        template=runtime.recipe["node_prompt_templates"]["preference"]["workflow.preference_design_check"])
+        if pair_tool and runtime.recipe.get("preference_review_examples"):
+            identity["review_examples"] = runtime.recipe["preference_review_examples"]
+    elif target != "sft" and runtime.recipe.get("non_sft_advisory_prompt"):
         identity["advisory_prompt"] = runtime.recipe["non_sft_advisory_prompt"]
     request_hash = digest(identity if len(identity) > 1 else payload)
     key = ["single_pass_advisory_review", target, request_hash]
@@ -68,7 +84,14 @@ def review_once(runtime, target, row, evidence, instruction):
     def observe():
         runtime.check_cancel()
         try:
-            if evolving or dialogue_tool:
+            if pair_tool:
+                from .review_evolution_request import request_preference_review
+                raw, details = request_preference_review(runtime, key, role, payload)
+            elif pair:
+                raw = runtime.ask(key, role, "workflow.preference_design_check", payload,
+                    model_stage="review", prompt_stage="preference", allow_reasoning_fallback=False,
+                    structured_response_attempts=1)
+            elif evolving or dialogue_tool:
                 from .review_evolution_request import request_review_evolution
                 parsed, raw, details = request_review_evolution(runtime, key, role, payload, examples=examples)
             else:
@@ -79,7 +102,7 @@ def review_once(runtime, target, row, evidence, instruction):
             return {"status": "invalid", "error": _safe_error(error, "advisory_response_invalid"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **({"response_details": deepcopy(error.response_details)}
-                       if (evolving or dialogue_tool) and getattr(error, "response_details", None) else {})}
+                       if (evolving or dialogue_tool or pair_tool) and getattr(error, "response_details", None) else {})}
         except (ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
             return {"status": "unavailable", "error": _safe_error(error, "advisory_request_unavailable"),
                     "request_sha256": request_hash, "request_key": deepcopy(key)}
@@ -87,6 +110,17 @@ def review_once(runtime, target, row, evidence, instruction):
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
+        if pair:
+            # The application validates the full comparison against the original
+            # responses. Keep even unusable JSON without a second model request.
+            if pair_tool:
+                # Prepared tool turns use their own full-message cache key. Cite
+                # the durable observation that actually contains this submission.
+                checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
+                                  checkpoint_sha256=digest(observation_key))
+            return {"status": "received", "checkpoint": checkpoint, "raw_response": deepcopy(raw),
+                    **({"submission_contract": payload["submission_contract"], "response_details": details}
+                       if pair_tool else {})}
         try:
             check = parsed["verdict"] if evolving or dialogue_tool else verdict(raw)
         except ValueError as error:

@@ -34,13 +34,13 @@ def referenced_response(fixture, refs):
     return response
 
 
-@pytest.mark.parametrize("mode", ["legacy", "user_source", "assistant_source"])
+@pytest.mark.parametrize("mode", ["legacy", "user_source", "assistant_source", "native_practice"])
 def test_actual_director_boundary_preserves_old_record_but_binds_new_constraints(tmp_path, mode):
     fixture = recorded_case()
     original = deepcopy(fixture)
     payload = fixture["payload"]
     response = (fixture["response"] if mode == "legacy"
-                else referenced_response(fixture, [1 if mode == "user_source" else 2]))
+                else referenced_response(fixture, [2 if mode == "assistant_source" else 1]))
 
     class RecordedDirector:
         model = "offline-recorded-director"
@@ -55,6 +55,8 @@ def test_actual_director_boundary_preserves_old_record_but_binds_new_constraints
     author = RecordedDirector()
     output = tmp_path / "out"
     rid = engine.create_run(output, brief=payload["teacher_evidence"], targets=["multiturn"],
+        **({"native_answer_examples": True, "node_generation": {
+            "multiturn": {"enabled": True, "answer_mode": "native_joint"}}} if mode == "native_practice" else {}),
         qa_director={"enabled": True, "planning_mode": "adaptive", "question_separation": False})
     path = engine.run_path(output, rid)
     recipe, state = engine.read_json(path / "recipe.json"), engine.read_json(path / "state.json")
@@ -88,6 +90,21 @@ def test_actual_director_boundary_preserves_old_record_but_binds_new_constraints
     assert request["dialogue_messages"] == payload["dialogue_messages"]
     assert request.get("user_message_indices") == (None if mode == "legacy" else [1])
     assert len(author.calls) == 1 and fixture == original
+    if mode == "native_practice":
+        wire = author.calls[0]
+        assert [m["role"] for m in wire[1:9]] == ["system", *["user", "assistant"] * 3, "system"]
+        assert "买套票能省多少" in str(wire) and "买套票能省多少" not in str((step, request))
+        decisions = []
+        for i in (2, 4, 6):
+            case = json.loads(wire[i]["content"])
+            practice = validate_referenced_dialogue_step(json.loads(wire[i+1]["content"]),
+                messages=case["dialogue_messages"], completed_turns=1, natural_utterance=True)
+            decisions.append(practice["continue"])
+        assert decisions == [True, False, True]
+        assert worker.next_dialogue_step(unit, payload["dialogue_messages"], payload["previous_dialogue_state"]) == step
+        assert len(author.calls) == 1
+    else:
+        assert "买套票能省多少" not in str(author.calls)
 
 
 def test_real_user_acceptance_is_addressable_only_after_it_was_actually_said():

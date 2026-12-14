@@ -147,7 +147,7 @@ def test_preference_export_keeps_only_known_authors_annotation_rules(schema):
     rules = default_control_text_config()
     rules["schema"] = schema
     if schema.endswith("/v2"):
-        rules.pop("annotation_tag")
+        rules = {key: rules[key] for key in ("schema", "enabled", "rules")}
     rules["rules"][0]["replacement"] = "Do not apply this training replacement on export"
     text = "Desired oververbosity 5. I need to consider whether a prior write can be undone."
     sample = {**pair(), "messages": [*pair()["prompt"], *pair()["chosen"]],
@@ -206,7 +206,10 @@ def test_legacy_preference_route_keeps_source_controls_with_author_after_ranking
     controls = default_control_text_config()
     controls['schema'] = 'shujian.control-text-adaptation/' + schema
     if schema == 'v2':
-        controls.pop('annotation_tag')
+        controls = {key: controls[key] for key in ("schema", "enabled", "rules")}
+    else:
+        # This frozen legacy route predates optional reviewer suggestions.
+        controls.pop('review_suggestions')
     text = 'Desired oververbosity 5. I need to check the order before writing.'
     history = [{'role':'user','content':'What matters first?'},
                {'role':'assistant','content':'Preserve the original order.','reasoning_content':text}]

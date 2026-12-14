@@ -374,8 +374,12 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     native_context_contract_version = (1 if native_generation or (
         node_generation.get("cot", {}).get("enabled") is True
         and node_generation["cot"].get("answer_mode") == "native_joint") else None)
+    preference_goal = any(target in PREFERENCE_TARGETS for target in targets)
+    reviewed_only = preference_goal and preference_design.get("reviewed_only") is True
+    if reviewed_only and (not review_repair or review_repair["mode"] != "auto"):
+        raise ValueError("reviewed_only_requires_automatic_review")
     native_sft_review_evolution_version = (1 if native_sft_review_evolution
-        and "sft" in targets and not repair_inputs
+        and ("sft" in targets or reviewed_only) and not repair_inputs
         and qa_director.get("enabled") is True
         and node_generation.get("sft", {}).get("enabled") is True
         and node_generation["sft"].get("answer_mode") == "native_joint"
@@ -383,7 +387,13 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     dialogue_style_context_version = (1 if dialogue_style_contexts
         and (native_generation or node_generation.get("cot", {}).get("answer_mode") == "native_joint")
         and (not repair_inputs or reanswer_sft) else None)
+    preference_review_version = (1 if preference_goal
+        and review_repair and review_repair["mode"] == "auto" and not repair_inputs else None)
+    if preference_review_version:
+        contrastive_enabled = True
     node_prompt_templates = snapshot_node_prompts(node_prompts, recipe_version=recipe_version,
+        preference_review_version=preference_review_version,
+        preference_review_transport_version=preference_review_version,
         agent_trajectory_optimization_version=1 if agent_trajectory_optimization else None,
         native_context_contract_version=native_context_contract_version,
         native_sft_review_evolution_version=native_sft_review_evolution_version,
@@ -577,6 +587,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         else:
             recipe_version = recipe_version if recipe_version >= 20 else SOURCE_CLEANING_RECIPE_VERSION
         node_prompt_templates = snapshot_node_prompts(node_prompts, recipe_version=recipe_version,
+            preference_review_version=preference_review_version,
+            preference_review_transport_version=preference_review_version,
             agent_trajectory_optimization_version=1 if agent_trajectory_optimization else None,
             native_context_contract_version=native_context_contract_version,
             native_sft_review_evolution_version=native_sft_review_evolution_version,
@@ -648,7 +660,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "claim_review_condition_contract_version": 1,
               "claim_review_schedule_version": 1,
               **({"review_advisory_policy_version": 1} if review_repair and review_repair["mode"] == "auto" else {}),
-              **({"native_sft_review_evolution_version": 1} if native_sft_review_evolution_version == 1 else {}),
+              **({"native_sft_review_evolution_version": 1, "native_sft_observation_version": 1}
+                 if native_sft_review_evolution_version == 1 else {}),
+              **({"dialogue_episode_projection_version": 1} if "multiturn" in targets else {}),
               **({"native_context_contract_version": 1} if native_context_contract_version == 1 else {}),
               **({"multiturn_advisory_review_version": 1}
                  if "multiturn" in targets and not repair_inputs
@@ -752,9 +766,13 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if (knowledge_edit and native_generation and not repair_inputs and not recorded_conversations
             and qa_director.get("enabled") and qa_director.get("learning_goal") != "document_reading"):
         recipe["knowledge_edit_version"] = 1
-    if native_answer_examples and native_generation and not repair_inputs and not recorded_conversations:
-        from lib.contexts.workflows.domain.native_answer_examples import freeze_native_answer_examples
-        recipe.update(freeze_native_answer_examples(recipe, render(get("workflow.cot_native_joint", version="1.7.0"))))
+    if native_answer_examples and not repair_inputs and not recorded_conversations:
+        from lib.contexts.workflows.domain.native_answer_examples import (
+            freeze_native_answer_examples, freeze_structured_answer_examples,
+        )
+        if native_generation:
+            recipe.update(freeze_native_answer_examples(recipe, render(get("workflow.cot_native_joint", version="1.7.0"))))
+        recipe.update(freeze_structured_answer_examples(recipe))
     if recipe.get("native_answer_examples_version") or native_sft_review_evolution_version:
         from lib.contexts.review.contracts import freeze_native_review_examples
         recipe.update(freeze_native_review_examples(recipe))
@@ -783,6 +801,18 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["dialogue_style_memory_selection"]["base_projection"] = projection
     if review_repair is not None:
         recipe["review_repair"] = review_repair
+        if preference_review_version:
+            recipe["preference_review_version"] = preference_review_version
+            recipe["preference_review_transport_version"] = 1
+            if preference_design.get("reuse_reviewed_failures") and native_sft_review_evolution_version:
+                recipe["preference_source_review_version"] = 1
+            if (native_answer_examples and node_prompt_templates["preference"]["workflow.preference_design_check"]
+                    == render(get("workflow.preference_design_check", version="1.3.0"))):
+                from lib.contexts.review.contracts import preference_review_examples
+                recipe["preference_review_examples"] = preference_review_examples()
+        if native_answer_examples and preference_goal and contrastive_enabled and not repair_inputs:
+            from lib.contexts.workflows.domain.preference_examples import freeze_preference_examples
+            recipe.update(freeze_preference_examples(recipe, render(get("workflow.alternative", version="1.5.0"))))
     if repair_inputs is not None:
         recipe["repair_inputs"] = repair_inputs
     if reanswer_sft:

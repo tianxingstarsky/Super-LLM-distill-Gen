@@ -1,10 +1,13 @@
 """Reuse complete, authenticated failed drafts without manufacturing an error."""
 from copy import deepcopy
 
+from lib.contexts.datasets.contracts import with_source_control_text, without_control_text_metadata
+from lib.contexts.workflows.contracts import training_record
 from lib.domain.reasoning_candidates import select_reasoning_candidate, assessment_from_verdict
 from lib.domain.turn_review import reasoning_text
-from lib.domain.workflow_quality import canonical
+from lib.domain.workflow_quality import canonical, same_answer, text_issue
 from .candidate_content import candidate_digest
+from .review_evolution import native_sft_review_evolution_release_valid, parse_review_evolution_submission
 
 
 def _check_assessment(assessment):
@@ -42,10 +45,102 @@ def find_reviewed_failure(sample):
     return None
 
 
-def validate_reviewed_failure_pair(record):
+def _native_response(row):
+    native, last = row["native_generation"], row["messages"][-1]
+    if (row.get("status") != "eligible" or native["version"] != 1 or native["raw_reasoning_preserved"] is not True
+            or last.get("role") != "assistant" or row.get("tools") or last.get("tool_calls")
+            or last.get("toolCalls") or last.get("function_call") or text_issue(last.get("content"))
+            or text_issue(last.get("reasoning_content"))
+            or native["content_sha256"] != candidate_digest([last["reasoning_content"], last["content"]])):
+        raise ValueError("invalid_native_preference_response")
+    return last
+
+
+def _native_failure(sample, config):
+    """Authenticate both original channels, the actual tool submission and the replacement."""
+    try:
+        receipt = sample["native_sft_review_evolution"]
+        if (receipt["action"] != "revised" or receipt.get("issue") or config["mode"] != "auto"
+                or not native_sft_review_evolution_release_valid(sample,
+                    without_control_text_metadata(training_record("sft", sample)), config)):
+            return None
+        archive = sample["reviewed_first_draft"]
+        first, observation = archive["record"], archive["observation"]
+        initial, current = _native_response(first), _native_response(sample)
+        provided = first["provided_source_context"]
+        if (not first["id"] or not sample["id"] or sample["id"] == first["id"] or sample["parent_id"] != first["id"]
+                or not first["source_id"] or not first["qa_contract"] or not archive["derived_snapshot"]
+                or not first["source_context"] or first["source_context"] != sample["source_context"]
+                or not provided["scope"] or not provided["text_sha256"]
+                or same_answer(initial["content"], current["content"])
+                or archive["payload"] != without_control_text_metadata(training_record("sft", first))):
+            return None
+        raw, checkpoint = observation["raw_response"], observation["checkpoint"]
+        key = ["single_pass_advisory_review", "sft", checkpoint["request_sha256"]]
+        if (observation["status"] != "observed" or observation.get("review_status") == "pending_review"
+                or observation.get("condition_pending") or not checkpoint["request_sha256"]
+                or checkpoint["key"] != key or checkpoint["checkpoint_sha256"] != candidate_digest(["call", key])
+                or checkpoint["response_sha256"] != candidate_digest(raw)):
+            return None
+        parsed = parse_review_evolution_submission(raw)
+        if any(canonical(observation[name]) != canonical(value) for name, value in parsed.items()):
+            return None
+        # Lack of grounding alone is not a task or process failure.
+        check = parsed["verdict"]
+        if (check["keep"] is False and check["correctness"] < 4
+                and check["reasoning_valid"] is False and check["scores"]["reasoning"] < 4):
+            return initial
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def native_failure_reuse_enabled(recipe):
+    return ((recipe.get("preference_design") or {}).get("reuse_reviewed_failures") is True
+        and recipe.get("preference_source_review_version") == 1
+        and recipe.get("preference_review_version") == 1
+        and recipe.get("native_sft_review_evolution_version") == 1
+        and recipe.get("native_sft_observation_version") == 1)
+
+
+def find_reviewed_native_failure(sample, *, recipe):
+    """A real first draft can be rejected. Its replacement still needs a blind comparison."""
+    if not native_failure_reuse_enabled(recipe):
+        return None
+    config = recipe.get("review_repair")
+    initial = _native_failure(sample, config)
+    if not initial:
+        return None
+    revision = {key: deepcopy(sample[key]) for key in (
+        "id", "parent_id", "source_id", "source_context", "qa_contract", "provided_source_context",
+        "messages", "control_text_config", "control_text_node", "reviewed_first_draft",
+        "native_sft_review_evolution", "semantic_status", "review_repair", "status") if key in sample}
+    revision["native_generation"] = {key: sample["native_generation"][key] for key in (
+        "version", "raw_reasoning_preserved", "content_sha256")}
+    return {"response": [deepcopy(initial)], "source": {"version": 2, "kind": "reviewed_failure",
+        "origin": "native_sft_review_evolution", "source_id": sample["source_id"],
+        "config": deepcopy(config), "revision": revision,
+        "interpretation": "reviewer_confirmed_task_and_reasoning_failure_not_independent_truth"}}
+
+
+def validate_reviewed_failure_pair(record, *, recipe=None):
     source = record.get("preference_negative_source")
     if source is None:
         return False
+    if isinstance(source, dict) and source.get("version") == 2:
+        config, revision = source.get("config"), source.get("revision")
+        if (source.get("kind") != "reviewed_failure" or source.get("origin") != "native_sft_review_evolution"
+                or source.get("source_id") != record.get("source_id")
+                or recipe is not None and (not native_failure_reuse_enabled(recipe) or config != recipe.get("review_repair"))
+                or not (initial := _native_failure(revision, config))):
+            raise ValueError("invalid_reviewed_failure_source")
+        owned = with_source_control_text(revision["messages"], revision)
+        if (any(record.get(field) != revision[field] for field in (
+                "id", "parent_id", "source_id", "source_context", "qa_contract"))
+                or record.get("tools") or record.get("prompt") != owned[:-1]
+                or record.get("chosen") != [owned[-1]] or record.get("rejected") != [initial]):
+            raise ValueError("reviewed_failure_body_or_task_changed")
+        return True
     if (not isinstance(source, dict) or source.get("version") != 1 or source.get("kind") != "reviewed_failure"
             or not source.get("source_id") or source.get("source_id") != record.get("source_id")
             or not _check_assessment(source.get("assessment"))):

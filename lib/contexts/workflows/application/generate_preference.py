@@ -4,7 +4,7 @@ from typing import Protocol
 from ..domain.generation import qa_metadata
 from ..domain.preference_design import validate_preference_design
 from lib.domain.workflow_quality import text_issue, same_answer
-from lib.contexts.review.contracts import find_reviewed_failure
+from lib.contexts.review.contracts import find_reviewed_failure, find_reviewed_native_failure
 from lib.contexts.datasets.contracts import without_control_text_metadata, with_source_control_text
 
 
@@ -18,10 +18,19 @@ class GeneratePreferencePair:
         self._port, self._recipe = port, recipe
 
     def execute(self, sample):
-        prefix, chosen = deepcopy(sample["messages"][:-1]), deepcopy(sample["messages"][-1])
         design = validate_preference_design(self._recipe.get("preference_design"))
-        reused = (find_reviewed_failure(sample) if self._recipe.get("preference_design_version") == 3
-                  and design.get("reuse_reviewed_failures") is True else None)
+        reviewed_only = design.get("reviewed_only") is True
+        reused = None
+        if self._recipe.get("preference_design_version") == 3 and design.get("reuse_reviewed_failures"):
+            if "native_sft_review_evolution" in sample and (reviewed_only
+                    or self._recipe.get("preference_source_review_version") == 1):
+                reused = find_reviewed_native_failure(sample, recipe=self._recipe)
+            else:
+                reused = find_reviewed_failure(sample)
+        if reviewed_only and not reused:
+            # Leave the original answer's quality status unchanged.
+            return []
+        prefix, chosen = deepcopy(sample["messages"][:-1]), deepcopy(sample["messages"][-1])
         if reused:
             alternative = deepcopy(reused["response"][0])
         else:
@@ -34,6 +43,8 @@ class GeneratePreferencePair:
                 return [self._port.reject(sample, "invalid_dpo_candidate")]
             alternative = {"role": "assistant", "content": value["answer"], "reasoning_content": value["reasoning"]}
         if same_answer(chosen["content"], alternative["content"]):
+            if reviewed_only:
+                return []
             return [self._port.reject(sample, "identical_dpo_answers")]
         # Attach provenance after the model request: frozen text rules belong to
         # the export, not to the teacher's reference answer or user context.

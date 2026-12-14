@@ -1,5 +1,7 @@
 # 审核用例
 
+新建自动偏好任务冻结 `preference_review_version=1` 后，`ReviewGeneratedCollections` 把同一来源流的 DPO、ORPO 和 RLAIF 合并为一次审查。每对由 `review_preference_once` 获取一次匿名 A/B 比较，按原标签绑定两份分数和评语。只有优选方向、正例质量、分差和负例依据均符合要求才交付，未决或无效提交保留原记录。生产汇总复用已绑定收据，不能重新购买比较。没有该版本的旧任务仍按原配置审核。
+
 当前新任务以 `review_advisory_policy_version=1` 为准：`ReleaseAdvisoryCandidate` 复用已有绑定评语或调用一次 `review_once`，保留原始拒绝/未决/错误后按策略输出，不启动返工、自检、焦点核查或付费格式重试。完整观察进入既有经验库；`released_advisory` 与评审通过分别记录。
 
 普通多轮额外冻结 `multiturn_advisory_review_version=1` 时，生成阶段的 `deferred` 表示模型未评审，不是通过。最终建议评审仍只有一次；`multiturn_advisory_review.local_validation=rejected` 的完整候选保留原始拒绝、正文和推理，即使建议评审给出通过也不解除程序阻断。不完整或没有有效响应的候选记录 `not_called`，不为补齐状态购买评审；恢复复用绑定观察。旧配方及 `repair_inputs` 不自动采用此分支，显式首答返工仍先认证全部父版本。验证见 `test_advisory_release_binding.py`、`test_native_dialogue_style_contexts.py` 和 `test_expression_profile_routing.py`。

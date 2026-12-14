@@ -108,6 +108,9 @@ class ReviewCandidate:
             row["checkpoint_context"] = deepcopy(item["checkpoint_context"])
             row.update(deepcopy(item["checkpoint_context"]["author_control"]))
         if self.recipe.get("review_advisory_policy_version") == 1 and config["mode"] == "auto":
+            if target in PREFERENCE_TARGETS and self.recipe.get("preference_review_version") == 1:
+                from .review_preference_view import review_preference_once
+                return review_preference_once(self._port, self.recipe, config, row, item.get("instruction", ""))
             from .release_advisory_candidate import ReleaseAdvisoryCandidate
             return ReleaseAdvisoryCandidate(self._port, config).execute(target, row)
         if item.get("revision_context"):

@@ -3,7 +3,16 @@ from streamlit.testing.v1 import AppTest
 
 from lib.bootstrap.prompt_library import prompt_library_application
 from lib.domain.agent_experience import default_experience_text
-from tests.test_workflow_prompt_library import workbench, library_key
+from tests.test_workflow_prompt_library import workbench as open_workbench, library_key
+
+
+def workbench(tmp_path, *, english=False):
+    # Fresh tasks default to native reasoning. Exercise the ordinary answer
+    # editor explicitly, with the compulsory director's separated question.
+    ui = open_workbench(tmp_path, english=english)
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
+    assert ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").value == "workflow.sft_answer"
+    return ui
 
 
 def test_experience_can_be_saved_restored_and_applied_after_restart(tmp_path):
@@ -37,7 +46,7 @@ def test_changing_processing_role_does_not_lose_experience_edits(tmp_path):
     ui.text_area(key=key).set_value("Keep the user's actual uncertainty.").run()
     ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").set_value("workflow.jev_score").run()
     assert ui.text_area(key="workflow-agent-experience-text:fixture:review").value == default_experience_text("review")
-    ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").set_value("workflow.sft").run()
+    ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").set_value("workflow.sft_answer").run()
     assert ui.text_area(key=key).value == "Keep the user's actual uncertainty."
     assert not ui.exception
 
@@ -54,7 +63,7 @@ def test_experience_controls_have_english_labels(tmp_path):
 def test_invalid_experience_and_prompt_have_distinct_recovery_links(tmp_path):
     ui = workbench(tmp_path)
     experience_key = "workflow-agent-experience-text:fixture:answer"
-    prompt_key = "workflow-node-prompt:fixture:sft:workflow.sft"
+    prompt_key = "workflow-node-prompt:fixture:sft:workflow.sft_answer"
     ui.text_area(key=experience_key).set_value("").run()
     ui.text_area(key=prompt_key).set_value("").run()
     assert not ui.exception
@@ -62,7 +71,7 @@ def test_invalid_experience_and_prompt_have_distinct_recovery_links(tmp_path):
     ui.button(key="workflow-config-fix:fixture:experience:answer:sft").click().run()
     assert not ui.exception
     assert ui.session_state["workflow-setup-node:fixture"] == "sft"
-    assert ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").value == "workflow.sft"
+    assert ui.selectbox(key="workflow-node-prompt-selection:fixture:sft").value == "workflow.sft_answer"
     assert ui.text_area(key=experience_key).value == ""
     assert ui.text_area(key=prompt_key).value == ""
 

@@ -409,7 +409,9 @@ class WorkflowQADirector:
         if self.recipe.get("review_advisory_policy_version") == 1:
             from lib.contexts.review.contracts import advisory_release_valid
             try:
-                if advisory_release_valid(row, self._review_payload(target, row), self.recipe.get("review_repair")):
+                if advisory_release_valid(row, self._review_payload(target, row), self.recipe.get("review_repair"),
+                        preference_review_version=(self.recipe.get("preference_review_version")
+                            if target in {"dpo", "orpo", "rlaif"} else None)):
                     return None
             except (KeyError, TypeError, ValueError):
                 pass

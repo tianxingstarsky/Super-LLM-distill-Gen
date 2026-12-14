@@ -109,6 +109,55 @@ def test_review_projection_preserves_raw_record_and_never_fabricates_reasoning(t
     assert record_advisory_review_observation(runtime, "sft", row, app) is None
 
 
+def test_followup_is_observed_only_after_the_first_action(tmp_path):
+    from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
+    app, _ = application(tmp_path)
+    row = {"id": "two-turns", "messages": [
+        {"role": "user", "content": "Schedule Friday."},
+        {"role": "assistant", "content": "Friday", "reasoning_content": "day"},
+        {"role": "user", "content": "Make it Tuesday."},
+        {"role": "assistant", "content": "Tuesday", "reasoning_content": "move"}],
+        "review_repair": {"verdict": {"keep": True, "reason": "The day changed."}}}
+    runtime = SimpleNamespace(recipe={"review_advisory_policy_version": 1, "dialogue_episode_projection_version": 1},
+                              state={"id": "a" * 32})
+    receipt = record_advisory_review_observation(runtime, "multiturn", row, app)
+    projection = recorded_episode(app.get_observation(receipt["id"]))
+    assert "Tuesday" not in projection["query"]
+    assert "Make it Tuesday." in projection["action_list"][0]
+    assert projection["think_list"] == ["day", "move"]
+
+
+def test_preference_learning_tracks_design_not_the_quality_of_the_negative_answer(tmp_path):
+    from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
+    app, port = application(tmp_path)
+    runtime = SimpleNamespace(recipe={"review_advisory_policy_version": 1, "preference_review_version": 1,
+        "preference_design": {"mode": "associative_drift_short"}}, state={"id": "a" * 32})
+    row = {"id": "pair", "status": "quarantined", "prompt": [{"role": "user", "content": "Can I change it?"}],
+        "chosen": [{"role": "assistant", "content": "Yes"}],
+        "rejected": [{"role": "assistant", "content": "Pick a seat", "reasoning_content": "I'll drift."}],
+        "preference": {"chosen": {"keep": True}},
+        "preference_assessment": {"preferred": "B", "comparison_reason": "Missed the question.",
+            "design_issue": "preference_negative_rationale_meta",
+            "contrast": {"reason": "Narrates the act of writing."}},
+        "review_observation": {"status": "observed", "origin": "single_pass_preference",
+            "verdict": {"keep": False, "reason": "Author commentary."}}, "review_repair": {"review_status": "rejected"}}
+    receipt = record_advisory_review_observation(runtime, "dpo", row, app)
+    stored = app.get_observation(receipt["id"])
+    assert stored["scope"] == "preference"
+    projection = recorded_episode(stored)
+    assert projection["status"] == "fail" and projection["think_list"] == ["I'll drift."]
+    assert "Yes" in projection["query"] and "Pick a seat" in projection["action_list"][0]
+    assert "刻意构造" in projection["feedback"] and "Narrates the act of writing." in projection["feedback"]
+    with pytest.raises(ValueError, match="no_observed_outcome"):
+        recorded_episode(stored, "success")
+    for patch in ({"preference_negative_source": {"kind": "reviewed_failure"}},
+                  {"review_observation": {"status": "invalid"}},
+                  {"preference_assessment": {"preferred": "uncertain"}},
+                  {"preference": {"chosen": {"keep": False}}}):
+        assert record_advisory_review_observation(runtime, "dpo", {**row, **patch}, app) is None
+    assert port.calls == 0
+
+
 def test_oversized_episode_is_preserved_not_silently_clipped_or_consumed(tmp_path):
     app, _ = application(tmp_path)
     record = app.record_observation("reasoning", episode(), run_id="a" * 32)

@@ -1,12 +1,14 @@
 """Literal user-owned working principles carried in actual learner context."""
 from copy import deepcopy
-from lib.domain.agent_experience import INITIAL_STYLE_V2
+from lib.domain.agent_experience import EXPERIENCE_SCOPES, INITIAL_STYLE_V2, default_experience_text
 from .dialogue import dialogue_digest
 from .dialogue_style_context import authenticated_context_positions, context_message_provenance
 
 def initial_experience_text(scope="reasoning"):
-    if scope not in {"director", "question", "answer", "reasoning", "review", "cpt"}:
+    if scope not in EXPERIENCE_SCOPES:
         raise ValueError("invalid_agent_experience_scope")
+    if scope == "preference":
+        return default_experience_text(scope)
     return INITIAL_STYLE_V2
 
 

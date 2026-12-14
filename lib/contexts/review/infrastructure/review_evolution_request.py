@@ -7,6 +7,7 @@ from lib.contexts.review.contracts import (
 )
 from lib.contexts.models.contracts import ModelJSONError
 from lib.domain.workflow_quality import canonical
+from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
 SUBMISSION_INSTRUCTION = (
@@ -14,6 +15,26 @@ SUBMISSION_INSTRUCTION = (
     "memory_status 与 memory_items 也在顶层。程序会构造 verdict、scores 和 memory_proposal，"
     "不要自行增加这些嵌套对象，不要重复分数或判断字段。这里只规定传输格式，不改变质量标准。"
 )
+
+
+def request_preference_review(runtime, key, role, payload):
+    from lib.infrastructure.workflow_agent_experience import experience_system
+    name = "submit_preference_review"
+    prompt_id = "workflow.preference_design_check"
+    system = runtime.prompt_text(prompt_id, stage="preference") + experience_system(runtime.recipe, prompt_id)
+    tool = {"type": "function", "function": {"name": name, "strict": True,
+        "description": "Compare A and B on the original task. Submit both grades and the decision once.",
+        "parameters": comparison_submission_schema(payload["contrast_required"])}}
+    practice = runtime.recipe.get("preference_review_examples")
+    if practice:
+        if practice.get("version") != 1:
+            raise ValueError("invalid_preference_review_examples_version")
+        if not payload["contrast_required"]:
+            practice = {**practice, "pairs": [(question, {k: v for k, v in grade.items() if not k.startswith("contrast_")})
+                                               for question, grade in practice["pairs"]]}
+    prepared = _practice_messages(system, practice, name)
+    prepared.append({"role": "user", "content": canonical(payload)})
+    return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
 
 
 def request_review_evolution(runtime, key, role, payload, *, examples=None):
@@ -34,22 +55,9 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
         system = runtime.prompt_text("workflow.review_score", stage="review") + "\n\n" + SUBMISSION_INSTRUCTION
     tool = {"type": "function", "function": {"name": name, "description": description,
         "strict": True, "parameters": schema}}
-    prepared = [{"role": "system", "content": system}]
-    if examples:
-        prepared[0]["content"] += "\n" + examples["opening"]
-        for index, (question, judgment) in enumerate(examples["pairs"]):
-            prepared.append({"role": "user", "content": question})
-            if examples["version"] == 1:
-                prepared.append({"role": "assistant", "content": judgment, "reasoning_content": ""})
-                continue
-            identifier = f"practice_review_{index}"
-            call = {"type": "function", "id": identifier,
-                    "function": {"name": name, "arguments": canonical(judgment)}}
-            prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
-            prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})
-        prepared.append({"role": "system", "content": examples["closing"]})
+    prepared = _practice_messages(system, examples, name)
     content = canonical(payload)
-    if examples and examples["version"] in (3, 4, 5):
+    if examples and examples["version"] in (3, 4, 5, 6):
         # Canonical ordering puts private reasoning after the delivered answer. Keep every
         # field, but end the evidence with what the user would actually read.
         document = json.loads(content)
@@ -60,10 +68,49 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
         document["candidate"] = candidate
         content = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
     prepared.append({"role": "user", "content": content})
+    return _review_submission(runtime, key, role, prepared, tool, dialogue, schema)
+
+
+def _practice_messages(system, examples, name):
+    prepared = [{"role": "system", "content": system}]
+    if examples:
+        prepared[0]["content"] += "\n" + examples["opening"]
+        for index, (question, judgment) in enumerate(examples["pairs"]):
+            prepared.append({"role": "user", "content": question})
+            if examples["version"] == 1 and isinstance(judgment, str):
+                prepared.append({"role": "assistant", "content": judgment, "reasoning_content": ""})
+                continue
+            identifier = f"practice_review_{index}"
+            call = {"type": "function", "id": identifier,
+                    "function": {"name": name, "arguments": canonical(judgment)}}
+            prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
+            prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})
+        prepared.append({"role": "system", "content": examples["closing"]})
+    return prepared
+
+
+def _review_submission(runtime, key, role, prepared, tool, dialogue, schema):
+    raw, details = _request_submission(runtime, key, role, prepared, tool)
+    try:
+        if dialogue:
+            if not isinstance(raw, dict) or set(raw) != set(schema["required"]):
+                raise ValueError("invalid_dialogue_review_submission")
+            from lib.domain.workflow_quality import verdict
+            parsed = {"verdict": verdict(raw)}
+        else:
+            parsed = parse_review_evolution_submission(raw)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ModelJSONError(1) from error
+    return parsed, raw, details
+
+
+def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
+    name = tool["function"]["name"]
     try:
         response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, prepared, [tool],
-            model_stage="review", strict=True, capture_details=True)
+            model_stage="review", strict=True, capture_details=True,
+            **({"checkpoint_incomplete": True} if retain_incomplete else {}))
     except ValueError as error:
         details = getattr(error, "response_details", {})
         if str(error) != "invalid_model_tool_arguments" or not details.get("incomplete_response"):
@@ -78,13 +125,9 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
                 or assistant.get("content", "").strip()):
             raise ValueError("review_evolution_submission_invalid")
         raw = json.loads(calls[0]["function"]["arguments"])
-        if dialogue:
-            if not isinstance(raw, dict) or set(raw) != set(schema["required"]):
-                raise ValueError("invalid_dialogue_review_submission")
-            from lib.domain.workflow_quality import verdict
-            parsed = {"verdict": verdict(raw)}
-        else:
-            parsed = parse_review_evolution_submission(raw)
     except (KeyError, TypeError, ValueError) as error:
-        raise ModelJSONError(1) from error
-    return parsed, deepcopy(raw), deepcopy(response.get("response_details", {}))
+        invalid = ModelJSONError(1)
+        if retain_incomplete:
+            invalid.response_details = deepcopy(response.get("response_details", {}))
+        raise invalid from error
+    return deepcopy(raw), deepcopy(response.get("response_details", {}))

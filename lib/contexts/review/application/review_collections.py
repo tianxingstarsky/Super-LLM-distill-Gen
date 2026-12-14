@@ -5,7 +5,7 @@ from ..domain.repair import validate_review_repair, skips_post_generation_review
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.review_evolution import native_sft_review_evolution_enabled
 from lib.domain.workflow_reasoning_route import cot_updates_sft
-from lib.contexts.workflows.contracts import native_generation_enabled
+from lib.contexts.workflows.contracts import PREFERENCE_TARGETS, native_generation_enabled
 
 
 class ReviewGeneratedCollections:
@@ -50,22 +50,43 @@ class ReviewGeneratedCollections:
                         digest(context), digest(original.get("question")), original.get("source_id"))
         skipped_sft = (sum(row.get("reasoning_route") == "sft_via_cot" for row in collections.get("sft", []))
                        if linked else 0)
+        # Generated formats point at one stream. Submit each pair as one stage
+        # item even with concurrent workers. Independent sources stay separate.
+        pair_views = {}
+        if self.recipe.get("preference_review_version") == 1 and not port.finalizing:
+            for target in review_targets:
+                if target in PREFERENCE_TARGETS and len(collections.get(target, [])):
+                    owner = next((name for name in pair_views
+                                  if collections[name] is collections[target]), target)
+                    pair_views.setdefault(owner, []).append(target)
+        derived_views = {name for views in pair_views.values() for name in views[1:]}
+        inputs = tuple(target for target in review_targets if target not in derived_views)
+
         class Items:
             def __len__(self):
-                return sum(len(collections.get(target, [])) for target in review_targets) - skipped_sft
+                return sum(len(collections.get(target, [])) for target in inputs) - skipped_sft
 
             def __iter__(self):
-                for target in review_targets:
+                for target in inputs:
                     for record in collections.get(target, []):
                         port.check_cancel()
                         if linked and target == "sft" and record.get("reasoning_route") == "sft_via_cot":
                             continue
-                        yield {"target": target, "record": record}
+                        if target in pair_views:
+                            yield {"target": "dpo", "record": record, "preference_views": pair_views[target]}
+                        else:
+                            yield {"target": target, "record": record}
 
         def process(item):
             record = item["record"]
             receipt = record.get("review_repair", {})
             advisory = self.recipe.get("review_advisory_policy_version") == 1
+            pair_version = (self.recipe.get("preference_review_version")
+                            if item["target"] in PREFERENCE_TARGETS else None)
+            if pair_version == 1 and port.finalizing and record.get("status") != "eligible":
+                # Frozen negative outcomes retain the original raw reply and
+                # failure, including generation failures without any payload.
+                return [{**record, "_review_target": item["target"]}]
             try:
                 if item["target"] in {"sft", "cot"} and native_sft_review_evolution_enabled(self.recipe, record):
                     from ..domain.review_evolution import native_sft_review_evolution_release_valid
@@ -73,13 +94,17 @@ class ReviewGeneratedCollections:
                         port.payload(item["target"], record), self.recipe["review_repair"])
                 elif advisory:
                     from ..domain.advisory_policy import advisory_release_valid
-                    valid = advisory_release_valid(record, port.payload(item["target"], record), self.recipe["review_repair"])
+                    valid = advisory_release_valid(record, port.payload(item["target"], record),
+                        self.recipe["review_repair"], preference_review_version=pair_version)
                 else:
                     valid = (receipt.get("status") in {"accepted", "rejected", "waiting_manual_review"}
                         and receipt.get("config_sha256") == digest(config)
                         and receipt.get("candidate_sha256") == digest(port.payload(item["target"], item["record"])))
             except (KeyError, TypeError, ValueError):
                 valid = False
+            if not valid and pair_version == 1 and port.finalizing:
+                return [{**record, "_review_target": item["target"], "status": "quarantined",
+                         "reason": "preference_review_receipt_missing_or_changed"}]
             if not valid and not advisory and item["target"] == "cot" and record.get("id") in native_terminals:
                 valid = (record.get("status") == "quarantined"
                     and record.get("reason") in {"native_regeneration_failed_after_prefix_review", "native_answer_missing_after_retry"}
@@ -89,7 +114,12 @@ class ReviewGeneratedCollections:
                     and (record.get("revision_context") or {}).get("native_regeneration") is True
                     and native_terminals[record["id"]] == (digest(record["revision_context"]),
                         digest(record.get("question")), record.get("source_id")))
-            return [{**item["record"], "_review_target": item["target"]}] if valid else port.review_item(item)
+            rows = [{**record, "_review_target": item["target"]}] if valid else port.review_item(item)
+            if "preference_views" in item:
+                from .review_preference_view import preference_view
+                return [preference_view(row, target, self.recipe)
+                        for row in rows for target in item["preference_views"]]
+            return rows
         reviewed = self._port.review_items(Items(), process)
         result = self._port.split_reviewed(reviewed, collections, targets=review_targets)
         if linked and skipped_sft:

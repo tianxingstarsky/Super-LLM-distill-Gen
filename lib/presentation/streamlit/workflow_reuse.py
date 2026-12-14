@@ -23,7 +23,7 @@ from lib.domain.workflow_graph import execution_graph
 from lib.domain.workflow_production import validate_production
 from lib.domain.review_repair import validate_review_repair
 from lib.domain.agent_experience import validate_agent_experience_snapshot
-from lib.contexts.workflows.contracts import validate_conversation_reasoning
+from lib.contexts.workflows.contracts import validate_conversation_reasoning, validate_preference_design
 
 
 _DOCUMENT_SUFFIXES = frozenset({".pdf", ".docx", ".txt", ".md", ".tex", ".latex", ".png", ".jpg", ".jpeg", ".webp"})
@@ -159,6 +159,13 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         if style not in {"separated", "drop"}:
             style = "separated"
     values[f"workflow-sft-output-style:{workspace}"] = style
+    if recipe.get("preference_design") is not None:
+        design = validate_preference_design(recipe["preference_design"])
+        values[f"workflow-preference-mode:{workspace}"] = design["mode"]
+        values[f"workflow-preference-reuse-failures:{workspace}"] = design.get("reuse_reviewed_failures", False)
+        values[f"workflow-preference-reviewed-only:{workspace}"] = design.get("reviewed_only", False)
+        values[f"workflow-preference-negative-chars:{workspace}"] = design["negative_reasoning_max_chars"]
+        values[f"workflow-preference-negative-ratio:{workspace}"] = design["negative_reasoning_max_ratio"] * 100
     for node, configuration in (recipe.get("node_control_text_configs") or {}).items():
         values[f"workflow-control-text:{workspace}:{node}"] = deepcopy(configuration)
     review_repair = validate_review_repair(recipe.get("review_repair"))
@@ -277,8 +284,11 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
             values[f"workflow-human-{field.replace('_', '-')}:{workspace}"] = human[field]
     if "qa_director" in recipe:
         values[f"workflow-director-enabled:{workspace}"] = director["enabled"]
+    values[f"workflow-native-answer-examples:{workspace}"] = bool(
+        recipe.get("native_answer_examples_version") in (1, 2, 3, 4)
+        or recipe.get("structured_answer_examples") or recipe.get("dialogue_followup_examples")
+        or recipe.get("preference_examples") or recipe.get("preference_review_examples"))
     if director.get("enabled"):
-        values[f"workflow-native-answer-examples:{workspace}"] = recipe.get("native_answer_examples_version") in (1, 2, 3)
         values[f"workflow-knowledge-edit:{workspace}"] = recipe.get("knowledge_edit_version") == 1
         values[f"workflow-dialogue-style-contexts:{workspace}"] = recipe.get("dialogue_style_context_version") == 1
         values[f"workflow-director-mode:{workspace}"] = director.get("planning_mode", "balanced")

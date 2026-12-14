@@ -22,7 +22,7 @@
 
 `workflow_agent_trajectory_optimization.py` 的 1.5 版按记录类型选择示范。终端任务区分命令返回、验证范围和交付结果，定位到较早操作轮时另用局部修改示范。其他任务保留常规编辑示范。示范只进入默认作者请求，历史版本保留。`agent_visual_guide.py` 独立处理同一作品版本的观察与建议，不能把早期批注或另一版成品当作当前画面。用法见 [轨迹优化](../../docs/architecture/agent-trajectory-evolution-2026-11-03.md)。
 
-``workflow_native_examples.py`` 为默认原生 SFT 与多轮首稿提供按知识应用、节选阅读分开的问答示范。``workflow_tutor_task.py`` 从同一配置里分别组装首稿正例与完整退修对话，任务原题不作自身示例。``workflow_experience.py`` 的 1.2.0 用多轮示范区分有依据的修正、混合建议和证据不足，保留 1.0.0 和 1.1.0 的取用方式。
+``workflow_native_examples.py`` 为默认原生与结构化 SFT、多轮首稿提供知识应用、节选阅读和后续发言示范。``workflow_preference_examples.py`` 维护对照作者的练习与可复用的学习目标。``workflow_tutor_task.py`` 分别组装首稿正例与完整退修对话，任务原题不作自身示例。``workflow_experience.py`` 的 1.2.0 用多轮示范区分有依据的修正、混合建议和证据不足，保留 1.0.0 和 1.1.0 的取用方式。
 
 `workflow_knowledge_reasoning.py` 持有 `workflow.knowledge_reasoning_editor@1.1.0`，用于已有知识问答推理的保真去语境化。段落编号、原文和边界由程序负责，模型只提交选中段落的替换正文；1.0 的逐字锚点协议保留用于重放。问题和答案固定，保留条件、归属和未知，不将引用改成更强的事实。原生推理与派生正文分别存档，编辑状态不等于质量通过。新任务可在对话指导员中单独启用局部修正。生产路径用 `KNOWLEDGE_ATTRIBUTION_PATCH` 1.2 将待改原文和只读左右文发给原作者，兼容不展示历史推理的聊天模板。只接受授权位置的局部补丁，不改正式答案。
 

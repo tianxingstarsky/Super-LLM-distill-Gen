@@ -6,20 +6,22 @@ from unittest.mock import Mock
 import pytest
 
 from lib.contexts.review.domain.claim_repair_feedback import claim_repair_feedback
-from lib.contexts.review.domain.preference_candidates import validate_contrast_assessment, contrastive_relationship_issue
+from lib.contexts.review.domain.preference_candidates import (
+    validate_contrast_assessment, contrastive_relationship_issue, contrastive_reasoning_issue)
 from lib.contexts.review.domain.reviewed_failure import (find_reviewed_failure, validate_reviewed_failure_pair,
     remember_failed_positive, reuse_failed_positive)
 from lib.contexts.review.application.assess_preference_pair import AssessPreferencePair
 from lib.contexts.review.infrastructure.preference_style import preference_repair_requirements
 from lib.contexts.review.infrastructure.review_style import current_claim_review_requirements
-from lib.contexts.workflows.application.generate_preference import GeneratePreferencePair
 from lib.contexts.workflows.contracts import new_preference_design
 from lib.domain.reasoning_candidates import assessment_from_verdict
 from lib.domain.workflow_node_prompts import snapshot_node_prompts
+from lib.infrastructure import training_workflow as engine
 from lib.prompts import get, render
 from tests.test_claim_review_windows import WindowClient, long_sample
 from tests.test_condition_review_workflow import flow, evidence
-from tests.test_contrastive_preference import pair, BlindPort
+from tests.test_contrastive_preference import pair, BlindPort, grade
+from tests.test_contrastive_preference_pipeline import ContrastClient
 from tests.test_reasoning_depth_review import pure_worker, sample, controlled
 from tests.test_workflow_production import model_request_data
 
@@ -27,6 +29,67 @@ from tests.test_workflow_production import model_request_data
 @pytest.fixture(scope="session", autouse=True)
 def mock_llm_server():
     yield
+
+
+def preference_author(tmp_path, mode, *, reviewed_only=False, **options):
+    run_id = engine.create_run(tmp_path, brief="检查表格的约束。", targets=["orpo"],
+        native_answer_examples=True, preference_design={"mode": mode, **({"reviewed_only": True} if reviewed_only else {})},
+        review_repair={"mode": "auto", "max_rounds": 1}, **options)
+    runtime = engine.Workflow(tmp_path, run_id, tmp_path, generator=ContrastClient())
+    runtime.stage = "preference"
+    return runtime
+
+
+@pytest.mark.parametrize("mode,example", [
+    ("associative_drift_short", "双层瓦楞纸箱"),
+    ("opposite_short", "十本还差一本"),
+    ("off_topic_short", "窗边人像"),
+])
+def test_private_examples_follow_only_the_selected_design_and_preserve_the_real_task(tmp_path, mode, example):
+    runtime = preference_author(tmp_path, mode)
+    frozen = runtime.recipe["preference_examples"]
+    assert frozen["version"] == 1 and frozen["mode"] == mode
+    source = pair()
+    sample = {**source, "messages": [*source["prompt"], *source["chosen"]]}
+    row, = runtime.dpo(sample)
+    assert runtime.dpo(sample) == [row]
+    messages, = runtime.generator.messages
+    assert [turn["role"] for turn in messages[:7]] == [
+        "system", "system", "user", "assistant", "user", "assistant", "system"]
+    assert messages[1]["content"] == frozen["opening"] and messages[6]["content"] == frozen["closing"]
+    assert example in json.loads(messages[3]["content"])["answer"]
+    for index in (2, 4):
+        task = json.loads(messages[index]["content"])
+        answer = json.loads(messages[index+1]["content"])
+        assert task["contrastive_design"]["mode"] == mode
+        assert set(answer) == {"answer", "reasoning"}
+        assert contrastive_reasoning_issue({"chosen": [task["reference_response"]],
+            "rejected": [{"role": "assistant", "content": answer["answer"],
+                          "reasoning_content": answer["reasoning"]}]}, task["contrastive_design"]) is None
+    actual = model_request_data(messages)
+    assert actual["prompt"] == row["prompt"] == source["prompt"]
+    assert actual["reference_response"] == source["chosen"][0]
+    assert actual["contrastive_design"] == runtime.recipe["preference_design"]
+    assert example not in str(actual) and example not in str(row)
+
+
+def test_no_author_practice_for_custom_templates_or_a_matching_practice_question(tmp_path):
+    custom = "只使用我保存的负例要求。"
+    runtime = preference_author(tmp_path, "opposite_short",
+        node_prompts={"preference": {"workflow.alternative": custom}})
+    assert "preference_examples" not in runtime.recipe
+    source = pair()
+    runtime.dpo({**source, "messages": [*source["prompt"], *source["chosen"]]})
+    sent, = runtime.generator.messages
+    assert custom in sent[0]["content"] and all(turn["role"] != "assistant" for turn in sent)
+
+    runtime = preference_author(tmp_path, "opposite_short")
+    example = runtime.recipe["preference_examples"]["pairs"][0][0]
+    runtime.dpo({**source, "messages": [*example["prompt"], example["reference_response"]]})
+    sent, = runtime.generator.messages
+    assert "十本还差一本" not in str(sent)
+    assert sum(turn["role"] == "assistant" for turn in sent) == 1
+    assert model_request_data(sent)["prompt"] == example["prompt"]
 
 
 class QualityGapClient(WindowClient):
@@ -50,6 +113,10 @@ class QualityGapClient(WindowClient):
 
 def failed_sample(tmp_path, *, content_failure=True, depth_control=False):
     runtime, row = flow(tmp_path, QualityGapClient(content_failure=content_failure)), long_sample()
+    # The failure receipt used here predates the consolidated review schedule.
+    runtime.recipe.pop("claim_review_schedule_version", None)
+    runtime.recipe["node_prompt_templates"]["review"]["workflow.review_score"] = render(
+        get("workflow.review_score", "1.25.0"))
     if depth_control:
         row = controlled(row)
     verdict = runtime._review_claim_score("sft", row, evidence(), ["reviewed-failure"])
@@ -103,21 +170,64 @@ def test_drift_is_semantically_linked_and_quotes_both_user_anchor_and_answer_tur
             validate_contrast_assessment({**value, key: "Invented quotation"}, record, version=3)
 
 
-def test_complete_review_failure_is_reused_without_a_generation_call_or_reasoning_truncation(tmp_path):
+def test_reviewed_only_skips_unpaired_answers_without_request_or_quality_failure(tmp_path):
+    author = preference_author(tmp_path, "opposite_short", reviewed_only=True)
+    assert "preference_examples" not in author.recipe
+    source = pair()
+    sample = {**source, "messages": [*source["prompt"], *source["chosen"]]}
+    assert not list(author.stage_items("preference", [sample], author.preference))
+    metrics = author.state["stages"]["preference"]
+    assert metrics["done"] == 1
+    assert metrics["outputs"] == metrics["quarantined"] == 0
+    assert not author.generator.messages
+
+
+def test_reviewed_only_is_an_explicit_boolean_and_does_not_change_legacy_defaults():
+    assert "reviewed_only" not in new_preference_design()
+    options = {"reviewed_only": True, "reuse_reviewed_failures": False}
+    assert new_preference_design(options)["reuse_reviewed_failures"] is True
+    assert options["reuse_reviewed_failures"] is False
+    with pytest.raises(ValueError, match="invalid_preference_reviewed_only"):
+        new_preference_design({"reviewed_only": 1})
+
+
+@pytest.mark.parametrize("reviewed_only", [False, True])
+def test_complete_review_failure_is_reused_without_a_generation_call_or_reasoning_truncation(
+        tmp_path, monkeypatch, reviewed_only):
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     _, old, payload, assessment = failed_sample(tmp_path)
     updated = deepcopy(old)
     updated["messages"][-1]["content"] = "Corrected task response."
     updated["messages"][-1]["reasoning_content"] = "Full corrected reasoning."
     updated.update(status="eligible", source_id="source1", evidence_level="source_and_model_assessed",
         reasoning_distillation={"assessments": [assessment]})
-    port = Mock()
-    output, = GeneratePreferencePair(port, {"preference_design_version": 3,
-        "preference_design": new_preference_design()}).execute(updated)
-    port.request.assert_not_called()
+    author = preference_author(tmp_path, "associative_drift_short", reviewed_only=reviewed_only)
+    if reviewed_only:
+        # A native review takes precedence over a second, otherwise valid legacy audit.
+        retained = {**updated, "native_sft_review_evolution": {"action": "retained"}}
+        assert author.dpo(retained) == []
+    output, = author.dpo(updated)
+    assert not author.generator.messages
     assert output["prompt"] == updated["messages"][:-1]
     assert output["rejected"] == payload["messages"][-1:]
     assert len(output["rejected"][0]["reasoning_content"]) > 160
     assert validate_reviewed_failure_pair(output)
+    def compare(key, role, prompt_id, request, **options):
+        assert request["contrast_required"] is False
+        candidate = request["candidate"]
+        positive = next(label for label in ("A", "B") if candidate[label] == output["chosen"])
+        negative = "B" if positive == "A" else "A"
+        assert candidate[negative] == payload["messages"][-1:]
+        return {positive: grade(5), negative: grade(1), "preferred": positive,
+                "reason": "The revised response resolves the original task.", "contrast": None}
+    author.stage = "review"
+    author.ask = Mock(side_effect=compare)
+    reviewed, = author._review_repair_item({"target": "orpo", "record": output})
+    assert reviewed["status"] == "eligible" and reviewed["rejected"] == output["rejected"]
+    assert reviewed["preference_assessment"]["negative_source"] == "reviewed_failure"
+    assert "contrast" not in reviewed["preference_assessment"]
+    author.ask.assert_called_once()
     for field in ("content", "reasoning_content"):
         changed = deepcopy(output); changed["rejected"][0][field] += "changed"
         with pytest.raises(ValueError, match="reviewed_failure_body_or_task_changed"):

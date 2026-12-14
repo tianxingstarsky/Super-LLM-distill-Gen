@@ -40,9 +40,9 @@ NUMBER_FIELDS = {
     'workflow-review-repair-rounds': (0, 5),
     'workflow-review-repair-threshold': (0, 100),
     'workflow-preference-negative-chars': (20, 1000),
-    'workflow-preference-negative-ratio': (5, 50),
 }
 DECIMAL_FIELDS = {'workflow-package-review-percent': (MIN_PACKAGE_REVIEW_PERCENT, 100),
+                  'workflow-preference-negative-ratio': (5, 50),
                   'workflow-director-reading-probability': (0, 100),
                   'workflow-package-review-escalation': (0, 100),
                   'workflow-production-budget': (0, 1_000_000_000)}
@@ -93,7 +93,7 @@ BOOLEAN_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'wo
                   'workflow-agent-trajectory-optimization',
                   'workflow-cot-checklist-enabled',
                   'workflow-sft-checklist-enabled', 'workflow-multiturn-checklist-enabled',
-                  'workflow-preference-reuse-failures',
+                  'workflow-preference-reuse-failures', 'workflow-preference-reviewed-only',
                   'workflow-docling-ocr', 'workflow-docling-formula', 'workflow-docling-assist', 'workflow-docling-page-review',
                   'workflow-package-review-enabled', 'workflow-director-enabled',
                   'workflow-dialogue-style-contexts', 'workflow-native-answer-examples', 'workflow-knowledge-edit',

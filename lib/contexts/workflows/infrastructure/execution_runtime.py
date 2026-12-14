@@ -155,7 +155,8 @@ class CheckpointedBatchRuntime:
         return BatchGenerationPlan(frozenset(self._runtime.recipe["targets"]),
                                    bool(self._runtime.recipe.get("qa_director", {}).get("enabled")),
                                    reading_session_enabled(self._runtime.recipe),
-                                   native_generation_enabled(self._runtime.recipe, "sft"))
+                                   native_generation_enabled(self._runtime.recipe, "sft"),
+                                   self._runtime.recipe.get("preference_source_review_version") == 1)
 
     def prepare_inputs(self, plan: BatchGenerationPlan):
         runtime = self._runtime
@@ -224,7 +225,36 @@ class CheckpointedBatchRuntime:
     def eligible_records(self, stage, records):
         return records.eligible(self._runtime.state["stages"][stage]["eligible"])
 
+    def review_preference_sources(self, records):
+        """Retain the original and any replacement before looking for genuine negatives."""
+        from lib.infrastructure.workflow_rows import RowSpool
+        runtime = self._runtime
+
+        def first_draft(record):
+            if record.get("status") != "eligible" or not record.get("native_generation"):
+                return [record]
+            return runtime._review_repair_item({"target": "sft", "record": record})
+
+        # The subsequent pair pass reuses the review stage. Never keep an
+        # iterator pointing at its replaceable file or at the old SFT count.
+        reviewed = runtime.stage_items("review", records, first_draft)
+        sources = RowSpool(runtime.path / "stage-results" / "preference-sources.jsonl")
+        available = 0
+        try:
+            for row in reviewed:
+                runtime.check_cancel()
+                row.pop("_review_target", None)
+                sources.append(row)
+                available += row.get("status") == "eligible"
+        finally:
+            sources.close()
+        return sources, sources.eligible(available)
+
     def preference_exports(self, pairs, targets):
+        if self._runtime.recipe.get("preference_review_version") == 1:
+            # All three projections receive the same anonymous comparison downstream.
+            return {target: pairs if target in targets else [] for target in ("dpo", "orpo", "rlaif")}
+
         def checked_rlaif(row):
             if row["status"] == "eligible":
                 issue = rlaif_feedback_issue(row)

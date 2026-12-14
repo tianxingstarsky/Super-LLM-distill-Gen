@@ -102,6 +102,51 @@ def test_application_reviews_once_and_only_rejected_actionable_draft_gets_one_au
     assert resumed == row and port.calls.count("review") == 1 and port.calls.count("native_author") == int(not passing)
 
 
+@pytest.mark.parametrize("decision", ["accepted", "rejected", "unavailable"])
+def test_first_draft_enters_observation_queue_even_when_review_proposes_no_memory(tmp_path, decision):
+    from lib.contexts.review.infrastructure.experience_observations import record_advisory_review_observation
+    from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
+    from test_experience_observations import application
+
+    app, model = application(tmp_path)
+    frozen = {**recipe(), "native_sft_observation_version": 1}
+    runtime = SimpleNamespace(recipe=frozen, state={"id": "a" * 32})
+    first = original()
+    response = observation(passing=decision == "accepted")
+    response["memory_proposal"] = {"status": "no_update", "memory_items": []}
+    if decision == "unavailable":
+        response = {"status": "unavailable", "error": "upstream_unavailable"}
+
+    class RecordingPort(ReviewPort):
+        def record_advisory_observation(self, target, candidate):
+            self.calls.append("observe")
+            return record_advisory_review_observation(runtime, target, candidate, app)
+
+    port = RecordingPort(response)
+    reviewer = ReviewCandidate(port, frozen)
+    row, = reviewer.execute({"target": "sft", "record": first})
+    receipt = row["experience_observation"]
+    stored = app.get_observation(receipt["id"])
+    episode = stored["episode"]
+    assert receipt["subject"] == "first_draft" and stored["scope"] == "reasoning"
+    assert receipt["candidate_sha256"] == episode["review"]["candidate_sha256"] == dialogue_digest(port.payload("sft", first))
+    assert episode["review"]["review_status"] == decision and episode["review_observation"] == response
+    assert episode["conversation"]["messages"] == first["messages"]
+    assert (stored["outcome"] == "advisory_release") == (decision == "accepted")
+    if decision == "unavailable":
+        assert stored["evidence_status"] == "unverified" and "verdict" not in episode["review"]
+    else:
+        projected = recorded_episode(stored)
+        assert projected["status"] == ("success" if decision == "accepted" else "fail")
+        assert projected["assessment_source"]["independently_verified"] is False
+    if decision == "rejected":
+        assert port.calls.index("observe") < port.calls.index("native_author")
+        assert row["messages"] != first["messages"] and row["semantic_status"] == "not_assessed"
+        assert row["messages"][-1]["content"] not in str(stored)
+    assert reviewer.execute({"target": "sft", "record": row}) == [row]
+    assert port.calls.count("observe") == port.calls.count("review") == 1 and model.calls == 0
+
+
 @pytest.mark.parametrize("mode", ["missing_notes", "score_only", "unavailable"])
 def test_missing_notes_scores_and_unavailable_review_do_not_buy_blind_rewrites(mode):
     response = observation(notes=False) if mode == "missing_notes" else observation()

@@ -3,6 +3,16 @@ from streamlit.testing.v1 import AppTest
 import pytest
 
 
+@pytest.mark.parametrize("node", ["sft", "multiturn"])
+def test_native_experience_uses_the_answering_node_when_cot_is_integrated(monkeypatch, node):
+    from lib.presentation.streamlit import experience_evolution_controls as controls
+    bindings = {stage: {"generation": {"backend": "deepseek", "model": stage + "-author",
+        "context_window_tokens": 131072, "max_output_tokens": 32768}} for stage in (node, "cot")}
+    monkeypatch.setattr(controls.st, "session_state", {
+        "workflow-setup-node:fixture": node, "workflow-node-bindings:fixture": bindings})
+    assert controls._binding("fixture", "reasoning", "workflow.cot_native_joint")["model"] == node + "-author"
+
+
 def editor(tmp_path, *, english=False, model=True, many=False, feedback=False):
     script = '''from copy import deepcopy
 from hashlib import sha256

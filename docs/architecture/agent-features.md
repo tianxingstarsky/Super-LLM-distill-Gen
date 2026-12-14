@@ -16,7 +16,7 @@
 
 [代码接手与自选修订](cli-sandbox.md#让新的会话接手代码) 由 [cli_maintenance.py](../../lib/bootstrap/cli_maintenance.py) 装配。作者的多轮示范和跨题修订示范由 [cli_maintenance.py](../../lib/prompts/cli_maintenance.py) 持有。接手会话独立使用基础终端协议。修订副本不连接外部编辑者，不自动批准或回写训练记录。
 
-原生 SFT 和多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 分别维护 SFT 与整段对话审查员的提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。
+原生及结构化 SFT、多轮对话的示范由 [workflow_native_examples.py](../../lib/prompts/workflow_native_examples.py) 持有，冻结与选取在工作流域的 [native_answer_examples.py](../../lib/contexts/workflows/domain/native_answer_examples.py)。偏好作者练习与目标由 [workflow_preference_examples.py](../../lib/prompts/workflow_preference_examples.py) 持有，单独使用 v7 的 preference 经验。[native_review_examples.py](../../lib/contexts/review/domain/native_review_examples.py) 分别维护 SFT、整段对话与匿名偏好比较的提交练习。[workflow_experience.py](../../lib/prompts/workflow_experience.py) 的 1.2 版负责经验提炼练习。练习与实际经历分别保存，切勿将整份作者请求当作训练对话。
 
 本地教学的 [证据确认与跨批次试用](../../lib/contexts/workflows/README.md#用验收结果提炼经验) 从教师交付收据出发，通过 ``tutor_experience`` 与 ``learn_tutor_experience`` 接到同一套 Google ReasoningBank。示范和提炼都不更改模型权重。
 

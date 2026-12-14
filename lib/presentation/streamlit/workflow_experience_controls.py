@@ -1,12 +1,11 @@
 """Expert experience stays editable beside the processing step that uses it."""
 import streamlit as st
 
-from lib.domain.agent_experience import default_experience_text, experience_scope, validate_agent_experience
+from lib.domain.agent_experience import EXPERIENCE_SCOPES as SCOPES, default_experience_text, experience_scope, validate_agent_experience
 from lib.presentation.streamlit.prompt_library_controls import render_prompt_library
 
-SCOPES = ("director", "question", "answer", "reasoning", "review", "cpt")
 LABELS = {"director": "对话设计", "question": "提问", "answer": "回答",
-          "reasoning": "推理", "review": "评审", "cpt": "语料清洗"}
+          "reasoning": "推理", "review": "评审", "cpt": "语料清洗", "preference": "偏好对照"}
 
 
 def _field(workspace, key, default):
@@ -91,7 +90,7 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
 def render_pinned_experience(recipe, prompt_id, run_id):
     if recipe.get("agent_experience_version") != 1:
         return
-    scope = experience_scope(prompt_id)
+    scope = experience_scope(prompt_id, version=recipe["agent_experience"]["version"])
     if scope is None:
         return
     agent_editor = (prompt_id == "workflow.agent_trajectory_optimization"

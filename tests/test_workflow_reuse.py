@@ -41,6 +41,24 @@ def test_copy_preserves_probability_precision_and_keeps_legacy_mixed_policy():
     assert current == before
 
 
+def test_reuse_preserves_reviewed_only_and_dormant_synthesis_settings():
+    original = recipe(preference_design_version=3, preference_design={
+        "mode": "opposite_short", "negative_reasoning_max_chars": 90, "negative_reasoning_max_ratio": .125,
+        "reuse_reviewed_failures": True, "reviewed_only": True}, review_repair={"mode": "auto", "max_rounds": 0})
+    frozen = deepcopy(original)
+    values = recipe_to_draft(original, "Reviewed", "w", [])["values"]
+    assert values["workflow-preference-reviewed-only:w"] is True
+    assert values["workflow-preference-reuse-failures:w"] is True
+    assert values["workflow-preference-mode:w"] == "opposite_short"
+    assert values["workflow-preference-negative-chars:w"] == 90
+    assert values["workflow-preference-negative-ratio:w"] == 12.5
+    assert original == frozen
+    prior = recipe(preference_design_version=2, preference_design={"mode": "off_topic_short"})
+    legacy = recipe_to_draft(prior, "Legacy", "w", [])["values"]
+    assert legacy["workflow-preference-reviewed-only:w"] is False
+    assert legacy["workflow-preference-reuse-failures:w"] is False
+
+
 def test_reuse_preserves_each_native_nodes_mode_style_and_guidance_without_mutating_recipe():
     from lib.contexts.datasets.api import default_control_text_config
     from lib.contexts.workflows.contracts import checklist_from_text

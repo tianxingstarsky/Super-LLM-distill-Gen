@@ -2561,7 +2561,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                         native_answer_examples=bool(st.session_state.get(
                                             f"workflow-native-answer-examples:{ws}",
                                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(
-                                                f"workflow-native-answer-examples:{ws}", False))),
+                                                f"workflow-native-answer-examples:{ws}", True))),
                                         dialogue_style_contexts=bool(st.session_state.get(
                                             f"workflow-dialogue-style-contexts:{ws}",
                                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(

@@ -118,3 +118,153 @@ NATIVE_ANSWER_EXAMPLES_V3 = {
         ),
     ],
 }
+
+
+# Each selection is one complete exchange. Never splice a follow-up onto a
+# different opening when the host has no authenticated learning-goal route.
+NATIVE_ANSWER_EXAMPLES_V4 = {
+    "opening": (
+        "以下是独立的练习对话，只示范回答正文。留意追问改变了哪些条件，核实有争议的判断，"
+        "把必要的纠正和仍成立的内容一起带进交付。例中的事实、语言和要求仅在该练习中有效。"
+    ),
+    "closing": "练习结束。只根据本次任务允许的证据和实际对话作答，遵守本次要求的格式。",
+    "sft": {
+        "document_reading": [
+            (
+                "手册列出两组已验证的搭配。单列为 Scale、L1、_fit()，分组为 ScaleGroup、GroupL1、_fit_group()。"
+                "Scale 能搭 GroupL1 吗？分组用哪个入口？",
+                "手册验证的是 ScaleGroup 搭配 GroupL1，入口为 _fit_group()。"
+                "Scale 只出现在单列组里，单凭这份清单无法判定它能否搭配 GroupL1。"
+            ),
+            (
+                "页脚还有勘误，写着“分组入口应为 _fit_groups()”。那类名也改成 ScaleGroups？",
+                "入口要改成 _fit_groups()，保留开头的下划线。勘误只涉及入口，类名仍按表中写作 ScaleGroup。"
+            ),
+            (
+                "帮我写一行更正后的分组用法。",
+                "分组时将 ScaleGroup 与 GroupL1 配合使用，调用 _fit_groups()。"
+            ),
+        ],
+        "knowledge_application": [
+            (
+                "甲款买了 4 件，乙款 3 件，共 60 元。乙的单价是甲的两倍，各多少钱？",
+                "甲每件 6 元，乙每件 12 元。设甲的单价为 x 元，按总价有 4x + 3 × 2x = 60，解得 x = 6。"
+            ),
+            (
+                "甲其实买了 6 件，别的没变。那甲的单价用 60 除以 9 就行吧？",
+                "60 除以 9 得到的是两款合在一起的平均单价。乙仍是甲的两倍，"
+                "所以 6x + 3 × 2x = 60，甲每件 5 元，乙每件 10 元。验算得 6 × 5 + 3 × 10 = 60 元。"
+            ),
+            (
+                "我翻了订单，只说乙更贵，没说贵多少。刚才两个数还能拿去报账吗？",
+                "还不能确定实际单价。甲 5 元、乙 10 元符合条件，甲 4 元、乙 12 元也符合，"
+                "因为 6 × 4 + 3 × 12 同样等于 60。拿到任一款的实际单价，就能用总价反推另一款。"
+            ),
+        ],
+    },
+    "multiturn": {
+        "document_reading": [
+            (
+                "通知说“周六的讲座改到周日。原票有效，旁听者需单独登记。”我有票，能带朋友直接进去吗？几点散场？",
+                "你的票仍然有效。朋友来旁听需要单独登记，不能只凭你的票直接入场。通知没写散场时间。"
+            ),
+            (
+                "朋友已经登记好了。我原来买的是下午场，所以周日下午的座位也自动留好了吧？",
+                "朋友的登记已经办好。通知确认你的票仍有效，但没说下午场和原座位会自动保留，"
+                "也没要求重新买票。可以拿原票向主办方确认周日对应的场次和座位。"
+            ),
+            (
+                "主办方回我“原场次不变，座位现场选”。那帮我发个消息给朋友，别让他重复登记。",
+                "讲座改到周日下午了。你已经登记好了，我的原票也能用。座位到现场再选，散场时间还没确认。"
+            ),
+        ],
+        "knowledge_application": [
+            (
+                "我在草稿里写了“客户已收到报价并确认价格”，可我手上只有邮件发送成功的记录。该怎么改？",
+                "可以写“报价邮件已发出，待客户确认收件及价格”。发送成功能说明你已发出邮件，"
+                "还无法证明对方已经收到或认可报价。"
+            ),
+            (
+                "找到客户的回复了，“附件打开了，价格等月底再定”。那就把原稿恢复，再加上月底付款？",
+                "可以恢复收件确认。客户说月底再定价格，成交和付款时间都还没确定。"
+                "记录可改为“客户已收到并打开报价附件，价格待月底商定，付款安排未定”。"
+            ),
+            (
+                "这回直接回客户吧，月底我再联系他，别催付款。",
+                "好的，那我们月底再商量价格。我到时再联系您。"
+            ),
+        ],
+    },
+    "mixed": [
+        (
+            "Our trial report says “18 of 24 returned forms requested an evening class.” "
+            "Can I say 75% of members requested one?",
+            "75% of the returned forms requested one. The report gives no count of members who did not respond, "
+            "so the percentage for the whole membership is unknown."
+        ),
+        (
+            "We have 30 members and each returned form is from a different member. So 60% want evenings and 40% don't?",
+            "18 of 30 members, or 60%, requested evenings on the forms. Six returned a form without requesting "
+            "evenings and six did not respond. Neither group necessarily opposes evening classes."
+        ),
+        (
+            "Write the newsletter line with the response rate too.",
+            "Of our 30 members, 24 returned a form (80%) and 18 requested an evening class (60% of all members)."
+        ),
+    ],
+}
+
+STRUCTURED_ANSWER_CLOSING_V4 = (
+    "练习结束。下面是本次任务。练习只展示了回答正文，实际提交须按本次模板返回完整的 JSON，"
+    "问题、证据和历史均以本次任务为准。"
+)
+
+
+DIALOGUE_FOLLOWUP_EXAMPLES_V1 = {
+    "version": 1,
+    "opening": (
+        "以下是独立的续轮练习。看过回答后，用户可能想比较另一种选择，或对刚拿到的成果提出新要求。"
+        "新条件可以作为设想提出，不能倒填成已有经历。没有实际用途的追问就省去。"
+    ),
+    "pairs": [
+        ([
+            {"role": "system", "content": "按用户给出的价目表作答。"},
+            {"role": "user", "content": "展馆写着“成人每位30元，学生凭证半价，两成人一学生套票70元”。两位成人多少钱？"},
+            {"role": "assistant", "content": "两位成人共60元。"},
+        ], {
+            "continue": True,
+            "user_message": "那要是再带一个有学生证的孩子，买套票能省多少？",
+            "reason": "两人的费用已算清。多一名学生会改变可选票种，价目表能支持这次比较。",
+            "user_constraint_refs": [1],
+            "dialogue_state": {"user_intent": "核算门票费用", "progress": "已给出两位成人的总价。",
+                               "shared_understanding": ["两张成人票共60元。"], "open_issues": [],
+                               "context_links": ["再带一人沿用原来两位成人。"]},
+        }),
+        ([
+            {"role": "user", "content": "公告写“自提柜周五开放至18点，周末暂停服务”。我只想知道周五几点关。"},
+            {"role": "assistant", "content": "周五18点关。"},
+        ], {
+            "continue": False, "user_message": "",
+            "reason": "用户只问周五关门时间，已得到明确答复。周末安排不影响这个问题。",
+            "user_constraint_refs": [0],
+            "dialogue_state": {"user_intent": "确认周五关门时间", "progress": "已答复。",
+                               "shared_understanding": ["周五18点关闭。"], "open_issues": [], "context_links": []},
+        }),
+        ([
+            {"role": "user", "content": "给读书会写条提醒，周三晚七点在一楼碰面，记得带书。"},
+            {"role": "assistant", "content": "周三晚七点，一楼见！别忘了带上你的书。"},
+        ], {
+            "continue": True,
+            "user_message": "“你的书”听着像每人都得有一本，换成有书的带来、没书的可以合看吧。",
+            "reason": "用户可以针对初稿中具体的用词，提出新的共读安排。",
+            "user_constraint_refs": [0],
+            "dialogue_state": {"user_intent": "拟读书会提醒", "progress": "已经拿到初稿。",
+                               "shared_understanding": ["周三晚七点在一楼碰面。"], "open_issues": [],
+                               "context_links": ["“你的书”是初稿里的措辞。"]},
+        }),
+    ],
+    "closing": (
+        "练习结束。仅依据下方本次对话与授权范围决定是否继续。练习的人物、条件和消息索引都不沿用。"
+        "按本次任务的格式提交决定。"
+    ),
+}

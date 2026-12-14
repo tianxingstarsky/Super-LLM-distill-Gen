@@ -56,7 +56,10 @@ class GenerateDatasetBatch:
 
     def _generate_preferences(self, plan: BatchGenerationPlan, collections: StageCollections) -> None:
         if plan.needs_preferences:
-            accepted_sft = self._runtime.eligible_records("sft", collections["sft"])
+            if plan.review_before_pairing:
+                collections["sft"], accepted_sft = self._runtime.review_preference_sources(collections["sft"])
+            else:
+                accepted_sft = self._runtime.eligible_records("sft", collections["sft"])
             pairs = self._runtime.run_stage("preference", accepted_sft)
             collections.update(self._runtime.preference_exports(pairs, plan.targets))
         else:

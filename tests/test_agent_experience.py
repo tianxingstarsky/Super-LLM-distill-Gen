@@ -28,7 +28,8 @@ def test_current_defaults_keep_functional_boundaries_without_author_or_project_p
         assert "用户要求、系统规则、助手历史、工具观察、引文和评价分别保留归属" in current
         assert "不替用户编造处境、行动或结果" in current
         assert "不设统一字数、段数、步骤或长短目标" in current
-        # The historical examples remain available without becoming current provenance.
+    # Historical packs had no separate role for contrast writing.
+    for scope in snapshot_agent_experience(version=3)["scopes"]:
         text = default_experience_text(scope, version=3)
         assert 4096 < len(text.encode("utf-8")) < MAX_EXPERIENCE_BYTES
         assert "好例：" in text and "坏例：" in text
@@ -130,7 +131,7 @@ def test_invalid_scope_cannot_restore_or_export_a_different_roles_text(scope):
         experience_prompt_payload(scope)
 
 
-@pytest.mark.parametrize("version", [True, "1", 1.0, 0, 7, None])
+@pytest.mark.parametrize("version", [True, "1", 1.0, 0, AGENT_EXPERIENCE_VERSION + 1, None])
 def test_default_version_must_be_a_known_immutable_integer(version):
     with pytest.raises(ValueError, match="invalid_agent_experience_version"):
         default_experience_text("director", version=version)
@@ -150,7 +151,7 @@ def test_text_limit_counts_exact_utf8_bytes_instead_of_character_count(text):
 
 def test_complete_snapshot_pins_version_raw_text_and_enabled_flags():
     pack = snapshot_agent_experience()
-    assert pack["version"] == AGENT_EXPERIENCE_VERSION == 6
+    assert pack["version"] == AGENT_EXPERIENCE_VERSION == 7
     assert pack["kind"] == EXPERIENCE_KIND
     assert set(pack["scopes"]) == set(EXPERIENCE_SCOPES)
     for scope, config in pack["scopes"].items():
@@ -186,7 +187,7 @@ def test_version_two_is_frozen_and_keeps_version_one_replay_valid():
     reused = snapshot_agent_experience({scope: {name: config[name] for name in ("enabled", "text")}
                                        for scope, config in prior["scopes"].items()})
     assert reused["version"] == AGENT_EXPERIENCE_VERSION
-    assert all(reused["scopes"][scope]["text"] == prior["scopes"][scope]["text"] for scope in EXPERIENCE_SCOPES)
+    assert all(reused["scopes"][scope]["text"] == item["text"] for scope, item in prior["scopes"].items())
 
 
 def test_v2_conditions_do_not_force_unknown_inputs_into_diagnosis_or_examples_into_definitions():
@@ -209,13 +210,15 @@ def test_published_versions_one_to_four_keep_literal_snapshots():
         2: "bb92e1b0d4284a88921c7965f1ab82e020825610a46d85b9ccda831e0071e8ef",
         3: "dc50cb269a9c78f124b2254e952487cbbf35a4bb689ada0c22d15d3ade421f00",
         4: "e867e1a89c7c57b6e286ea0029e23f5c3258db46096eac5db0b4b98579aff32d",
+        6: "4b64369ba8d277364be09e0b08aab2de3c0a78272e88565ba1328afb0ba7d4eb",
     }
     packs = {version: snapshot_agent_experience(version=version) for version in hashes}
-    assert snapshot_agent_experience()["version"] == 6
+    assert snapshot_agent_experience()["version"] == 7
     for version, expected_sha in hashes.items():
         assert packs[version]["sha256"] == expected_sha
         assert validate_agent_experience_snapshot(packs[version]) == packs[version]
-        for scope in EXPERIENCE_SCOPES:
+        assert set(packs[version]["scopes"]) == set(EXPERIENCE_SCOPES) - {"preference"}
+        for scope in packs[version]["scopes"]:
             assert len(packs[version]["scopes"][scope]["text"].encode("utf-8")) < MAX_EXPERIENCE_BYTES
     for scope in ("director", "answer", "reasoning", "review"):
         assert packs[3]["scopes"][scope]["text_sha256"] != packs[2]["scopes"][scope]["text_sha256"]
@@ -225,7 +228,7 @@ def test_published_versions_one_to_four_keep_literal_snapshots():
     reused = snapshot_agent_experience({scope: {key: value[key] for key in ("enabled", "text")}
                                        for scope, value in packs[2]["scopes"].items()})
     assert reused["version"] == AGENT_EXPERIENCE_VERSION
-    for scope in EXPERIENCE_SCOPES:
+    for scope in packs[2]["scopes"]:
         assert reused["scopes"][scope]["text"] == packs[2]["scopes"][scope]["text"]
 
 
@@ -238,7 +241,7 @@ def test_version_four_is_compact_and_preserves_other_roles_and_old_bodies():
     for requirement in ("最少但足够", "支持与反证", "发现冲突或疏漏就修正判断", "修正带进最终答案",
                         "不编造负例、失败和反转", "没有固定步骤", "一次好恶不升级为普遍规则"):
         assert requirement in text
-    for scope in set(EXPERIENCE_SCOPES) - {"reasoning"}:
+    for scope in set(prior["scopes"]) - {"reasoning"}:
         assert current["scopes"][scope] == prior["scopes"][scope]
     reused = snapshot_agent_experience({"reasoning": {"text": prior["scopes"]["reasoning"]["text"]}})
     assert reused["scopes"]["reasoning"]["text"] == prior["scopes"]["reasoning"]["text"]
@@ -261,7 +264,7 @@ def test_version_five_changes_only_default_reasoning_and_keeps_frozen_public_exp
                         "不替用户编造处境、行动和结果", "完整交付", "遵守用户明确的语言、格式、深度和篇幅要求"):
         assert requirement in text
     assert "最少但足够" not in text and "默认风格是短" not in text
-    for scope in set(EXPERIENCE_SCOPES) - {"reasoning"}:
+    for scope in set(prior["scopes"]) - {"reasoning"}:
         assert current["scopes"][scope] == prior["scopes"][scope]
     for snapshot in (prior, current):
         frozen = {"native_experience_version": 1, "agent_experience": snapshot}

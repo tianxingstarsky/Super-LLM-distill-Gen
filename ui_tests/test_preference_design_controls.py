@@ -1,4 +1,6 @@
-"""The actual node controls persist both designs and numeric limits."""
+"""The actual node controls persist synthesis choices and reviewed-only settings."""
+import json
+
 from streamlit.testing.v1 import AppTest
 
 SCRIPT='''
@@ -30,6 +32,37 @@ def test_default_drift_and_failure_reuse_survive_node_close_and_reopen():
     assert app.checkbox(key='workflow-preference-reuse-failures:fixture').value is False
     assert app.number_input(key='workflow-preference-negative-chars:fixture').value==100
     assert app.number_input(key='workflow-preference-negative-ratio:fixture').value==15
+
+
+def test_reviewed_only_disables_synthesis_and_restores_the_previous_choices():
+    app = AppTest.from_string(SCRIPT).run()
+    only = "workflow-preference-reviewed-only:fixture"
+    assert not app.checkbox(key=only).value
+    app.checkbox(key="workflow-preference-reuse-failures:fixture").uncheck().run()
+    app.radio[0].set_value("opposite_short").run()
+    app.number_input[1].set_value(12.5).run()
+    app.checkbox(key=only).check().run()
+    assert not app.exception
+    assert app.radio[0].disabled and all(field.disabled for field in app.number_input)
+    app.checkbox[0].uncheck().run()
+    design = json.loads(app.json[0].value)
+    assert design["reviewed_only"] and design["reuse_reviewed_failures"]
+    app.checkbox[0].check().run()
+    assert app.checkbox(key=only).value
+    app.checkbox(key=only).uncheck().run()
+    assert not app.exception
+    assert not app.radio[0].disabled and all(not field.disabled for field in app.number_input)
+    design = json.loads(app.json[0].value)
+    assert "reviewed_only" not in design and not design["reuse_reviewed_failures"]
+    assert design["mode"] == "opposite_short" and design["negative_reasoning_max_ratio"] == .125
+
+
+def test_human_review_disables_reviewed_only():
+    app = AppTest.from_string(SCRIPT)
+    app.session_state["workflow-review-repair-mode:fixture"] = "human"
+    app.run()
+    assert not app.exception
+    assert app.checkbox(key="workflow-preference-reviewed-only:fixture").disabled
 
 
 def test_new_translations_replace_hot_reload_wrappers_without_stacking_them():

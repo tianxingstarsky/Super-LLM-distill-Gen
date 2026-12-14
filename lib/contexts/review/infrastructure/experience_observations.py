@@ -1,6 +1,6 @@
 """Record one review as learning material; never score, repair or adopt it."""
 from copy import deepcopy
-from lib.contexts.workflows.contracts import routed_reading_excerpt
+from lib.contexts.workflows.contracts import PREFERENCE_TARGETS, routed_reading_excerpt
 from lib.domain.learner_context import learner_messages
 from ..domain.candidate_content import candidate_digest
 
@@ -28,6 +28,26 @@ def record_advisory_review_observation(runtime, target, record, evolution):
         "assessment_meaning": "Reviewer advice is an observation, not independently established truth. "
             "Advisory release does not prove correctness or successful learning."}
     agent_optimization = target == "agent" and runtime.recipe.get("agent_trajectory_optimization_version") == 1
+    comparison = target in PREFERENCE_TARGETS and runtime.recipe.get("preference_review_version") == 1
+    if comparison:
+        # One review belongs to the authored pair, not to each export format.
+        # Unknown outcomes and reused failed answers aren't demonstrations
+        # of this writer. Keep their evidence in the review, off the queue.
+        assessment = original.get("preference_assessment") or {}
+        if (original.get("preference_negative_source")
+                or original.get("review_observation", {}).get("status") != "observed"
+                or assessment.get("preferred") == "uncertain"
+                or original["preference"]["chosen"]["keep"] is not True):
+            return None
+        episode.update(preference_episode_projection_version=1, contrast_source="alternative",
+            design=deepcopy(runtime.recipe["preference_design"]),
+            comparison_feedback={"design_issue": assessment.get("design_issue"),
+                "relationship": deepcopy(assessment.get("contrast")),
+                "comparison": assessment["comparison_reason"]})
+        episode["conversation"] = {key: deepcopy(original[key]) for key in ("prompt", "chosen", "rejected")
+                                   if key in original}
+    if target == "multiturn" and runtime.recipe.get("dialogue_episode_projection_version") == 1:
+        episode["dialogue_episode_projection_version"] = 1
     if agent_optimization:
         episode.update(agent_episode_projection_version=1, source_outcome="unknown",
             agent_optimization={key: deepcopy(value) for key, value in original.get("agent_optimization", {}).items()
@@ -54,11 +74,13 @@ def record_advisory_review_observation(runtime, target, record, evolution):
             source = {}
         elif (excerpt := routed_reading_excerpt(runtime.recipe, original.get("qa_contract"), learner)) is not None:
             source = {"teacher_evidence": excerpt, "source_kind": "learner_visible_excerpt"}
-    if source:
+    if source and not comparison:
         episode["source_evidence"] = {key: deepcopy(source[key]) for key in (
             "teacher_evidence", "text", "task", "source_kind", "source_id", "source_line_ranges") if key in source}
     native = runtime.recipe.get("node_generation", {}).get(target, {}).get("answer_mode") == "native_joint"
     scope = "cpt" if target == "cpt" else "reasoning" if target == "cot" or native or agent_optimization else "answer"
+    if comparison:
+        scope = "preference"
     return evolution.record_observation(scope, episode, run_id=runtime.state["id"],
         outcome="advisory_release" if original.get("status") == "eligible" else "unknown",
         evidence_status="model_assessed" if receipt.get("verdict") else "unverified",

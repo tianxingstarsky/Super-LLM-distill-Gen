@@ -124,7 +124,8 @@ def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidenc
         observed = review_once(runtime, stage, row, {"text": source.read_text(encoding="utf8")}, "")
         assert observed["status"] == "observed"
     messages, = calls
-    assert [m["role"] for m in messages] == ["system"] + ["user", "assistant", "tool"] * 3 + ["system", "user"]
+    practice_count = 4 if stage == "sft" else 3
+    assert [m["role"] for m in messages] == ["system"] + ["user", "assistant", "tool"] * practice_count + ["system", "user"]
     from lib.contexts.review.contracts import parse_review_evolution_submission
     for assistant, response in zip(messages[2:-2:3], messages[3:-2:3]):
         call, = assistant["tool_calls"]
@@ -135,7 +136,7 @@ def test_native_reviewer_learns_in_one_call_without_mixing_practice_into_evidenc
         else:
             from lib.domain.workflow_quality import verdict
             assert verdict(sample)["reason"]
-    assert runtime.recipe["native_review_examples"]["version"] == 5
+    assert runtime.recipe["native_review_examples"]["version"] == 6
     practice = runtime.recipe["native_review_examples" if stage == "sft" else "dialogue_review_examples"]["pairs"][0][0]
     assert messages[1]["content"] == practice
     assert practice not in messages[-1]["content"] and practice not in str(observed)

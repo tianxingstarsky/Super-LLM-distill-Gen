@@ -14,7 +14,7 @@ def preference_design_requested(config, prompts=None):
 def validate_preference_design(value=None):
     config = deepcopy(DEFAULT_PREFERENCE_DESIGN)
     if value is not None:
-        if not isinstance(value, dict) or set(value) - set(config) - {"reuse_reviewed_failures"}:
+        if not isinstance(value, dict) or set(value) - set(config) - {"reuse_reviewed_failures", "reviewed_only"}:
             raise ValueError("invalid_preference_design")
         config.update(value)
     if not isinstance(config["mode"], str) or config["mode"] not in {"opposite_short", "off_topic_short", "associative_drift_short"}:
@@ -27,6 +27,10 @@ def validate_preference_design(value=None):
         raise ValueError("invalid_negative_reasoning_max_ratio")
     if "reuse_reviewed_failures" in config and type(config["reuse_reviewed_failures"]) is not bool:
         raise ValueError("invalid_reuse_reviewed_failures")
+    if "reviewed_only" in config and type(config["reviewed_only"]) is not bool:
+        raise ValueError("invalid_preference_reviewed_only")
+    if config.get("reviewed_only"):
+        config["reuse_reviewed_failures"] = True
     return config
 
 

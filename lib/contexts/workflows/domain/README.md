@@ -4,7 +4,7 @@
 
 `paper_table.py` 只判断单行单元格且无空缺的平表。双稿校订后，`assess_table_agreement` 用 PDF 字框的行基线与跨行列间空隙划格，核对 PDFium 字符顺序，再通过 `pylatexenc` 解析字面表格并逐格对照文字和粗体。未验证边框或划线。无法独立确定的字重、列位置、数学结构或命令均留待复核。回归见 `tests/test_paper_table.py`。
 
-`native_answer_examples.py` 为新配方冻结第 3 版知识与阅读示范，已有第 1、2 版仍按各自内容恢复。
+`native_answer_examples.py` 为启用示范的新配方冻结第 4 版知识与阅读练习，按原生或结构化回答协议选择。旧版快照原样恢复。追问者单独学习延续、改口和停止。偏好作者的示范由 `preference_examples.py` 按任务设计选取，评审员不读取作者练习。
 
 `repository_evolution.py` 决定同题探索范围和完整补丁的交付优先级，按新题的配对结果判断是否采用经验。`repository_trajectory.py` 将修订、公开核查与撤回记录投影成无源码的对照证据。验证见 `tests/test_repository_evolution.py` 和 `tests/test_repository_trajectory.py`。
 

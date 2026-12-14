@@ -265,7 +265,8 @@ def snapshot_node_prompts(value: dict | None, *, recipe_version: int = 11, learn
                          claim_review_wire_schema_version=None, claim_review_focus_version=None,
                          claim_review_condition_contract_version=None, reasoning_depth_contract_version=None,
                          claim_review_transport_version=None, claim_repair_feedback_version=None,
-                         preference_design_version=None, preference_design_prompt_version=None,
+                         preference_design_version=None, preference_design_prompt_version=None, preference_review_version=None,
+                         preference_review_transport_version=None,
                          conversation_reasoning_version=None, native_feedback_guidance_version=None,
                          claim_review_schedule_version=None, review_advisory_policy_version=None,
                          dialogue_style_context_version=None, native_sft_review_evolution_version=None,
@@ -289,6 +290,11 @@ def snapshot_node_prompts(value: dict | None, *, recipe_version: int = 11, learn
         raise ValueError("invalid_claim_review_schedule_version")
     if preference_design_version is not None and (type(preference_design_version) is not int or preference_design_version not in {1, 2, 3}):
         raise ValueError("invalid_preference_design_version")
+    if preference_review_version is not None and (type(preference_review_version) is not int or preference_review_version != 1):
+        raise ValueError("invalid_preference_review_version")
+    if preference_review_transport_version is not None and (type(preference_review_transport_version) is not int
+            or preference_review_transport_version != 1 or preference_review_version != 1):
+        raise ValueError("invalid_preference_review_transport_version")
     if claim_review_transport_version is not None and (
             type(claim_review_transport_version) is not int or claim_review_transport_version != 1):
         raise ValueError("invalid_claim_review_transport_version")
@@ -307,6 +313,8 @@ def snapshot_node_prompts(value: dict | None, *, recipe_version: int = 11, learn
                 "1.4.0" if preference_design_version == 2 else
                 "1.3.0" if preference_design_version == 1 else "1.1.0"))
         if prompt_id == "workflow.preference_design_check":
+            if preference_review_version == 1:
+                return render(get(prompt_id, version="1.3.0" if preference_review_transport_version == 1 else "1.2.0"))
             return render(get(prompt_id, version="1.1.0" if preference_design_version == 3 else "1.0.0"))
         if prompt_id == "workflow.preference_directed_check":
             if preference_design_prompt_version == 1:

@@ -35,15 +35,45 @@ def _dialogue_context_assignments(items):
     return memory_context_assignments(items)
 
 
+def _preference_episode(episode, check):
+    """Only the contrast writer is acting. A useful negative is not a correct answer."""
+    from lib.prompts.workflow_preference_examples import CONTRAST_LEARNING_GOALS_V1
+    conversation = episode["conversation"]
+    if (episode.get("contrast_source") != "alternative"
+            or episode.get("review_observation", {}).get("status") != "observed"
+            or episode["review_observation"].get("origin") != "single_pass_preference"):
+        raise ValueError("reasoning_bank_requires_reviewed_preference_author")
+    reference, contrast = conversation.get("chosen"), conversation.get("rejected")
+    if not conversation.get("prompt") or not reference or not contrast or len(contrast) != 1:
+        raise ValueError("reasoning_bank_conversation_required")
+    goal = CONTRAST_LEARNING_GOALS_V1[episode["design"]["mode"]]
+    feedback = episode["comparison_feedback"]
+    return {"id": digest([episode["id"], contrast]), "preference_episode_projection_version": 1,
+        "query": json.dumps({"task": "为同一问题构造有学习价值的负例。目标是" + goal,
+            "prompt": conversation["prompt"], "reference": reference, "design": episode["design"]}, ensure_ascii=False),
+        "think_list": [contrast[0].get("reasoning_content") or contrast[0].get("reasoning") or ""],
+        "action_list": [json.dumps({"contrast": contrast[0]["content"]}, ensure_ascii=False)],
+        "status": "success" if check["keep"] and episode["review"]["review_status"] == "accepted" else "fail",
+        "assessment_source": {"kind": "recorded_model_autoeval", "independently_verified": False,
+                              "scope": "contrast_quality"},
+        "feedback": "只提炼负例写作方法。评审对两份答案的优劣判断和负例构造是否成功是两件事。"
+                    "目标是" + goal + "只分析尚未达到的设计要求。负例的解释须能自然引出它自己的结论，"
+                    "不写制作旁白。评审是可错的观察，不把题中细节写成经验。\n" + json.dumps(feedback, ensure_ascii=False)}
+
+
 def recorded_episode(observation, user_outcome=None):
     """Project actual dialogue and the one recorded review; never invent thought."""
     episode = observation.get("episode", observation)
     messages = episode.get("conversation", episode).get("messages", [])
-    if not messages:
-        raise ValueError("reasoning_bank_conversation_required")
     check = (episode.get("review_observation", {}).get("verdict")
              or episode.get("review", {}).get("verdict"))
     tutor = episode.get("tutor_projection_version") == 1
+    if episode.get("preference_episode_projection_version") == 1:
+        if user_outcome is not None or not isinstance(check, dict) or type(check.get("keep")) is not bool:
+            raise ValueError("reasoning_bank_no_observed_outcome")
+        return _preference_episode(episode, check)
+    if not messages:
+        raise ValueError("reasoning_bank_conversation_required")
     if tutor and user_outcome is not None:
         raise ValueError("tutor_assessment_already_bound_to_delivery")
     if user_outcome is not None:
@@ -52,6 +82,9 @@ def recorded_episode(observation, user_outcome=None):
         check = {"keep": user_outcome == "success", "reason": "Outcome explicitly labelled by the operator."}
     if not isinstance(check, dict) or type(check.get("keep")) is not bool:
         raise ValueError("reasoning_bank_no_observed_outcome")
+    if user_outcome is None and episode.get("review", {}).get("assessment") == "native_sft_first_draft":
+        first = episode["review"]
+        check = {**check, "keep": check["keep"] and first["status"] == "accepted"}
     agent_trace = episode.get("agent_episode_projection_version") == 1 and episode.get("target") == "agent"
     guided_trace = episode.get("guided_answer_projection_version") == 1
     teacher_draft = episode.get("guided_disclosure_projection_version") == 1
@@ -59,7 +92,8 @@ def recorded_episode(observation, user_outcome=None):
     teacher_followup = episode.get("guided_teacher_followup_projection_version") == 1
     if (teacher_final or teacher_followup) and user_outcome is not None:
         raise ValueError("final_teacher_assessment_must_be_bound_to_the_recorded_proposal")
-    chronological = tutor or agent_trace or guided_trace or teacher_draft or teacher_final or teacher_followup
+    chronological = (tutor or agent_trace or guided_trace or teacher_draft or teacher_final or teacher_followup
+                     or episode.get("dialogue_episode_projection_version") == 1)
     thoughts, actions = [], []
     assistant_indexes = [index for index, message in enumerate(messages) if message.get("role") == "assistant"]
     for position, index in enumerate(assistant_indexes):
@@ -135,6 +169,11 @@ class GoogleReasoningBank:
     def _learn_episodes(self, scope, episodes, *, parent_id, observation=None):
         contrast = observation is None
         episode = episodes[0]
+        if any((scope == "preference") != (e.get("preference_episode_projection_version") == 1)
+               for e in episodes):
+            raise ValueError("reasoning_bank_preference_scope_mismatch")
+        if contrast and scope == "preference" and any(e["query"] != episode["query"] for e in episodes):
+            raise ValueError("reasoning_bank_contrast_requires_same_task_alternatives")
         parent = self.repository.get_version(parent_id) if parent_id else None
         if parent and no_new_memory(parent.get("text")):
             raise ValueError("reasoning_bank_no_memory_to_adopt")

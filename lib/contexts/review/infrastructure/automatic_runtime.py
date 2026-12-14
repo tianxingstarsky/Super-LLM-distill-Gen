@@ -108,10 +108,12 @@ class WorkflowReviewRepair:
     def _review_payload(self, target, row):
         from lib.contexts.datasets.contracts import preferred_training_record, without_control_text_metadata
         from lib.contexts.workflows.contracts import native_generation_enabled
-        if (target == "sft" and "cot" in self.recipe.get("targets", ())
-                and native_generation_enabled(self.recipe, "sft")):
+        from ..domain.reviewed_failure import native_failure_reuse_enabled
+        if (target == "sft" and native_generation_enabled(self.recipe, "sft")
+                and ("cot" in self.recipe.get("targets", ())
+                     or (native_failure_reuse_enabled(self.recipe) and row.get("native_generation")))):
             # Review the full canonical reasoning even if the SFT export alone
-            # is configured to omit it. The paired CoT view still contains it.
+            # is configured to omit it. CoT and reviewed failures use both channels.
             payload = training_record("sft", row)
         elif (target == "sft" and self.recipe.get("preference_design_version") in {1, 2, 3}
                 and row.get("_complete_preference_response") is True):
