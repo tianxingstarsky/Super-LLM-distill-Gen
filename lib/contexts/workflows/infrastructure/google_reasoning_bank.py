@@ -17,6 +17,7 @@ from ..application.repository_learning import repository_lesson_activity
 from ..domain.guided_final_experience import FINAL_TEACHER_ROLE, is_final_teacher_edition
 from lib.io_utils import atomic_json
 from lib.prompts.cli_repository import AUTHOR_PRACTICE, CONTRAST_EVIDENCE, CONTRAST_EVIDENCE_VERSION
+from lib.prompts.workflow_paper_transcription import TRANSCRIPTION_LESSON
 
 
 def _complete_memory_items(parts):
@@ -145,6 +146,17 @@ class GoogleReasoningBank:
             if parent:
                 repository_lesson_activity(scope, parent.get("episodes", []), contrast=parent.get("mode") == "contrast")
         tutor_profile = episode.get("tutor_source", {}).get("profile_sha256")
+        if any("tutor_source" in e for e in episodes):
+            if not tutor_profile or any(e.get("tutor_source", {}).get("profile_sha256") != tutor_profile for e in episodes):
+                raise ValueError("tutor_experience_profile_mismatch")
+        transcription = any("transcription_source" in e for e in episodes)
+        if transcription:
+            source = episode.get("transcription_source")
+            if (scope != "answer" or not contrast or tutor_profile or repository_contrast or not source
+                    or any(e.get("transcription_source") != source for e in episodes)):
+                raise ValueError("transcription_experience_scope_mismatch")
+        if parent and (transcription or any("transcription_source" in e for e in parent["episodes"])):
+            raise ValueError("transcription_contrast_requires_independent_readings")
         if tutor_profile and scope != "answer":
             raise ValueError("tutor_experience_requires_answer_scope")
         if parent:
@@ -161,6 +173,8 @@ class GoogleReasoningBank:
         identity = {"scope": scope, "binding": self.binding, "parent_id": parent_id}
         if contrast:
             identity.update(mode="contrast", episodes=episodes, parent_sha256=parent["sha256"] if parent else None)
+            if transcription:
+                identity["contrast_evidence"] = {"version": 1, "sha256": digest(TRANSCRIPTION_LESSON)}
             if repository_contrast:
                 guidance = AUTHOR_PRACTICE
                 if all(e["status"] == episode["status"] for e in episodes):
@@ -220,6 +234,8 @@ class GoogleReasoningBank:
                        if policy or contrast else {})
             if repository_contrast:
                 context.update(generation_scope="repository_author", evidence_note=guidance)
+            if transcription:
+                context.update(generation_scope="academic_transcription", evidence_note=TRANSCRIPTION_LESSON)
             result = (self.inductor.contrast(episodes, **context) if contrast
                       else self.inductor.induce(episode, **context))
             raw_items = result["memory"]["memory_items"]
@@ -267,6 +283,9 @@ class GoogleReasoningBank:
         path = self.repository.root / "reasoning-bank-active.json"
         if edition_id:
             edition = self.repository.get_version(edition_id)
+            if edition.get("mode") == "contrast" and any(
+                    "tutor_source" in e or "transcription_source" in e for e in edition["episodes"]):
+                raise ValueError("select_profile_specific_memory_for_local_trial")
             if no_new_memory(edition.get("text")):
                 raise ValueError("reasoning_bank_no_memory_to_adopt")
             if edition["scope"] != scope:

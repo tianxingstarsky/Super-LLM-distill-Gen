@@ -5,21 +5,62 @@ from ..domain.reasoning_bank import verdict_only
 def propose_tutor_memory(bank, delivery, *, manifest_sha256, answer_sha256, outcome, evidence, parent_id=None):
     if delivery["manifest_sha256"] != manifest_sha256 or delivery["answer_sha256"] != answer_sha256:
         raise ValueError("The selected tutor batch or final answer changed")
+    observation = _observation(delivery, outcome, evidence)
+    return bank.learn("answer", observation, parent_id=parent_id)
+
+
+def _observation(delivery, outcome, evidence):
     if outcome not in ("success", "failure") or not isinstance(evidence, str) or verdict_only(evidence):
         raise ValueError("Confirm success or failure and provide evidence about the final answer")
     source = {key: delivery[key] for key in ("case_id", "manifest_sha256", "answer_sha256", "task",
-              "task_version", "profile_sha256", "model", "receipts", "review_status")}
-    observation = {"id": manifest_sha256 + ":" + source["case_id"], "tutor_projection_version": 1,
+              "task_version", "profile_sha256", "model", "receipts", "review_status", "case_sha256",
+              "delivery_kind") if key in delivery}
+    return {"id": source["manifest_sha256"] + ":" + source["case_id"], "tutor_projection_version": 1,
         "tutor_source": source, "messages": delivery["messages"],
         "review_observation": {"verdict": {"keep": outcome == "success", "reason": evidence.strip()}}}
-    return bank.learn("answer", observation, parent_id=parent_id)
+
+
+def tutor_assessments(deliveries):
+    """Expose the actual deliveries and their receipt identities, never model-suggested labels."""
+    if (len(deliveries) < 2
+            or len({(d["profile_sha256"], d["case_sha256"]) for d in deliveries}) != 1):
+        raise ValueError("Compare the same exercise and task profile in at least two teacher runs")
+    if len({d["answer"].strip() for d in deliveries}) != len(deliveries):
+        raise ValueError("Choose distinct teacher deliveries")
+    return {"version": "tutor-matts/1", "attempts": [
+        {**{k: v for k, v in delivery.items() if k != "messages"}, "outcome": "", "evidence": ""}
+        for delivery in deliveries]}
+
+
+def propose_tutor_contrast(bank, deliveries, assessments, *, project, parent_id=None):
+    """Require a demonstrated difference in outcome before paying for a cross-attempt proposal."""
+    expected = tutor_assessments(deliveries)
+    attempts = assessments.get("attempts") if isinstance(assessments, dict) else None
+    if (not isinstance(attempts, list) or not all(isinstance(row, dict) for row in attempts)
+            or {**assessments, "attempts": [dict(row, outcome="", evidence="") for row in attempts]} != expected):
+        raise ValueError("A teacher delivery, exercise or receipt changed since inspection")
+    episodes = []
+    for delivery, row in zip(deliveries, attempts):
+        observation = _observation(delivery, row.get("outcome"), row.get("evidence"))
+        if row["evidence"].strip().casefold().rstrip(".。！!") in {
+                "success", "failure", "成功", "失败", "pass a", "revise_teacher a", "review_passed"}:
+            raise ValueError("Provide evidence beyond a decision label")
+        episodes.append(project(observation))
+    if {row["outcome"] for row in attempts} != {"success", "failure"}:
+        raise ValueError("Confirm both a success and a failure for the exercise")
+    return bank.learn_contrast("answer", episodes, parent_id=parent_id)
 
 
 def select_tutor_memory(edition, item):
     """Opt into one candidate for a local trial, without activating the whole edition."""
     entries = edition.get("upstream_memory_items", [])
     sources = [e.get("tutor_source") for e in edition.get("episodes", [])]
-    if (edition.get("scope") != "answer" or len(sources) != 1 or not sources[0]
+    contrast = edition.get("mode") == "contrast"
+    if (edition.get("scope") != "answer" or not sources or (len(sources) > 1) != contrast
+            or any(not isinstance(source, dict) or not source.get("profile_sha256") for source in sources)
+            or len({source["profile_sha256"] for source in sources}) != 1
+            or contrast and (not sources[0].get("case_sha256")
+                             or len({source.get("case_sha256") for source in sources}) != 1)
             or type(item) is not int or not 1 <= item <= len(entries)):
         raise ValueError("Select a teacher memory and an existing item number starting at one")
     return {"edition_id": edition["id"], "edition_sha256": edition["sha256"], "item": item,

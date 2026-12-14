@@ -93,7 +93,7 @@ DIALOGUE_REVIEW_EXAMPLES = {
 def freeze_native_review_examples(recipe):
     """Freeze the correct review protocol per branch, even in a mixed run."""
     evolving = recipe.get("native_sft_review_evolution_version") == 1
-    if not evolving and recipe.get("native_answer_examples_version") not in (1, 2):
+    if not evolving and recipe.get("native_answer_examples_version") not in (1, 2, 3):
         return {}
     from lib.prompts import get, render
     reviewer = recipe["node_prompt_templates"]["review"]["workflow.review_score"]

@@ -1,0 +1,51 @@
+"""Bind academic image recognition to the same local slot and private memory as tutoring."""
+from pathlib import Path
+from urllib.parse import urlsplit
+from lib.contexts.documents.infrastructure.paper_reading import read_paper_region, render_paper_region
+
+from lib.contexts.workflows.application.paper_recognition import learn_transcription
+from lib.contexts.workflows.application.answer_contrast import learn_answer_contrast
+from lib.contexts.workflows.infrastructure.paper_recognition import assessed_answers, assessed_readings, read_paper_images
+from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
+from .google_reasoning_bank import google_reasoning_bank_application
+from .guided_answers import _native_slot_pool
+from .guided_teacher_feedback import local_teacher_induction
+
+
+def _transcription_memory(library, identifier):
+    edition = google_reasoning_bank_application(root=library).experience.get_version(identifier)
+    sources = [e.get("transcription_source") for e in edition["episodes"]]
+    if (edition.get("mode") != "contrast" or edition["scope"] != "answer" or not sources
+            or not all(sources)):
+        raise ValueError("Select an academic transcription contrast")
+    return {"id": edition["id"], "text": edition["text"],
+            "papers": {s["paper_id"] for s in sources}, "images": {s["image_sha256"] for s in sources},
+            "kinds": {s["kind"] for s in sources}}
+
+
+def transcribe_regions(*, manifest, destination, local_url, model, direct, selected, examples,
+                       memory_id, library, max_tokens, vision_only, max_pixels):
+    url = urlsplit(local_url)
+    if (url.hostname not in ("localhost", "127.0.0.1", "::1") or url.scheme not in ("http", "https")
+            or url.username or url.password or url.query or url.fragment):
+        raise ValueError("Expected a local vision server")
+    memory = _transcription_memory(library, memory_id) if memory_id else None
+    root = local_url.rstrip("/").removesuffix("/v1")
+    endpoint = TutorEndpoint(root, model, None, 32768, local=True, context=90000,
+                             pool=_native_slot_pool(Path.cwd(), root, slots=1))
+    endpoint.validate()
+    modalities = (endpoint.served_metadata.get("architecture") or {}).get("input_modalities")
+    if modalities is not None and "image" not in modalities:
+        raise ValueError("Server does not advertise image input for this model")
+    endpoint.configure_output(destination, max_tokens)
+    return read_paper_images(endpoint, manifest, destination, guided=not direct, selected=selected,
+                             examples=examples, memory=memory, read_program=None if vision_only or direct else read_paper_region,
+                             render_program=render_paper_region, max_pixels=max_pixels)
+
+
+def learn_readings(*, assessments, library, local_url, model, answers=False):
+    bank = local_teacher_induction(library, Path.cwd(), model, local_url=local_url, context_tokens=262144,
+                                   max_tokens=131072, chat_effort="xhigh")
+    proposal = (learn_answer_contrast(bank, assessed_answers(assessments)) if answers
+                else learn_transcription(bank, assessed_readings(assessments)))
+    return {key: proposal[key] for key in ("id", "status", "text", "source_sha256") if key in proposal}

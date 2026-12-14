@@ -7,18 +7,31 @@ from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import build_tutor_prefix, compare_tutor_reviews
 from lib.contexts.workflows.infrastructure.tutor_notebook import make_notebook
-from lib.contexts.workflows.infrastructure.tutor_experience import tutor_experience
-from lib.contexts.workflows.application.tutor_learning import propose_tutor_memory, select_tutor_memory
+from lib.contexts.workflows.infrastructure.tutor_experience import tutor_attempts, tutor_contrast_episode, tutor_experience
+from lib.contexts.workflows.application.tutor_learning import (
+    propose_tutor_contrast, propose_tutor_memory, select_tutor_memory, tutor_assessments,
+)
 from .guided_answers import _native_slot_pool
 
 __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint",
-           "tutor_experience", "learn_tutor_experience"]
+           "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 
 def learn_tutor_experience(run, case_id, *, bank, manifest_sha256, answer_sha256, outcome, evidence, parent_id=None):
     """Propose a candidate using the caller's configured, user-scoped Google ReasoningBank."""
     return propose_tutor_memory(bank, tutor_experience(run, case_id), manifest_sha256=manifest_sha256,
                                 answer_sha256=answer_sha256, outcome=outcome, evidence=evidence, parent_id=parent_id)
+
+
+def inspect_tutor_contrast(runs, case_id):
+    """Build a blank operator assessment from verified receipts without executing models or tools."""
+    return tutor_assessments(tutor_attempts(runs, case_id))
+
+
+def learn_tutor_contrast(runs, case_id, *, bank, assessments, parent_id=None):
+    """Re-authenticate every attempt before requesting one Google MaTTS proposal."""
+    return propose_tutor_contrast(bank, tutor_attempts(runs, case_id), assessments,
+                                  project=tutor_contrast_episode, parent_id=parent_id)
 
 
 def geometry_companion(*, run, output, selected, **settings):

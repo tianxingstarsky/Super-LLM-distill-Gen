@@ -1,4 +1,6 @@
 """Published pure domain contracts for neighboring contexts."""
+from lib.contexts.datasets.domain.visual_latex import visual_latex_issues, visual_latex_prompt
+from lib.contexts.datasets.domain.visual_readability import visual_readability
 from lib.contexts.datasets.domain.delivery import delivery_manifest_matches, has_deliverable_results
 from lib.contexts.datasets.domain.training_projection import preferred_training_record
 from lib.contexts.datasets.domain.control_text_projection import (

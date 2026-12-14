@@ -1,5 +1,7 @@
 # 数据集用例
 
+`visual_latex.py` 的 `visual_latex_examples` 逐条核验转录记录，使用注入的裁图存储函数，分离模型输入与审计字段。[输入和发布格式](../README.md#学术裁图转-latex)
+
 `service.py` 面向页面提供预览、分布统计、文件和发布操作；`ports.py` 是它消费的存储端口；`trainer_export.py` 协调训练格式转换。
 
 用例不启动生成，不直接打开 ZIP、SQLite 或模型服务。跨域读取业务含义通过公开合同，具体版本和文件的读取通过注入端口。

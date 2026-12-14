@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`paper_recognition.py` 检查发送前的清晰度，管理两份独立推理收据与原图摘要，重新打开时验证输入和输出。训练数据通过组合根投影。
+
 `cli_repository_queue.py` 在共用的 SQLite 投递队列上保存题目计划、各版本用量和采用决定。原始响应只保存在任务目录。启动器与恢复见[持续处理仓库任务](../../../../docs/architecture/cli-sandbox.md#持续处理仓库任务)。
 
 `cli_repository_lessons` 通过只读重放核对同题尝试、公开工具收据与续接父稿。`GoogleReasoningBank.learn_contrast` 将同题记录交给上游 MaTTS 并保存候选或无更新收据。完整请求仍保留在任务目录。回归见 `tests/test_repository_trajectory.py` 和 `tests/test_google_reasoning_bank.py`。
@@ -21,6 +23,8 @@
 知识问答局部编辑通过 `CheckpointedGenerationAdapter` 和 `CheckpointedDialogueAdapter` 使用同一套原作者续接检查。严格工具请求由 `NativeFeedbackAdapter.turn` 绑定真实前缀、节点模型和账号，沿用共享并发、用量和检查点。编辑只允许一次提交，恢复相同请求复用原收据。模型身份变化、工具不可用或补丁不合规时，候选仍需复核。
 
 ``tutor_experience.py`` 复核单教师任务的收据与原生回复，分离外部原稿、实际作者动作、审查观察与工具证据。``tutor_dialogue_records.py`` 冻结本批的示范模式和选中的教师经验。Google ReasoningBank 1.2 宿主策略把示范连同模板纳入请求摘要，单独注明观察来源。仅有明确的通过或拒绝标签时返回无新增收据，不购买提炼。验证见 ``test_tutor_dialogue.py`` 和 ``test_google_reasoning_bank.py``。
+
+`tutor_experience.tutor_attempts` 为 [MaTTS 同题教师稿](../README.md#用-matts-对照同题教师稿) 重新读取各批清单及收据。返修前的审查跟随对应尝试，几何草图的验收范围只限作图。题图以摘要绑定，回放不执行历史工具。
 
 4.10.3 的教师反馈库将局部作答记录为 `program_framed_local_response`。采集器用冻结的输入和注册表认证具体操作，对照原始学生请求并复算实际回复。事件的 `author` 表示已发布提示由谁撰写或选择，`evidence.local_operation.task_author` 表示本轮局部任务由程序给出，`outcome` 区分已核局部值、局部值不符、卡点和未核状态。可从 `receipts.next_student` 和 `verified_submissions` 的原文位置复核提交。此类混合指导的观察保存在反馈库，单独的教师晋级指标只使用已有的合格证据。
 

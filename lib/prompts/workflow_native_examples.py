@@ -90,3 +90,31 @@ NATIVE_ANSWER_EXAMPLES_V2 = {
         ),
     ],
 }
+
+
+NATIVE_ANSWER_EXAMPLES_V3 = {
+    "opening": NATIVE_ANSWER_EXAMPLES_V2["opening"] + (
+        "技术问题中，名称相近的对象可能服从不同的规则。对照限定词、上下标、单位和表头，"
+        "以问题点名的对象为准。把适用条件和不确定处说清楚。检查自己额外给出的解释是否同样成立，"
+        "别把某种机制的主要作用扩大成它的唯一作用，也不要猜测表格留白的原因。"
+    ),
+    "closing": NATIVE_ANSWER_EXAMPLES_V2["closing"],
+    "document_reading": [
+        *NATIVE_ANSWER_EXAMPLES_V2["document_reading"][:2],
+        (
+            "The catalogue lists sensors S and S-Pro. Only S-Pro has a tested range of 0–50 °C. "
+            "An empty cell appears under humidity. Can I publish both ranges for S?",
+            "No. The temperature test covers S-Pro alone. For S, neither a temperature range nor a humidity "
+            "range is established here. The empty cell gives no humidity value or reason for its absence."
+        ),
+    ],
+    "knowledge_application": [
+        *NATIVE_ANSWER_EXAMPLES_V2["knowledge_application"][:2],
+        (
+            "I resized the input images to save memory. Does that mean the recognition rate stays the same?",
+            "Downsampling may suppress noise or erase the fine details that distinguish similar characters. "
+            "Measure accuracy on the same held-out images at both resolutions. Memory savings alone predict "
+            "neither direction."
+        ),
+    ],
+}

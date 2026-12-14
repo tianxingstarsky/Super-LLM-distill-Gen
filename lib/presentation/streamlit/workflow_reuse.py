@@ -278,7 +278,7 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
     if "qa_director" in recipe:
         values[f"workflow-director-enabled:{workspace}"] = director["enabled"]
     if director.get("enabled"):
-        values[f"workflow-native-answer-examples:{workspace}"] = recipe.get("native_answer_examples_version") in (1, 2)
+        values[f"workflow-native-answer-examples:{workspace}"] = recipe.get("native_answer_examples_version") in (1, 2, 3)
         values[f"workflow-knowledge-edit:{workspace}"] = recipe.get("knowledge_edit_version") == 1
         values[f"workflow-dialogue-style-contexts:{workspace}"] = recipe.get("dialogue_style_context_version") == 1
         values[f"workflow-director-mode:{workspace}"] = director.get("planning_mode", "balanced")

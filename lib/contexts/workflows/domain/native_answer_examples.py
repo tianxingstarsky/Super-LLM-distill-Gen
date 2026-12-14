@@ -1,7 +1,7 @@
 """Keep private demonstrations distinct from actual dialogue and review evidence."""
 from copy import deepcopy
 
-from lib.prompts.workflow_native_examples import NATIVE_ANSWER_EXAMPLES_V2
+from lib.prompts.workflow_native_examples import NATIVE_ANSWER_EXAMPLES_V3
 from .dialogue import dialogue_digest
 from .native_generation import native_generation_enabled
 
@@ -13,15 +13,15 @@ def freeze_native_answer_examples(recipe, default_template):
         and recipe["node_prompt_templates"][stage]["workflow.cot_native_joint"] == default_template]
     if not stages:
         return {}
-    return {"native_answer_examples_version": 2, "native_answer_example_stages": stages,
-            "native_answer_examples": deepcopy(NATIVE_ANSWER_EXAMPLES_V2)}
+    return {"native_answer_examples_version": 3, "native_answer_example_stages": stages,
+            "native_answer_examples": deepcopy(NATIVE_ANSWER_EXAMPLES_V3)}
 
 
 def draft_examples(recipe, stage, context):
     version = recipe.get("native_answer_examples_version")
     if version is None:
         return None
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError("invalid_native_answer_examples_version")
     if stage not in recipe["native_answer_example_stages"]:
         return None

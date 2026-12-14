@@ -574,6 +574,145 @@ def test_tutor_learning_binds_external_verdict_to_answer_without_trusting_a_fals
                         task_profile=task.with_name("tutor-code.json"), teacher_memory=memory)
 
 
+def test_tutor_matts_cli_replays_two_assessments_and_trials_one_candidate(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from lib import tutor_matts
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.contexts.workflows.application.tutor_learning import select_tutor_memory
+
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    source, form = tmp_path / "paper.jsonl", tmp_path / "checks" / "exercise.json"
+    question = "The paper reports 7 positive cases in 10 sampled records. How many tested positive?"
+    source.write_text(json.dumps(dict(case_id="x", question=question)))
+    failed, passed = tmp_path / "first", tmp_path / "second"
+    for run, answer in [(failed, "10"), (passed, "7")]:
+        author = Endpoint(reply(answer, reasoning_content="I read the table."), reply("Looks fine.\nPASS A"))
+        run_tutor_batch(author, source, run, None, task_profile=profile, environment="text")
+    inspect = ["inspect", "--run", str(failed), "--run", str(passed), "--case", "x", "--output", str(form)]
+    assert tutor_matts.main(inspect) == 0
+    sheet = json.loads(form.read_bytes())
+    assert "I read the table." not in str(sheet) and all(not Path(path).is_absolute() for path in sheet["runs"])
+    a, b = sheet["attempts"]
+    assert a["outcome"] == b["outcome"] == "" and a["review_status"] == b["review_status"] == "review_passed"
+    a.update(outcome="failure", evidence="10 counts all sampled records.")
+    b.update(outcome="success", evidence="The paper labels 7 cases positive.")
+    form.write_text(json.dumps(sheet))
+    with pytest.raises(FileExistsError):
+        tutor_matts.main(inspect)
+
+    calls = []
+    lesson = "Distinguish sampled records from positive findings."
+    responses = iter([lesson, "<no-new-memory/>"])
+
+    class Client:
+        client = SimpleNamespace(close=lambda: None)
+        def chat(self, messages, **kwargs):
+            calls.append(messages[-1]["content"])
+            return next(responses)
+
+    bank = google_reasoning_bank_application({"backend": "test", "model": "test"}, root=tmp_path / "library",
+        user_key="fixture", client_factory=lambda binding: (Client(), "test"))
+    monkeypatch.setattr(tutor_matts, "google_reasoning_bank_application", lambda *args, **kwargs: bank)
+    learn = ["learn", "--assessments", str(form), "--model", "test", "--backend", "test"]
+    capsys.readouterr()
+    assert tutor_matts.main(learn) == 0
+    summary = json.loads(capsys.readouterr().out)
+    edition = bank.experience.get_version(summary["id"])
+    assert summary["status"] == "candidate" and summary["upstream_memory_items"] == [lesson]
+    assert edition["upstream"][0]["file"] == "WebArena/induce_scaling.py"
+    assert [e["status"] for e in edition["episodes"]] == ["fail", "success"]
+    assert all(e["think_list"] == ["I read the table."] for e in edition["episodes"])
+    assert all(row["evidence"] in calls[0] for row in (a, b)) and "fallible_review" in calls[0]
+    assert tutor_matts.main(learn) == 0 and len(calls) == 1
+    capsys.readouterr()
+    assert tutor_matts.main([*learn, "--parent", edition["id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_update" and lesson in calls[1]
+    assert len(bank.experience.list_versions("answer")) == 1 and not bank.active()["scopes"]
+
+    with pytest.raises(ValueError, match="select_profile_specific_memory"):
+        bank.activate("answer", edition["id"])
+    foreign = [dict(e, tutor_source=dict(e["tutor_source"], profile_sha256="other")) for e in edition["episodes"]]
+    with pytest.raises(ValueError, match="tutor_experience_profile_mismatch"):
+        bank.learn_contrast("answer", [edition["episodes"][0], foreign[1]])
+    with pytest.raises(ValueError, match="tutor_experience_parent_profile_mismatch"):
+        bank.learn_contrast("answer", foreign, parent_id=edition["id"])
+    assert not bank.active()["scopes"] and len(calls) == 2
+
+    memory = select_tutor_memory(edition, 1)
+    source.write_text(json.dumps(dict(case_id="y", question="Three out of eight tested negative. How many negative?")))
+    local = Endpoint(reply("3"), reply("Count checked.\nPASS A"))
+    run_tutor_batch(local, source, tmp_path / "trial", None, task_profile=profile,
+                    environment="text", teacher_memory=memory)
+    assert lesson in local.sent[0]["messages"][0]["content"] and lesson not in str(local.sent[1])
+    assert question not in str(local.sent) and a["evidence"] not in str(local.sent)
+    with pytest.raises(ValueError, match="original task profile"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "other", None, teacher_drafts=1,
+                        task_profile=profile.with_name("tutor-code.json"), teacher_memory=memory)
+
+
+def test_tutor_matts_requires_same_material_and_both_observed_outcomes_before_induction(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.bootstrap.tutor_dialogue import inspect_tutor_contrast, learn_tutor_contrast
+
+    profile = Path(__file__).parents[1] / "configs/tutor-notice.json"
+    changed = tmp_path / "changed.json"
+    changed.write_text(json.dumps(dict(json.loads(profile.read_bytes()), teacher="Use an official tone.")))
+    source = tmp_path / "notice.jsonl"
+    first, second = tmp_path / "a", tmp_path / "b"
+    for run, task, weekday, draft in [(first, profile, "Monday", "Closed Tuesday."),
+                                     (second, profile, "Monday", "Closed Monday."),
+                                     (tmp_path / "other", changed, "Monday", "Closed Monday."),
+                                     (tmp_path / "edited", profile, "Tuesday", "Closed Wednesday.")]:
+        source.write_text(json.dumps(dict(case_id="x", question=f"Announce the {weekday} closure.")))
+        run_tutor_batch(Endpoint(reply(draft), reply("Checked.\nPASS A")), source, run, None,
+                        teacher_drafts=1, task_profile=task)
+    for other in (first, tmp_path / "other", tmp_path / "edited"):
+        with pytest.raises(ValueError, match="distinct|same exercise"):
+            inspect_tutor_contrast([first, other], "x")
+    runs = [first, second]
+    bank = google_reasoning_bank_application(root=tmp_path / "library", user_key="fixture",
+        client_factory=lambda binding: pytest.fail("unconfirmed evidence should stop before inference"))
+    for change in (dict(outcome="success"), dict(outcome="unknown"), dict(evidence="PASS A"),
+                   dict(receipts=[]), dict(answer="Closed on Wednesday.")):
+        form = inspect_tutor_contrast(runs, "x")
+        a, b = form["attempts"]
+        a.update(outcome="failure", evidence="Tuesday conflicts with the Monday closure.")
+        b.update(outcome="success", evidence="The notice gives the requested Monday closure.")
+        a.update(change)
+        with pytest.raises(ValueError):
+            learn_tutor_contrast(runs, "x", bank=bank, assessments=form)
+    form = inspect_tutor_contrast(runs, "x")
+    receipt = second / "x/01-teacher.json"
+    receipt.write_text(json.dumps(dict(json.loads(receipt.read_bytes()), elapsed_seconds=1200)))
+    with pytest.raises(ValueError, match="changed receipt"):
+        learn_tutor_contrast(runs, "x", bank=bank, assessments=form)
+
+
+def test_tutor_matts_keeps_pre_repair_reviews_with_each_attempt(tmp_path):
+    from pathlib import Path
+    from unittest.mock import Mock
+    from lib.bootstrap.tutor_dialogue import inspect_tutor_contrast, learn_tutor_contrast
+
+    source = tmp_path / "drafts.jsonl"
+    source.write_text(json.dumps(dict(case_id="x", question="Hours in two days?", teacher_work="2")))
+    runs = [tmp_path / "a", tmp_path / "b"]
+    profile = Path(__file__).parents[1] / "configs/tutor-adaptive.json"
+    for run, advice, answer in [(runs[0], "Use twelve-hour days.", "24"), (runs[1], "Use 24 hours.", "48")]:
+        author = Endpoint(reply(advice + "\nREVISE_TEACHER A"), reply(answer), reply("Checked.\nPASS A"))
+        run_tutor_batch(author, source, run, None, task_profile=profile, environment="text", repair_existing=True)
+    form = inspect_tutor_contrast(runs, "x")
+    form["attempts"][0].update(outcome="failure", evidence="24 hours cover a single day.")
+    form["attempts"][1].update(outcome="success", evidence="2 times 24 gives 48 hours.")
+    bank = Mock()
+    learn_tutor_contrast(runs, "x", bank=bank, assessments=form)
+    scope, (a, b) = bank.learn_contrast.call_args.args
+    assert scope == "answer" and a["query"] == b["query"] and "prior_draft" in a["query"]
+    assert "Use twelve-hour days." in a["action_list"][0] and "Use twelve-hour days." not in str(b)
+    assert "Use 24 hours." in b["action_list"][0] and "Use 24 hours." not in str(a)
+
+
 def test_solo_binding_requires_unambiguous_review_and_preserves_old_protocols():
     from lib.contexts.workflows.application.tutor_dialogue import _review
 
@@ -1136,6 +1275,22 @@ def test_geometry_sketch_is_working_material_only(tmp_path):
                     task_profile=profiles / "tutor-geometry-draw.json")
     with pytest.raises(ValueError, match="intermediate"):
         list(inspect_tutor([drawing], []))
+
+    from unittest.mock import Mock
+    from lib.bootstrap.tutor_dialogue import inspect_tutor_contrast, learn_tutor_contrast
+    other = Endpoint(reply(sketch), reply("Drawing checked\nPASS A"))
+    other.http = endpoint.http
+    runs = [drawing, tmp_path / "alternate"]
+    run_tutor_batch(other, source, runs[1], None, teacher_drafts=1,
+                    task_profile=profiles / "tutor-geometry-draw.json")
+    form = inspect_tutor_contrast(runs, "triangle")
+    form["attempts"][0].update(outcome="failure", evidence="A preamble prevents parsing as SVG.")
+    form["attempts"][1].update(outcome="success", evidence="A stand-alone SVG was delivered.")
+    bank = Mock()
+    learn_tutor_contrast(runs, "triangle", bank=bank, assessments=form)
+    for episode in bank.learn_contrast.call_args.args[1]:
+        assert episode["assessment_source"]["scope"] == "geometry_sketch_only"
+        assert "image_reference_sha256" in episode["query"] and "data:image" not in str(episode)
 
     source.write_text(json.dumps(dict(case, render_report="inspection.json")))
     fragment = dict(start=len(preamble.encode()), end=len((preamble + sketch).encode()))

@@ -1,5 +1,7 @@
 # 工作流
 
+[学术转录与同题对照](../../../docs/academic-transcription.md)介绍独立视觉稿、程序稿、原图校订和知识问答的对照提炼。
+
 [持续处理仓库任务](../../../docs/architecture/cli-sandbox.md#持续处理仓库任务) 将主任务交付、候选经验试用和跨题采用分开。队列恢复及版本隔离见 `tests/test_repository_worker.py`。
 
 管理一次生成任务的创建、执行、恢复、停止和过程查询。数据集交付与人工审核分别属于 datasets 和 review。
@@ -312,6 +314,38 @@ python -m lib.tutor_dialogue --model MODEL_ID --teacher-drafts 1 --task-profile 
 ```
 
 另开对照批次时省去 ``--teacher-memory``，并使用新的输出目录。恢复已有批次沿用其冻结的条目。对照时分别保留审查决定、返稿、独立验收与请求用量。同题改对能说明该题已修复，跨题有效性须另用新任务核对。
+
+### 用 MaTTS 对照同题教师稿
+
+已有两次独立作答时，直接用 `inspect` 离线回放。适用于 `--teacher-drafts 1` 搭配任一 `configs/tutor-*.json` 或自定义任务配置。两次都要有实际作者交付，题号、题目、图片、导入原稿等冻结输入及完整任务配置必须相同。匿名选稿、只有审查记录的导入稿和无配置的旧数学协议不进这条入口。几何作图只验收草图，证明另用对应配置。提炼使用图片摘要，视觉判断仍需核对原图。
+
+例如将论文中可以提供给模型的节选和问题放进 `paper.jsonl` 的同一条 `question`。以下是格式示意。
+
+```json
+{"case_id":"study-a","question":"节选：本组共抽查十条记录，其中七条呈阳性。问题：本组检测呈阳性的记录有多少条？"}
+```
+
+```sh
+python -m lib.tutor_dialogue --input paper.jsonl --model MODEL_ID --task-profile configs/tutor-adaptive.json --teacher-drafts 1 --agent-environment text --output .dataforge/paper-a
+python -m lib.tutor_dialogue --input paper.jsonl --model MODEL_ID --task-profile configs/tutor-adaptive.json --teacher-drafts 1 --agent-environment text --output .dataforge/paper-b
+python -m lib.tutor_matts inspect --run .dataforge/paper-a --run .dataforge/paper-b --case study-a --output .dataforge/assessments.json
+```
+
+可重复 `--run` 加入更多不同终稿。验收表用相对于它自身的批次路径，保留问题、终稿、配置和收据摘要。只填写每个 `attempts` 条目的 `outcome`（`success` 或 `failure`）及 `evidence`（实际核对依据）。例如，回答“十条”混淆了抽样总数和阳性数，回答“七条”与节选的阳性数一致。按实际稿件判断。模型审查意见可能有误，只有标签不够。没有确认的成功和失败，或稿件相同，就保留原批次，不发起对照提炼。
+
+```sh
+python -m lib.tutor_matts learn --assessments .dataforge/assessments.json --library .dataforge/tutor-memory --local-url http://127.0.0.1:8080/v1 --model MODEL_ID
+```
+
+`learn` 重新核验每份交付和收据，通过 Google ReasoningBank 的 `WebArena/induce_scaling.py` 一次对照所选轨迹。可将 `--local-url` 换成 `--backend BACKEND` 指定已配置服务。提炼服务会收到题目、真实作者推理与动作、记录到的工具结果、审查观察和验收依据，可能产生费用。相同输入、父版和设置复用收据。使用 `--parent EDITION_ID` 可延续同一配置的版本。
+
+返回 `no_update` 时不创建版本。返回 `candidate` 时先阅读 `upstream_memory_items`，再用输出的 `id` 和从 1 开始的条目编号在新题试用。候选不会自动激活。需用同一个库，省略 `--library` 时用个人默认库。
+
+```sh
+python -m lib.tutor_dialogue --input held-out.jsonl --model MODEL_ID --task-profile configs/tutor-adaptive.json --teacher-drafts 1 --agent-environment text --library .dataforge/tutor-memory --teacher-memory EDITION_ID 1 --output .dataforge/paper-trial
+```
+
+程序入口为 `lib.bootstrap.tutor_dialogue.inspect_tutor_contrast(runs, case_id)` 和 `learn_tutor_contrast(runs, case_id, bank=bank, assessments=form)`。离线验证见 `tests/test_tutor_dialogue.py`。
 
 ### 让下一批从已完成的题里学习
 

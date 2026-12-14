@@ -1,5 +1,23 @@
 # Dataset boundary
 
+`visual_latex.py` defines the shared transcription request, non-executing LaTeX
+checks, inspected region contract and learner-visible pair. Recognition and
+training use the same prompt and structural checks through `datasets/contracts.py`.
+See [release checks](../../../../tests/test_visual_latex.py).
+
+`visual_readability.py` screens a decoded PIL text crop without file access or
+model calls. Call `datasets.contracts.visual_readability` with the known input
+dimensions and typical ink height in pixels when available. Otherwise it
+estimates height from row and column groups, excluding long table rules and
+separating stacked runs. Enlargement gets no extra credit. Unknown or sparse
+ink, typical glyphs below 10 pixels, low luminance contrast (below 64 of 255)
+and soft edges trigger review. Contrast uses the 0.1 and 99.9 percentiles.
+Edge strength uses the 90th percentile of adjacent luminance changes of at
+least 16 levels, divided by contrast, with a review threshold of 0.45.
+Without input dimensions only the source crop is assessed. A clear screen
+cannot certify small subscripts, every cell or the transcription. See
+[readability checks](../../../../tests/test_visual_readability.py).
+
 `reasoning_repetition.py` measures repeated substantive lines for truncated guided drafts. Its training check requires consecutive repetitions of the same sequence of prose. It keeps character offsets for inspection and checks each normalized assistant target independently. Code fences, tables, standalone equations and requested repetitions in the visible answer are protected.
 
 `preferred_training_record` keeps raw reasoning by default because review,

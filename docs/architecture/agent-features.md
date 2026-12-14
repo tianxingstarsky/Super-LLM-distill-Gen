@@ -1,5 +1,7 @@
 # Agent 功能与维护入口
 
+论文视觉转录使用 [workflow_paper_transcription.py](../../lib/prompts/workflow_paper_transcription.py)。视觉初读与两稿核对有独立版本。[组合根](../../lib/bootstrap/paper_recognition.py)连接本地模型、PDF 适配器和同题对照。审查依据与可见内容边界见[使用说明](../academic-transcription.md)。
+
 [持续处理仓库任务](cli-sandbox.md#持续处理仓库任务) 由 `cli_repository_worker.py` 装配，`RunRepositoryQueue` 编排主版本和候选版，`repository_evolution.py` 决定采用条件。`cli_repository.py` 的提炼提示词随新提案记录版本，作者通过多轮示范接收经验。
 
 [MaTTS 同题对照](cli-sandbox.md#用-matts-比较同一道题的多次尝试) 复用上述队列。`lib/prompts/cli_repository.py` 管理独立探索与续接原稿的指令。`repository_trajectory.py` 提取修订证据，`cli_repository_lessons.py` 核对来源，`GoogleReasoningBank.learn_contrast` 保存上游提案。任务交付与经验晋级各自判定。

@@ -1,5 +1,18 @@
 # Local training adapters
 
+`visual_latex.py` preflights both splits with the local Qwen3.5 processor and
+indexes only the train stream in temporary storage. The shared Trainer receives
+one complete multimodal batch per fetch, including pixel values, image grid and
+token types. Preflight checks the actual patch grid, merged token count and
+effective glyph size. `qwen_processed_image` reverses the spatial groups,
+temporal padding and channel normalization in the actual Qwen2VL processor
+tensor. Preflight also measures contrast, edge strength and glyph height on
+the reconstructed RGB input. A review flag blocks the full batch before loading
+weights. Readability diagnostics stay separate from the existing checkpoint
+identity. Vocabulary projection begins one position before the first target
+so shifted loss includes its prediction. LoRA covers the visual merger and
+language linear layers. See [usage](../README.md#学术裁图转录训练).
+
 New full-language SFT runs screen assistant targets before tokenization. The preflight lists the held count and up to sixteen source lines, turn indices and character spans. Source JSONL stays intact. A training run freezes this selection in `full-sft-target-policy.json`. An older run with an existing model training identity keeps its original selection. Full-SFT checks run in `tests/test_full_sft_cli.py`.
 
 `filesystem.py` freezes source and model identities, reuses the datasets API for

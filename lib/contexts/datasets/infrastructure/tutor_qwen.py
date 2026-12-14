@@ -69,6 +69,19 @@ def _encode(processor, turns, image):
     return batch
 
 
+def qwen_visual_inputs(root, row, processor):
+    """Return the actual RGB input alongside the batch, without decoding the file twice."""
+    turns, pixels = _pair(root, row)
+    if pixels is None:
+        raise ValueError("Expected exactly one region image")
+    return _encode(processor, turns, pixels), pixels
+
+
+def encode_qwen_visual_pair(root, row, processor):
+    """Model input for replay of a single image transcription."""
+    return qwen_visual_inputs(root, row, processor)[0]
+
+
 def iter_tutor_batches(directory, processor):
     """Yield one model-ready batch at a time. Never load evaluation rows or audit history."""
     root = Path(directory).resolve()

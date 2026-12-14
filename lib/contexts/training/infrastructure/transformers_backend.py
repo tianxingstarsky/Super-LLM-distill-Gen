@@ -98,6 +98,24 @@ def _eos_ids(model, tokenizer):
     return list(dict.fromkeys(int(value) for value in values if value is not None))
 
 
+def _training_dtype(torch, cpu, config):
+    if cpu:
+        return torch.bfloat16 if config.get("cpu_bf16") else torch.float32
+    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+
+
+def _one_visual_batch(rows):
+    # Native pixel grids have variable lengths and the processor already added the batch axis.
+    if len(rows) != 1 or "pixel_values" not in rows[0] or "image_grid_thw" not in rows[0]:
+        raise ValueError("Expected one complete visual training example")
+    batch = rows[0]
+    # Keep the whole image and prompt in the attention context. The first target is
+    # predicted by the preceding logit; earlier vocabulary projections waste memory.
+    labels = batch["labels"]
+    start = int(labels[0].ne(-100).nonzero()[0, 0]) - 1
+    return {**batch, "labels": labels[:, start:], "logits_to_keep": labels.shape[-1] - start}
+
+
 def _split_output(raw_text, prompt, tokenizer):
     """Decode fields from actual delimiters; an unclosed thought has no answer."""
     opening_in_prompt = prompt.endswith("<think>\n")
@@ -125,7 +143,7 @@ class TransformersTrainingBackend:
         self.progress = progress or (lambda event: None)
         self._inspection_cache = {}
 
-    def inspect(self, model_path):
+    def inspect(self, model_path, *, cpu=False):
         import torch
         from transformers import AutoTokenizer
 
@@ -135,7 +153,7 @@ class TransformersTrainingBackend:
                                       "generation_config.json", "model.safetensors.index.json",
                                       "special_tokens_map.json", "added_tokens.json") if (path / name).is_file()]]
         signature = tuple((file.name, file.stat().st_size, file.stat().st_mtime_ns) for file in files)
-        key = (str(path.resolve()), signature)
+        key = (str(path.resolve()), signature, cpu)
         if key in self._inspection_cache:
             return deepcopy(self._inspection_cache[key])
         configuration = json.loads((path / "config.json").read_text(encoding="utf-8"))
@@ -148,22 +166,23 @@ class TransformersTrainingBackend:
             "chat_template_sha256": hashlib.sha256(template_text.encode("utf-8")).hexdigest(),
             "tokenizer_class": type(tokenizer).__name__, "tokenizer_eos": tokenizer.eos_token,
             "tokenizer_eos_id": tokenizer.eos_token_id, "pad_token_id": tokenizer.pad_token_id,
-            "cuda_available": torch.cuda.is_available()}
-        if torch.cuda.is_available():
+            "cuda_available": not cpu and torch.cuda.is_available()}
+        if facts["cuda_available"]:
             free, total = torch.cuda.mem_get_info(0)
             facts["device"] = {"name": torch.cuda.get_device_name(0), "free_bytes": free,
                 "total_bytes": total, "bf16_supported": torch.cuda.is_bf16_supported()}
         self._inspection_cache[key] = deepcopy(facts)
         return facts
 
-    def _load(self, model_path, config, *, adapter_path=None, trainable=False):
+    def _load(self, model_path, config, *, adapter_path=None, trainable=False, visual_merger=False):
         import torch
         from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer, BitsAndBytesConfig
         from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 
-        if not torch.cuda.is_available():
+        cpu = visual_merger and config.get("device") == "cpu"
+        if not cpu and not torch.cuda.is_available():
             raise RuntimeError("local_training_requires_cuda")
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        dtype = _training_dtype(torch, cpu, config)
         configuration = AutoConfig.from_pretrained(str(model_path), local_files_only=True, trust_remote_code=False)
         tokenizer = AutoTokenizer.from_pretrained(str(model_path), local_files_only=True, trust_remote_code=False)
         if tokenizer.pad_token_id is None:
@@ -171,7 +190,7 @@ class TransformersTrainingBackend:
         tokenizer.padding_side = "right"
         loader = AutoModelForImageTextToText if getattr(configuration, "vision_config", None) is not None else AutoModelForCausalLM
         options = {"local_files_only": True, "trust_remote_code": False,
-            "device_map": {"": 0}, "dtype": dtype,
+            "device_map": {"": "cpu" if cpu else 0}, "dtype": dtype,
             "attn_implementation": config.get("attn_implementation", "sdpa")}
         if config.get("qlora", True):
             options["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True,
@@ -193,31 +212,54 @@ class TransformersTrainingBackend:
                     and not any(part in name for part in ("visual", "vision", "lm_head"))]
             if not text_names:
                 raise RuntimeError("local_training_text_lora_modules_not_found")
+            if visual_merger:
+                merger = [name for name in names if ".visual.merger." in name]
+                if not merger:
+                    raise RuntimeError("visual_lora_merger_not_found")
+                text_names.extend(merger)
             model = get_peft_model(model, LoraConfig(r=int(config.get("lora_rank", 16)),
                 lora_alpha=int(config.get("lora_alpha", 32)), lora_dropout=float(config.get("lora_dropout", 0.0)),
                 target_modules=text_names, bias="none", task_type="CAUSAL_LM"))
         model.config.use_cache = not trainable
         return model, tokenizer, dtype
 
-    def train(self, model_path, examples, output_path, config, parent_adapter=None):
+    def train(self, model_path, examples, output_path, config, parent_adapter=None, *, visual_report=None):
         import torch
         from torch.utils.data import SequentialSampler
         from datasets import Dataset
         from transformers import DataCollatorForSeq2Seq, Trainer, TrainerCallback, TrainingArguments, set_seed
 
         epochs = float(config.get("epochs", 1.0))
+        cpu = visual_report is not None and config.get("device") == "cpu"
+        if cpu:
+            torch.set_num_threads(config["threads"])
         if not 0 < epochs <= 1:
             raise ValueError("local_training_epoch_limit_exceeded")
-        encoded = [{key: list(example[key]) for key in ("input_ids", "attention_mask", "labels")}
-                   for example in examples]
-        if not encoded or any(len(row["input_ids"]) != len(row["labels"])
-                or not any(label != -100 for label in row["labels"]) for row in encoded):
-            raise ValueError("local_training_encoded_examples_invalid")
+        if visual_report is None:
+            encoded = [{key: list(example[key]) for key in ("input_ids", "attention_mask", "labels")}
+                       for example in examples]
+            if not encoded or any(len(row["input_ids"]) != len(row["labels"])
+                    or not any(label != -100 for label in row["labels"]) for row in encoded):
+                raise ValueError("local_training_encoded_examples_invalid")
+            counts = {"example_count": len(encoded), "input_tokens": sum(len(row["input_ids"]) for row in encoded),
+                      "supervised_tokens": sum(sum(label != -100 for label in row["labels"]) for row in encoded)}
+        else:
+            if (not cpu and torch.cuda.device_count() != 1) or config.get("batch_size") != 1:
+                raise ValueError("Visual training requires CPU or one visible CUDA device and batch size 1")
+            stats = visual_report["splits"]["train"]
+            if not len(examples) or len(examples) != stats["rows"]:
+                raise ValueError("Visual training count does not match the inspected release")
+            # The frozen report binds the two JSONL streams, audit, images and processor.
+            # Readability is checked on every run. Diagnostic samples do not
+            # change the authenticated training inputs or older checkpoint IDs.
+            encoded = {k: v for k, v in visual_report.items() if k != "readability"}
+            counts = {"example_count": len(examples), "input_tokens": stats["input_tokens"],
+                      "supervised_tokens": stats["supervised_tokens"], "visual_preflight": visual_report}
         output = Path(output_path)
         output.mkdir(parents=True, exist_ok=True)
         seed = int(config.get("seed", 42))
         set_seed(seed)
-        before = self.inspect(model_path)
+        before = self.inspect(model_path, cpu=True) if cpu else self.inspect(model_path)
         parent_files = [{"file": file.name, "sha256": _file_digest(file)}
             for file in sorted(Path(parent_adapter).glob("adapter*")) if file.is_file()] if parent_adapter else []
         identity = _digest([before["files"], encoded, config, parent_files])
@@ -267,8 +309,8 @@ class TransformersTrainingBackend:
                 if _file_digest(checkpoint_path / file["file"]) != file["sha256"]:
                     raise ValueError("local_training_saved_checkpoint_changed")
         _guard_training_resume(output, identity, checkpoint_step)
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        arguments = TrainingArguments(output_dir=str(output), num_train_epochs=epochs,
+        dtype = _training_dtype(torch, cpu, config)
+        arguments = TrainingArguments(output_dir=str(output), num_train_epochs=epochs, use_cpu=cpu,
             per_device_train_batch_size=int(config.get("batch_size", 1)),
             gradient_accumulation_steps=int(config.get("gradient_accumulation_steps", 4)),
             learning_rate=float(config.get("learning_rate", 5e-5)), lr_scheduler_type="constant", warmup_steps=0,
@@ -277,11 +319,13 @@ class TransformersTrainingBackend:
             gradient_checkpointing=config.get("gradient_checkpointing", True),
             gradient_checkpointing_kwargs={"use_reentrant": False},
             logging_steps=1, save_strategy="steps", save_steps=int(config.get("save_steps", 1)), save_total_limit=2,
-            report_to="none", dataloader_num_workers=0, remove_unused_columns=False)
+            report_to="none", dataloader_num_workers=0, dataloader_pin_memory=not cpu, remove_unused_columns=False)
         started = time.monotonic()
-        model, tokenizer, dtype = self._load(model_path, config, adapter_path=parent_adapter, trainable=True)
+        model, tokenizer, dtype = self._load(model_path, config, adapter_path=parent_adapter, trainable=True,
+                                             visual_merger=visual_report is not None)
         load_seconds = time.monotonic() - started
-        torch.cuda.reset_peak_memory_stats(0)
+        if not cpu:
+            torch.cuda.reset_peak_memory_stats(0)
         backend = self
         attempt_id = uuid.uuid4().hex
 
@@ -304,9 +348,13 @@ class TransformersTrainingBackend:
                         {"file": file.name, "sha256": _file_digest(file)}
                         for file in sorted(saved.glob("adapter*")) if file.is_file()]})
 
-        collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=None, padding=True,
-            label_pad_token_id=-100, pad_to_multiple_of=8, return_tensors="pt")
-        trainer = OrderedTrainer(model=model, args=arguments, train_dataset=Dataset.from_list(encoded),
+        if visual_report is None:
+            collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=None, padding=True,
+                label_pad_token_id=-100, pad_to_multiple_of=8, return_tensors="pt")
+            training_set = Dataset.from_list(encoded)
+        else:
+            collator, training_set = _one_visual_batch, examples
+        trainer = OrderedTrainer(model=model, args=arguments, train_dataset=training_set,
             data_collator=collator, processing_class=tokenizer, callbacks=[ReceiptCallback()])
         try:
             _write(output / "training-started.json", {"schema_version": 1,
@@ -326,12 +374,11 @@ class TransformersTrainingBackend:
                 "model_load_seconds": load_seconds,
                 "requested_config": deepcopy(config), "actual_epochs": trainer.state.epoch,
                 "global_steps": trainer.state.global_step, "ordered_single_pass": True,
-                "example_count": len(encoded), "input_tokens": sum(len(row["input_ids"]) for row in encoded),
-                "supervised_tokens": sum(sum(label != -100 for label in row["labels"]) for row in encoded),
+                **counts,
                 "trainable_parameters": sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad),
                 "metrics": result.metrics, "loss_history": trainer.state.log_history,
-                "peak_allocated_bytes": torch.cuda.max_memory_allocated(0),
-                "peak_reserved_bytes": torch.cuda.max_memory_reserved(0), "model": before,
+                "peak_allocated_bytes": None if cpu else torch.cuda.max_memory_allocated(0),
+                "peak_reserved_bytes": None if cpu else torch.cuda.max_memory_reserved(0), "model": before,
                 "adapter_files": [{"file": file.name, "sha256": _file_digest(file), "bytes": file.stat().st_size}
                     for file in sorted(output.glob("adapter*")) if file.is_file()]}
             _write(output / "training-receipt.json", receipt)
@@ -343,12 +390,13 @@ class TransformersTrainingBackend:
                 "error_type": type(error).__name__, "seconds": time.monotonic() - started,
                 "actual_epochs": trainer.state.epoch, "global_steps": trainer.state.global_step,
                 "loss_history": trainer.state.log_history,
-                "peak_allocated_bytes": torch.cuda.max_memory_allocated(0)})
+                "peak_allocated_bytes": None if cpu else torch.cuda.max_memory_allocated(0)})
             raise
         finally:
             del trainer, model
             gc.collect()
-            torch.cuda.empty_cache()
+            if not cpu:
+                torch.cuda.empty_cache()
 
     def evaluate(self, model_path, adapter_path, evaluation_cases, output_path, config, *, validation_examples=None):
         import torch

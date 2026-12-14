@@ -17,6 +17,7 @@ def main():
     cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
     cli.add_argument("--teacher-memory", nargs=2, metavar=("EDITION_ID", "ITEM"),
                      help="Try one teacher lesson (numbered from 1) in the same task profile, without global activation.")
+    cli.add_argument("--library", type=Path, help="Isolated library used by lib.tutor_matts for --teacher-memory")
     cli.add_argument("--revise-from", type=Path, help="Parent single-teacher run. Supply case_id, original question, "
                      "feedback, and optionally a relative render_report in the new input file.")
     cli.add_argument("--repair-existing", action="store_true",
@@ -54,6 +55,12 @@ def main():
     cli.add_argument("--next-prefix", type=Path,
                      help="After a single-teacher run, prepare a trial context for the next batch, without promoting it")
     options = cli.parse_args()
+    library = vars(options).pop("library")
+    if library:
+        if not options.teacher_memory:
+            cli.error("--library requires --teacher-memory")
+        from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+        options.memory_bank = google_reasoning_bank_application(root=library)
     trial = vars(options).pop("next_prefix")
     if trial and options.teacher_drafts != 1:
         cli.error("--next-prefix requires --teacher-drafts 1")
