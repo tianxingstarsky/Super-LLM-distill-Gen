@@ -74,10 +74,25 @@ def test_paired_open_dialogue_keeps_native_reasoning_private_and_checks_every_tu
     assert len(calls) == 4 and all(c["chat_template_kwargs"]["enable_thinking"] for c in calls)
     assert "那周日呢" not in str(calls[0]) and "先看休息日" not in str(calls[1])
     assert "先看休息日" in str(calls[2]) and "先看休息日" not in str(calls[3])
+    # The reviewer learns both refusal and release on independent examples.
+    # No rationale, including a practice rationale, crosses the visible-only boundary.
+    for request, full_review in zip(calls[2:], (True, False)):
+        history = request["messages"][1:-2]
+        assert len(history) >= 4 and request["messages"][-2]["role"] == "system"
+        decisions = []
+        for question, reply in zip(history[::2], history[1::2], strict=True):
+            assert question["role"] == "user" and reply["role"] == "assistant"
+            example = json.loads(question["content"])["turns"][0]
+            assert ("reasoning" in example) == full_review
+            decisions.append(json.loads(reply["content"])["checks"][0]["ok"])
+        assert decisions[:2] == [False, True]
+        assert len(json.loads(request["messages"][-1]["content"])["turns"]) == 2
     train = json.loads((output / "train.jsonl").read_bytes())
     direct = json.loads((output / "train.answer-only.jsonl").read_bytes())
     assert [m.pop("reasoning_content") for m in train["messages"][1::2]] == ["先看休息日。周一休息。", "追问周日。可以来。"]
     assert direct["messages"] == train["messages"]
+    assert [m["content"] for m in train["messages"]] == [
+        "哪天休息？", "周一。", "那周日呢？", "周日正常营业。"]
     assert expand_conversations(**cfg, output=tmp_path / "offline", offline=True)["replayed"] == 5
 
     from lib.contexts.review.contracts import inspect_delivery
@@ -108,6 +123,21 @@ def test_earlier_revision_uses_only_original_excerpts_and_no_private_labels():
         assert all(key not in context for key in ("reconsider", "preserve", "anchor", "后来通过", "A1.1"))
     misplaced = inspect_delivery(dict(raw, retain="A2.1 后续答复"), record)
     assert not grounded_revision_hint("multiturn", record, delivery_feedback(misplaced, record), {})
+    indexed = inspect_delivery(dict(raw, retain="A1.2"), record, retain_by_id=True)
+    feedback = delivery_feedback(indexed, record, retain_by_id=True)
+    assert feedback["focus"]["retain"].strip() == "- **乙**提供基座。"
+    for ref in ("A2.1", "A1.3", "乙提供基座"):
+        with pytest.raises(ValueError, match="invalid_delivery_retained_reference"):
+            inspect_delivery(dict(raw, retain=ref), record, retain_by_id=True)
+    record["messages"][0]["content"] = "Write it. No heading. No preamble."
+    for cite, expected in [
+        ('U1.2 “No heading.”；U1.3 “No preamble.”', "No heading. No preamble."),
+        ('U1.2 “Wrong quote.”', None), ("U1.1; U1.3", None), ("U2.1", None),
+    ]:
+        inspected = inspect_delivery(dict(raw, retain="", anchor=cite), record, retain_by_id=True)
+        guidance = delivery_feedback(inspected, record, retain_by_id=True)
+        hint = grounded_revision_hint("multiturn", record, guidance, {})
+        assert (hint and hint["anchor"]) == expected
 
 
 def test_variants_preserve_both_answers_and_holdout_and_replay_locally(tmp_path, monkeypatch):

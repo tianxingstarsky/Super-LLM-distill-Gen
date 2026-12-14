@@ -169,6 +169,30 @@ def test_guidance_bounds_are_explicit():
         validate_review_repair({"guided_rounds": 2, "max_rounds": 1})
 
 
+def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):
+    from lib.contexts.review.contracts import freeze_guided_review
+    from lib.prompts import get, render
+    from lib.prompts.answer_delivery import CHECK_CASES_V3
+
+    port, first, grades, _ = setup_guided
+    port.recipe["review_repair"]["paired_answers"] = True
+    port.recipe["node_prompt_templates"]["review"] = {"workflow.review_score": render(get("workflow.review_score", "1.29.0"))}
+    port.recipe["guided_review"] = freeze_guided_review(port.recipe, examples=True)
+    grades.extend([grade(True), dict(checks=[dict(turn=1, ok=True, quote="A1.1", test="可以照此进行。")],
+                                     anchor="", retain="", guidance="")])
+    ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert [k for k, _ in port.submissions] == ["submit_guided_review", "submit_answer_delivery"]
+    for name, messages in port.submissions:
+        practice = [c["function"] for m in messages for c in m.get("tool_calls", [])]
+        assert practice and {c["name"] for c in practice} == {name}
+        prompt = messages[-1]["content"]
+        for question, answer, *_ in CHECK_CASES_V3:
+            assert question not in prompt and answer not in prompt
+        if name == "submit_answer_delivery":
+            assert "R1.1" not in str(messages) and REASONING not in str(messages)
+            assert {json.loads(c["arguments"])["checks"][0]["ok"] for c in practice} == {False, True}
+
+
 def test_final_answer_cannot_borrow_from_reasoning_and_only_accepted_pair_is_written(setup_guided, tmp_path):
     from lib.bootstrap.datasets import write_paired_answer_files
 

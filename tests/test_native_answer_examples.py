@@ -34,6 +34,56 @@ def test_opt_in_rejects_nonboolean_and_skips_custom_author_templates(tmp_path):
     assert recipe["node_prompt_templates"]["sft"]["workflow.cot_native_joint"] == custom
 
 
+def test_open_revision_switches_practice_only_for_the_earlier_author(tmp_path):
+    from lib.contexts.workflows.domain.native_answer_examples import dialogue_revision_recipe, draft_examples
+
+    rid = create(tmp_path, "multiturn", native_answer_examples=True, open_qa_facts="只能确认营业时间。",
+        qa_director={"enabled": True}, review_repair={"mode": "auto", "guided_rounds": 2})
+    frozen = engine.read_json(engine.run_path(tmp_path, rid) / "recipe.json")
+    def questions(recipe):
+        examples = draft_examples(recipe, "multiturn", {"learning_goal": "knowledge_application"})
+        return [m["content"] for m in examples["turns"] if m["role"] == "user"]
+    ordinary = questions(frozen)
+    prior = dialogue_revision_recipe(frozen, {"reconsider": "原稿里自行增加了时间。"})
+    assert questions(prior) != ordinary and "值班电话" in str(questions(prior))
+    assert len(questions(prior)) == len(ordinary)
+    assert "原稿里自行增加" not in str(questions(prior))
+    assert questions(dialogue_revision_recipe(frozen, {"guidance": ["重看时间"]})) == ordinary
+    assert questions(frozen) == ordinary
+
+
+def test_reading_batch_teaches_valid_line_lists_without_polluting_followups(tmp_path):
+    import json
+    from lib.bootstrap.workflow_requests import workflow_request_adapter
+    from lib.contexts.workflows.domain.model_request import NodeModelRequest
+    from lib.contexts.workflows.domain.generation import learner_prompt
+    from lib.domain.source_line_ranges import number_source_material
+    from lib.domain.workflow_qa_director import validate_director_task
+
+    source = tmp_path / "notice.txt"
+    source.write_text("接听时间为早八点到晚六点。", encoding="utf-8")
+    rid = engine.create_run(tmp_path, sources=[source], targets=["sft"], native_answer_examples=True,
+                            qa_director={"enabled": True, "learning_goal": "document_reading"})
+    runtime = engine.Workflow(tmp_path, rid, tmp_path)
+    adapter = workflow_request_adapter(runtime, vars(engine))
+    def prompts(phase):
+        return adapter.messages(None, NodeModelRequest([], "generation", "workflow.qa_director",
+            {"request_phase": phase, "source_line_protocol_version": 1, "learning_goal": "document_reading"},
+            prompt_stage="director"))
+    messages = prompts("batch_design")
+    assert "practice-a" not in str(prompts("next_turn")) and "practice-a" not in messages[-1]["content"]
+    pairs = [(q, a) for q, a in zip(messages, messages[1:]) if a["role"] == "assistant"]
+    assert len(pairs) >= 2
+    for question, answer in pairs:
+        case, = json.loads(question["content"])["candidates"]
+        task, = json.loads(answer["content"])["tasks"]
+        text = "\n".join(case["lines"])
+        validated = validate_director_task(task, expected_id=case["id"], expected_type="grounded",
+            source_text=text, source_materials=[number_source_material({"id": case["material_id"], "text": text})])
+        assert validated["visible_context"] == text
+        assert learner_prompt(validated).count(text) == 1
+
+
 @pytest.mark.parametrize("stage", ["sft", "multiturn"])
 def test_json_authors_receive_complete_practice_without_changing_real_dialogue(tmp_path, stage):
     from test_separated_dialogue_generation import config, public_messages, records, run

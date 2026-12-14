@@ -772,6 +772,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if (knowledge_edit and native_generation and not repair_inputs and not recorded_conversations
             and qa_director.get("enabled") and qa_director.get("learning_goal") != "document_reading"):
         recipe["knowledge_edit_version"] = 1
+    # Select the delivery contract before freezing its author examples.
+    if review_repair is not None:
+        if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):
+            review_repair = {**review_repair, "paired_answers": True}
+        recipe["review_repair"] = review_repair
     if native_answer_examples and not repair_inputs and not recorded_conversations:
         from lib.contexts.workflows.domain.native_answer_examples import (
             freeze_native_answer_examples, freeze_structured_answer_examples,
@@ -806,9 +811,6 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["agent_experience"] = snapshot_agent_experience(agent_experience)
                 recipe["dialogue_style_memory_selection"]["base_projection"] = projection
     if review_repair is not None:
-        if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):
-            review_repair = {**review_repair, "paired_answers": True}
-        recipe["review_repair"] = review_repair
         if guided_quality:
             from lib.contexts.review.contracts import freeze_guided_review
             recipe["guided_review"] = freeze_guided_review(recipe, examples=native_answer_examples)

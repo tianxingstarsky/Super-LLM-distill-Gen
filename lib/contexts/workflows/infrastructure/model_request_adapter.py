@@ -182,7 +182,17 @@ class CheckpointedModelRequest:
                 and (runtime.recipe.get("guided_review") or {}).get("version") == 2
                 and data.get("assessment") in {"guided_review", "answer_delivery"}):
             from lib.domain.workflow_quality import canonical
-            return [{"role": "system", "content": instruction}, {"role": "user", "content": canonical(data)}]
+            guided = runtime.recipe["guided_review"]
+            practice = guided.get("delivery_practice")
+            prefix = [{"role": "system", "content": instruction}]
+            if practice:
+                # Use the snapshot, never a later prompt or a previous grade.
+                pairs = practice["pairs"] if data["assessment"] == "answer_delivery" else guided["pairs"]
+                for question, submission in pairs:
+                    prefix.extend([{"role": "user", "content": question},
+                                   {"role": "assistant", "content": canonical(submission)}])
+                prefix.append({"role": "system", "content": practice["closing"]})
+            return [*prefix, {"role": "user", "content": canonical(data)}]
         if request.prompt_id in {"workflow.sft_answer", "workflow.sft_directed", "workflow.multiturn_assistant"}:
             from ..domain.dialogue_context import project_answer_context
             source = data.get("source_context")
@@ -254,6 +264,10 @@ class CheckpointedModelRequest:
                 and runtime.recipe.get("dialogue_followup_examples")):
             from ..domain.native_answer_examples import dialogue_followup_examples
             examples = dialogue_followup_examples(runtime.recipe, prompt_id, request.data)
+        if (prompt_id == "workflow.qa_director" and isinstance(data, dict)
+                and data.get("request_phase") == "batch_design" and data.get("learning_goal") == "document_reading"
+                and data.get("source_line_protocol_version") == 1 and not data.get("feedback")):
+            examples = runtime.recipe.get("reading_design_practice")
         system = base_system + "\n" + pinned_prompt
         stable_instruction, dynamic_review_instruction = instruction, None
         if (isinstance(data, dict) and data.get("claim_review_protocol_version") == 4

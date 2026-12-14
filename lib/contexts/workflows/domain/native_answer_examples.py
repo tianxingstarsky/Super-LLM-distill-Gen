@@ -4,8 +4,12 @@ from copy import deepcopy
 from lib.domain.workflow_node_prompts import active_node_prompt_ids, builtin_node_prompt
 from lib.domain.workflow_quality import canonical
 from lib.prompts import get, render
+from lib.prompts.answer_delivery import (
+    AUTHOR_DIALOGUE_V3, DELIVERY_VERSION, EARLIER_REPLY_BOUNDARY_V1, EARLIER_REPLY_V1,
+)
 from lib.prompts.workflow_native_examples import (
     DIALOGUE_FOLLOWUP_EXAMPLES_V1, NATIVE_ANSWER_EXAMPLES_V4, STRUCTURED_ANSWER_CLOSING_V4,
+    reading_design_practice_v2,
 )
 from .dialogue import dialogue_digest
 from .execution import BatchGenerationPlan
@@ -25,8 +29,32 @@ def freeze_native_answer_examples(recipe, default_template):
         and recipe["node_prompt_templates"][stage]["workflow.cot_native_joint"] == default_template]
     if not stages:
         return {}
-    return {"native_answer_examples_version": 4, "native_answer_example_stages": stages,
-            "native_answer_examples": _catalog(stages)}
+    frozen = {"native_answer_examples_version": 4, "native_answer_example_stages": stages,
+              "native_answer_examples": _catalog(stages)}
+    if recipe.get("open_qa") and recipe.get("review_repair", {}).get("paired_answers"):
+        frozen["open_answer_practice_version"] = DELIVERY_VERSION
+        catalog = frozen["native_answer_examples"]
+        # An open conversation has no reading excerpt. Replace the unrelated
+        # knowledge examples instead of stacking two sets of histories.
+        catalog["mixed"] = [list(pair) for pair in AUTHOR_DIALOGUE_V3]
+        for stage in stages:
+            catalog[stage]["knowledge_application"] = deepcopy(catalog["mixed"])
+        if "multiturn" in stages:
+            frozen["earlier_open_reply"] = {"version": 1, "pairs": [list(pair) for pair in EARLIER_REPLY_V1],
+                                            "boundary": EARLIER_REPLY_BOUNDARY_V1}
+    return frozen
+
+
+def dialogue_revision_recipe(recipe, hint):
+    """Use a separate practice conversation only when revisiting an earlier open turn."""
+    earlier = recipe.get("earlier_open_reply")
+    if not earlier or not hint.get("reconsider"):
+        return recipe
+    catalog = recipe["native_answer_examples"]
+    dialogue = {**catalog["multiturn"], "knowledge_application": earlier["pairs"]}
+    practice = {**catalog, "multiturn": dialogue, "mixed": earlier["pairs"],
+                "opening": earlier["boundary"] + "\n" + catalog["opening"]}
+    return {**recipe, "native_answer_examples": practice}
 
 
 def freeze_structured_answer_examples(recipe):
@@ -48,14 +76,17 @@ def freeze_structured_answer_examples(recipe):
         catalog = _catalog(authors.values())
         catalog["closing"] = STRUCTURED_ANSWER_CLOSING_V4
         frozen["structured_answer_examples"] = {"version": 4, "authors": authors, "catalog": catalog}
+    templates = recipe["node_prompt_templates"]
+    builtin_director = plan.director_enabled and templates["director"]["workflow.qa_director"] in (
+        render(get("workflow.qa_director", "1.15.0")), render(get("workflow.qa_director", "1.16.0")))
+    if builtin_director and director.get("learning_goal") == "document_reading":
+        frozen["reading_design_practice"] = reading_design_practice_v2()
     if "multiturn" in plan.targets:
         # Both ordinary and native answers can be followed by a JSON user action.
-        templates = recipe["node_prompt_templates"]
         prompts = []
         if templates["multiturn"]["workflow.multiturn_user"] == builtin_node_prompt("workflow.multiturn_user"):
             prompts.append("workflow.multiturn_user")
-        if plan.director_enabled and templates["director"]["workflow.qa_director"] in (
-                render(get("workflow.qa_director", "1.15.0")), render(get("workflow.qa_director", "1.16.0"))):
+        if builtin_director:
             prompts.append("workflow.qa_director")
         if prompts:
             frozen["dialogue_followup_examples"] = {**deepcopy(DIALOGUE_FOLLOWUP_EXAMPLES_V1), "prompts": prompts}

@@ -45,7 +45,7 @@ def answer_batch(model, facts, conversations):
 class AnswerOpenConversations:
     """Write fresh replies and keep all unmatched or unreviewed conversations out of training."""
 
-    def __init__(self, model, *, facts, batch_size, per_answer, guided_rounds=2):
+    def __init__(self, model, *, facts, batch_size, per_answer, guided_rounds=2, guided_version=NATIVE_OPEN_VERSION):
         if type(batch_size) is not int or not 1 <= batch_size <= 64:
             raise ValueError("Expected 1 to 64 independent dialogues per request")
         if type(per_answer) is not int or per_answer < 1:
@@ -57,7 +57,7 @@ class AnswerOpenConversations:
         if guided_rounds is not None and (type(guided_rounds) is not int or not 0 <= guided_rounds <= 10):
             raise ValueError("invalid_guided_review_rounds")
         self.guided_rounds = guided_rounds
-        self.version = NATIVE_OPEN_VERSION if guided_rounds is not None else f"open-qa/{OPEN_QA_VERSION}"
+        self.version = guided_version if guided_rounds is not None else f"open-qa/{OPEN_QA_VERSION}"
 
     def run(self, seeds, write, *, exclude=frozenset()):
         source = seeds()
@@ -73,7 +73,8 @@ class AnswerOpenConversations:
             if self.guided_rounds is None:
                 samples = answer_batch(self.model, self.facts, [item.questions for item in batch])
             else:
-                samples = (guide_open_conversation(self.model, self.facts, seed.questions, self.guided_rounds)
+                samples = (guide_open_conversation(self.model, self.facts, seed.questions, self.guided_rounds,
+                                                   version=self.version)
                            for seed in batch)
             for item, sample in zip(batch, samples, strict=True):
                 messages = sample["messages"]

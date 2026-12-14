@@ -43,9 +43,14 @@ def request_answer_delivery(runtime, key, role, payload, practice):
     candidate = payload["candidate"]
     document = delivery_document(candidate)
     payload = {**payload, "candidate": document}
-    return _guided_check(runtime, key, role, payload, practice["system"],
+    examples = practice.get("practice")
+    indexed = practice.get("version") == "answer-delivery/3"
+    if examples:
+        examples = {**examples, "closing": examples["closing"] + "\n只调用 submit_answer_delivery 一次提交。"}
+    return _guided_check(runtime, key, role, payload, practice["system"], practice=examples,
         name="submit_answer_delivery", description="Check the visible response to each user turn.",
-        schema=delivery_schema(turns=document["turns"]), parse=lambda raw: inspect_delivery(raw, candidate))
+        schema=delivery_schema(turns=document["turns"], retain_by_id=indexed),
+        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed))
 
 
 def request_guided_review(runtime, key, role, payload, practice):

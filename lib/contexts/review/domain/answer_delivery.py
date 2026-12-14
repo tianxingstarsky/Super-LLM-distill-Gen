@@ -40,7 +40,7 @@ def delivery_document(record, *, reasoning=False):
     return {"turns": turns, **({"tools": record["tools"]} if record.get("tools") else {})}
 
 
-def delivery_schema(*, reasoning=False, turns=()):
+def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
     if reasoning:
@@ -53,6 +53,10 @@ def delivery_schema(*, reasoning=False, turns=()):
     fields = {"checks": {"type": "array", "items": {"type": "object", "properties": check,
               "required": list(check), "additionalProperties": False}},
               "anchor": {"type": "string"}, "retain": {"type": "string"}, "guidance": {"type": "string"}}
+    if retain_by_id:
+        fields["retain"]["description"] = "One other correct answer reference in the failed turn, or empty."
+        if "enum" in check["quote"]:
+            fields["retain"]["enum"] = ["", *check["quote"]["enum"]]
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
@@ -95,7 +99,7 @@ def _source_excerpt(excerpt, answer, rejected):
     return original[left:right]
 
 
-def inspect_delivery(raw, record, *, reasoning=False):
+def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False):
     """Reject incomplete or misattributed decisions. Only send back an evidenced defect."""
     schema = delivery_schema(reasoning=reasoning)
     answers = review_document(record["messages"])
@@ -116,16 +120,51 @@ def inspect_delivery(raw, record, *, reasoning=False):
             failed = check
     if failed is None and any(raw[k] for k in ("anchor", "retain", "guidance")):
         raise ValueError("contradictory_delivery_approval")
+    if failed and retain_by_id and raw["retain"]:
+        ref = raw["retain"]
+        if (not answers[failed["turn"] - 1]["answer"].get(ref, "").strip()
+                or ref in _references(failed["quote"])):
+            raise ValueError("invalid_delivery_retained_reference")
     return {"passed": failed is None, "candidate_sha256": candidate_digest(record),
             "raw_response": raw, "response_sha256": candidate_digest(raw)}
 
 
-def delivery_feedback(submission, record):
+def _user_anchor(anchor, turns):
+    """Recover a contiguous user excerpt only when every cited span matches."""
+    if not anchor.startswith("U") or any(anchor in "".join(t["user"].values()) for t in turns):
+        return anchor
+    # A reviewer may decorate its verbatim user quotes with their source IDs.
+    # Never drop an intervening condition, ignore trailing prose, or join users.
+    parts = re.split(r"\s*[;；]\s*(?=U\d+\.\d+)", anchor)
+    first = re.match(r"U([1-9]\d{0,5})\.([1-9]\d{0,5})(?!\d)", parts[0])
+    if not first:
+        return anchor
+    turn, start = map(int, first.groups())
+    if turn > len(turns):
+        return anchor
+    fragments = []
+    for index, part in enumerate(parts, start):
+        key = f"U{turn}.{index}"
+        source = turns[turn - 1]["user"].get(key)
+        if not source or not part.startswith(key):
+            return anchor
+        quote = part[len(key):].strip()
+        if quote and quote not in (f'“{source.strip()}”', f'"{source.strip()}"'):
+            return anchor
+        fragments.append(source)
+    return "".join(fragments).strip()
+
+
+def delivery_feedback(submission, record, *, retain_by_id=False):
     """Adapt a refusal to the existing source- and chronology-checked hint contract."""
     raw = submission["raw_response"]
     failed = next(c for c in raw["checks"] if not c["ok"])
-    answer = review_document(record["messages"])[failed["turn"] - 1]["answer"]
+    turns = review_document(record["messages"])[:failed["turn"]]
+    answer = turns[-1]["answer"]
+    anchor = _user_anchor(raw["anchor"], turns) if retain_by_id else raw["anchor"]
     rejected = _references(failed["quote"])
+    retained = (answer[raw["retain"]] if retain_by_id and raw["retain"] else
+                _source_excerpt(raw["retain"], answer, rejected))
     return {"verdict": {"keep": False}, "task_notes": [raw["guidance"]] if raw["guidance"].strip() else [],
-            "focus": {"turn": failed["turn"], "anchor": raw["anchor"],
-                      "defect": answer[rejected[0]], "retain": _source_excerpt(raw["retain"], answer, rejected)}}
+            "focus": {"turn": failed["turn"], "anchor": anchor,
+                      "defect": answer[rejected[0]], "retain": retained}}

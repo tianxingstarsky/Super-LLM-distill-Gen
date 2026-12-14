@@ -54,7 +54,8 @@ class ReviewGuidedAnswer:
                 entry["delivery"] = delivery
                 passed = delivery.get("status") == "observed" and delivery.get("passed") is True
                 if not passed and delivery.get("status") == "observed":
-                    feedback = delivery_feedback(delivery, payload)
+                    feedback = delivery_feedback(delivery, payload,
+                        retain_by_id=self.recipe["guided_review"].get("delivery_version") == "answer-delivery/3")
             receipt = self._receipt(payload, observed, passed, step)
             if "delivery" in entry and not passed:
                 receipt["review_status"] = "delivery_" + (

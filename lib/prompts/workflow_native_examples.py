@@ -1,4 +1,31 @@
 """Versioned, independently authored, non-thinking examples for native draft answers."""
+import json
+
+
+def reading_design_practice_v2():
+    """Model the entire task boundary, including the list between evidence and dialogue."""
+    pairs = []
+    for key, text, question, goal, criteria in (
+        ("practice-a", "自习室开放到九点。\n八点半后不再入场。", "八点四十才到，还进得去吗？",
+         "判断这次能否入场。", "分别核对到达时间与停止入场、闭馆两个时点。"),
+        ("practice-b", "测试了五台样机。\n三台启动成功。\n耗时只统计成功的样机。",
+         "这条耗时能代表全部样机吗？", "判断指标能覆盖哪些对象。", "核对实际计入的对象，并说明被排除的结果。"),
+        ("practice-c", "北馆周三闭馆。\n南馆照常开放。", "我写了“两个馆周三都不开”，直接帮我改成能发的通知。",
+         "纠正用户草稿。", "区分用户引用的错误说法与实际安排，按馆分别核实。"),
+    ):
+        lines = text.splitlines()
+        candidate = {"id": key, "material_id": key, "lines": lines}
+        request = {"request_phase": "batch_design", "learning_goal": "document_reading",
+                   "candidates": [candidate]}
+        task = {"id": key, "qa_type": "grounded", "question": question, "visible_context": text,
+                "answer_policy": "answer", "guidance": criteria, "evidence_quotes": lines,
+                "source_line_ranges": [{"material_id": key, "start_line": 1, "end_line": len(lines)}],
+                "dialogue_design": {"interaction_goal": goal, "success_criteria": [criteria],
+                                    "stop_when": "已解决实际疑问，用户没有进一步需求。"}}
+        pairs.append([json.dumps(request, ensure_ascii=False, separators=(",", ":")), {"tasks": [task]}])
+    return {"version": 2, "opening": "以下独立练习演示选区和提问的分工。程序会把选区原文置于用户消息开头，随后拼接 question。",
+            "pairs": pairs, "closing": "练习结束。按本批实际候选、材料编号、行号和可选题型独立设计，不沿用练习的事实或编号。"
+            "question 只写原文之后用户会说的话。必要的具体指代和待改的引文可以保留，不把选区再附一遍。"}
 
 NATIVE_ANSWER_EXAMPLES_V1 = {
     "opening": (

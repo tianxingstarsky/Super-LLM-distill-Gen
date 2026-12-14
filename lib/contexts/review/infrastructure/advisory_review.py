@@ -75,6 +75,8 @@ def review_once(runtime, target, row, evidence, instruction):
         # Do not expose task planning, earlier verdicts or author instructions.
         examples = {"system": guided["delivery"], "version": guided["delivery_version"],
                     "open_qa": runtime.recipe.get("open_qa")}
+        if guided.get("delivery_practice"):
+            examples["practice"] = guided["delivery_practice"]
         payload = {"assessment": "answer_delivery", "target": target, "candidate": candidate,
                    "source_evidence": (evidence or {}).get("teacher_evidence") or ""}
     elif guided:

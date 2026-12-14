@@ -49,7 +49,7 @@ class OptimizeNativeSft:
     def revise_turn(self, current, hint, instruction):
         """Regenerate one answer from the original node, with no later dialogue in the request."""
         from lib.domain.human_augmentation import human_generation_instruction
-        from ..domain.native_answer_examples import dialogue_turn_audit
+        from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
         from ..domain.generation_control import generation_controls_metadata
 
         turn, index = hint["turn"], hint["index"]
@@ -74,7 +74,8 @@ class OptimizeNativeSft:
 
         def generate_once():
             try:
-                native = generate_native_turn(self.port, self.recipe, stage="multiturn", unit=unit,
+                recipe = dialogue_revision_recipe(self.recipe, hint)
+                native = generate_native_turn(self.port, recipe, stage="multiturn", unit=unit,
                     messages=prefix, style=style, source_text=source, identity=identity, draft=True,
                     source_scope=original["provided_source_context"]["scope"], response_policy=policy,
                     instruction="\n".join([self.recipe.get("qa_director", {}).get("answer_rules", ""),
