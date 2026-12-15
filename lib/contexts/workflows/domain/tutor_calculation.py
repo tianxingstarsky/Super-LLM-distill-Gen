@@ -44,6 +44,44 @@ def refuted_chain_equations(question, work):
     return errors
 
 
+def _conflicting_sum(column):
+    """Allow each printed decimal (including the total) half a unit of rounding."""
+    values = []
+    tolerance = Fraction(0)
+    for cell in column:
+        literal = re.sub(r"^\\mathbf\{([^{}]+)\}$", r"\1", cell.strip("*$ "))
+        value = number(literal)
+        if value is None or not re.fullmatch(r"[-+−]?\d+(?:\.\d+)?", literal):
+            return False
+        values.append(value)
+        if "." in literal:
+            tolerance += Fraction(1, 2 * 10 ** len(literal.partition(".")[2]))
+    return abs(sum(values[:-1]) - values[-1]) > tolerance
+
+
+def inconsistent_table_total(answer):
+    """Check only explicit final sum rows of flat, unquoted Markdown tables."""
+    if "|" not in answer:
+        return False
+    from markdown_it import MarkdownIt
+
+    rows = None
+    for token in MarkdownIt("commonmark").enable("table").parse(answer):
+        if token.type == "tbody_open" and token.level == 1:
+            rows = []
+        elif rows is not None:
+            if token.type == "tr_open":
+                rows.append([])
+            elif token.type == "inline":
+                rows[-1].append(token.content.strip())
+            elif token.type == "tbody_close":
+                if len(rows) > 1 and rows[-1][0].strip("*$ :：").casefold() in {"sum", "total", "总和", "合计", "总计"}:
+                    if any(_conflicting_sum(column) for column in zip(*(row[1:] for row in rows))):
+                        return True
+                rows = None
+    return False
+
+
 _OPERATORS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,

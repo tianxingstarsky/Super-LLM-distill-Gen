@@ -6,7 +6,7 @@ from .guided_answers import number
 from .guided_training_targets import (
     GUIDED_TARGET_SCHEMA, GuidedTargetHeld, assemble_guided_target, correction_exercise,
 )
-from .tutor_calculation import refuted_chain_equations
+from .tutor_calculation import inconsistent_table_total, refuted_chain_equations
 from .tutor_delivery import delivery_issues, tutor_instruction_echoes
 
 
@@ -30,6 +30,24 @@ def _boxed_value(question, answer):
     return value if len(values) == 1 else None
 
 
+def _retracted_display(error, answer, history):
+    """Only attribute a rejected display to a prior draft that actually contains it."""
+    start, end = error["span"]
+    before = answer[:start].rstrip()
+    after = answer[end:].lstrip()
+    for opener, closer in (("$$", "$$"), (r"\[", r"\]")):
+        if before.endswith(opener) and after.startswith(closer):
+            break
+    else:
+        return False
+    if not re.match(r"(?:(?:is|was) (?:wrong|false|incorrect)\b|是(?:错的|错误的|不对的)|不成立)",
+                    after[len(closer):].lstrip(), re.I):
+        return False
+    literal = re.escape("".join(error["equation"].split()))
+    prior = re.compile(r"(?<![\d.])" + literal + r"(?!\d|\.\d)")
+    return any(prior.search("".join(step["earlier_solution"].split())) for step in history)
+
+
 def tutor_correction_target(case, history, receipt, *, reference, provenance):
     """The reviewer checked the delivery. Its private reasoning and verdict stay out of the input."""
     question = case["question"]
@@ -47,8 +65,10 @@ def tutor_correction_target(case, history, receipt, *, reference, provenance):
         raise GuidedTargetHeld("unresolved_final_value")
     if value != expected:
         raise GuidedTargetHeld("answer_key_mismatch")
-    if refuted_chain_equations(question, answer):
+    if any(not _retracted_display(error, answer, history) for error in refuted_chain_equations(question, answer)):
         raise GuidedTargetHeld("refuted_delivery_equation")
+    if inconsistent_table_total(answer):
+        raise GuidedTargetHeld("inconsistent_table_total")
     if delivery_issues(question, answer, []):
         raise GuidedTargetHeld("language_or_tool_claim")
     # The actual revision question is quoted in the exercise. Private instructions never are.

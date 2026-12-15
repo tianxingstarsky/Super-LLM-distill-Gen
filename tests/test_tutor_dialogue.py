@@ -1289,11 +1289,13 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
     held = prepare_tutor_correction(run, **task, reference="4")
     assert held["reason"] == "refuted_delivery_equation" and "messages" not in held
     source.write_text(json.dumps(dict(task, feedback="Verify the extra check.")))
-    retry = Endpoint(reply(r"Dividing both sides by two gives \boxed{n=4}.",
-                           reasoning_content="Eight halved is four."), reply("Verified.\nPASS A"))
+    correction = ("The previous check\n\n$$1+1+3+1=5$$\n\nis wrong. The sum is 6. "
+                  r"Dividing both sides by two gives \boxed{n=4}.")
+    retry = Endpoint(reply(correction, reasoning_content="Eight halved is four."), reply("Verified.\nPASS A"))
     run_tutor_batch(retry, source, follow, None, revise_from=run, **options)
     record = prepare_tutor_correction(follow, parent=run, **task, reference="4")
     assert record["status"] == "eligible"
+    assert record["messages"][-1]["content"] == correction
     assert record["guided_training_target"]["parent_receipts"] == held["evidence"]["receipts"]
     assert "Verify the extra check." in record["messages"][0]["content"]
     (run / "roots/02-reviewer.json").write_text("{}")

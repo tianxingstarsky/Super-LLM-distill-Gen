@@ -1,6 +1,21 @@
 import pytest
 
-from lib.contexts.workflows.domain.tutor_calculation import calculate
+from lib.contexts.workflows.domain.tutor_calculation import calculate, inconsistent_table_total
+
+
+def test_revised_intersection_table_checks_both_columns_with_rounding():
+    table = r"""
+| x | first | second |
+|---|---|---|
+| -2.4811943 | $13.5999073$ | $13.5999073$ |
+| -0.6888922 | $2.5412491$ | $2.5412491$ |
+| 1.1700865 | $-2.1411571$ | $-2.1411571$ |
+| 2 | $-2$ | $-2$ |
+| **sum** | $\mathbf{11.9999993}$ | $\mathbf{11.9999939}$ |
+"""
+    assert inconsistent_table_total(table)
+    assert not inconsistent_table_total(table.replace("11.9999939", "11.9999994"))
+    assert not inconsistent_table_total("\n".join("> " + line for line in table.splitlines()))
 
 
 def test_exact_area_and_probability_checks():
