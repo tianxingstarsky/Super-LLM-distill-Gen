@@ -1303,6 +1303,25 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
         prepare_tutor_correction(follow, parent=run, **task, reference="4")
 
 
+@pytest.mark.parametrize(("subject", "expected"), [("h/r", "eligible"), ("r/h", "held")])
+def test_correction_checks_the_requested_ratio_in_both_notations(tmp_path, subject, expected):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_correction
+
+    task = dict(case_id="cylinder",
+                question="Find the ratio of the height to the radius of a closed can of maximum volume at fixed area.")
+    source, run = tmp_path / "input.jsonl", tmp_path / "run"
+    source.write_text(json.dumps(task))
+    final = (r"The answer is $\boxed{\dfrac{h}{r}=2}$. Let $r$ be the radius, $h$ the height. "
+             r"Optimizing gives $S=6\pi r^2$. Thus $2\pi rh=4\pi r^2$ and $h=2r$, so $\boxed{" + subject + r"=2}$.")
+    endpoint = Endpoint(reply("1"), reply("Include the lid.\nREVISE_TEACHER A"),
+                        reply(final, reasoning_content="There are two ends."), reply("Verified.\nPASS A"))
+    run_tutor_batch(endpoint, source, run, None, teacher_drafts=1, environment="text",
+                    task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json")
+    row = prepare_tutor_correction(run, **task, reference="2")
+    assert row["status"] == expected
+
+
 def test_tutor_edit_preserves_user_instructions_and_withholds_mixed_math():
     from lib.contexts.workflows.domain.tutor_reasoning_edits import preview_quote_edit
 

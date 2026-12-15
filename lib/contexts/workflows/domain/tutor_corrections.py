@@ -10,8 +10,33 @@ from .tutor_calculation import inconsistent_table_total, refuted_chain_equations
 from .tutor_delivery import delivery_issues, tutor_instruction_echoes
 
 
+def _requested_ratio(question, answer):
+    """Bind numerator and denominator in the order asked. Never infer symbols from initials."""
+    requested = re.match(
+        r"(?:find|compute|determine|what is) (?:the )?ratio of (?:the )?([a-z]+) to (?:the )?([a-z]+)\b",
+        " ".join(question.split()), re.I,
+    )
+    if not requested:
+        return None
+    symbols = []
+    for term in requested.groups():
+        if len(term) == 1:
+            symbols.append(term)
+            continue
+        definitions = set(re.findall(
+            rf"\$([a-zA-Z])\$\s+(?:be |is |denotes )?(?:the )?{re.escape(term)}\b", answer, re.I,
+        ))
+        if len(definitions) != 1:
+            return None
+        symbols.append(definitions.pop())
+    return "/".join(symbols) if symbols[0] != symbols[1] else None
+
+
 def _boxed_value(question, answer):
     """Read the final box, never an earlier number if the last box is not a scalar."""
+    ratio = _requested_ratio(question, answer)
+    if ratio:
+        answer = re.sub(r"\\[dt]?frac\{([A-Za-z])\}\{([A-Za-z])\}", r"\1/\2", answer)
     boxes = re.split(r"\\boxed\s*\{", answer)[1:]
     if not boxes:
         return None
@@ -19,6 +44,13 @@ def _boxed_value(question, answer):
     for part in boxes:
         text, closed, _ = part.partition("}")
         value = number(text) if closed else None
+        if ratio and closed and "=" in text:
+            subject, _, rhs = text.partition("=")
+            if "".join(subject.split()) != ratio:
+                return None
+            value = number(rhs)
+            if value is None:
+                return None
         if value is None and closed and re.search(r"(?i)\bsolve (?:the )?equation\b", question):
             # A single unknown must be the subject, not a parameter in the proof.
             assignment = re.fullmatch(r"\s*([a-zA-Z])\s*=\s*([+-]?\d+)\s*", text)
