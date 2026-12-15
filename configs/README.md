@@ -11,6 +11,19 @@ python -m lib.tutor_dialogue --input next.jsonl --output next-run --model LOCAL_
 
 检查第一份记录的 `01-teacher.json` 可见实际发出的上下文。通过审查的解答可进入后续课例。需要示范纠错时，用 `lib.tutor_lessons` 的 `--select` 与 `--reviews` 选择已核对的记录，审查历史只给审查员。课例与权重训练数据分别管理。
 
+如果解题者在推理中照读了开场，下一题可以接着这段交流自然提问。单教师模式下，调用方先按任务要求核对答案，再准备下一题的上下文。
+
+```python
+from pathlib import Path
+from lib.bootstrap.tutor_dialogue import prepare_tutor_continuation
+
+follow_up = Path("next-exercise.json")
+plan = prepare_tutor_continuation("practice-run", follow_up, case_id="exercise-1")
+prefix = follow_up if plan["next_prefix_sha256"] else None
+```
+
+把 `exercise-1` 换成已审核题目的编号。每次使用独立的输出路径。有新上下文时，下一次 `tutor_dialogue` 用它作 `prefix`，只传新题。没有新上下文时沿用原来的课例。该操作只回放已有收据，不调用模型。它按实际指令中的完整长分句识别原文复述，排除题目本身的要求，无法可靠识别所有意译。一般的措辞斟酌、检查和反思照常保留。只有推理复述且正式解答干净时才追加一组问答。新课例不带旧推理或评语，原始记录保持完整。能用于下一题的解答仍需单独判断是否适合入训。
+
 [视觉指导课例](visual-studies/README.md)提供可编辑 SVG、实渲图、构图讲解和独立的观察要点。可按任务选用。
 
 同一份问题在有工具和纯文字环境中作答，使用 [tutor-adaptive.json](tutor-adaptive.json)。[运行方式及逐题权限](../lib/contexts/workflows/README.md#同题适配不同的-agent-环境)。

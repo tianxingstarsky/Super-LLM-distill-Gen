@@ -1189,6 +1189,41 @@ def test_math_conversation_keeps_review_and_tool_instructions_out_of_author_hist
         run_tutor_batch(Endpoint(), source, tmp_path / "tools", None, task_profile=modified, teacher_drafts=1)
 
 
+def test_natural_reflection_and_copied_opening_have_different_next_turns(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_continuation
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math.json"
+    opening = json.loads(profile.read_bytes())["teacher"]
+    source = tmp_path / "question.jsonl"
+    question = "What is seven squared?"
+    source.write_text(json.dumps(dict(case_id="square", question=question)))
+    options = dict(task_profile=profile, teacher_drafts=1, environment="text")
+    answer = r"Seven times seven gives \boxed{49}."
+    reflection = "注意的地方是平方和乘二不同。这里的言辞要如何解释才清楚？"
+    for label, trace, text in (("reflect", reflection, answer),
+                               ("repeat", opening, answer),
+                               ("visible", reflection, opening + answer)):
+        run = tmp_path / label
+        endpoint = Endpoint(reply(text, reasoning_content=trace), reply("Correct.\nPASS A"))
+        run_tutor_batch(endpoint, source, run, None, **options)
+        path = run / "next.json"
+        plan = prepare_tutor_continuation(run, path, case_id="square")
+        assert len(endpoint.sent) == 2
+        assert path.exists() == bool(plan["next_prefix_sha256"]) == (label == "repeat")
+        assert bool(plan["echoes"]) == (label != "reflect")
+
+    next_question = "What about eight squared?"
+    source.write_text(json.dumps(dict(case_id="eight", question=next_question)))
+    follow = Endpoint(reply("Eight squared is 64."), reply("Correct.\nPASS A"))
+    run_tutor_batch(follow, source, tmp_path / "follow", tmp_path / "repeat/next.json", **options)
+    assert follow.sent[0]["messages"][-3:] == [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": next_question},
+    ]
+
+
 def test_illustrated_exercises_follow_the_current_turn_and_survive_lesson_replay(tmp_path):
     from pathlib import Path
     from PIL import Image

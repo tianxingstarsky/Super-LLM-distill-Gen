@@ -1,7 +1,37 @@
-"""Observable language and tool-use discrepancies in a teacher's public solution."""
+"""Observable language and tool-use evidence in tutor deliveries."""
 import re
 
 from .authored_task_contract import compile_task_contract
+
+
+def tutor_instruction_echoes(question, messages, response):
+    """Find copied clauses from this request, keeping reflection separate from quotation."""
+    def normalized(text):
+        return " ".join(text.casefold().split())
+
+    source = set()
+    for turn in messages:
+        content = turn.get("content")
+        if not isinstance(content, str):
+            continue
+        if turn["role"] == "user" and turn.get("name") == "workflow":
+            # The following JSON contains observations about the exercise, not instructions.
+            content = content.partition("\n")[0]
+        elif turn["role"] != "system":
+            continue
+        for fragment in re.split(r"[。！？.!?；;，,\n]", content):
+            clause = normalized(fragment)
+            if len(re.findall(r"[\u4e00-\u9fff]", clause)) >= 8 or len(clause.split()) >= 5:
+                source.add(clause)
+    prompt = normalized(question)
+    source = {clause for clause in source if clause not in prompt}
+    matches = {}
+    for field in ("reasoning_content", "content"):
+        text = normalized(response.get(field) or "")
+        copied = sorted(clause for clause in source if clause in text)
+        if copied:
+            matches[field] = copied
+    return matches
 
 
 # TeX command names, code and quoted material are neither the author's

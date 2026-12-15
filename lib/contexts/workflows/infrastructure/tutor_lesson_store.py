@@ -7,7 +7,33 @@ from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
 from ..application.tutor_lessons import compose_lessons
 from ..domain.tutor_comparison_decisions import compare_decisions
+from ..domain.tutor_delivery import tutor_instruction_echoes
 from .tutor_dialogue_records import _digest, _read, replay_teacher_case
+
+
+def prepare_tutor_continuation(run, output, *, case_id):
+    """Offer a checked exchange for a new problem only when the trace copied instructions."""
+    run = Path(run)
+    manifest = _read(run / "manifest.json")
+    if (manifest.get("task_profile") or {}).get("teacher_context") != "conversation/1":
+        raise ValueError("Expected a text conversation profile")
+    case = next((item for item in manifest["cases"] if item["case_id"] == case_id), None)
+    if case is None:
+        raise ValueError("Unknown tutor exercise")
+    outcome, receipts = replay_teacher_case(run, manifest, case)
+    if outcome["status"] != "review_passed" or outcome["reviews"][-1]["decision"] != "PASS":
+        raise ValueError("Expected a reviewed teacher solution")
+    teacher = next((r for r in reversed(receipts) if r["role"] == "teacher"), None)
+    if not teacher:
+        raise ValueError("Missing teacher generation receipt")
+    reply = teacher["response"]["choices"][0]["message"]
+    if (reply.get("content") or "").strip() != outcome["teacher_work"].strip():
+        raise ValueError("Expected the reviewed author's own final answer")
+    copies = tutor_instruction_echoes(case["question"], teacher["request"]["messages"], reply)
+    edition = None
+    if "reasoning_content" in copies and "content" not in copies:
+        edition = build_tutor_prefix(run, output, selected=[case_id])["sha256"]
+    return {"echoes": copies, "next_prefix_sha256": edition}
 
 
 def build_tutor_prefix(run, output, *, selected=(), reviews=(), checks=None, scopes=None, false_passes=None):
