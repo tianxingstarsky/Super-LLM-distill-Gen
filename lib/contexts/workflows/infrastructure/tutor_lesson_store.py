@@ -8,11 +8,11 @@ from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
 from ..application.tutor_lessons import compose_lessons
 from ..domain.tutor_comparison_decisions import compare_decisions
 from ..domain.tutor_delivery import tutor_instruction_echoes
+from ..domain.tutor_reasoning_edits import preview_quote_edit
 from .tutor_dialogue_records import _digest, _read, replay_teacher_case
 
 
-def prepare_tutor_continuation(run, output, *, case_id):
-    """Offer a checked exchange for a new problem only when the trace copied instructions."""
+def _reviewed_exchange(run, case_id):
     run = Path(run)
     manifest = _read(run / "manifest.json")
     if (manifest.get("task_profile") or {}).get("teacher_context") != "conversation/1":
@@ -29,6 +29,19 @@ def prepare_tutor_continuation(run, output, *, case_id):
     reply = teacher["response"]["choices"][0]["message"]
     if (reply.get("content") or "").strip() != outcome["teacher_work"].strip():
         raise ValueError("Expected the reviewed author's own final answer")
+    return case, teacher, reply
+
+
+def preview_tutor_reasoning_edit(run, *, case_id):
+    """Read-only projection from authenticated receipts. Never publish or overwrite a sample."""
+    case, teacher, reply = _reviewed_exchange(run, case_id)
+    preview = preview_quote_edit(case["question"], teacher["request"]["messages"], reply)
+    return dict(preview, case_id=case_id, teacher_receipt_sha256=_digest(teacher), version="tutor-quote-edit/1")
+
+
+def prepare_tutor_continuation(run, output, *, case_id):
+    """Offer a checked exchange for a new problem only when the trace copied instructions."""
+    case, teacher, reply = _reviewed_exchange(run, case_id)
     copies = tutor_instruction_echoes(case["question"], teacher["request"]["messages"], reply)
     edition = None
     if "reasoning_content" in copies and "content" not in copies:

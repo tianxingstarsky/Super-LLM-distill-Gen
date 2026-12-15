@@ -22,7 +22,20 @@ plan = prepare_tutor_continuation("practice-run", follow_up, case_id="exercise-1
 prefix = follow_up if plan["next_prefix_sha256"] else None
 ```
 
-把 `exercise-1` 换成已审核题目的编号。每次使用独立的输出路径。有新上下文时，下一次 `tutor_dialogue` 用它作 `prefix`，只传新题。没有新上下文时沿用原来的课例。该操作只回放已有收据，不调用模型。它按实际指令中的完整长分句识别原文复述，排除题目本身的要求，无法可靠识别所有意译。一般的措辞斟酌、检查和反思照常保留。只有推理复述且正式解答干净时才追加一组问答。新课例不带旧推理或评语，原始记录保持完整。能用于下一题的解答仍需单独判断是否适合入训。
+把 `exercise-1` 换成已审核题目的编号。每次使用独立的输出路径。有新上下文时，下一次 `tutor_dialogue` 用它作 `prefix`，只传新题。没有新上下文时沿用原来的课例。该操作只回放已有收据，不调用模型。它按实际指令中的完整长分句识别原文复述，排除题目本身的要求，无法可靠识别所有意译。一般的措辞斟酌、检查和反思照常保留。只有推理复述且正式解答未检出复述时才追加一组问答。新课例不带旧推理或评语，原始记录保持完整。能用于下一题的解答仍需单独判断是否适合入训。
+
+要对原题做第二次局部整理，可以从同一份收据生成只读预览。
+
+```python
+from lib.bootstrap.tutor_dialogue import preview_tutor_reasoning_edit
+
+copy = preview_tutor_reasoning_edit("practice-run", case_id="exercise-1")
+if copy["status"] == "preview":
+    print(copy["patch"]["edits"])
+    print(copy["derived_reasoning"])
+```
+
+预览只省去能与开场逐字对应、明确引述指令的独立语句。原稿、题目与正式回答保持原样。遇到公式夹杂、定位不唯一或复述残留时会保留原稿。`check_final_answer` 表示应先核对正式答案。局部检查只能发现部分错误。采用前仍需确认新稿连贯、关键论证完整、已知疑点得到处理。预览不触发训练或模型调用。
 
 [视觉指导课例](visual-studies/README.md)提供可编辑 SVG、实渲图、构图讲解和独立的观察要点。可按任务选用。
 

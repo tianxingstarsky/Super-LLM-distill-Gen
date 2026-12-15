@@ -109,6 +109,10 @@ def apply_edits(original, assistant, *, final_answer=None):
     if final_answer is not None:
         _text(final_answer, nonblank=True)
     patch = _submission(assistant, EDIT_KNOWLEDGE_REASONING, _schema())
+    return _apply_patch(original, patch, final_answer)
+
+
+def _apply_patch(original, patch, final_answer):
     edits = patch["edits"]
     _check_issues(patch["issues"], original, final_answer)
     spans = []
@@ -134,6 +138,22 @@ def apply_edits(original, assistant, *, final_answer=None):
 def apply_local_edits(original, assistant, *, final_answer=None):
     """Preserve original content outside validated local patches; reject full coverage."""
     derived, receipt = apply_edits(original, assistant, final_answer=final_answer)
+    return _local_receipt(original, derived, receipt, "atomic_local_replacements")
+
+
+def omit_local_quotes(original, fragments, *, final_answer):
+    """Apply explicit source-matched omissions without fabricating an assistant tool call."""
+    _text(original, nonblank=True)
+    _text(final_answer, nonblank=True)
+    edits = [{"old_text": _text(fragment, nonblank=True), "new_text": ""} for fragment in fragments]
+    if not edits:
+        raise ValueError("knowledge_reasoning_editor_missing_quote")
+    patch = dict(status="edited", edits=edits, issues=[])
+    derived, receipt = _apply_patch(original, patch, final_answer)
+    return _local_receipt(original, derived, receipt, "local_quote_omissions")
+
+
+def _local_receipt(original, derived, receipt, application):
     if receipt["edits"]:
         spans = []
         for edit in receipt["edits"]:
@@ -147,7 +167,7 @@ def apply_local_edits(original, assistant, *, final_answer=None):
         if not untouched_content:
             raise ValueError("knowledge_reasoning_editor_full_rewrite_forbidden")
     body = {key: value for key, value in receipt.items() if key != "sha256"}
-    body.update(version=3, application="atomic_local_replacements")
+    body.update(version=3, application=application)
     return derived, {**body, "sha256": dialogue_digest(body)}
 
 

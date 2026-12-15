@@ -1,5 +1,7 @@
 # 工作流规则
 
+`tutor_reasoning_edits.py` 为纯文字数学课例预览可定位的开场引语。候选沿用 `knowledge_reasoning_editor.py` 的局部范围与摘要校验，单独标明程序操作来源。入口 `lib.bootstrap.tutor_dialogue.preview_tutor_reasoning_edit` 先回放原教师和审查收据，随后只读派生。回归见 `tests/test_tutor_dialogue.py` 和 `tests/test_knowledge_reasoning_editor.py`。
+
 `paper_evidence.py` 对已认证的论文识别收据做自动筛选。`assess_text_agreement` 用独立的 PDF 字符流和含分词的版面文字核对视觉稿。只有同一篇论文中能找到唯一完整拼写且符合 PDF 断词标记时才合并跨行单词。`assess_transcription` 另核对清晰度、实测编码网格和校订状态。公式、上下标或字形无法核实的区域保留待复核。回归见 `tests/test_paper_evidence.py`。
 
 `paper_table.py` 只判断单行单元格且无空缺的平表。双稿校订后，`assess_table_agreement` 用 PDF 字框的行基线与跨行列间空隙划格，核对 PDFium 字符顺序，再通过 `pylatexenc` 解析字面表格并逐格对照文字和粗体。未验证边框或划线。无法独立确定的字重、列位置、数学结构或命令均留待复核。回归见 `tests/test_paper_table.py`。

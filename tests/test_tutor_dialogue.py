@@ -1191,7 +1191,7 @@ def test_math_conversation_keeps_review_and_tool_instructions_out_of_author_hist
 
 def test_natural_reflection_and_copied_opening_have_different_next_turns(tmp_path):
     from pathlib import Path
-    from lib.bootstrap.tutor_dialogue import prepare_tutor_continuation
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_continuation, preview_tutor_reasoning_edit
 
     profile = Path(__file__).parents[1] / "configs/tutor-math.json"
     opening = json.loads(profile.read_bytes())["teacher"]
@@ -1201,14 +1201,25 @@ def test_natural_reflection_and_copied_opening_have_different_next_turns(tmp_pat
     options = dict(task_profile=profile, teacher_drafts=1, environment="text")
     answer = r"Seven times seven gives \boxed{49}."
     reflection = "注意的地方是平方和乘二不同。这里的言辞要如何解释才清楚？"
+    before = "I need to multiply seven by itself. "
+    after = "That gives 7 × 7 = 49."
+    attributed = f'The system prompt says "{opening}". '
     for label, trace, text in (("reflect", reflection, answer),
-                               ("repeat", opening, answer),
+                               ("repeat", before + attributed + after, answer),
                                ("visible", reflection, opening + answer)):
         run = tmp_path / label
         endpoint = Endpoint(reply(text, reasoning_content=trace), reply("Correct.\nPASS A"))
         run_tutor_batch(endpoint, source, run, None, **options)
         path = run / "next.json"
         plan = prepare_tutor_continuation(run, path, case_id="square")
+        preview = preview_tutor_reasoning_edit(run, case_id="square")
+        if label == "repeat":
+            assert preview["derived_reasoning"] == before + after
+            assert preview["patch"]["semantic_status"] == "not_assessed"
+            original = json.loads((run / "square/01-teacher.json").read_bytes())
+            assert original["response"]["choices"][0]["message"]["reasoning_content"] == trace
+        else:
+            assert "derived_reasoning" not in preview
         assert len(endpoint.sent) == 2
         assert path.exists() == bool(plan["next_prefix_sha256"]) == (label == "repeat")
         assert bool(plan["echoes"]) == (label != "reflect")
@@ -1222,6 +1233,20 @@ def test_natural_reflection_and_copied_opening_have_different_next_turns(tmp_pat
         {"role": "assistant", "content": answer},
         {"role": "user", "content": next_question},
     ]
+
+
+def test_tutor_edit_preserves_user_instructions_and_withholds_mixed_math():
+    from lib.contexts.workflows.domain.tutor_reasoning_edits import preview_quote_edit
+
+    opening = "We are working through some math together."
+    messages = [{"role": "system", "content": opening}]
+    question = "What is two squared?"
+    reply = dict(content="Two squared equals four.", reasoning_content=f'The instruction says "{opening}" I get 4.')
+    assert preview_quote_edit(opening + question, messages, reply)["status"] == "unchanged"
+    combined = dict(reply, reasoning_content=f'I get 2² = 4 and the instruction says "{opening}"')
+    assert preview_quote_edit(question, messages, combined)["status"] == "no_safe_span"
+    invalid = dict(reply, content="Check: $3+3+3-9 = 4$.")
+    assert preview_quote_edit(question, messages, invalid)["status"] == "check_final_answer"
 
 
 def test_illustrated_exercises_follow_the_current_turn_and_survive_lesson_replay(tmp_path):

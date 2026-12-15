@@ -6,7 +6,7 @@ from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_C
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import (
-    build_tutor_prefix, compare_tutor_reviews, prepare_tutor_continuation,
+    build_tutor_prefix, compare_tutor_reviews, prepare_tutor_continuation, preview_tutor_reasoning_edit,
 )
 from lib.contexts.workflows.infrastructure.tutor_notebook import make_notebook
 from lib.contexts.workflows.infrastructure.tutor_experience import tutor_attempts, tutor_contrast_episode, tutor_experience
@@ -16,7 +16,7 @@ from lib.contexts.workflows.application.tutor_learning import (
 from .guided_answers import _native_slot_pool
 
 __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint",
-           "prepare_tutor_continuation",
+           "prepare_tutor_continuation", "preview_tutor_reasoning_edit",
            "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 
