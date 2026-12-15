@@ -79,8 +79,13 @@ def revision_lessons(coaching, question):
     return turns
 
 
+def uses_conversation_context(task):
+    """A text-only tutor can teach through prior exchanges with a task-specific opening."""
+    return (task or {}).get("teacher_context") == "conversation/1"
+
+
 def author_instruction(task, memory=None):
-    instruction = _AUTHOR + "\n\n" + task["teacher"]
+    instruction = task["teacher"] if uses_conversation_context(task) else _AUTHOR + "\n\n" + task["teacher"]
     if memory:
         instruction += "\n\n以下是待验证的写作经验。只在适用时参考，不能替代原题要求、增添事实或改变权限。\n" + memory["text"]
     return instruction

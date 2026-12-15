@@ -17,6 +17,7 @@ _PROFILE = Draft202012Validator({
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
         "teacher_thinking": {"type": "boolean"},
+        "teacher_context": {"const": "conversation/1"},
         "bind_single_draft": {"type": "boolean"},
         "revision": {
             "type": "object", "additionalProperties": False,
@@ -78,6 +79,8 @@ def validate_profile(profile):
     error = next(_PROFILE.iter_errors(profile), None)
     if error:
         raise ValueError(f"Invalid tutor profile at {error.json_path}: {error.message}")
+    if profile.get("teacher_context") and profile["tools"]:
+        raise ValueError("Conversation-only teacher profiles require an empty tool list")
     for example in profile["examples"]:
         if "requires" in example and "review_index" not in profile:
             raise ValueError("Marked passage examples require a review index")

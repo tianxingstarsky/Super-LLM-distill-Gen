@@ -1,5 +1,16 @@
 # 配置与模板
 
+纯文字数学使用 [tutor-math.json](tutor-math.json)。解题者从数学交流中学习，审查者单独核对题意、推导和结果。`teacher_context` 为 `conversation/1` 时，只用 `teacher` 作为解题开场，适用于工具列表为空的任务。首次可用内置对话，后续用 `--prefix` 加载同一配置下的真实已通过解答。经验另行选用。
+
+从仓库根目录在两个不同题目的 JSONL 文件上试用，每行包含 `case_id` 和 `question`。把模型名替换为本机接口提供的名称。
+
+```sh
+python -m lib.tutor_dialogue --input practice.jsonl --output practice-run --model LOCAL_MODEL --task-profile configs/tutor-math.json --teacher-drafts 1 --agent-environment text --next-prefix practice-lessons.json
+python -m lib.tutor_dialogue --input next.jsonl --output next-run --model LOCAL_MODEL --task-profile configs/tutor-math.json --teacher-drafts 1 --agent-environment text --prefix practice-lessons.json
+```
+
+检查第一份记录的 `01-teacher.json` 可见实际发出的上下文。通过审查的解答可进入后续课例。需要示范纠错时，用 `lib.tutor_lessons` 的 `--select` 与 `--reviews` 选择已核对的记录，审查历史只给审查员。课例与权重训练数据分别管理。
+
 [视觉指导课例](visual-studies/README.md)提供可编辑 SVG、实渲图、构图讲解和独立的观察要点。可按任务选用。
 
 同一份问题在有工具和纯文字环境中作答，使用 [tutor-adaptive.json](tutor-adaptive.json)。[运行方式及逐题权限](../lib/contexts/workflows/README.md#同题适配不同的-agent-环境)。

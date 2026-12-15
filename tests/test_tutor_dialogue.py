@@ -1155,6 +1155,40 @@ def test_textual_tool_markup_is_archived_but_never_executed_or_delivered(tmp_pat
     assert not json.loads((tmp_path / "m/outcome.json").read_bytes())["observations"]
 
 
+def test_math_conversation_keeps_review_and_tool_instructions_out_of_author_history(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import build_tutor_prefix
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math.json"
+    task = json.loads(profile.read_bytes())
+    source, run, prefix = tmp_path / "in.jsonl", tmp_path / "run", tmp_path / "history.json"
+    first = "How many odd numbers are there from 1 to 6?"
+    source.write_text(json.dumps(dict(case_id="odd", question=first)))
+    endpoint = Endpoint(reply("Two"), reply("Five also counts.\nREVISE_TEACHER A"),
+                        reply("1, 3 and 5 give three."), reply("All counted.\nPASS A"))
+    options = dict(task_profile=profile, teacher_drafts=1, environment="text")
+    run_tutor_batch(endpoint, source, run, None, **options)
+    build_tutor_prefix(run, prefix, selected=["odd"], reviews=["odd"])
+    next_question = "What is the sum of the first four positive odd integers?"
+    source.write_text(json.dumps(dict(case_id="sum", question=next_question)))
+    follow = Endpoint(reply("1 + 3 + 5 + 7 = 16."), reply("Correct.\nPASS A"))
+    run_tutor_batch(follow, source, tmp_path / "follow", prefix, **options)
+    request, review = follow.sent
+    assert request["messages"] == [
+        {"role": "system", "content": task["teacher"]},
+        {"role": "user", "content": first},
+        {"role": "assistant", "content": "1, 3 and 5 give three."},
+        {"role": "user", "content": next_question},
+    ]
+    assert "tools" not in request
+    assert any("Five also counts." in m["content"] for m in review["messages"])
+    task["tools"] = ["calculate"]
+    modified = tmp_path / "with-tools.json"
+    modified.write_text(json.dumps(task))
+    with pytest.raises(ValueError, match="empty tool list"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "tools", None, task_profile=modified, teacher_drafts=1)
+
+
 def test_illustrated_exercises_follow_the_current_turn_and_survive_lesson_replay(tmp_path):
     from pathlib import Path
     from PIL import Image

@@ -9,7 +9,9 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
-from lib.prompts.workflow_tutor_task import author_instruction, companion_turns, draft_lessons, revision_lessons, revision_request
+from lib.prompts.workflow_tutor_task import (
+    author_instruction, companion_turns, draft_lessons, revision_lessons, revision_request, uses_conversation_context,
+)
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
@@ -111,13 +113,15 @@ class RunTeacherElection:
                     tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
                     if self.task:
                         tools = [tool for tool in tools if tool["function"]["name"] in self.task["tools"]]
-                closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
+                conversation = uses_conversation_context(self.task)
+                closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS and not conversation
                 if self.environment and role == "teacher":
                     tools = [NOTEBOOK] if self.environment["mode"] == "python" and NOTEBOOK in tools else []
                     offered_tools[:] = [t["function"]["name"] for t in tools]
-                    messages = list(messages)
-                    messages[0] = dict(messages[0], content=messages[0]["content"] + "\n" +
-                                       environment_instruction(bool(tools), self.environment["version"]))
+                    if not conversation:
+                        messages = list(messages)
+                        messages[0] = dict(messages[0], content=messages[0]["content"] + "\n" +
+                                           environment_instruction(bool(tools), self.environment["version"]))
                 if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)

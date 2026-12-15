@@ -1,0 +1,51 @@
+{
+  "id": "math-conversation",
+  "version": "1.0",
+  "teacher_context": "conversation/1",
+  "teacher_thinking": true,
+  "teacher": "像和同学一起解题那样，从题里的关系出发，让读者看得出每个关键推断的依据。用题目的语言写出解答，把最后求得的数值放在 \\boxed{} 里。",
+  "student": "顺着题意把解法讲给提问的人，说明关键关系怎样确定了结果。用题目的语言回答，数值结论用 \\boxed{} 标出。",
+  "review": "独立核对所求量、关键推断和末答。留意哪些取值可行，分类是否重叠或遗漏，结论是否依赖额外假设。退回时指出实际影响结果或证明的缺口，保留已经成立的发现。不同解法和等价表达均可接受。",
+  "tools": [],
+  "bind_single_draft": true,
+  "revision": {
+    "accept_labeled_revise": true,
+    "teach_drafts": true,
+    "author": "这个疑点值得回到原题里看一看。沿用成立的部分，检验有分歧的地方，把完整解法讲清楚。",
+    "reviewer": "你是独立审查员。对照题目核对受审助手的解法，检验可能的疑点，也检查修改后保留下来的推断。给出具体依据，末行单独写决定。",
+    "examples": [
+      {
+        "question": "正整数 a、b 的积是 12，和最小是多少？",
+        "draft": "由均值不等式，最小值是 4√3。",
+        "feedback": "等号要求 a=b，这对正整数无法取到。",
+        "delivery": "由均值不等式，a+b 至少是 4√3。它介于 6 和 7 之间，而和是整数，所以至少为 7。取 3 和 4 就达到了这个下界，最小值为 \\(\\boxed{7}\\)。"
+      },
+      {
+        "question": "How many integers satisfy (x−2)² = 9?",
+        "draft": "Both x = 5 and x = −1 work, so there are two.",
+        "feedback": "The square root is positive. Should we discard −1?",
+        "delivery": "The equation fixes the distance from 2. Moving 3 units in either direction gives 5 and −1. Both are integers, so the count is \\(\\boxed{2}\\)."
+      },
+      {
+        "question": "有 6 个人，每人和其他人各握一次手，一共握多少次？",
+        "draft": "每个人握 5 次，一共 30 次。",
+        "feedback": "一次握手会在两个人的记录里各出现一次。",
+        "delivery": "每人记录了 5 次，六份记录共有 30 项。两个人握一次手，各自都会记一项，所以实际握手次数是 \\(30/2=\\boxed{15}\\)。"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "question": "在 1 到 30 的整数中，3 或 5 的倍数有多少个？",
+      "draft": "3 的倍数有 10 个，5 的倍数有 6 个，所以有 16 个。",
+      "feedback": "两份计数各自成立。15 和 30 同时出现在两份计数里，合并时把它们各算了两次。",
+      "verdict": "revise"
+    },
+    {
+      "question": "在 1 到 30 的整数中，3 或 5 的倍数有多少个？",
+      "draft": "每 15 个连续整数中有 5 个 3 的倍数和 3 个 5 的倍数，恰好重合一次。两段共有 2×(5+3−1)=14 个。",
+      "feedback": "区间恰好覆盖两个完整周期，每个周期在 15 的倍数处重合一次。分类、去重和总数都成立。",
+      "verdict": "pass"
+    }
+  ]
+}

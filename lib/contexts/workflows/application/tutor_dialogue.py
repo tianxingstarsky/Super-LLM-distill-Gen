@@ -11,7 +11,9 @@ from lib.prompts.workflow_tutor_dialogue import (
 from lib.prompts.workflow_tutor_review import (
     DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages, working_copy,
 )
-from lib.prompts.workflow_tutor_task import DELIVER_MISSING_DRAFT, author_instruction, writer_instruction
+from lib.prompts.workflow_tutor_task import (
+    DELIVER_MISSING_DRAFT, author_instruction, uses_conversation_context, writer_instruction,
+)
 from ..domain.tutor_calculation import DESCRIPTION, calculate, refuted_equations, unfinished_products
 
 
@@ -389,7 +391,8 @@ class RunTutorDialogue:
                 tools = []
             if role == "teacher" and reviews and reviews[-1].get("source") == "math_format":
                 tools = []
-            closing = role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
+            closing = (role == "teacher" and self.review_version in DIRECT_DELIVERY_PROTOCOLS
+                       and not uses_conversation_context(self.task))
             if closing and not tools:
                 messages = direct_delivery(teacher, NO_MORE_TOOLS)
             if role == "teacher" and not tools and teacher_work and not self.review_version:
