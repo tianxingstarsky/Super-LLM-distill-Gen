@@ -1,5 +1,28 @@
 # 工作流
 
+## 复用单教师的返修稿
+
+数值题的 `conversation/1` 纯文本任务可从已复审的返修稿构造一道披露式纠错题。使用独立保存的题目与参考值离线读取，参考值不进入生成请求。
+
+```python
+from lib.bootstrap.tutor_dialogue import prepare_tutor_correction
+from lib.contexts.datasets.contracts import paired_training_records
+
+record = prepare_tutor_correction(
+    "runs/math", case_id="square", question="What is seven squared?", reference="49",
+)
+if record["status"] == "eligible":
+    thinking, direct = paired_training_records(record)
+    for view in (thinking, direct):
+        view["guided_training_target"] = record["guided_training_target"]
+else:
+    print(record["reason"])
+```
+
+同次任务的多轮修改按实际顺序保留。单独用 `revise_from` 创建的补修任务要传入 `parent` 指向原任务目录，程序会重新核对父稿、模型和收据。源文件改动、缺少父稿或题目不一致时停止投影。首稿直通、带工具或图片的任务使用各自的原导出流程。
+
+模型只学习末次修正答复。原题、历次收到的前稿与核查意见作为纠错练习的输入。工作流的问题可被引用，模型私有指令、其他题目的示范、评审的内部思考与末次判定都不进入练习。两种训练视图共享同一答案，同题按一次统计，按题目分组切分训练集和评测集。审查范围是可见解答，不能据此认定每一步原生推理已经验证。无可核对的数值结论、正文存在可证伪的等式、复述私有指令等情况均保留原收据待处理。
+
 [开放式问答](../../../docs/open-conversations.md)在普通和批量工作流内复用原有指导员、原生 SFT、多轮与评审调度。事实归 `domain/open_qa.py`，只进入授权角色的请求。对已有问法重新作答由 `application/answer_open_conversations.py` 编排，原 `application/open_conversation.py` 负责保留原答的兼容模式，两者共用 `infrastructure/open_conversation.py` 的本地收据与发布流程。
 
 [学术转录与同题对照](../../../docs/academic-transcription.md)介绍独立视觉稿、程序稿、原图校订和知识问答的对照提炼。

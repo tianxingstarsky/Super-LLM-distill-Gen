@@ -1235,6 +1235,72 @@ def test_natural_reflection_and_copied_opening_have_different_next_turns(tmp_pat
     ]
 
 
+def test_correction_teaches_only_the_last_delivery_and_preserves_actual_feedback(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_correction
+    from lib.contexts.datasets.contracts import paired_training_records
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    question = "How many handshakes do five people exchange if each pair shakes once?"
+    source, run = tmp_path / "input.jsonl", tmp_path / "run"
+    source.write_text(json.dumps(dict(case_id="hands", question=question)))
+    feedback = "Count each unordered pair once."
+    trace = 'How does the whole solution fit together? Five choices of partner would include oneself.'
+    final = r"You're right. The 5 people have 4 partners each, so 5 × 4 ÷ 2 gives \boxed{10}."
+    endpoint = Endpoint(
+        reply("25.", reasoning_content="private first attempt"),
+        reply("Do people shake their own hand?\nREVISE_TEACHER A", reasoning_content="private judge"),
+        reply("20."), reply(feedback + "\nREVISE_TEACHER A"),
+        reply(final, reasoning_content=trace), reply("final private verdict\nPASS A"),
+    )
+    run_tutor_batch(endpoint, source, run, None, max_calls=6, teacher_drafts=1,
+                    task_profile=profile, environment="text")
+    args = dict(case_id="hands", question=question, reference="10")
+    row = prepare_tutor_correction(run, **args)
+    full, direct = paired_training_records(row)
+    assert row["guided_training_target"]["independent_solution"] is False
+    assert row["guided_training_target"]["answer_receipt"] == "05-teacher.json"
+    prompt, target = full["messages"]
+    history = json.loads(prompt["content"].split("\n", 3)[-1])
+    assert prompt["content"].startswith(question)
+    assert [step["earlier_solution"] for step in history] == ["25.", "20."]
+    assert history[-1]["reviewer_observation"] == feedback
+    assert all(s not in prompt["content"] for s in ("private", "REVISE_TEACHER", "PASS A"))
+    assert target == dict(role="assistant", content=final, reasoning_content=trace)
+    assert direct["messages"] == [prompt, dict(role="assistant", content=final)]
+    assert prepare_tutor_correction(run, **dict(args, reference="20"))["reason"] == "answer_key_mismatch"
+    with pytest.raises(ValueError, match="original question"):
+        prepare_tutor_correction(run, **dict(args, question="New problem"))
+
+
+def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_correction
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    task = dict(case_id="roots", question="Solve the equation 2n=8.")
+    source, run, follow = tmp_path / "input.jsonl", tmp_path / "run", tmp_path / "follow"
+    source.write_text(json.dumps(task))
+    options = dict(teacher_drafts=1, task_profile=profile, environment="text")
+    bad = r"The solution is \boxed{4}. Check: $1+1+3+1=5$."
+    endpoint = Endpoint(reply("3"), reply("Try substitution.\nREVISE_TEACHER A"),
+                        reply(bad, reasoning_content="Divide by two."), reply("Good.\nPASS A"))
+    run_tutor_batch(endpoint, source, run, None, **options)
+    held = prepare_tutor_correction(run, **task, reference="4")
+    assert held["reason"] == "refuted_delivery_equation" and "messages" not in held
+    source.write_text(json.dumps(dict(task, feedback="Verify the extra check.")))
+    retry = Endpoint(reply(r"Dividing both sides by two gives \boxed{n=4}.",
+                           reasoning_content="Eight halved is four."), reply("Verified.\nPASS A"))
+    run_tutor_batch(retry, source, follow, None, revise_from=run, **options)
+    record = prepare_tutor_correction(follow, parent=run, **task, reference="4")
+    assert record["status"] == "eligible"
+    assert record["guided_training_target"]["parent_receipts"] == held["evidence"]["receipts"]
+    assert "Verify the extra check." in record["messages"][0]["content"]
+    (run / "roots/02-reviewer.json").write_text("{}")
+    with pytest.raises(ValueError, match="changed receipt"):
+        prepare_tutor_correction(follow, parent=run, **task, reference="4")
+
+
 def test_tutor_edit_preserves_user_instructions_and_withholds_mixed_math():
     from lib.contexts.workflows.domain.tutor_reasoning_edits import preview_quote_edit
 

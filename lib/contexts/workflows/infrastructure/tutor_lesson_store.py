@@ -6,13 +6,15 @@ from filelock import FileLock
 from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
 from ..application.tutor_lessons import compose_lessons
+from ..domain.guided_training_targets import GuidedTargetHeld
 from ..domain.tutor_comparison_decisions import compare_decisions
+from ..domain.tutor_corrections import tutor_correction_target
 from ..domain.tutor_delivery import tutor_instruction_echoes
 from ..domain.tutor_reasoning_edits import preview_quote_edit
 from .tutor_dialogue_records import _digest, _read, replay_teacher_case
 
 
-def _reviewed_exchange(run, case_id):
+def _reviewed_source(run, case_id):
     run = Path(run)
     manifest = _read(run / "manifest.json")
     if (manifest.get("task_profile") or {}).get("teacher_context") != "conversation/1":
@@ -29,7 +31,64 @@ def _reviewed_exchange(run, case_id):
     reply = teacher["response"]["choices"][0]["message"]
     if (reply.get("content") or "").strip() != outcome["teacher_work"].strip():
         raise ValueError("Expected the reviewed author's own final answer")
-    return case, teacher, reply
+    return manifest, case, outcome, receipts, teacher
+
+
+def _reviewed_exchange(run, case_id):
+    _, case, _, _, teacher = _reviewed_source(run, case_id)
+    return case, teacher, teacher["response"]["choices"][0]["message"]
+
+
+def prepare_tutor_correction(run, *, case_id, question, reference, parent=None):
+    """Replay an approved text repair and project only its actual problem-specific context."""
+    manifest, case, outcome, receipts, teacher = _reviewed_source(run, case_id)
+    profile = manifest["task_profile"]
+    if (case["question"] != question or case.get("image") or case.get("teacher_work")
+            or not profile.get("revision") or (manifest.get("environment") or {}).get("mode") != "text"):
+        raise ValueError("Expected the original question of a text-only conversation repair")
+    reviews = outcome["reviews"]
+    if ([r["role"] for r in receipts] != ["teacher", "reviewer"] * len(reviews)
+            or any(r["decision"] != "REVISE_TEACHER" for r in reviews[:-1])):
+        raise ValueError("Expected consecutive teacher revisions and delivery reviews")
+    source = dict(case_binding=_digest(manifest), source_sha256=_digest(case),
+                  reference_sha256=_digest(dict(case_id=case_id, question=question, reference=str(reference))),
+                  case_archive=f"{case_id}/outcome.json", receipts=outcome["receipts"],
+                  answer_receipt=f"{len(receipts) - 1:02}-teacher.json")
+    # A separate follow-up run includes its immediate parent's delivery, not that run's private history.
+    history = []
+    if prior := case.get("revision"):
+        if parent is None:
+            raise ValueError("Replaying a follow-up requires its parent run")
+        original, exercise, checked, _, _ = _reviewed_source(parent, case_id)
+        if (original["model"] != manifest["model"] or original["task_profile"]["id"] != profile["id"]
+                or exercise["question"] != question or _digest(original) != prior["parent"]
+                or checked["receipts"] != prior["receipts"] or checked["teacher_work"] != prior["draft"]
+                or exercise.get("revision") or exercise.get("image") or not prior["feedback"].strip()):
+            raise ValueError("Correction does not match the original author and parent receipts")
+        source.update(parent_manifest=prior["parent"], parent_receipts=prior["receipts"])
+        history.append(dict(earlier_solution=prior["draft"], inspection_feedback=prior["feedback"]))
+    elif parent is not None:
+        raise ValueError("This case has no parent run")
+    for review in reviews[:-1]:
+        draft = receipts[review["call"] - 2]["response"]["choices"][0]["message"]
+        history.append(dict(earlier_solution=draft["content"], reviewer_observation=review["feedback"]))
+    if not history:
+        raise ValueError("A first draft is not a correction")
+    # Only actual task turns after the question. Do not pick up revision demonstrations.
+    messages = teacher["request"]["messages"]
+    start = len(messages) - 2 * len(history)
+    if start < 1 or messages[start - 1] != {"role": "user", "content": question}:
+        raise ValueError("Cannot locate this problem's correction history")
+    for index, step in enumerate(history):
+        draft, note = messages[start + 2 * index:start + 2 * index + 2]
+        if (draft != {"role": "assistant", "content": step["earlier_solution"]}
+                or note.get("name") != "workflow" or note["role"] != "user"):
+            raise ValueError("Unbound draft or author feedback")
+        step["revision_request"] = profile["revision"]["author"]
+    try:
+        return tutor_correction_target(case, history, teacher, reference=reference, provenance=source)
+    except GuidedTargetHeld as exc:
+        return dict(id=case_id, status="held", reason=str(exc), evidence=source)
 
 
 def preview_tutor_reasoning_edit(run, *, case_id):

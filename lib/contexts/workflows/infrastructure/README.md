@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_lesson_store.prepare_tutor_correction` 回放已完成的原题与审查收据。额外的补修批次必须重新认证父批次。只读取本题作者实际收到的稿件和反馈，不调用模型或重放工具。用法见[返修稿入库](../README.md#复用单教师的返修稿)。
+
 `paper_batch.py` 冻结整篇扫描的来源、版面和选框。按稿件收集拼写证据，按区域记录未识别、需复核和可入库的原因。恢复时核对原始页图和每条发布记录的来源。入口见 [scan](../../../../docs/academic-transcription.md)，回归见 `tests/test_paper_recognition.py`。
 
 `paper_recognition.py` 检查发送前的清晰度，管理两份独立推理收据与原图摘要，重新打开时验证输入和输出。训练数据通过组合根投影。

@@ -51,6 +51,11 @@ def _reviewed_segments(case):
     return assemble(segments).rstrip(), spans
 
 
+def correction_exercise(question, instruction, history):
+    """Make received help visible in the input, never as a supervised assistant turn."""
+    return question + "\n\n" + instruction + "\n" + json.dumps(history, ensure_ascii=False, indent=2)
+
+
 def _correction_prompt(question, attempts, chinese, next_guidance):
     # This is an offline exercise. Attribute the quoted observations inside
     # its prompt, without fabricating live user, assistant or tool messages.
@@ -73,7 +78,7 @@ def _correction_prompt(question, attempts, chinese, next_guidance):
         instruction = ("请根据原题和历史材料修正作答。学生旧稿可能有误。材料分别标明已发布的教师提示和预测器选择的执行引导。"
                        if chinese else "Correct the solution using the original task and recorded history. "
                        "Earlier drafts may contain errors. Tutor hints and execution guidance selected by the predictor are labeled separately.")
-    return question + "\n\n" + instruction + "\n" + json.dumps(history, ensure_ascii=False, indent=2)
+    return correction_exercise(question, instruction, history)
 
 
 def _strong_handoff_prompt(case, reference):
@@ -234,14 +239,20 @@ def guided_training_target(case, case_archive, trusted_solution_receipts, *, cal
                 if full:
                     label = "作答前已给出的完整辅导内容" if chinese else "Complete guidance seen before answering"
                     question += "\n\n" + label + "\n" + reference["worked_solution"] + "\n" + reference["answer"]
-    if any(contains_chat_control(text) for text in (question, target.get("reasoning_content", ""), answer)):
-        raise GuidedTargetHeld("chat_delimiter_in_training_text")
-    messages = [{"role": "system", "content": case["task_system"]}] if case.get("task_system") else []
     if snapshot_version(case) in CALCULATION_PLAN_VERSIONS:
         provenance["evidence_basis"] = {"independent_answer": "independent_answer_key",
                                         "teacher_demonstration": "verified_source_solution"}.get(
                                             objective, "answer_key_and_tutor_review")
-    return {"id": case["id"], "status": "eligible",
+    provenance.update(objective=objective, guidance_received=not independent,
+                      independent_solution=objective == "independent_solution")
+    return assemble_guided_target(case["id"], question, target, provenance, task_system=case.get("task_system"))
+
+
+def assemble_guided_target(case_id, question, target, provenance, *, task_system=None):
+    """One accountable delivery per exercise. History stays outside the loss mask."""
+    if any(contains_chat_control(text) for text in (question, target.get("reasoning_content", ""), target["content"])):
+        raise GuidedTargetHeld("chat_delimiter_in_training_text")
+    messages = [{"role": "system", "content": task_system}] if task_system else []
+    return {"id": case_id, "status": "eligible",
             "messages": [*messages, {"role": "user", "content": question}, target],
-            "guided_training_target": {**provenance, "objective": objective, "guidance_received": not independent,
-                                       "independent_solution": objective == "independent_solution"}}
+            "guided_training_target": provenance}
