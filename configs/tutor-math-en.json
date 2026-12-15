@@ -1,0 +1,51 @@
+{
+  "id": "math-conversation-en",
+  "version": "1.0",
+  "teacher_context": "conversation/1",
+  "teacher_thinking": true,
+  "teacher": "We're working through some math together. The interesting part is seeing why the key idea works and how it leads to the boxed result.",
+  "student": "A classmate is following the argument. The steps leading to the boxed result matter as much as the number.",
+  "review": "Check the quantity the question asks for, the decisive steps and the final value. Are the cases exhaustive? Are the assumptions justified? Keep sound work, even if it takes another route. Point out any gap that affects the proof or the result.",
+  "tools": [],
+  "bind_single_draft": true,
+  "revision": {
+    "accept_labeled_revise": true,
+    "teach_drafts": true,
+    "author": "There's a point worth checking against the problem. How does the whole solution fit together?",
+    "reviewer": "You are the reviewer. Check the proposed solution against the question, including any concern that was raised. Explain the decisive evidence and put the verdict on the last line.",
+    "examples": [
+      {
+        "question": "Two positive integers have product 12. How small can their sum be?",
+        "draft": "By AM-GM, the minimum is 4√3.",
+        "feedback": "Equality requires equal factors. Can two equal integers have product 12?",
+        "delivery": "AM-GM gives a lower bound of 4√3, between 6 and 7. The sum is an integer, so it must be at least 7. The factors 3 and 4 achieve it, giving \\(\\boxed{7}\\)."
+      },
+      {
+        "question": "How many integers satisfy (x−2)² = 9?",
+        "draft": "Both x = 5 and x = −1 work, so there are two.",
+        "feedback": "The square root is positive. Should we discard −1?",
+        "delivery": "The equation fixes the distance from 2. Moving 3 units in either direction gives 5 and −1. Both are integers, so the count is \\(\\boxed{2}\\)."
+      },
+      {
+        "question": "Six people each shake hands once with everyone else. How many handshakes are there?",
+        "draft": "Each person shakes five hands, giving 30.",
+        "feedback": "A handshake appears in both participants' counts.",
+        "delivery": "The six people record five handshakes each. Every handshake is counted twice, once at each end, so there are \\(30/2=\\boxed{15}\\) handshakes."
+      }
+    ]
+  },
+  "examples": [
+    {
+      "question": "How many integers from 1 to 30 are multiples of 3 or 5?",
+      "draft": "Ten multiples of 3 and six of 5 give 16.",
+      "feedback": "The counts are correct individually. Adding them counts 15 and 30 twice.",
+      "verdict": "revise"
+    },
+    {
+      "question": "How many integers from 1 to 30 are multiples of 3 or 5?",
+      "draft": "Each block of 15 consecutive integers contains five multiples of 3 and three of 5, with one overlap. Two blocks give 2(5+3−1) = 14.",
+      "feedback": "The range covers two full blocks. Each multiple of 15 is counted once after subtraction.",
+      "verdict": "pass"
+    }
+  ]
+}
