@@ -1,4 +1,4 @@
-"""Compare two frozen one-request tutor reviews against independent labels, entirely offline."""
+"""Compare two frozen review-only batches, with or without an author challenge, against offline labels."""
 import argparse
 import json
 from pathlib import Path

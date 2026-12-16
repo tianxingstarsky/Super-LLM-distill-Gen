@@ -20,6 +20,7 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
+from lib.prompts.workflow_tutor_unit import INITIAL_UNIT_VERSION, UNIT_VERSION
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
@@ -307,6 +308,8 @@ def _record_checks(port, notebook):
 
 
 def _teacher_case(port, manifest, case, comparison_version, review_version, notebook):
+    if manifest.get("work_unit") not in (None, INITIAL_UNIT_VERSION, UNIT_VERSION):
+        raise ValueError("Unknown tutor work unit")
     environment = manifest.get("environment")
     if environment and (environment.get("version") not in (INITIAL_VERSION, WRAPPED_VERSION, ENVIRONMENT_VERSION)
                         or environment.get("mode") != ("python" if notebook else "text")):
@@ -320,6 +323,7 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                                   environment=environment)
     recheck = case.get("revision", {}).get("recheck", {})
     return election.run(case["question"], lessons=manifest["lessons"],
+                        unit_version=manifest.get("work_unit"),
                         teach_draft=manifest.get("draft_examples_version") in (1, 2),
                         recover_missing_draft=manifest.get("draft_examples_version") == 2,
                         teacher_memory=manifest.get("teacher_memory"),
@@ -356,7 +360,7 @@ def replay_teacher_case(directory, manifest, case):
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
-                    notebook_factory=None, repair_existing=False, teacher_memory=None):
+                    notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -368,6 +372,11 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             validate_profile(task)
             if notebook is not None and "check_python" not in task["tools"]:
                 raise ValueError("This task profile does not allow the calculation notebook")
+        if "work_unit" in previous and previous["work_unit"] not in (INITIAL_UNIT_VERSION, UNIT_VERSION):
+            raise ValueError("Unknown tutor work unit")
+        self_challenge = self_challenge or "work_unit" in previous
+        if self_challenge and not environment:
+            environment = "text"
         environment, notebook = bind_environment(task, previous, environment, notebook, notebook_factory)
         if environment and teacher_drafts is None and answers is None:
             teacher_drafts = 1
@@ -378,8 +387,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             raise ValueError("Revise with a single teacher")
         cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model, environment)
         model_review = protocol in MODEL_REVIEW_PROTOCOLS
+        imported = all("teacher_work" in case for case in cases)
         if max_calls is None:
-            max_calls = previous["max_calls"] if resuming else DEFAULT_MAX_CALLS
+            default_calls = 2 if self_challenge and imported and not repair_existing else DEFAULT_MAX_CALLS
+            max_calls = previous["max_calls"] if resuming else default_calls
         if review_mode is None:
             review_mode = previous.get("review_mode", "full" if previous.get("version") == FULL_VERSION else "answer")
         if review_mode not in ("answer", "full"):
@@ -421,7 +432,6 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest.update(version=protocol, review_mode=review_mode)
         if task:
             manifest["task_profile"] = task
-        imported = all("teacher_work" in case for case in cases)
         teach_drafts = (previous.get("draft_examples_version") if resuming
                         else 2 if task and task.get("revision", {}).get("teach_drafts") else None)
         if teach_drafts and teacher_drafts == 1 and not lessons and not imported and not revise_from:
@@ -429,10 +439,24 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         memory = teacher_memory if teacher_memory is not None else previous.get("teacher_memory")
         if memory is not None:
             if (not task or memory["profile_sha256"] != _digest(task) or teacher_drafts != 1
-                    or imported and max_calls == 1):
+                    or imported and max_calls == (2 if self_challenge else 1)):
                 raise ValueError("Teacher memory requires the original task profile and a single author")
             manifest["teacher_memory"] = memory
         repair_existing = repair_existing or previous.get("repair_existing", False)
+        if self_challenge:
+            if (teacher_drafts != 1 or environment != "text" or not task or not task.get("revision")
+                    or not task.get("bind_single_draft") or not task.get("source_review")
+                    or not task.get("teacher_context") or any("image" in c or c.get("revision", {}).get("preview")
+                                                            for c in cases)):
+                raise ValueError("Self-challenge requires a single author and a text math profile")
+            minimum = 2 if imported else 3
+            if repair_existing:
+                minimum = 4
+            if max_calls < minimum:
+                raise ValueError("Reserve calls for the author challenge and the manager decision")
+            if imported and not repair_existing and max_calls != 2:
+                raise ValueError("Use two calls for self-challenge of existing work or enable --repair-existing")
+            manifest["work_unit"] = previous.get("work_unit", UNIT_VERSION)
         if repair_existing:
             if not (environment and imported and "revision" in task and max_calls >= 3):
                 raise ValueError("Repair requires an agent environment, a revision profile, "
@@ -440,7 +464,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest["repair_existing"] = True
         if environment:
             # A blind review never runs the author or grants execution receipts to an imported draft.
-            review_only = max_calls == 1 and imported
+            review_only = max_calls == (2 if self_challenge else 1) and imported
             if (not task or teacher_drafts != 1 or environment not in ("text", "python")
                     or (environment == "python") != (notebook is not None)
                     or (not review_only and not repair_existing and any("teacher_work" in c for c in cases))):

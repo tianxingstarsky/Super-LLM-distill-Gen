@@ -24,6 +24,8 @@ def _reviewed_source(run, case_id, *, replacement_review=None):
         raise ValueError("Unknown tutor exercise")
     outcome, receipts = replay_teacher_case(run, manifest, case)
     if replacement_review is not None:
+        if manifest.get("work_unit"):
+            raise ValueError("A standalone review cannot replace the unit manager's decision")
         if outcome["status"] != "invalid_review" or receipts[-1]["role"] != "reviewer":
             raise ValueError("Only a malformed review can be replaced")
         replacement = Path(replacement_review)
@@ -76,13 +78,24 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
             or not profile.get("revision") or (manifest.get("environment") or {}).get("mode") != "text"):
         raise ValueError("Expected the original question of a text-only math task")
     reviews = outcome["reviews"]
-    if ([r["role"] for r in receipts] != ["teacher", "reviewer"] * len(reviews)
-            or any(r["decision"] != "REVISE_TEACHER" for r in reviews[:-1])):
+    # Replay authenticates all turns. Only the manager's binding identifies the
+    # delivered author message when self-challenges or focused probes intervene.
+    if manifest.get("work_unit"):
+        previous_call = 0
+        for review in reviews:
+            draft = review["draft_call"]
+            if (not previous_call < draft < review["call"] or receipts[draft - 1]["role"] != "teacher"
+                    or receipts[review["call"] - 1]["role"] != "reviewer"):
+                raise ValueError("Unbound work unit decision")
+            previous_call = review["call"]
+    elif [r["role"] for r in receipts] != ["teacher", "reviewer"] * len(reviews):
+        raise ValueError("Expected consecutive teacher revisions and delivery reviews")
+    if any(r["decision"] != "REVISE_TEACHER" for r in reviews[:-1]):
         raise ValueError("Expected consecutive teacher revisions and delivery reviews")
     source = dict(case_binding=_digest(manifest), source_sha256=_digest(case),
                   reference_sha256=_digest(dict(case_id=case_id, question=question, reference=str(reference))),
                   case_archive=f"{case_id}/outcome.json", receipts=outcome["receipts"],
-                  answer_receipt=f"{len(receipts) - 1:02}-teacher.json")
+                  answer_receipt=f"{reviews[-1].get('draft_call', len(receipts) - 1):02}-teacher.json")
     if replacement_review is not None:
         source["replacement_review"] = outcome["replacement_review"]
     # A separate follow-up run includes its immediate parent's delivery, not that run's private history.
@@ -101,7 +114,7 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
     elif parent is not None:
         raise ValueError("This case has no parent run")
     for review in reviews[:-1]:
-        draft = receipts[review["call"] - 2]["response"]["choices"][0]["message"]
+        draft = receipts[review.get("draft_call", review["call"] - 1) - 1]["response"]["choices"][0]["message"]
         history.append(dict(earlier_solution=draft["content"], reviewer_observation=review["feedback"]))
     if require_correction and not history:
         raise ValueError("A first draft is not a correction")
@@ -181,18 +194,21 @@ def build_tutor_prefix(run, output, *, selected=(), reviews=(), checks=None, sco
 
 
 def _blind_decisions(root, manifest):
-    if (manifest.get("teacher_drafts") != 1 or manifest["max_calls"] != 1
+    roles = ["challenger", "reviewer"] if manifest.get("work_unit") else ["reviewer"]
+    if (manifest.get("teacher_drafts") != 1 or manifest["max_calls"] != len(roles)
             or manifest["version"] not in MODEL_REVIEW_PROTOCOLS):
-        raise ValueError("Comparison needs two one-request teacher review batches")
+        raise ValueError("Comparison needs two review-only batches without author revisions")
     decisions = {}
     for case in manifest["cases"]:
         key = case["case_id"]
         if key in decisions or not case.get("teacher_work"):
             raise ValueError("Expected distinct case IDs with a frozen draft")
         outcome, receipts = replay_teacher_case(root, manifest, case)
-        if len(receipts) != 1 or receipts[0]["role"] != "reviewer":
+        actual_roles = [r["role"] for r in receipts]
+        if actual_roles != roles[:len(receipts)] or (outcome["reviews"] and actual_roles != roles):
             raise ValueError("Expected one independent verdict")
-        decisions[key] = outcome["reviews"][0]["decision"] if outcome["reviews"] else None
+        decision = outcome["reviews"][0]["decision"] if outcome["reviews"] else None
+        decisions[key] = None if decision == "DEFER" else decision
     return decisions
 
 

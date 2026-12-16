@@ -1343,6 +1343,85 @@ def test_math_teacher_keeps_feedback_and_checks_the_replacement_not_the_draft(tm
     assert record["messages"][-1]["content"] == good
 
 
+def test_manager_can_probe_a_false_challenge_and_preserve_the_author_receipt(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    exercise = dict(case_id="union", question="How many integers from 1 to 15 are multiples of 3 or 5?")
+    source.write_text(json.dumps(exercise))
+    draft = "Only 15 occurs on both lists, so count it once. Five plus three minus one.\nFinal answer: 7"
+    trace = "The event is a union."
+    bad_tip = "Perhaps count 15 twice."
+    focus = "Which integer would be counted twice, and is it distinct?"
+    endpoint = Endpoint(reply(draft, reasoning_content=trace), reply(bad_tip, reasoning_content="private attack"),
+                        reply(focus + "\nPROBE A"), reply("The same 15 occurs twice, and must count once."),
+                        reply("The objection fails. Seven distinct integers qualify.\nPASS"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    status = run_tutor_batch(endpoint, source, run, None, self_challenge=True, max_calls=5, task_profile=profile)
+    assert status == {"union": "review_passed"}
+    _, attack, first, follow, decision = [r["messages"] for r in endpoint.sent]
+    assert attack[1:3] == [dict(role="user", content=exercise["question"]), dict(role="assistant", content=draft)]
+    assert attack[-1]["name"] == "workflow" and "Only 15" in attack[-1]["content"]
+    assert "private attack" not in str(first) and bad_tip in first[-1]["content"]
+    assert json.loads(follow[-1]["content"]) == {"manager_question": focus}
+    unit = json.loads(decision[-1]["content"])["work_unit"]
+    assert [item["call"] for item in unit["challenges"]] == [2, 4]
+    assert "PROBE" not in unit["available_actions"]
+    assert run_tutor_batch(Endpoint(), source, run, None) == status
+    row = prepare_tutor_math_target(run, **exercise, reference=7)
+    assert row["messages"][-1] == dict(role="assistant", content=draft, reasoning_content=trace)
+    assert row["guided_training_target"]["answer_receipt"] == "01-teacher.json"
+    assert bad_tip not in str(row["messages"])
+
+
+def test_work_unit_tracks_repairs_without_turning_a_challenge_into_a_draft(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    exercise = dict(case_id="sum", question="Calculate the sum of 1, 2 and 3.")
+    source.write_text(json.dumps(exercise))
+    wrong = r"Adding them gives $1+2+3=7$, hence \boxed{7}."
+    right = r"Adding the first two gives 3, plus 3 gives \boxed{6}."
+    endpoint = Endpoint(reply(wrong), reply("My extra assumption is unsupported."),
+                        reply("Looks good.\nPASS"), reply(right, reasoning_content="Three plus three."),
+                        reply("The sum is now correct.\nPASS"))
+    run_tutor_batch(endpoint, source, run, None, self_challenge=True, max_calls=5,
+                    task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json")
+    material = json.loads(endpoint.sent[-1]["messages"][-1]["content"])
+    prior, = material["work_unit"]["history"]
+    assert prior["answer"] == wrong and prior["decision"]["model_decision"] == "PASS"
+    assert prior["decision"]["decision"] == "REVISE_TEACHER"
+    assert material["work_unit"]["challenges"] == [] and "arithmetic_conflicts" not in material
+    target = prepare_tutor_math_target(run, **exercise, reference="6")
+    assert target["messages"][-1]["content"] == right
+    assert target["guided_training_target"]["answer_receipt"] == "04-teacher.json"
+    assert "extra assumption" not in str(target["messages"])
+
+
+def test_managed_import_leaves_disputed_or_unconfirmed_evidence_pending(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import compare_tutor_reviews
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    source.write_text("\n".join(json.dumps(dict(case_id=k, question=k, teacher_work="A draft"))
+                                for k in ("dispute", "no-room", "truncated")))
+    endpoint = Endpoint(reply("Conflicting interpretations."), reply("Unresolved.\nDEFER"),
+                        reply("Ambiguous."), reply("Check again.\nPROBE"), reply("Unfinished", finish="length"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    status = run_tutor_batch(endpoint, source, run, None, self_challenge=True, task_profile=profile)
+    assert status == {"dispute": "unresolved_dispute", "no-room": "invalid_review", "truncated": "incomplete_output"}
+    assert "Conflicting interpretations" not in str(endpoint.sent[3])
+    # A blind comparison must never infer a vote from an incomplete exchange.
+    control = Endpoint(*(reply("Confirmed.\nPASS") for _ in status))
+    reference = tmp_path / "labels.json"
+    reference.write_text(json.dumps(dict.fromkeys(status, "PASS")))
+    run_tutor_batch(control, source, tmp_path / "base", None, environment="text", max_calls=1, task_profile=profile)
+    comparison = compare_tutor_reviews(tmp_path / "base", run, reference)
+    assert not comparison["complete"] and comparison["candidate_correct"] == 0
+
+
 def test_author_can_keep_a_valid_proof_and_dispute_a_review_without_an_extra_call(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target

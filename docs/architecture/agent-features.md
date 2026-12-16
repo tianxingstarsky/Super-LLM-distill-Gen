@@ -34,6 +34,8 @@
 
 本机实验入口是 `python -m lib.tutor_dialogue`。[运行方法与断点](../../lib/contexts/workflows/README.md#本机师生对话与自动审查) 中有输入示例。
 
+[作者自我质疑与单题负责人](../../lib/contexts/workflows/README.md#作者自我质疑与单题负责人) 使用 `workflow_tutor_unit.py` 的角色提示。`RunTeacherElection` 复用现有审查席位，`TutorWorkUnit` 按题追踪证据和决定。运行与回放由 `tutor_dialogue_records.py` 承接，数学训练目标由 `tutor_lesson_store.py` 绑定最终作者稿。
+
 本地多轮教学默认使用 `tutor-dialogue/1.19.1-model-review`。`lib/prompts/workflow_tutor_review.py` 持有版本、审查员指令和各模式的多轮审查示例。`lib/prompts/workflow_tutor_dialogue.py` 保留教师与学生的消息和历史协议。
 
 - [可移植任务配置](../../lib/contexts/workflows/README.md#切换任务类型) 采用 `tutor-dialogue/1.20-task`。`infrastructure/tutor_task_profile.py` 检验外部配置，`lib/prompts/workflow_tutor_task.py` 分离起草、交付与审查示范。配置快照跟随批次与学习版本。已有数学配置和旧请求保持不变。

@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_tutor_unit.py` 分离同一模型的作者质疑与负责人职责。`self-challenge/2` 增加原句和行号定位，`self-challenge/1` 保留原始提问。负责人沿用运行中任务配置的质量要求。
+
 `open_qa.py` 管理开放问答 v1 的角色说明和批量回答协议。场景、已确认事实与学习者实际发言分开传递。主体名称属于任务输入。原 `open_conversation.py` 仅为保留已有回答的模式服务。
 
 `workflow_paper_transcription.py` 分开维护视觉初读、程序对照与经验提炼。`workflow_native_examples.py` 的第 3 版增加对技术名称、作用范围和表格留白的示范。

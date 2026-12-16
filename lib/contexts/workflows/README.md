@@ -23,7 +23,7 @@ else:
 
 启用 [`declared/1`](../../../configs/README.md) 后，明确标出的数值可以写在方框里，也可在解答末尾用 `答案：7`、`Answer: 7` 或 `Final answer: 7` 单独给出。解析只读取副本。方框与声明冲突、多个声明或无法确定数值时，保留原稿并标为 `unresolved_final_value`。核对顺序是先从答复独立确定数值，再与参考值比较。缺省配置沿用原方框规则。
 
-若最后一次审查只有决定、没有依据，原批次保持 `invalid_review`。可从原批次提取完全相同的 `case_id`、`question` 和 `teacher_work`，以相同模型、配置和环境单独审查一次（`--max-calls 1`）。将该审查目录作为 `replacement_review` 传入上面的入口。只接受两套收据均可回放且新审查有依据的结果。已经明确退回的稿件不能走此路径。
+若最后一次审查只有决定、没有依据，原批次保持 `invalid_review`。普通单稿批次可从原批次提取完全相同的 `case_id`、`question` 和 `teacher_work`，以相同模型、配置和环境单独审查一次（`--max-calls 1`）。将该审查目录作为 `replacement_review` 传入上面的入口。只接受两套收据均可回放且新审查有依据的结果。已经明确退回的稿件和启用单题负责人的批次不能走此路径。
 
 ## 复用单教师的返修稿
 
@@ -263,9 +263,28 @@ python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks
 
 交付目录 `tutor-release/1` 中的 `train.jsonl`、`evaluation.jsonl` 沿用 messages 和可选 images 相对路径。只选原问题与终稿，数学解答正文保留推导。旧稿、原生推理、审查记录和内部反馈仍在本地收据。若要训练原生推理，先独立验证该部分。来源、判定和行号见 `audit.jsonl`，汇总见 `manifest.json`。耗时区分排队在内的请求耗时和引擎报告的预填充加解码时间。导出不会训练模型或发布样本。
 
+### 作者自我质疑与单题负责人
+
+纯文字数学题可以加 `--self-challenge`。适用于需要检查中间断言的题目。普通批次默认关闭。同一个本地模型在不同对话里承担作者、质疑者和负责人。负责人接管原来的审查席位。
+
+新题在 JSONL 每行放 `case_id` 和 `question`。已有稿件则每行再放 `teacher_work`，另起一个批次。英文题可换用 `configs/tutor-math-en.json`。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-math.json --input questions.jsonl --output .dataforge/math-unit --self-challenge
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-math.json --input drafts.jsonl --output .dataforge/math-corrections --self-challenge --repair-existing --max-calls 6
+```
+
+作者从原题和解答出发找反例或独立验算。原句定位只给行号和引文。负责人看到原题、当前稿、历次分歧和已有检查证据，可以保留成立的原解、退回具体缺陷、暂存缺题或用 `DEFER` 留下未决争议。发现算式冲突时仍然阻止放行。新稿直接交负责人，只有负责人认为补查会改变决定时才用 `PROBE` 追问同一作者。每稿最多一次定点追问，并为下次决定预留调用。
+
+新题至少需要三次调用。导入稿件默认用两次调用做盲审，允许修订时加 `--repair-existing` 并预留至少四次调用。预算用尽、证据不全或争议未决都不能计为通过。导入稿件没有原生作者收据，不能直接投影为训练目标。
+
+断点按 `manifest.json` 中的 `work_unit` 版本回放。查 `outcome.json` 的 `reviews[].draft_call` 找到实际受审稿，零表示导入稿。`challenge_calls` 对应质疑收据。生成训练目标时取最终作者稿和对应的原生推理，质疑和负责人意见只用于审计。
+
 ### 离线对比审查版本
 
 先把相同的待审稿分别交给两个版本。每行包含 `case_id`、`question` 和相同的 `teacher_work`。两批都用 `--teacher-drafts 1 --max-calls 1`。不要把答案标签写进题目或经验。独立核实后将标签保存为单独的 JSON 对象，例如 `{"correct":"PASS","wrong":"REVISE_TEACHER"}`，键对应实际题号。
+
+对比作者自我质疑时，实验组改用上述数学配置与 `--self-challenge --max-calls 2`，保持同一题目和稿件，关闭返修。`DEFER` 和没有完整裁决的样本列入未完成。
 
 对同题自适应配置，使用 `--agent-environment text` 可以只审已有的完整稿件。把上一版配置保存为 `control.json`，编辑新版本的 `review` 和 `examples`，保持作者和交付指令不变。两批使用不同目录。
 

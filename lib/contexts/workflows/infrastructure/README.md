@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_dialogue_records.py` 冻结单题负责人版本并回放逐次收据。`tutor_lesson_store.py` 按 `draft_call` 定位最终作者稿，禁止用额外单次审查替换负责人裁决。可用 `lib.tutor_compare` 对比两种只审不改的批次。
+
 `tutor_lesson_store.prepare_tutor_math_target` 认证纯文本数值题的生成和审查收据，分别绑定独立首稿、同题返修和格式异常后的独立补审。入口、条件和例子见[数值题入库](../README.md#数值题入库)。
 
 `tutor_lesson_store.prepare_tutor_correction` 回放已完成的原题与审查收据。额外的补修批次必须重新认证父批次。只读取本题作者实际收到的稿件和反馈，不调用模型或重放工具。用法见[返修稿入库](../README.md#复用单教师的返修稿)。

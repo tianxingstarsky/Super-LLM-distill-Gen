@@ -92,11 +92,13 @@ def _review_excerpts(teacher_work, student_answer):
     return excerpts
 
 
-def _decision(line, *, source_review=False):
+def _decision(line, *, source_review=False, managed=False):
     decision = line.strip().removeprefix("决定：").strip()
     if decision.startswith("**") and decision.endswith("**"):
         decision = decision[2:-2]
     if source_review and decision == "HOLD_SOURCE":
+        return decision
+    if managed and decision in {"PROBE", "DEFER"}:
         return decision
     return decision if decision in {"PASS", "REVISE_TEACHER", "REVISE_STUDENT"} else None
 
@@ -123,18 +125,21 @@ def _blind_order(question, candidates):
 
 
 _PICK = re.compile(r"(PASS|REVISE_TEACHER|REVISE_STUDENT|HOLD_SOURCE)\s+([A-Z])")
+_MANAGER_PICK = re.compile(r"(PROBE|DEFER)\s+([A-Z])")
 
 
-def _pick(line):
+def _pick(line, *, managed=False):
     line = line.strip().removeprefix("决定：").strip()
     if line.startswith("**") and line.endswith("**"):
         line = line[2:-2]
-    return _PICK.fullmatch(line)
+    return _PICK.fullmatch(line) or (_MANAGER_PICK.fullmatch(line) if managed else None)
 
 
 def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept_labeled_revise=False,
-            source_review=False):
+            source_review=False, managed=False):
     feedback, _, verdict = text.strip().rpartition("\n")
+    if managed and not (bind_single and labels and len(labels) == 1):
+        return None
     if labels:
         # Only an explicit, single-author profile can route a bare ownerless
         # revision to that teacher. Never infer approval from a shorthand.
@@ -146,18 +151,19 @@ def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept
         # Only a sole draft has an unambiguous owner without a letter. Keep the
         # same checks for a conflicting decision or missing grounds below.
         if bind_single and len(labels) == 1 and (
-                verdict.strip() in {"PASS", "REVISE_TEACHER"} or source_review and verdict.strip() == "HOLD_SOURCE"):
+                verdict.strip() in {"PASS", "REVISE_TEACHER"} or source_review and verdict.strip() == "HOLD_SOURCE"
+                or managed and verdict.strip() in {"PROBE", "DEFER"}):
             verdict = f"{verdict.strip()} {next(iter(labels))}"
         if wrapped_label and verdict.strip() in labels:
             # Accept only a complete, unambiguous final decision and its own label.
             feedback, _, token = feedback.rstrip().rpartition("\n")
             verdict = token.strip() + " " + verdict.strip()
-        pick = _pick(verdict)
-        if not pick or pick[2] not in labels or any(_pick(line) for line in feedback.splitlines()):
+        pick = _pick(verdict, managed=managed)
+        if not pick or pick[2] not in labels or any(_pick(line, managed=managed) for line in feedback.splitlines()):
             return None
         verdict = pick[1]
-    decision = _decision(verdict, source_review=source_review)
-    if not decision or not feedback.strip() or any(_decision(line, source_review=source_review)
+    decision = _decision(verdict, source_review=source_review, managed=managed)
+    if not decision or not feedback.strip() or any(_decision(line, source_review=source_review, managed=managed)
                                                    for line in feedback.splitlines()):
         return None
     review = {"decision": decision, "feedback": feedback.strip()}

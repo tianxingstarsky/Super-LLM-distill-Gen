@@ -9,16 +9,20 @@ from lib.prompts.workflow_tutor_dialogue import (
     TEACHER, TEACHER_COMPARISON_VERSION, TEACHER_ELECTION_REVIEWER,
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
+from lib.prompts.workflow_tutor_unit import UNIT_VERSION, challenge_messages, manager_instruction
 from lib.prompts.workflow_tutor_task import (
     author_instruction, companion_turns, revision_request, uses_conversation_context, with_author_examples,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
+from ..domain.tutor_work_unit import TutorWorkUnit
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_math_evidence import math_delivery_conflicts, review_repeats_other_exercise
 from ..domain.tutor_comparison import CitationFormat, check_comparison, marked_passages, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
-from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, lesson_view, submit_turn
+from .tutor_dialogue import (
+    CALCULATOR, DialoguePort, _blind_order, _material, _review, _review_excerpts, lesson_view, submit_turn,
+)
 from .tutor_geometry_review import geometry_review, local_repair
 
 
@@ -74,7 +78,7 @@ class RunTeacherElection:
         self.notebook = notebook
 
     def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None,
-            teach_draft=False, teacher_memory=None, recover_missing_draft=False):
+            teach_draft=False, teacher_memory=None, recover_missing_draft=False, unit_version=None):
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
@@ -182,7 +186,7 @@ class RunTeacherElection:
         for index in range(len(candidates), self.drafts):
             # Never share a candidate's tool observations, draft or assistant history.
             start = calls + 1
-            message, failure = turn("teacher", list(initial), self.drafts - index + 1)
+            message, failure = turn("teacher", list(initial), self.drafts - index + 1 + int(bool(unit_version)))
             if failure == "incomplete_output":
                 # A truncated solve cannot vote or prevent the other independent draws.
                 election.setdefault("incomplete", []).append(dict(start_call=start, call=calls))
@@ -200,8 +204,20 @@ class RunTeacherElection:
         patch_attempted = False
         math_check = (self.task or {}).get("solution_check")
         prior_drafts = [revision["draft"]] if revision and "draft" in revision else []
+        unit = TutorWorkUnit(calls, revision) if unit_version else None
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            if unit:
+                if unit.needs_challenge():
+                    if self.max_calls - calls < 2:
+                        return finish("budget_exhausted")
+                    focus = (unit.focus or {}).get("manager_question", "")
+                    excerpts = _review_excerpts(work, "").get("teacher", []) if unit_version == UNIT_VERSION else ()
+                    attack, failure = turn("challenger", challenge_messages(question, work, focus, excerpts), 2)
+                    if failure:
+                        return finish(failure)
+                    unit.record_challenge(calls, attack["content"])
+                material["work_unit"] = unit.situation(self.max_calls - calls - 1)
             if context_policy and prior_drafts and len(anonymous) == 1:
                 current = next(iter(anonymous.values()))
                 if current.strip() == prior_drafts[-1].strip():
@@ -257,6 +273,8 @@ class RunTeacherElection:
                         material["marked_passages"] = passages
                 messages = review_messages("teacher", version=self.review_version,
                                            demonstrations=review_lessons, task=self.task, **material)
+                if unit:
+                    messages[0]["content"] += "\n\n" + manager_instruction(question)
             else:
                 messages = [{"role": "system", "content": reviewer},
                             {"role": "user", "content": _material(**material)}]
@@ -269,6 +287,7 @@ class RunTeacherElection:
             bind_single = sole_author and (self.task or {}).get("bind_single_draft", False)
             review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
                              source_review="source_review" in (self.task or {}),
+                             managed=bool(unit),
                              accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
             if (review and (self.task or {}).get("source_review") == "question/2"
                     and review_repeats_other_exercise(
@@ -278,6 +297,16 @@ class RunTeacherElection:
                 work = anonymous[review["label"]]
                 election["review_issue"] = "different_exercise"
                 return finish("invalid_review")
+            if unit and review:
+                if review["decision"] not in material["work_unit"]["available_actions"]:
+                    return finish("invalid_review")
+                if review["decision"] == "PROBE":
+                    unit.request_probe(calls, review["feedback"])
+                    continue
+                unit.bind_decision(review)
+                if review["decision"] == "DEFER":
+                    reviews.append(dict(call=calls, **review))
+                    return finish("unresolved_dispute")
             if review and review["decision"] == "HOLD_SOURCE":
                 work = anonymous[review["label"]]
                 reviews.append(dict(call=calls, **review))
@@ -388,5 +417,7 @@ class RunTeacherElection:
             message, failure = turn("teacher", repair, 2)
             if failure:
                 return finish(failure)
+            if unit:
+                unit.advance(work, reviews[-1], calls)
             work = message["content"]
             anonymous = {"A": work}

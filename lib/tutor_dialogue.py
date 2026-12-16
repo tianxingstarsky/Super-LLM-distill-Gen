@@ -31,6 +31,10 @@ def main():
                           "Input and output share the slot. Resume uses the frozen value.")
     cli.add_argument("--task-profile", type=Path,
                      help="Versioned JSON task instructions, review examples and allowed teacher tools")
+    cli.add_argument("--self-challenge", action="store_true",
+                     help="Let the same local author challenge its first answer. A case manager weighs the evidence "
+                          "and can request a focused check. Use a text math profile. An imported answer needs "
+                          "two calls for inspection or --repair-existing and at least four for a repair.")
     cli.add_argument("--review-mode", choices=("answer", "full"),
                      help="Use answer (default) to check only the requested result, including any required proof. "
                           "Use full to review both the teacher and student drafts in full.")
