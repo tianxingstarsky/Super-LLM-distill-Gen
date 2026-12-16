@@ -14,16 +14,21 @@ def statement_checks(question, text, earlier=()):
 
 
 def reference_check(question, draft, reference):
+    return reference_observation(question, draft, reference)["status"]
+
+
+def reference_observation(question, draft, reference):
+    """The declared value is a parser observation, never an endorsement of either answer."""
     expected = number(reference)
     if expected is None:
-        return "unresolved"
+        return {"status": "unresolved", "extracted": None}
     try:
         result = declared_result(question, draft)
     except GuidedTargetHeld:
         result = None
     if result is None:
-        return "unresolved"
-    return "matched" if result == expected else "mismatched"
+        return {"status": "unresolved", "extracted": None}
+    return {"status": "matched" if result == expected else "mismatched", "extracted": str(result)}
 
 
 def disputed_passages(draft, observation):

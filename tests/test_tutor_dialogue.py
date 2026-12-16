@@ -1601,6 +1601,93 @@ def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback
         score_review_feedback(trial, control, form)
 
 
+def test_batch_lead_can_read_and_dispute_a_review_without_mutating_or_learning_it(tmp_path):
+    from pathlib import Path
+    from lib.contexts.workflows.infrastructure.tutor_supervision import supervise_tutor_archive
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source, run, audit = tmp_path / "questions.jsonl", tmp_path / "work", tmp_path / "audit"
+    source.write_text(json.dumps(dict(case_id="mul", question="What is 7 times 8?", steps=["It is 58."])))
+    review = reply("The right product is 54.\nFIRST_ERROR 0\nREVISE_TEACHER", reasoning_content="hidden scratch")
+    run_tutor_batch(Endpoint(review), source, run, None, task_profile=profile, review_session=True)
+    original = (run / "mul/outcome.json").read_bytes()
+
+    def tool(name, **args):
+        return dict(id=name, type="function", function=dict(name=name, arguments=json.dumps(args)))
+
+    flag = tool("flag_issue", number=1, page=1, line=13, reason="7 times 8 is 56.")
+    check = tool("check_claim", number=1, doubt="Does the proposed correction work?")
+    lead = Endpoint(reply(None, finish="tool_calls", tool_calls=[flag, tool("read_case", number=1, page=1)]),
+                    reply(None, finish="tool_calls", tool_calls=[check, flag]),
+                    reply("7 times 8 is 56."), reply("<tool_call>calculate(7*8)</tool_call>"),
+                    reply("The suggested repair needs checking."))
+    path = supervise_tutor_archive(run, audit, lead, max_calls=5)
+    report = json.loads(path.read_bytes())
+    assert report["status"] == "advisory" and report["all_pages_delivered"] == [1]
+    assert "error" in report["observations"][0]
+    issue, = report["issues"]
+    assert issue["status"] == "unverified" and issue["quote"] == "The right product is 54."
+    assert "13 | " + issue["quote"] in report["observations"][1]["text"]
+    assert "hidden scratch" not in str(lead.sent) and len(lead.sent[2]["messages"]) == 2
+    assert "7 times 8 is 56." in str(lead.sent[-1]) and "tools" not in lead.sent[-1]
+    assert [m["role"] for m in lead.sent[-1]["messages"]] == ["system", "user"]
+    assert "<tool_call>" not in str(lead.sent[-1])
+    assert (run / "mul/outcome.json").read_bytes() == original
+    assert supervise_tutor_archive(run, audit, Endpoint(), max_calls=5) == path
+    independent = tool("solve_blind", number=1)
+    again = dict(independent, id="duplicate")
+    repeat = Endpoint(reply(None, finish="tool_calls", tool_calls=[independent, again]),
+                      reply("56."), reply("Compare the two claims."))
+    second = supervise_tutor_archive(run, tmp_path / "isolated", repeat, max_calls=3, focus="Check the proposed 54")
+    assignment = repeat.sent[1]["messages"]
+    assert len(assignment) == 2 and assignment[1] == {"role": "user", "content": "What is 7 times 8?"}
+    assert "54" not in str(assignment) and "58" not in str(assignment)
+    assert json.loads(second.read_bytes())["observations"][1]["reused"]
+    assert json.loads((audit / "triage.json").read_bytes())["usage"]["calls"] == 5
+    reference = tmp_path / "reference.jsonl"
+    reference.write_text(json.dumps(dict(case_id="mul", question="What is 7 times 8?", reference="56")))
+    with pytest.raises(ValueError, match="blind"):
+        supervise_tutor_archive(run, tmp_path / "other", Endpoint(), references=reference)
+    (run / "mul/outcome.json").write_bytes(original.replace(b"review_rejected", b"review_passed"))
+    with pytest.raises(ValueError, match="Changed lesson outcome"):
+        supervise_tutor_archive(run, audit, Endpoint(), max_calls=5)
+
+
+def test_supervision_keeps_export_identity_and_arithmetic_separate_from_verdict(tmp_path):
+    from hashlib import sha256
+    from pathlib import Path
+    from lib.contexts.workflows.infrastructure.tutor_supervision import TutorReviewArchive, supervise_tutor_archive
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    batches = tmp_path / "production"
+    source, reference, exported = [tmp_path / name for name in ("in.jsonl", "references.jsonl", "index.jsonl")]
+    question = "How many locks?"
+    draft = "Each scientist carries 462 - 252 = 252 keys.\n\nThe answer is 462."
+    references, entries = [], []
+    for case_id in ("first", "second", "third"):
+        source.write_text(json.dumps(dict(case_id=case_id, question=question, teacher_work=draft)))
+        run_tutor_batch(Endpoint(reply("The arithmetic is correct.\nPASS")), source, batches / case_id, None,
+                        task_profile=profile, teacher_drafts=1, max_calls=1)
+        references.append(json.dumps(dict(case_id=case_id, question=question, reference="462")))
+        if case_id != "third":
+            text = draft if case_id == "first" else "another version"
+            entries.append(json.dumps(dict(key=case_id, question_sha256=sha256(question.encode()).hexdigest(),
+                                           source=dict(answer_sha256=sha256(text.encode()).hexdigest()))))
+    reference.write_text("\n".join(references))
+    exported.write_text("\n".join(entries))
+    archive = TutorReviewArchive(batches, collection=True, references=reference, export_index=exported)
+    assert [row["export"] for row in archive.rows] == ["exact", "different", "absent"]
+    assert archive.rows[0]["alerts"] == 1
+    audit = tmp_path / "audit"
+    supervise_tutor_archive(batches, audit, Endpoint(reply("No findings.")), collection=True,
+                             references=reference, export_index=exported)
+    queue = json.loads((audit / "triage.json").read_bytes())["pending"]
+    assert len(queue) == 3 and all(not row["opened"] and row["status"] == "unverified" for row in queue)
+    reference.write_text("\n".join(references).replace("How many locks?", "Changed question"))
+    with pytest.raises(ValueError, match="mismatched reference"):
+        TutorReviewArchive(batches, collection=True, references=reference)
+
+
 def test_one_blind_prefix_check_can_find_an_earlier_error_without_seeing_the_later_draft(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import score_tutor_benchmark

@@ -6,7 +6,7 @@ from pathlib import Path
 from lib.bootstrap.guided_teacher_feedback import local_teacher_induction
 from lib.bootstrap.tutor_dialogue import (
     coach_tutor_reviews, inspect_review_feedback, inspect_tutor_revisions, learn_tutor_revision, sample_processbench,
-    score_review_feedback, score_tutor_benchmark, score_tutor_revisions,
+    score_review_feedback, score_tutor_benchmark, score_tutor_revisions, supervise_tutor_batch,
 )
 
 
@@ -29,8 +29,17 @@ def main(argv=None):
     refine = actions.add_parser("refine", help="Reconsider a compressed note without replaying old questions")
     refine.add_argument("--parent", required=True, type=Path)
     refine.add_argument("--feedback", required=True, type=Path, help="Mentor observations in plain text")
-    for action in (coach, refine):
-        action.add_argument("--output", required=True, type=Path, help="New coaching directory or matching checkpoint")
+    supervise = actions.add_parser("supervise", help="Investigate a completed tutor batch without changing verdicts")
+    batch = supervise.add_mutually_exclusive_group(required=True)
+    batch.add_argument("--run", type=Path)
+    batch.add_argument("--collection", type=Path, help="Folder with one completed tutor run per child directory")
+    supervise.add_argument("--control", type=Path, help="Optional paired blind control batch")
+    supervise.add_argument("--references", type=Path, help="Explicit numeric references in JSONL, never for blind runs")
+    supervise.add_argument("--export-index", type=Path, help="Match question and final answer hashes in the export index")
+    supervise.add_argument("--focus", help="Investigation goal for the lead only")
+    supervise.add_argument("--max-calls", type=int, default=6, help="Includes delegated checks and the final report")
+    for action in (coach, refine, supervise):
+        action.add_argument("--output", required=True, type=Path, help="New directory or matching checkpoint")
         action.add_argument("--model", required=True)
         action.add_argument("--local-url", required=True)
         action.add_argument("--max-tokens", type=int)
@@ -55,6 +64,15 @@ def main(argv=None):
             command.add_argument("--max-tokens", type=int, default=250000)
             command.add_argument("--parent")
     args = parser.parse_args(argv)
+    if args.action == "supervise":
+        if args.control and (args.collection or args.references or args.export_index):
+            parser.error("Use --control with --run only, without --references")
+        print(supervise_tutor_batch(run=args.run or args.collection, control=args.control, output=args.output,
+                                    collection=bool(args.collection), references=args.references,
+                                    export_index=args.export_index, focus=args.focus,
+                                    model=args.model, local_url=args.local_url,
+                                    max_tokens=args.max_tokens, max_calls=args.max_calls))
+        return 0
     if args.action in ("coach", "refine"):
         learning = args.action == "coach"
         if learning and bool(args.control) != bool(args.assessments):

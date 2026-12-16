@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_CONTEXT
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
+from lib.contexts.workflows.infrastructure.tutor_supervision import supervise_tutor_archive
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
 from lib.contexts.workflows.infrastructure.tutor_calibration import (
     calibrate_reviewer, inspect_review_feedback, inspect_tutor_revisions, read_review_memory, sample_processbench,
@@ -24,7 +25,7 @@ __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compar
            "prepare_tutor_continuation", "prepare_tutor_correction", "prepare_tutor_math_target",
            "preview_tutor_reasoning_edit", "inspect_tutor_revisions", "sample_processbench",
            "score_tutor_benchmark", "score_tutor_revisions", "learn_tutor_revision", "coach_tutor_reviews",
-           "inspect_review_feedback", "score_review_feedback",
+           "inspect_review_feedback", "score_review_feedback", "supervise_tutor_batch",
            "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 
@@ -79,6 +80,13 @@ def _local_tutor(model, local_url, output, max_tokens, runtime_root=None):
     endpoint.validate()
     endpoint.configure_output(output, max_tokens)
     return endpoint
+
+
+def supervise_tutor_batch(*, run, control, output, model, local_url, max_tokens=None, max_calls=6,
+                          collection=False, references=None, export_index=None, focus=None):
+    endpoint = _local_tutor(model, local_url, output, max_tokens)
+    return supervise_tutor_archive(run, output, endpoint, control=control, max_calls=max_calls,
+                                   collection=collection, references=references, export_index=export_index, focus=focus)
 
 
 def coach_tutor_reviews(*, runs, rounds, output, model, local_url, parent=None, max_tokens=None, feedback=None,

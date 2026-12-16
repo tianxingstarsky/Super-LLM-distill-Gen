@@ -1,5 +1,7 @@
 # 架构维护记录
 
+[教师批次总审](tutor-batch-supervision.md) 说明如何从历史收据、参考答案和训练导出发现系统性缺陷，按需委派独立盲解。
+
 [数学评审的多轮校准](reviewer-calibration.md) 说明如何从分歧提炼候选笔记、冻结未见题并做同题对照。
 
 [数学工作单元的改造计划与验收](tutor-evidence-acceptance.md) 说明答案边界、自我质疑、元验证、纠错追踪和外部评测。

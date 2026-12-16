@@ -50,6 +50,8 @@
 - 教师保留完整教学前缀，可按需集中一轮调用 `domain/tutor_calculation.py` 的受限计算器。`--notebook` 仅供单路教师使用，由组合根装配 `infrastructure/tutor_notebook.py`。计算收据与模型调用分开保存。历史消息中的代码不会重放。
 - `lib/bootstrap/tutor_dialogue.py` 复用本机槽位和模型身份校验。`infrastructure/tutor_dialogue_records.py` 冻结批次清单，保存实际请求、完整响应和上游收据摘要。模型、输入或协议有变动时使用新输出目录。
 
+- [教师批次总审](tutor-batch-supervision.md) 由 `lib.tutor_calibration supervise` 启动，`lib/prompts/workflow_tutor_supervision.py` 持有角色与工具协议。工作流域的 `application/tutor_supervision.py` 调度调查，`infrastructure/tutor_supervision.py` 重建认证收据并关联导出。只读运行，结论不直接送入训练。
+
 旧批次按原清单恢复。1.7 的双稿复算、1.8 至 1.11 的末答审查和选稿按各自协议执行。单路教师 1.12 至 1.18.1 的题面索引、引文定位、交付检查与复算依版本使用 `domain/tutor_comparison.py`、`domain/tutor_delivery.py` 和 `domain/tutor_calculation.py`。详见[旧批次的审查与恢复](../../lib/contexts/workflows/README.md#旧批次的审查与恢复)。下文的披露式推理属于独立用例。
 
 ## 披露式推理链怎样生成

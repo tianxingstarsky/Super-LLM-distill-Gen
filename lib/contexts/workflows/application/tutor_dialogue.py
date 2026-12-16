@@ -274,9 +274,10 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
             if delivery_note or role == "reviewer" or "error" in observation or tool_round > 1 or tool_retry == "recheck":
                 notice = {"more_tools_available": retry}
                 if not retry:
-                    notice["status"] = "Tool phase complete. Deliver the requested text now."
+                    field = "instruction" if "status" in observation else "status"
+                    notice[field] = "Tool phase complete. Deliver the requested text now."
                     if delivery_note and item is requests[-1]:
-                        notice["status"] += " " + delivery_note
+                        notice[field] += " " + delivery_note
             messages.append({"role": "tool", "tool_call_id": item["id"],
                              "content": _material(**observation, **notice)})
         if not retry:
