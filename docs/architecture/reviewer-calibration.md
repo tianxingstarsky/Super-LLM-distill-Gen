@@ -1,0 +1,48 @@
+# 数学评审的多轮校准与同题对照
+
+这里的学习发生在推理上下文中。模型权重保持不变。适用于本地单作者、编号推导、纯文字数学评审。教师返修与作者侧经验沿用[原路径](../../lib/contexts/workflows/README.md#证据核查与返修验收)。
+
+## 从实际分歧学习
+
+先按原题重新核查分歧。保留最早有问题的原句、可复算的证据和证据的适用范围。仅凭分数差不能确认哪方出错。把已核查的情况写进本地 `findings.json`。外层每组是一次对话，一组内允许对比多个例子。
+
+```json
+[
+  [{"case_id":"CASE_A","kind":"miss","evidence":"给出题目允许且违反原断言的取值，并注明最早出现该断言的位置。"}],
+  [{"case_id":"CASE_B","kind":"disputed","evidence":"记录两种读法及各自的依据，说明哪些前提无法从原稿得到。"}]
+]
+```
+
+示例中的说明要换成实际证据。漏检选 `miss`，误判选 `false_alarm`，位置缺失或错误选 `location`，证据或判定口径有争议选 `disputed`。即使首错位置正确，评语自身也会引入新的错误。此时选 `review_error`，说明哪段指控成立、哪段补充推断不成立，模型会针对评语复盘。
+
+每个题号必须唯一对应已完成的盲测收据。如果该批次已经用过笔记，必须用 `--parent` 指向当时的版本。下方使用占位符 `MODEL_ID`、`LOCAL_URL`、`SPLIT_DIR` 和 `NOTE_FILE`，分别表示同一模型、本地服务、ProcessBench 四份源文件所在目录和显式选中的笔记文件。
+
+```sh
+python -m lib.tutor_calibration coach --run .dataforge/previous --rounds findings.json --model MODEL_ID --local-url LOCAL_URL --output .dataforge/study
+```
+
+可重复提供 `--run`。程序逐题回放核验原稿与评语，把每轮的正式回复作为下一轮的上下文，最后另做一次归纳。原始请求、原生推理、原文和父收据单独保留。三组分歧需要四次模型请求。中断后用相同配置和目录继续，已确认的请求直接复用。出错未确认的请求不会自动重发。
+
+打开命令返回的摘要文件，检查 `note`。若有题面、答案、题号、预设裁决、无依据的经验或强制套路，先保留版本，不用于新题。可把具体问题写进 `mentor.txt`，单独修订一次。
+
+```sh
+python -m lib.tutor_calibration refine --parent NOTE_FILE --feedback mentor.txt --model MODEL_ID --local-url LOCAL_URL --output .dataforge/reconsider
+```
+
+修订只带旧笔记与本次反馈。之后遇到新证据，使用 `coach --parent NOTE_FILE` 在新目录开下一组，避免整个历史反复进入新请求。选择何时压缩由调用方决定。笔记文件名绑定内容摘要，保留同目录的对话记录。每次创建新批次前检查笔记及其直接来源，使用时将笔记冻结在任务清单中。旧批次不会跟随候选更新。提示词由 `review-calibration/1` 和 `numbered-reading/1` 分开持有。
+
+## 在没见过的题上验证
+
+```sh
+python -m lib.tutor_calibration sample --source SPLIT_DIR --seed 20261219 --per-group 2 --exclude .dataforge/past/blind.jsonl --output .dataforge/holdout
+python -m lib.tutor_dialogue --model MODEL_ID --local-url LOCAL_URL --task-profile configs/tutor-math-en.json --evidence-review --focused-steps --input .dataforge/holdout/blind.jsonl --output .dataforge/control
+python -m lib.tutor_dialogue --model MODEL_ID --local-url LOCAL_URL --task-profile configs/tutor-math-en.json --evidence-review --review-memory NOTE_FILE --input .dataforge/holdout/blind.jsonl --output .dataforge/trial
+python -m lib.tutor_calibration benchmark --control .dataforge/control --run .dataforge/trial --labels .dataforge/holdout/labels.json --output .dataforge/paired.json
+```
+
+- 重复传入 `--exclude` 排除其他历史输入。按题号与去空白、Unicode 规范化、忽略大小写的题面查重。题数不够时报错。该检查不能排除语义改写或模型预训练见过的题。
+- 两组使用同一套独立阅读任务，避免编辑示例把模型引向返工。试验组额外收到一组历史问答，内容为归纳请求和选中的笔记。证据、原文、标签和前一题的预测均不作为下一题的示例。历史题面再次命中笔记来源时拒绝派发。补核仍共用每题两次的上限。
+- 审查退出码 2 可能表示正确指出错稿。确认所有题目已有收据再评分。计分前核验两组的输入和配置是否一致，除开始时间和笔记外，清单不允许有差异。输出列出 `gained`、`lost`、`net_exact`、`correct_kept_delta` 和逐题变化。位置错、漏报、未决均不算命中。原标签争议在旁注解释，不修改分母。
+- 如果笔记不能提升同题表现，可保留为待验证候选，下一批只用 `--focused-steps`。没有按时间自动上线的最新笔记。调教、实测与实际采用是三个独立事件。
+
+借鉴 [Codex 的上下文压缩](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)对摘要与会话历史的区分。本地调用保留原始收据，沿用本地模型和槽位调度，不要求额外的云端会话。评分遵循 [ProcessBench 首错题意](https://github.com/QwenLM/ProcessBench/blob/main/code/templates/critique_template.txt)，小样本精确一致数不能等同于全榜分数。

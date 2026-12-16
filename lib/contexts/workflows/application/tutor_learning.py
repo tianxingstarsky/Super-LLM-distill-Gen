@@ -1,5 +1,38 @@
-"""Only an explicit assessment of a replayed author delivery may seed a memory proposal."""
+"""Keep reviewer calibration separate from independently assessed author memory."""
+import json
+
+from lib.prompts.workflow_tutor_evidence import CALIBRATE, CRITIC_DISTILL, CRITIC_FEEDBACK, DISTILL, REFINE_NOTE
 from ..domain.reasoning_bank import verdict_only
+
+
+def coach_reviewer(dialogue, rounds, *, prior=None, feedback=None):
+    """Revisit disagreements together, then carry only the transferable note across sessions."""
+    messages = [{"role": "system", "content": CALIBRATE}]
+    if prior:
+        messages.extend([{"role": "user", "content": DISTILL}, {"role": "assistant", "content": prior}])
+    critic_feedback = False
+    for index, exercises in enumerate([*rounds, None], 1):
+        if exercises is None:
+            prompt = REFINE_NOTE + "\n\n" + feedback if feedback else DISTILL
+            if critic_feedback:
+                prompt += "\n\n" + CRITIC_DISTILL
+        else:
+            prompt = json.dumps([dict(solution=row["draft"], problem=row["question"],
+                                      archived_reviews=row["reviews"], finding=row["kind"],
+                                      mentor_evidence=row["evidence"]) for row in exercises],
+                                ensure_ascii=False)
+            if any(row["kind"] == "review_error" for row in exercises):
+                prompt = CRITIC_FEEDBACK + "\n\n" + prompt
+                critic_feedback = True
+        messages.append({"role": "user", "content": prompt})
+        turn = dialogue.submit(index, "review_coach", list(messages), [])
+        message = turn["message"]
+        text = message.get("content")
+        if (turn["finish_reason"] != "stop" or message.get("tool_calls")
+                or not isinstance(text, str) or not text.strip()):
+            raise ValueError("Incomplete reviewer coaching turn")
+        messages.append({"role": "assistant", "content": text})
+    return messages[-1]["content"]
 
 
 def revision_observation(form, scores, case_id):

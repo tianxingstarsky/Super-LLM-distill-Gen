@@ -24,6 +24,20 @@ def benchmark_scores(predictions, labels):
                 cases=results)
 
 
+def paired_review_scores(control, trial):
+    """Count changes in exact agreement, keeping abstentions and the correct-draft subset visible."""
+    comparisons = []
+    for a, b in zip(control["cases"], trial["cases"], strict=True):
+        if (a["case_id"], a["expected"]) != (b["case_id"], b["expected"]):
+            raise ValueError("A paired review requires identical exercises and independent labels")
+        comparisons.append(dict(case_id=a["case_id"], expected=a["expected"], control=a["prediction"],
+                                trial=b["prediction"], change=int(b["exact"]) - int(a["exact"])))
+    gained = sum(row["change"] == 1 for row in comparisons)
+    lost = sum(row["change"] == -1 for row in comparisons)
+    return dict(control=control, trial=trial, gained=gained, lost=lost, net_exact=gained - lost,
+                correct_kept_delta=trial["correct_kept"] - control["correct_kept"], comparisons=comparisons)
+
+
 _TRANSITIONS = {
     ("failure", "success"): "corrected", ("success", "failure"): "regressed",
     ("success", "success"): "retained", ("failure", "failure"): "still_wrong",

@@ -12,6 +12,7 @@ from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_
 from lib.prompts.workflow_tutor_unit import UNIT_VERSION, challenge_messages, manager_instruction
 from lib.prompts.workflow_tutor_evidence import (
     PILOT as EVIDENCE_PILOT, STEP_REVIEW_VERSION, VERSIONS as EVIDENCE_VERSIONS, review_instruction,
+    numbered_review_messages,
 )
 from lib.prompts.workflow_tutor_task import (
     author_instruction, companion_turns, revision_request, uses_conversation_context, with_author_examples,
@@ -290,13 +291,17 @@ class RunTeacherElection:
                     passages = {label: marked_passages(draft) for label, draft in anonymous.items()}
                     if any(passages.values()):
                         material["marked_passages"] = passages
-                messages = review_messages("teacher", version=self.review_version,
-                                           demonstrations=review_lessons, task=self.task, **material)
-                if evidence_mode:
+                focused = indexed and evidence.get("focused_steps")
+                if focused:
+                    messages = numbered_review_messages(material, evidence.get("review_note"))
+                else:
+                    messages = review_messages("teacher", version=self.review_version,
+                                               demonstrations=review_lessons, task=self.task, **material)
+                if evidence_mode and not focused:
                     messages[0]["content"] = review_instruction(question, self.task, indexed=indexed,
                                                                  version=unit_version,
                                                                  step_review=evidence.get("step_review"))
-                elif unit:
+                elif unit and not evidence_mode:
                     messages[0]["content"] += "\n\n" + manager_instruction(question)
             else:
                 messages = [{"role": "system", "content": reviewer},

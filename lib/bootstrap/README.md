@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`tutor_dialogue.coach_tutor_reviews` 与逐题评审共用本机端点和并发调度。`tutor_dialogue` 在载入笔记时检查版本和调教收据。
+
 `tutor_dialogue.prepare_tutor_correction` 连接已审查的教师返修记录和披露式纠错训练目标。离线使用与配对导出见[工作流说明](../contexts/workflows/README.md#复用单教师的返修稿)。
 
 `open_conversation.expand_conversations` 将本机模型、共享排队和离线回放接入[开放对话扩写](../../docs/open-conversations.md)。

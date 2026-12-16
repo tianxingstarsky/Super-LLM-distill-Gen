@@ -5,7 +5,7 @@ from pathlib import Path
 
 from lib.bootstrap.guided_teacher_feedback import local_teacher_induction
 from lib.bootstrap.tutor_dialogue import (
-    inspect_tutor_revisions, learn_tutor_revision, sample_processbench,
+    coach_tutor_reviews, inspect_tutor_revisions, learn_tutor_revision, sample_processbench,
     score_tutor_benchmark, score_tutor_revisions,
 )
 
@@ -17,13 +17,27 @@ def main(argv=None):
     sample.add_argument("--source", required=True, type=Path)
     sample.add_argument("--seed", type=int, default=20261216)
     sample.add_argument("--per-group", type=int, default=1)
+    sample.add_argument("--exclude", type=Path, action="append", default=[], help="Previous blind JSONL, repeatable")
     sample.add_argument("--output", type=Path, required=True, help="New directory")
+    coach = actions.add_parser("coach", help="Revisit verified disagreements and propose a reviewer note")
+    coach.add_argument("--run", required=True, type=Path, action="append", help="One blind run, repeat as needed")
+    coach.add_argument("--rounds", required=True, type=Path, help="JSON array of groups of findings")
+    coach.add_argument("--parent", type=Path, help="Previously selected reviewer note")
+    refine = actions.add_parser("refine", help="Reconsider a compressed note without replaying old questions")
+    refine.add_argument("--parent", required=True, type=Path)
+    refine.add_argument("--feedback", required=True, type=Path, help="Mentor observations in plain text")
+    for action in (coach, refine):
+        action.add_argument("--output", required=True, type=Path, help="New coaching directory or matching checkpoint")
+        action.add_argument("--model", required=True)
+        action.add_argument("--local-url", required=True)
+        action.add_argument("--max-tokens", type=int)
     for name in ("benchmark", "inspect", "score", "learn"):
         command = actions.add_parser(name)
         command.add_argument("--run", required=True, type=Path)
         command.add_argument("--output", type=Path, required=True, help="New JSON file")
         if name == "benchmark":
             command.add_argument("--labels", type=Path, required=True)
+            command.add_argument("--control", type=Path, help="Also compare a matching focused run without the note")
         if name in ("score", "learn"):
             command.add_argument("--assessments", type=Path, required=True)
         if name == "learn":
@@ -35,15 +49,24 @@ def main(argv=None):
             command.add_argument("--max-tokens", type=int, default=250000)
             command.add_argument("--parent")
     args = parser.parse_args(argv)
+    if args.action in ("coach", "refine"):
+        learning = args.action == "coach"
+        path = coach_tutor_reviews(runs=args.run if learning else [],
+                                   rounds=json.loads(args.rounds.read_text(encoding="utf-8-sig")) if learning else [],
+                                   feedback=None if learning else args.feedback.read_text(encoding="utf-8-sig"),
+                                   output=args.output, model=args.model, local_url=args.local_url,
+                                   max_tokens=args.max_tokens, parent=args.parent)
+        print(path)
+        return 0
     if args.output.exists():
         parser.error("Choose an unused output path")
     if args.action == "sample":
-        sample_processbench(args.source, args.output, seed=args.seed, per_group=args.per_group)
+        sample_processbench(args.source, args.output, seed=args.seed, per_group=args.per_group, exclude=args.exclude)
         return 0
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.action == "benchmark":
-        result = score_tutor_benchmark(args.run, args.labels)
+        result = score_tutor_benchmark(args.run, args.labels, control=args.control)
     elif args.action == "inspect":
         result = inspect_tutor_revisions(args.run)
     else:

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import time
 from types import SimpleNamespace
+import unicodedata
 
 from filelock import FileLock
 
@@ -22,6 +23,7 @@ from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTO
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
 from lib.prompts.workflow_tutor_unit import INITIAL_UNIT_VERSION, UNIT_VERSION
 from lib.prompts.workflow_tutor_evidence import (
+    CALIBRATION_VERSION, FOCUSED_STEPS,
     STEP_REVIEW_VERSION, STEP_VERSIONS, VERSION as EVIDENCE_VERSION, VERSIONS as EVIDENCE_VERSIONS,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
@@ -39,6 +41,11 @@ def _read(path):
 
 def _digest(value):
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def question_key(question):
+    normalized = unicodedata.normalize("NFKC", question).casefold()
+    return _digest("".join(normalized.split()))
 
 
 def _now():
@@ -361,6 +368,12 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
             raise ValueError("Unknown step review protocol")
         evidence["step_review"] = manifest["step_review"]
         evidence["verify_prefix"] = manifest.get("verify_prefix", False)
+    if "focused_steps" in manifest:
+        if manifest["focused_steps"] != FOCUSED_STEPS or "step_review" not in evidence:
+            raise ValueError("Unknown focused reading protocol")
+        evidence["focused_steps"] = True
+        if "review_memory" in manifest:
+            evidence["review_note"] = manifest["review_memory"]["note"]
     return election.run(case["question"], lessons=manifest["lessons"],
                         unit_version=manifest.get("work_unit"),
                         initial_challenge=manifest.get("initial_challenge", False),
@@ -402,7 +415,7 @@ def replay_teacher_case(directory, manifest, case):
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
                     notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False,
-                    evidence_review=False, effort=None, verify_prefix=False):
+                    evidence_review=False, effort=None, verify_prefix=False, focused_steps=False, review_memory=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -423,6 +436,9 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             raise ValueError("Choose high or xhigh reasoning effort")
         evidence_review = evidence_review or previous.get("work_unit") in EVIDENCE_VERSIONS
         verify_prefix = verify_prefix or previous.get("verify_prefix", False)
+        if review_memory is None:
+            review_memory = previous.get("review_memory")
+        focused_steps = focused_steps or bool(previous.get("focused_steps")) or review_memory is not None
         self_challenge = self_challenge or previous.get("initial_challenge", False) or (
             "work_unit" in previous and not evidence_review)
         if (self_challenge or evidence_review) and not environment:
@@ -441,6 +457,16 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         imported = all("teacher_work" in case for case in cases)
         if verify_prefix and (not evidence_review or self_challenge or not all("step_count" in c for c in cases)):
             raise ValueError("Prefix checking requires blind steps with --evidence-review and no initial challenge")
+        if focused_steps:
+            if (not evidence_review or self_challenge or prefix or not all("step_count" in c for c in cases)):
+                raise ValueError("Focused reading requires numbered evidence review without other demonstrations")
+            if review_memory is not None:
+                if (review_memory["version"] != CALIBRATION_VERSION or review_memory["model"] != endpoint.model
+                        or review_memory["profile"] != _digest(task)):
+                    raise ValueError("Incompatible reviewer calibration")
+                seen = set(review_memory["questions"])
+                if any(question_key(case["question"]) in seen for case in cases):
+                    raise ValueError("Calibration question cannot be measured as a fresh exercise")
         if max_calls is None:
             default_calls = 2 if (self_challenge or evidence_review) and imported and not repair_existing else DEFAULT_MAX_CALLS
             max_calls = previous["max_calls"] if resuming else default_calls
@@ -516,6 +542,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                         raise ValueError("Indexed evaluation only accepts frozen drafts")
                     if not resuming or "step_review" in previous:
                         manifest["step_review"] = previous.get("step_review", STEP_REVIEW_VERSION)
+                    if focused_steps:
+                        manifest["focused_steps"] = FOCUSED_STEPS
+                        if review_memory is not None:
+                            manifest["review_memory"] = review_memory
                     if verify_prefix:
                         if max_calls != 2:
                             raise ValueError("Reserve exactly two calls for prefix checking")

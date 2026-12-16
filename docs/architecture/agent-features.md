@@ -1,5 +1,7 @@
 # Agent 功能与维护入口
 
+[数学评审的多轮校准](reviewer-calibration.md) 使用 `workflow_tutor_evidence`、`tutor_learning.coach_reviewer` 与 `tutor_calibration`。批次只读显式试用的笔记，作者经验单独管理。
+
 `answer-delivery/3` 的开放回答示范、完整核查与仅看正文的对照练习在 `lib/prompts/answer_delivery.py`。工作流先确定双模式交付，再按创建时的选择冻结练习。回改开放对话早期发言时，由 `dialogue_revision_recipe` 选择 `earlier_open_reply`，保留后续轮次原有的示例。工具和普通 JSON 两种评审通道各自沿用其提交方式。文档初次出题的行号与对话设计示例在 `workflow_native_examples.py` 的 `reading_design_practice_v2`，仅匹配已开启示范的内置资料阅读批次，不带入追问、返稿和训练正文。
 
 原生双模式的回答与复核提示归 `lib/prompts/answer_delivery.py`。审核域的 `answer_delivery.py` 校验逐轮证据位置，`ReviewGuidedAnswer` 协调原生节点的定点修改。开放问答本地入口由 `guide_open_conversation.py` 处理已给定问题。两条路径共用数据集域的 `paired_training_records`，只对已通过验收的回答生成两种训练视图。回归见 `tests/test_guided_review.py`、`tests/test_open_conversation.py`。

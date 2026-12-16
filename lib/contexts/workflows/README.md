@@ -265,6 +265,8 @@ python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks
 
 ### 证据核查与返修验收
 
+分歧复盘与新题对照见[评审上下文校准](../../../docs/architecture/reviewer-calibration.md)。普通作者任务沿用原经验路径。
+
 用于本地纯文字数学单作者任务。启动前准备兼容的本地模型服务。把 `MODEL_ID` 换成实际模型标识。新题 JSONL 每条有 `case_id` 和 `question`，可加 `reference`（数值请用整数或字符串），有独立解法时再加 `worked_solution`。旧稿放在 `teacher_work`。带编号的外部盲测使用另一份输入，只传问题、编号和 `steps` 数组。
 
 ```sh

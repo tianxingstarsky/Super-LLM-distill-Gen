@@ -36,6 +36,10 @@ def main():
                           "check disputed feedback on demand. Combine with --self-challenge for an initial critique.")
     cli.add_argument("--verify-prefix", action="store_true",
                      help="On numbered blind steps, independently check the prefix preceding a reported error once.")
+    cli.add_argument("--focused-steps", action="store_true",
+                     help="Use the dedicated numbered-solution reader without author editing examples.")
+    cli.add_argument("--review-memory", type=Path,
+                     help="Explicitly select a reviewed calibration proposal for new numbered solutions only.")
     cli.add_argument("--effort", choices=("high", "xhigh"),
                      help="Reasoning effort for thinking turns. Defaults to high. Resume uses the frozen setting.")
     cli.add_argument("--self-challenge", action="store_true",

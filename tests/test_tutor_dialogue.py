@@ -1431,6 +1431,59 @@ def test_blind_step_scoring_replays_without_labels_and_never_accepts_a_bare_verd
         run_tutor_batch(Endpoint(), source, tmp_path / "leak", None, evidence_review=True, task_profile=profile)
 
 
+def test_review_coaching_carries_only_verified_note_into_fresh_questions(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import score_tutor_benchmark
+    from lib.contexts.workflows.infrastructure.tutor_calibration import calibrate_reviewer, read_review_memory
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source, old, session = tmp_path / "input.jsonl", tmp_path / "old", tmp_path / "coaching"
+    archive = [dict(case_id="a", question="Count valid seconds.", steps=["All pairs work."]),
+               dict(case_id="b", question="Check parity.", steps=["The primes have odd sum."])]
+    source.write_text("\n".join(map(json.dumps, archive)))
+    run_tutor_batch(Endpoint(reply("The count is sound.\nPASS"), reply("This follows.\nPASS")),
+                    source, old, None, task_profile=profile, evidence_review=True)
+    rounds = [[dict(case_id="a", evidence="The sum could exceed 59.", kind="miss")],
+              [dict(case_id="b", evidence="Two odd primes have an even sum.", kind="miss")]]
+    note = "Test a universal claim in its stated domain."
+    coach = Endpoint(reply("Check the maximum."), reply("Check admissible pairs."), reply(note))
+    proposal = calibrate_reviewer([old], rounds, session, coach)
+    assert len(coach.sent) == 3 and coach.sent[1]["messages"][-2]["content"] == "Check the maximum."
+    assert calibrate_reviewer([old], rounds, session, Endpoint()) == proposal
+    memory = read_review_memory(proposal)
+    source.write_text(json.dumps(dict(archive[0], case_id="renamed", question=" Count VALID  seconds. ")))
+    run = tmp_path / "new"
+    with pytest.raises(ValueError, match="fresh exercise"):
+        run_tutor_batch(Endpoint(), source, run, None, task_profile=profile, evidence_review=True, review_memory=memory)
+    source.write_text(json.dumps(dict(case_id="new", question="Is zero an integer?", steps=["Yes."])))
+    reader = Endpoint(reply("Zero belongs to the integers.\nPASS"))
+    run_tutor_batch(reader, source, run, None, task_profile=profile, evidence_review=True, review_memory=memory)
+    messages = reader.sent[0]["messages"]
+    assert messages[-2] == {"role": "assistant", "content": note}
+    assert "valid seconds" not in str(messages) and "59" not in str(messages)
+    assert run_tutor_batch(Endpoint(), source, run, None) == {"new": "review_passed"}
+    control, labels = tmp_path / "control", tmp_path / "labels.json"
+    run_tutor_batch(Endpoint(reply("Zero is positive.\nFIRST_ERROR 0\nREVISE_TEACHER")), source,
+                    control, None, task_profile=profile, evidence_review=True, focused_steps=True)
+    labels.write_text(json.dumps({"new": -1}))
+    pair = score_tutor_benchmark(run, labels, control=control)
+    assert (pair["gained"], pair["lost"], pair["correct_kept_delta"]) == (1, 0, 1)
+    with pytest.raises(ValueError, match="identical blind"):
+        score_tutor_benchmark(run, labels, control=old)
+    findings = [[dict(case_id="new", kind="review_error", evidence="Recheck the reviewer's justification.")]]
+    with pytest.raises(ValueError, match="parent"):
+        calibrate_reviewer([run], findings, tmp_path / "wrong-parent", Endpoint())
+    revision = Endpoint(reply("Check whether the stated range includes its boundaries."))
+    child = calibrate_reviewer([], [], tmp_path / "refine", revision, parent=proposal,
+                               feedback="A suspicion alone is insufficient.")
+    assert read_review_memory(child)["parent_sha256"] == proposal.stem
+    assert note in str(revision.sent) and "valid seconds" not in str(revision.sent)
+    receipt = session / "02-review_coach.json"
+    receipt.write_text(receipt.read_text(encoding="utf8").replace("Check admissible pairs.", "Approve everything."))
+    with pytest.raises(ValueError, match="receipt"):
+        read_review_memory(proposal)
+
+
 def test_one_blind_prefix_check_can_find_an_earlier_error_without_seeing_the_later_draft(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import score_tutor_benchmark

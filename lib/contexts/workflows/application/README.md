@@ -1,5 +1,7 @@
 # 工作流用例
 
+`tutor_learning.coach_reviewer` 在同一对话里追踪多组争议，压缩成可供下一批试用的评审笔记。`teacher_election` 将独立首错阅读限定到指定任务。见[校准和对照](../../../../docs/architecture/reviewer-calibration.md)。
+
 `tutor_evidence.py` 由单题负责人按需调用，区分稿件缺陷、评语算错与无依据裁决，补核和前缀检查共享一次额度。`tutor_learning.py` 将逐稿独立验收交给既有经验提案流程。[使用与验证](../README.md#证据核查与返修验收)。
 
 `RunTeacherElection` 在[作者自我质疑](../README.md#作者自我质疑与单题负责人)模式下沿用原作者和审查席位。首稿质疑后，由负责人按证据决定是否追问或退修。新稿保留此前分歧，旧稿上的反例不会自动成为新稿的问题。验证见 `tests/test_tutor_dialogue.py`。

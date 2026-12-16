@@ -5,24 +5,56 @@ from pathlib import Path
 import random
 from types import SimpleNamespace
 
-from lib.prompts.workflow_tutor_evidence import STEP_REVIEW_VERSION, VERSIONS
+from filelock import FileLock
+
+from lib.io_utils import atomic_json
+from lib.prompts.workflow_tutor_evidence import CALIBRATION_VERSION, STEP_REVIEW_VERSION, VERSIONS
+from ..application.tutor_learning import coach_reviewer
 from ..domain.tutor_assessment import first_error, ordered_step_verdict
-from ..domain.tutor_calibration import benchmark_scores, correction_scores
-from .tutor_dialogue_records import RecordedDialogue, _digest, _read, _teacher_case, replay_teacher_case
+from ..domain.tutor_calibration import benchmark_scores, correction_scores, paired_review_scores
+from .tutor_dialogue_records import RecordedDialogue, _digest, _read, _teacher_case, question_key, replay_teacher_case
 
 
-def sample_processbench(source, output, *, seed, per_group=1):
+def sample_processbench(source, output, *, seed, per_group=1, exclude=()):
     """Prepare disjoint model input and label files from the official four JSON splits."""
     if type(per_group) is not int or per_group < 1:
         raise ValueError("Select at least one item per group")
     items, questions, labels = [], [], {}
+    seen_ids, seen_questions, prior_files = set(), set(), []
+    for path in exclude:
+        raw = Path(path).read_bytes()
+        prior_files.append(sha256(raw).hexdigest())
+        for line in raw.decode("utf-8-sig").splitlines():
+            row = json.loads(line)
+            seen_ids.add(row["case_id"])
+            seen_questions.add(question_key(row["question"]))
     for i, split in enumerate(("gsm8k", "math", "olympiadbench", "omnimath")):
         raw = (Path(source) / (split + ".json")).read_bytes()
         digest = sha256(raw).hexdigest()
         data = json.loads(raw)
         for correct in (False, True):
             group = sorted((r for r in data if (r["label"] == -1) == correct), key=lambda r: r["id"])
-            for row in random.Random(seed + 2 * i + correct).sample(group, per_group):
+            rng = random.Random(seed + 2 * i + correct)
+            # Preserve the original draw. Only replace collisions, never sample by model score.
+            selected = rng.sample(group, per_group)
+            if prior_files:
+                drawn = {r["id"] for r in selected}
+                extras = [r for r in group if r["id"] not in drawn]
+                rng.shuffle(extras)
+                candidates = selected + extras
+                selected = []
+                for row in candidates:
+                    key = question_key(row["problem"])
+                    if row["id"] in seen_ids or key in seen_questions:
+                        continue
+                    seen_questions.add(key)
+                    seen_ids.add(row["id"])
+                    selected.append(row)
+                    if len(selected) == per_group:
+                        break
+                if len(selected) != per_group:
+                    raise ValueError(f"Too few fresh exercises in {split}")
+            for row in selected:
                 key = row["id"]
                 if key in labels:
                     raise ValueError("Duplicate ProcessBench ID")
@@ -36,7 +68,10 @@ def sample_processbench(source, output, *, seed, per_group=1):
         for row in questions:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
     (output / "labels.json").write_text(json.dumps(labels, sort_keys=True), encoding="utf-8")
-    (output / "selection.json").write_text(json.dumps(dict(seed=seed, items=items)), encoding="utf-8")
+    selection = dict(seed=seed, items=items)
+    if prior_files:
+        selection["excluded_inputs_sha256"] = prior_files
+    (output / "selection.json").write_text(json.dumps(selection), encoding="utf-8")
 
 
 def _batch(run, *, indexed):
@@ -48,6 +83,100 @@ def _batch(run, *, indexed):
                     or any("reference" in c or "revision" in c for c in manifest["cases"])):
         raise ValueError("Benchmark requires blind review without revisions or references")
     return manifest
+
+
+def _coaching_plan(sources, rounds, endpoint, prior):
+    if not isinstance(rounds, list) or not rounds:
+        raise ValueError("Supply one or more rounds of review findings")
+    batches = [(Path(path), _batch(Path(path), indexed=True)) for path in sources]
+    profiles = {_digest(m["task_profile"]) for _, m in batches}
+    if len(profiles) != 1 or any(m["model"] != endpoint.model for _, m in batches):
+        raise ValueError("Review coaching requires the same model and task profile")
+    profile = profiles.pop()
+    if prior and (prior["profile"] != profile or prior["model"] != endpoint.model):
+        raise ValueError("Incompatible parent review calibration")
+    seen = set(prior["questions"] if prior else ())
+    lessons = []
+    for group in rounds:
+        if not isinstance(group, list) or not group:
+            raise ValueError("Each coaching round needs verified cases")
+        exercises = []
+        for item in group:
+            if (not isinstance(item, dict)
+                    or item.get("kind") not in ("miss", "false_alarm", "location", "disputed", "review_error")
+                    or not isinstance(item.get("evidence"), str) or not item["evidence"].strip()):
+                raise ValueError("Explain the disagreement with independent evidence")
+            matches = [(path, m, c) for path, m in batches for c in m["cases"] if c["case_id"] == item.get("case_id")]
+            if len(matches) != 1:
+                raise ValueError("Unknown or ambiguous calibration exercise")
+            path, manifest, case = matches[0]
+            if "review_memory" in manifest and manifest["review_memory"] != prior:
+                raise ValueError("Select the frozen reviewer note from this run as the parent")
+            key = question_key(case["question"])
+            if key in seen:
+                raise ValueError("Duplicate calibration question")
+            seen.add(key)
+            outcome, receipts = replay_teacher_case(path, manifest, case)
+            exercises.append(dict(case_id=case["case_id"], receipts=outcome["receipts"],
+                                  question=case["question"], draft=case["teacher_work"],
+                                  reviews=[r["response"]["choices"][0]["message"]["content"] for r in receipts],
+                                  kind=item["kind"], evidence=item["evidence"]))
+        lessons.append(exercises)
+    return dict(version=CALIBRATION_VERSION, model=endpoint.model, max_tokens=endpoint.cap,
+                profile=profile, parent=prior, rounds=lessons, questions=sorted(seen))
+
+
+def _distill(directory, plan, endpoint, *, replay):
+    port = RecordedDialogue(directory, endpoint, replay_only=replay, effort="high")
+    parent = plan["parent"]
+    note = coach_reviewer(port, plan["rounds"], prior=parent["note"] if parent else None,
+                          feedback=plan.get("feedback"))
+    if len(port.previous) > len(port.chain):
+        raise ValueError("Unexpected review coaching receipts")
+    return dict(version=plan["version"], model=endpoint.model, profile=plan["profile"], note=note,
+                questions=plan["questions"], plan_sha256=_digest(plan), receipts=port.chain,
+                parent_sha256=_digest(parent) if parent else None)
+
+
+def read_review_memory(path):
+    """Select an explicit, content-addressed proposal. No implicit 'latest' or model writes."""
+    path = Path(path)
+    memory = _read(path)
+    plan = _read(path.parent / "coaching.json")
+    if (path.name != _digest(memory) + ".json" or plan.get("version") != CALIBRATION_VERSION
+            or memory.get("plan_sha256") != _digest(plan)):
+        raise ValueError("Changed reviewer calibration")
+    endpoint = SimpleNamespace(model=plan["model"], cap=plan["max_tokens"])
+    if _distill(path.parent, plan, endpoint, replay=True) != memory:
+        raise ValueError("Changed reviewer evidence")
+    return memory
+
+
+def calibrate_reviewer(sources, rounds, directory, endpoint, *, parent=None, feedback=None):
+    prior = read_review_memory(parent) if parent else None
+    if feedback is not None:
+        if not prior or prior["model"] != endpoint.model or not feedback.strip() or sources or rounds:
+            raise ValueError("Refining a note requires its original model, a parent and feedback only")
+        plan = dict(version=CALIBRATION_VERSION, model=endpoint.model, max_tokens=endpoint.cap,
+                    profile=prior["profile"], parent=prior, rounds=[], questions=prior["questions"],
+                    feedback=feedback.strip())
+    else:
+        plan = _coaching_plan(sources, rounds, endpoint, prior)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with FileLock(directory / "batch.lock", timeout=0):
+        frozen = directory / "coaching.json"
+        if frozen.exists() and _read(frozen) != plan:
+            raise ValueError("Cannot change a frozen reviewer calibration")
+        if not frozen.exists():
+            atomic_json(frozen, plan)
+        memory = _distill(directory, plan, endpoint, replay=False)
+        path = directory / (_digest(memory) + ".json")
+        if not path.exists():
+            atomic_json(path, memory)
+        elif _read(path) != memory:
+            raise ValueError("Changed reviewer calibration")
+        return path
 
 
 def _reread_step_order(run, manifest, case, receipts):
@@ -71,9 +200,7 @@ def _reread_step_order(run, manifest, case, receipts):
     return None
 
 
-def score_tutor_benchmark(run, labels):
-    run = Path(run)
-    manifest = _batch(run, indexed=True)
+def _predictions(run, manifest):
     predictions = []
     for case in manifest["cases"]:
         outcome, receipts = replay_teacher_case(run, manifest, case)
@@ -84,7 +211,27 @@ def score_tutor_benchmark(run, labels):
         predictions.append(dict(case_id=case["case_id"], step_count=case["step_count"],
                                 original_prediction=review.get("first_error"), prediction=prediction,
                                 status=outcome["status"], calls=len(receipts), receipts=outcome["receipts"]))
-    return dict(manifest_sha256=_digest(manifest), **benchmark_scores(predictions, _read(Path(labels))))
+    return predictions
+
+
+def score_tutor_benchmark(run, labels, *, control=None):
+    run = Path(run)
+    manifest = _batch(run, indexed=True)
+    trial_rows = _predictions(run, manifest)
+    if control is not None:
+        control = Path(control)
+        before = _batch(control, indexed=True)
+        if ("review_memory" in before or "review_memory" not in manifest
+                or {k: v for k, v in before.items() if k != "started"} !=
+                   {k: v for k, v in manifest.items() if k not in ("started", "review_memory")}):
+            raise ValueError("Compare identical blind runs differing only by the reviewer note")
+        control_rows = _predictions(control, before)
+    expected = _read(Path(labels))
+    trial = dict(manifest_sha256=_digest(manifest), **benchmark_scores(trial_rows, expected))
+    if control is None:
+        return trial
+    baseline = dict(manifest_sha256=_digest(before), **benchmark_scores(control_rows, expected))
+    return paired_review_scores(baseline, trial)
 
 
 def inspect_tutor_revisions(run):

@@ -1,5 +1,7 @@
 # 架构维护记录
 
+[数学评审的多轮校准](reviewer-calibration.md) 说明如何从分歧提炼候选笔记、冻结未见题并做同题对照。
+
 [数学工作单元的改造计划与验收](tutor-evidence-acceptance.md) 说明答案边界、自我质疑、元验证、纠错追踪和外部评测。
 
 已有 Agent 轨迹的流程与 CoT 编辑、免重放的一致性边界、Google 经验与官方样本见 [Agent 轨迹优化](agent-trajectory-evolution-2026-11-03.md)。原工具与最终答案保持归属，待确认的流程建议不冒充已执行结果。

@@ -6,7 +6,8 @@ from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_C
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
 from lib.contexts.workflows.infrastructure.tutor_calibration import (
-    inspect_tutor_revisions, sample_processbench, score_tutor_benchmark, score_tutor_revisions,
+    calibrate_reviewer, inspect_tutor_revisions, read_review_memory, sample_processbench,
+    score_tutor_benchmark, score_tutor_revisions,
 )
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import (
     build_tutor_prefix, compare_tutor_reviews, prepare_tutor_continuation, prepare_tutor_correction,
@@ -22,7 +23,7 @@ from .guided_answers import _native_slot_pool
 __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint",
            "prepare_tutor_continuation", "prepare_tutor_correction", "prepare_tutor_math_target",
            "preview_tutor_reasoning_edit", "inspect_tutor_revisions", "sample_processbench",
-           "score_tutor_benchmark", "score_tutor_revisions", "learn_tutor_revision",
+           "score_tutor_benchmark", "score_tutor_revisions", "learn_tutor_revision", "coach_tutor_reviews",
            "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 
@@ -67,31 +68,42 @@ def geometry_companion(*, run, output, selected, **settings):
                               prepare=companion_input, render=render_companion)
 
 
+def _local_tutor(model, local_url, output, max_tokens, runtime_root=None):
+    if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("The tutor dialogue runs on a local server only")
+    root = Path(runtime_root or Path.cwd())
+    url = local_url.rstrip("/").removesuffix("/v1")
+    endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
+                             pool=_native_slot_pool(root, url, slots=1))
+    endpoint.validate()
+    endpoint.configure_output(output, max_tokens)
+    return endpoint
+
+
+def coach_tutor_reviews(*, runs, rounds, output, model, local_url, parent=None, max_tokens=None, feedback=None):
+    endpoint = _local_tutor(model, local_url, output, max_tokens)
+    return calibrate_reviewer(runs, rounds, output, endpoint, parent=parent, feedback=feedback)
+
+
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None,
                    task_profile=None, revise_from=None, agent_environment=None, repair_existing=False,
                    teacher_memory=None, memory_bank=None, self_challenge=False, evidence_review=False, effort=None,
-                   verify_prefix=False):
-    if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("The tutor dialogue runs on a local server only")
+                   verify_prefix=False, focused_steps=False, review_memory=None):
     if notebook and agent_environment:
         raise ValueError("Use --agent-environment instead of --notebook")
     check = make_notebook() if notebook else None
-    url = local_url.rstrip("/").removesuffix("/v1")
+    calibration = read_review_memory(review_memory) if review_memory else None
     memory = None
     if teacher_memory is not None:
         from .google_reasoning_bank import google_reasoning_bank_application
         bank = memory_bank or google_reasoning_bank_application()
         identifier, number = teacher_memory
         memory = select_tutor_memory(bank.experience.get_version(identifier), int(number))
-    root = Path(runtime_root or Path.cwd())
-    endpoint = TutorEndpoint(url, model, None, MIN_OUTPUT, local=True, context=MIN_CONTEXT,
-                             pool=_native_slot_pool(root, url, slots=1))
-    endpoint.validate()
-    endpoint.configure_output(output, max_tokens)
+    endpoint = _local_tutor(model, local_url, output, max_tokens, runtime_root)
     return run_tutor_batch(endpoint, input_path, output, prefix, max_calls, review_mode=review_mode,
                            answers=answers, teacher_drafts=teacher_drafts, notebook=check,
                            task_profile=task_profile, revise_from=revise_from, environment=agent_environment,
                            notebook_factory=make_notebook, repair_existing=repair_existing, teacher_memory=memory,
                            self_challenge=self_challenge, evidence_review=evidence_review, effort=effort,
-                           verify_prefix=verify_prefix)
+                           verify_prefix=verify_prefix, focused_steps=focused_steps, review_memory=calibration)
