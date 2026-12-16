@@ -7,6 +7,36 @@ from lib.contexts.training.infrastructure.filesystem import file_sha, write_json
 from lib.contexts.training.infrastructure.qwen35_weights import load
 
 
+def test_full_sft_grouped_attention_on_cuda_without_flash():
+    """The native GQA math path ran out of memory on a long 8-query, 2-KV training row."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported() or torch.backends.cuda.is_flash_attention_available():
+        pytest.skip("requires a BF16 CUDA build without FlashAttention")
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from lib.contexts.training.infrastructure.full_sft_attention import full_sft_attention
+
+    torch.manual_seed(47)
+
+    def heads(count):
+        return torch.randn(1, 127, count, 256, device="cuda", dtype=torch.bfloat16).transpose(1, 2).requires_grad_()
+
+    inputs = (heads(8), heads(2), heads(2))
+    tangent = torch.randn_like(inputs[0])
+
+    def compute():
+        attention = torch.nn.functional.scaled_dot_product_attention(
+            *inputs, is_causal=True, enable_gqa=True, scale=0.06
+        )
+        return (attention.detach(), *torch.autograd.grad(attention, inputs, tangent))
+
+    with sdpa_kernel(SDPBackend.MATH):
+        reference = compute()
+    with full_sft_attention(), sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+        actual = compute()
+    for expected, output in zip(reference, actual, strict=True):
+        assert (expected.float() - output.float()).norm() < 0.01 * expected.float().norm()
+
+
 def test_blockwise_supervision_matches_native_loss_and_all_tied_language_gradients():
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")

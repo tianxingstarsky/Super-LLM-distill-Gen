@@ -40,8 +40,12 @@ def full_sft_application():
     def train(*args, **kwargs):
         import json
         from lib.contexts.training.infrastructure.full_language import train_full_language
+        from lib.contexts.training.infrastructure.full_sft_attention import full_sft_attention
 
-        return train_full_language(*args, **kwargs, progress=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True))
+        with full_sft_attention():
+            return train_full_language(
+                *args, **kwargs, progress=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True)
+            )
 
     return RunFullSft(partial(prepare_full_sft, encoder_factory=qwen35_training_encoder,
                               tokenizer_factory=tokenizer), train)
