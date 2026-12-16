@@ -92,10 +92,12 @@ def _review_excerpts(teacher_work, student_answer):
     return excerpts
 
 
-def _decision(line):
+def _decision(line, *, source_review=False):
     decision = line.strip().removeprefix("决定：").strip()
     if decision.startswith("**") and decision.endswith("**"):
         decision = decision[2:-2]
+    if source_review and decision == "HOLD_SOURCE":
+        return decision
     return decision if decision in {"PASS", "REVISE_TEACHER", "REVISE_STUDENT"} else None
 
 
@@ -120,7 +122,7 @@ def _blind_order(question, candidates):
     return {letter: unique[text] for letter, text in zip("ABC", ordered)}
 
 
-_PICK = re.compile(r"(PASS|REVISE_TEACHER|REVISE_STUDENT)\s+([A-Z])")
+_PICK = re.compile(r"(PASS|REVISE_TEACHER|REVISE_STUDENT|HOLD_SOURCE)\s+([A-Z])")
 
 
 def _pick(line):
@@ -130,7 +132,8 @@ def _pick(line):
     return _PICK.fullmatch(line)
 
 
-def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept_labeled_revise=False):
+def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept_labeled_revise=False,
+            source_review=False):
     feedback, _, verdict = text.strip().rpartition("\n")
     if labels:
         # Only an explicit, single-author profile can route a bare ownerless
@@ -142,7 +145,8 @@ def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept
                 verdict = "REVISE_TEACHER"
         # Only a sole draft has an unambiguous owner without a letter. Keep the
         # same checks for a conflicting decision or missing grounds below.
-        if bind_single and len(labels) == 1 and verdict.strip() in {"PASS", "REVISE_TEACHER"}:
+        if bind_single and len(labels) == 1 and (
+                verdict.strip() in {"PASS", "REVISE_TEACHER"} or source_review and verdict.strip() == "HOLD_SOURCE"):
             verdict = f"{verdict.strip()} {next(iter(labels))}"
         if wrapped_label and verdict.strip() in labels:
             # Accept only a complete, unambiguous final decision and its own label.
@@ -152,8 +156,9 @@ def _review(text, labels=None, *, wrapped_label=False, bind_single=False, accept
         if not pick or pick[2] not in labels or any(_pick(line) for line in feedback.splitlines()):
             return None
         verdict = pick[1]
-    decision = _decision(verdict)
-    if not decision or not feedback.strip() or any(_decision(line) for line in feedback.splitlines()):
+    decision = _decision(verdict, source_review=source_review)
+    if not decision or not feedback.strip() or any(_decision(line, source_review=source_review)
+                                                   for line in feedback.splitlines()):
         return None
     review = {"decision": decision, "feedback": feedback.strip()}
     if labels:

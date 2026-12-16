@@ -1,5 +1,28 @@
 # 工作流
 
+## 数值题入库
+
+单教师、纯文本数学任务可以对首稿和返修稿使用同一个离线入口。传入原始题目和独立保存的参考值。函数回放收据，不再请求模型。
+
+```python
+from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+from lib.contexts.datasets.contracts import paired_training_records
+
+row = prepare_tutor_math_target(
+    "runs/math", case_id="square", question="What is seven squared?", reference="49",
+)
+if row["status"] == "eligible":
+    thinking, direct = paired_training_records(row)
+    for view in (thinking, direct):
+        view["guided_training_target"] = row["guided_training_target"]
+else:
+    print(row["reason"])
+```
+
+首稿只用原题作输入。返修稿保留该题实际收到的前稿和反馈，旧稿不参与监督。另开批次返修时传入 `parent` 指向原批次。数值冲突、多个不同的候选结果、缺少题设和引用后台指令需要分别处理，不能把示例中的数字当作所求值。`eligible` 表示这组检查通过，复杂证明仍需要独立核对。
+
+若最后一次审查只有决定、没有依据，原批次保持 `invalid_review`。可从原批次提取完全相同的 `case_id`、`question` 和 `teacher_work`，以相同模型、配置和环境单独审查一次（`--max-calls 1`）。将该审查目录作为 `replacement_review` 传入上面的入口。只接受两套收据均可回放且新审查有依据的结果。已经明确退回的稿件不能走此路径。
+
 ## 复用单教师的返修稿
 
 数值题的 `conversation/1` 纯文本任务可从已复审的返修稿构造一道披露式纠错题。使用独立保存的题目与参考值离线读取，参考值不进入生成请求。

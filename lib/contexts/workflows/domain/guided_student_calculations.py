@@ -109,20 +109,20 @@ _ATTRIBUTED_CALCULATION = re.compile(
     r"|\b(?:according to|quoted|reported|asserts?|argues?)\b", re.I)
 
 
-def asserted_arithmetic_errors(text, *, quoted_spans=(), question="", check_result_expressions=False):
-    """Report refuted literal equalities with exact public offsets. Silence certifies no claim."""
-    if (("=" not in text and not (check_result_expressions and "(" in text)) or _NONSTANDARD_NUMBERS.search(question)
-            or any(mark in text for mark in ("`", "~~~"))):
-        return []
-    exclusions = [*quoted_spans, *(m.span() for m in _QUOTED.finditer(text))]
-    errors = []
+def quoted_ranges(text):
+    return [match.span() for match in _QUOTED.finditer(text)]
+
+
+def arithmetic_statements(text, question):
+    """Share attribution boundaries between plain arithmetic and typeset comparisons."""
+    if _NONSTANDARD_NUMBERS.search(question) or any(mark in text for mark in ("`", "~~~")):
+        return
     sentence_start = 0
     ends = [m.end() for m in _SENTENCE_END.finditer(text)]
     for end in [*ends, len(text)]:
         sentence = text[sentence_start:end]
         offset, sentence_start = sentence_start, end
-        if (("=" not in sentence and not (check_result_expressions and "(" in sentence))
-                or _NONASSERTION.search(sentence) or _MENTION.search(sentence)
+        if (_NONASSERTION.search(sentence) or _MENTION.search(sentence)
                 or _NONSTANDARD_NUMBERS.search(sentence) or sentence.lstrip().startswith(">")):
             continue
         # A preceding heading or a following correction can qualify a displayed formula.
@@ -136,6 +136,18 @@ def asserted_arithmetic_errors(text, *, quoted_spans=(), question="", check_resu
             continue
         if re.match(r"\s*(?:(?:this|that|which|the (?:above|equation)) (?:is|was) |这(?:是|个等式))"
                     r"(?:not |false|wrong|incorrect|a mistake|错误|不对)", text[end:], re.I):
+            continue
+        yield offset, sentence
+
+
+def asserted_arithmetic_errors(text, *, quoted_spans=(), question="", check_result_expressions=False):
+    """Report refuted literal equalities with exact public offsets. Silence certifies no claim."""
+    if "=" not in text and not (check_result_expressions and "(" in text):
+        return []
+    exclusions = [*quoted_spans, *quoted_ranges(text)]
+    errors = []
+    for offset, sentence in arithmetic_statements(text, question):
+        if "=" not in sentence and not (check_result_expressions and "(" in sentence):
             continue
         if check_result_expressions:
             for match in _RESULT_CALCULATION.finditer(sentence):
@@ -167,7 +179,7 @@ def asserted_arithmetic_errors(text, *, quoted_spans=(), question="", check_resu
             adjacent_token = any(c.isalnum() and not "\u3400" <= c <= "\u9fff" for c in (left[-1:], right[:1]))
             if (adjacent_token
                     or re.search(r"\d[,:]$|[\\^%<>!{}_\[\]~≈≃]\s*$", left.rstrip("$"))
-                    or re.search(r"(?:\b(?:[a-z]|times|plus|minus|over)|[)\]])\s+$", left, re.I)
+                    or re.search(r"(?:\b(?:[a-z]|times|plus|minus|over)|\d[a-z]|[)\]])\s+$", left, re.I)
                     or re.match(r"\s*[\\^%<>!{}_≈≃]|,\d|:\d|\s+(?:[xy]\b|times\b|plus\b|minus\b|over\b)", right, re.I)):
                 continue
             sides = _normalized_equation(literal).split("=")

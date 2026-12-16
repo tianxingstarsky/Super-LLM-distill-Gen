@@ -1,5 +1,7 @@
 # 工作流规则
 
+`tutor_math_evidence.py` 复用有界计算器，对正式数学解答中的完整数值关系定位矛盾，保留原文偏移。变量、引述、混合数和反证需要结合上下文判断。`tutor_corrections.py` 负责首稿与返修稿共同的数值题训练准入，原生推理与正文保持同稿。验证见 `tests/test_tutor_calculation.py`、`tests/test_tutor_dialogue.py`。
+
 `tutor_corrections.py` 核对文本教师返修稿的数值结论、显式等式、指令来源与循环。复用 `guided_training_targets.py` 的纠错输入和单助手训练目标，收到的反馈与错稿只作输入。比值题需按题目指定的次序核实分子和分母，具名量只采纳正文可唯一定位的符号定义。独立展示的算式若紧接明确否定且可在前稿定位，按纠错引用处理。`tutor_calculation.py` 另核对普通 Markdown 表格末行的数值列合计，按各项与总数显示精度计算舍入误差范围。验证见 `tests/test_tutor_calculation.py`、`tests/test_tutor_dialogue.py`、`tests/test_guided_solver_delivery.py`。
 
 `tutor_reasoning_edits.py` 为纯文字数学课例预览可定位的开场引语。候选沿用 `knowledge_reasoning_editor.py` 的局部范围与摘要校验，单独标明程序操作来源。入口 `lib.bootstrap.tutor_dialogue.preview_tutor_reasoning_edit` 先回放原教师和审查收据，随后只读派生。回归见 `tests/test_tutor_dialogue.py` 和 `tests/test_knowledge_reasoning_editor.py`。

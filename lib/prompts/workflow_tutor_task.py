@@ -127,6 +127,13 @@ def task_review_messages(task, scope, material, demonstrations):
         rules.append("核对交付稿全文，包括正文之外的举例与说明。")
     rules.append("合格写 PASS。教师稿需要修改写 REVISE_TEACHER。" if teacher else
                  "合格写 PASS。成品需要修改写 REVISE_STUDENT；必须重新处理底稿才可完成时写 REVISE_TEACHER。")
+    inspect_source = teacher and choosing and "source_review" in task
+    if inspect_source:
+        rules.append("原题确实缺失必要条件或存在矛盾，所求数值无法确定时写 HOLD_SOURCE，说明缺口。"
+                     "题目本身问有无解、能否确定或要求反证时，正确的否定结论同样可以通过。")
+        if task["source_review"] == "question/2":
+            rules.append("本次判定只针对最后一条消息中的 question 和 candidate_answers。"
+                         "评语里的条件和例证应能对应到这道题。")
     if choosing:
         rules.append("逐份判断 candidate_answers。选能直接交付的一份；均有缺陷时选择最值得修的一份。决定后加空格与选中的字母。")
     messages = [{"role": "system", "content": "\n\n".join(rules)}]
@@ -140,6 +147,10 @@ def task_review_messages(task, scope, material, demonstrations):
         verdict = "REVISE_TEACHER" if teacher else "REVISE_STUDENT"
         if example["verdict"] == "pass":
             verdict = "PASS"
+        elif example["verdict"] == "hold_source":
+            if not inspect_source:
+                continue
+            verdict = "HOLD_SOURCE"
         messages.extend([_material({"question": example["question"], **fields}),
                          {"role": "assistant", "content": example["feedback"] + "\n" + verdict + (" A" if choosing else "")}])
     return [*messages, *demonstrations, _material(material)]

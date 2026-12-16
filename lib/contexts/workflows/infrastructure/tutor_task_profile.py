@@ -7,7 +7,7 @@ _EXAMPLE = {
     "type": "object", "additionalProperties": False,
     "required": ["question", "draft", "feedback", "verdict"],
     "properties": {**dict.fromkeys(("question", "draft", "feedback"), _TEXT),
-                   "verdict": {"enum": ["pass", "revise"]},
+                   "verdict": {"enum": ["pass", "revise", "hold_source"]},
                    "requires": {"const": "marked_passages"}},
 }
 _PROFILE = Draft202012Validator({
@@ -18,6 +18,8 @@ _PROFILE = Draft202012Validator({
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
         "teacher_thinking": {"type": "boolean"},
         "teacher_context": {"const": "conversation/1"},
+        "solution_check": {"enum": ["literal-math/1", "literal-math/2"]},
+        "source_review": {"enum": ["question/1", "question/2"]},
         "bind_single_draft": {"type": "boolean"},
         "revision": {
             "type": "object", "additionalProperties": False,
@@ -82,8 +84,10 @@ def validate_profile(profile):
     if profile.get("teacher_context") and profile["tools"]:
         raise ValueError("Conversation-only teacher profiles require an empty tool list")
     for example in profile["examples"]:
+        if example["verdict"] == "hold_source" and "source_review" not in profile:
+            raise ValueError("Incomplete exercise examples require source review")
         if "requires" in example and "review_index" not in profile:
             raise ValueError("Marked passage examples require a review index")
-        if any(line.strip().split(" ", 1)[0] in ("PASS", "REVISE_TEACHER", "REVISE_STUDENT")
+        if any(line.strip().split(" ", 1)[0] in ("PASS", "REVISE_TEACHER", "REVISE_STUDENT", "HOLD_SOURCE")
                for line in example["feedback"].splitlines()):
             raise ValueError("Set example decisions in verdict, not in feedback")

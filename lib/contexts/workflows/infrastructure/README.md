@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_lesson_store.prepare_tutor_math_target` 认证纯文本数值题的生成和审查收据，分别绑定独立首稿、同题返修和格式异常后的独立补审。入口、条件和例子见[数值题入库](../README.md#数值题入库)。
+
 `tutor_lesson_store.prepare_tutor_correction` 回放已完成的原题与审查收据。额外的补修批次必须重新认证父批次。只读取本题作者实际收到的稿件和反馈，不调用模型或重放工具。用法见[返修稿入库](../README.md#复用单教师的返修稿)。
 
 `paper_batch.py` 冻结整篇扫描的来源、版面和选框。按稿件收集拼写证据，按区域记录未识别、需复核和可入库的原因。恢复时核对原始页图和每条发布记录的来源。入口见 [scan](../../../../docs/academic-transcription.md)，回归见 `tests/test_paper_recognition.py`。

@@ -1277,7 +1277,15 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import prepare_tutor_correction
 
-    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    # Replay the original profile contract: reviewer PASS could still reach
+    # projection with a bad equation. New profiles catch this during authoring.
+    current = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    legacy = json.loads(current.read_bytes())
+    legacy.pop("solution_check")
+    legacy.pop("source_review")
+    legacy.update(version="1.0", examples=[x for x in legacy["examples"] if x["verdict"] != "hold_source"])
+    profile = tmp_path / "prior.json"
+    profile.write_text(json.dumps(legacy))
     task = dict(case_id="roots", question="Solve the equation 2n=8.")
     source, run, follow = tmp_path / "input.jsonl", tmp_path / "run", tmp_path / "follow"
     source.write_text(json.dumps(task))
@@ -1292,7 +1300,7 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
     correction = ("The previous check\n\n$$1+1+3+1=5$$\n\nis wrong. The sum is 6. "
                   r"Dividing both sides by two gives \boxed{n=4}.")
     retry = Endpoint(reply(correction, reasoning_content="Eight halved is four."), reply("Verified.\nPASS A"))
-    run_tutor_batch(retry, source, follow, None, revise_from=run, **options)
+    run_tutor_batch(retry, source, follow, None, revise_from=run, **dict(options, task_profile=current))
     record = prepare_tutor_correction(follow, parent=run, **task, reference="4")
     assert record["status"] == "eligible"
     assert record["messages"][-1]["content"] == correction
@@ -1301,6 +1309,108 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
     (run / "roots/02-reviewer.json").write_text("{}")
     with pytest.raises(ValueError, match="changed receipt"):
         prepare_tutor_correction(follow, parent=run, **task, reference="4")
+
+
+def test_math_teacher_keeps_feedback_and_checks_the_replacement_not_the_draft(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    task = dict(case_id="locks", question="How many five-person groups are there among eleven people?")
+    source = tmp_path / "exercise.jsonl"
+    source.write_text(json.dumps(task))
+    bad = r"There are \boxed{462} groups. Each person is absent from $462 - 252 = 252$ groups. ✓"
+    good = r"There are $\binom{11}{5}=\boxed{462}$ groups. Each person is absent from $462-210=252$ of them."
+    endpoint = Endpoint(reply(bad), reply("Everything checks out.\nPASS A"),
+                        reply(good, reasoning_content="Choose four partners for the fixed person."),
+                        reply("The complement is correct.\nPASS A"))
+    folder = tmp_path / "review"
+    run_tutor_batch(endpoint, source, folder, None, max_calls=4, teacher_drafts=1, environment="text",
+                    task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json")
+    first, review, repair, final = endpoint.sent
+    assert first["messages"][-1]["content"] == task["question"]
+    finding, = json.loads(review["messages"][-1]["content"])["arithmetic_conflicts"]["A"]
+    assert finding["values"] == ["210", "252"]
+    assert "462 - 252 = 252" in repair["messages"][-1]["content"]
+    assert "Everything checks out." not in repair["messages"][-1]["content"]
+    assert "arithmetic_conflicts" not in json.loads(final["messages"][-1]["content"])
+    votes = json.loads((folder / "locks/outcome.json").read_bytes())["reviews"]
+    assert votes[0]["model_decision"] == "PASS" and votes[0]["decision"] == "REVISE_TEACHER"
+    record = prepare_tutor_math_target(folder, **task, reference=462)
+    assert record["guided_training_target"]["objective"] == "guided_correction"
+    assert record["messages"][-1]["content"] == good
+
+
+def test_math_target_requires_original_problem_and_retains_native_exploration(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source = tmp_path / "exercise.jsonl"
+    exercise = dict(case_id="boundary", question="Find the smallest integer above -2.6.")
+    incomplete = dict(case_id="unknown", question="Find the sum of the roots of P.")
+    source.write_text("\n".join(map(json.dumps, [exercise, incomplete])))
+    trace = "Could -3 work? No, -3 is less than -2.6."
+    solution = r"The adjacent integers satisfy $-3 < -2.6 < -2$, so the answer is \boxed{-2}."
+    endpoint = Endpoint(reply(solution, reasoning_content=trace), reply("Valid boundary.\nPASS A"),
+                        reply(r"For P(x)=x the answer would be \boxed{0}."),
+                        reply("The polynomial was not specified.\nHOLD_SOURCE A"))
+    folder = tmp_path / "review"
+    statuses = run_tutor_batch(endpoint, source, folder, None, max_calls=4, teacher_drafts=1,
+                               task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json", environment="text")
+    assert statuses == {"boundary": "review_passed", "unknown": "incomplete_source"}
+    assert len(endpoint.sent) == 4
+    record = prepare_tutor_math_target(folder, **exercise, reference="-2")
+    assert record["guided_training_target"]["independent_solution"]
+    assert record["messages"] == [dict(role="user", content=exercise["question"]),
+                                  dict(role="assistant", content=solution, reasoning_content=trace)]
+    with pytest.raises(ValueError, match="reviewed teacher solution"):
+        prepare_tutor_math_target(folder, **incomplete, reference=0)
+
+
+@pytest.mark.parametrize("verdict", ["PASS A", "REVISE_TEACHER A", "HOLD_SOURCE A"])
+def test_review_about_a_demonstration_cannot_decide_the_live_exercise(tmp_path, verdict):
+    from pathlib import Path
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    demo = json.loads(profile.read_bytes())["examples"][0]["question"]
+    task = dict(case_id="candy", question="How many pairs of candies can be chosen from 20?")
+    source = tmp_path / "exercise.jsonl"
+    source.write_text(json.dumps(task))
+    draft = r"Choose two out of twenty: $\binom{20}{2}=\boxed{190}$."
+    model = Endpoint(reply(draft), reply(f"Question: {demo}\nThe dimensions are unknown.\n{verdict}"))
+    folder = tmp_path / "review"
+    run_tutor_batch(model, source, folder, None, teacher_drafts=1, environment="text", task_profile=profile)
+    outcome = json.loads((folder / "candy/outcome.json").read_bytes())
+    assert outcome["status"] == "invalid_review" and outcome["calls"] == 2
+    assert outcome["teacher_work"] == draft and not outcome["reviews"]
+    assert outcome["election"]["review_issue"] == "different_exercise"
+
+
+def test_math_target_can_replace_only_a_malformed_review_of_the_exact_delivery(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source = tmp_path / "input.jsonl"
+    task = dict(case_id="sum", question="What is the sum of 5 and 7?")
+    answer = r"Adding 5 and 7 gives \boxed{12}."
+    options = dict(task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json",
+                   teacher_drafts=1, environment="text")
+    source.write_text(json.dumps(task))
+    folder = tmp_path / "first"
+    author = Endpoint(reply(answer, reasoning_content="Five plus five and two more."), reply("PASS A"))
+    run_tutor_batch(author, source, folder, None, **options)
+    args = dict(task, reference=12)
+    with pytest.raises(ValueError, match="reviewed teacher solution"):
+        prepare_tutor_math_target(folder, **args)
+    for name, draft in [("other", answer + " Done."), ("exact", answer)]:
+        source.write_text(json.dumps(dict(task, teacher_work=draft)))
+        reviewer = Endpoint(reply("5 + 7 = 12 matches both terms.\nPASS A"))
+        run_tutor_batch(reviewer, source, tmp_path / name, None, max_calls=1, **options)
+    with pytest.raises(ValueError, match="original question, draft"):
+        prepare_tutor_math_target(folder, **args, replacement_review=tmp_path / "other")
+    target = prepare_tutor_math_target(folder, **args, replacement_review=tmp_path / "exact")
+    assert target["messages"][-1]["content"] == answer
+    assert len(target["guided_training_target"]["replacement_review"]["receipts"]) == 1
+    assert json.loads((folder / "sum/outcome.json").read_bytes())["status"] == "invalid_review"
 
 
 @pytest.mark.parametrize(("subject", "expected"), [("h/r", "eligible"), ("r/h", "held")])

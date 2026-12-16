@@ -15,6 +15,7 @@ from lib.prompts.workflow_tutor_task import (
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
+from ..domain.tutor_math_evidence import math_delivery_conflicts, review_repeats_other_exercise
 from ..domain.tutor_comparison import CitationFormat, check_comparison, marked_passages, numbered_source, question_symbols
 from ..domain.tutor_delivery import delivery_issues, disputed_delivery, transition_claims, unfinished_relations
 from .tutor_dialogue import CALCULATOR, DialoguePort, _blind_order, _material, _review, lesson_view, submit_turn
@@ -195,8 +196,18 @@ class RunTeacherElection:
         if self.review_version and len(anonymous) == 1:
             work = anonymous["A"]
         patch_attempted = False
+        math_check = (self.task or {}).get("solution_check")
+        prior_drafts = [revision["draft"]] if revision and "draft" in revision else []
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            arithmetic = {}
+            if math_check:
+                for label, draft in anonymous.items():
+                    history = prior_drafts if math_check == "literal-math/2" else ()
+                    if errors := math_delivery_conflicts(question, draft, prior_drafts=history):
+                        arithmetic[label] = errors
+                if arithmetic:
+                    material["arithmetic_conflicts"] = arithmetic
             conflicts = {}
             if self.environment:
                 material["execution"] = dict(available=list(offered_tools), observations=observations[author_start:])
@@ -247,11 +258,31 @@ class RunTeacherElection:
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
             bind_single = self.drafts == 1 and (self.task or {}).get("bind_single_draft", False)
             review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
+                             source_review="source_review" in (self.task or {}),
                              accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
+            if (review and (self.task or {}).get("source_review") == "question/2"
+                    and review_repeats_other_exercise(messages, review["feedback"], question, anonymous)):
+                work = anonymous[review["label"]]
+                election["review_issue"] = "different_exercise"
+                return finish("invalid_review")
+            if review and review["decision"] == "HOLD_SOURCE":
+                work = anonymous[review["label"]]
+                reviews.append(dict(call=calls, **review))
+                return finish("incomplete_source")
             if not review or review["decision"] not in ("PASS", "REVISE_TEACHER"):
                 return finish("invalid_review")
             label = review["label"]
             work = anonymous[label]
+            if label in arithmetic:
+                # Preserve the model vote separately. Bind the evidence only to
+                # this author and this draft, including on a reviewer disagreement.
+                review["arithmetic_conflicts"] = arithmetic[label]
+                review["model_feedback"] = review["feedback"]
+                evidence = _material(arithmetic_conflicts=arithmetic[label])
+                if review["decision"] == "PASS":
+                    review.update(model_decision="PASS", decision="REVISE_TEACHER", feedback=evidence)
+                else:
+                    review["feedback"] += "\n" + evidence
             findings = conflicts.get(label, [])
             if findings:
                 review["drawing_observations"] = findings
@@ -297,6 +328,7 @@ class RunTeacherElection:
                 continue
 
             # Feedback belongs to the selected author. Discard the other branches.
+            prior_drafts.append(work)
             context = initial
             sender = "delivery_check" if review.get("model_decision") else "reviewer"
             comment = dict(sender=sender, feedback=review["feedback"])

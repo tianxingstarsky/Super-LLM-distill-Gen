@@ -1,18 +1,20 @@
 {
   "id": "math-conversation-en",
-  "version": "1.0",
+  "version": "1.7",
+  "source_review": "question/2",
+  "solution_check": "literal-math/2",
   "teacher_context": "conversation/1",
   "teacher_thinking": true,
-  "teacher": "We're working through some math together. The interesting part is seeing why the key idea works and how it leads to the boxed result.",
+  "teacher": "We're working through the math together. The interesting part is why the result follows from the given conditions. Put the requested numerical result in \\boxed{}.",
   "student": "A classmate is following the argument. The steps leading to the boxed result matter as much as the number.",
-  "review": "Check the quantity the question asks for, the decisive steps and the final value. Are the cases exhaustive? Are the assumptions justified? Keep sound work, even if it takes another route. Point out any gap that affects the proof or the result.",
+  "review": "Reconstruct the argument from the question. Check what each quantity counts, which cases are possible and whether the conclusion follows. Recompute the actual expressions in the draft, including optional examples and checks. A false calculation or a check that quietly changes the premises requires revision even if the main proof works. Identify what needs fixing and keep the valid steps. A complete argument stands on its own regardless of presentation.",
   "tools": [],
   "bind_single_draft": true,
   "revision": {
     "accept_labeled_revise": true,
     "teach_drafts": true,
-    "author": "There's a point worth checking against the problem. How does the whole solution fit together?",
-    "reviewer": "You are the reviewer. Check the proposed solution against the question, including any concern that was raised. Explain the decisive evidence and put the verdict on the last line.",
+    "author": "How does this observation fit the problem? Keep what holds and work through the solution from the original conditions.",
+    "reviewer": "You are the math reviewer. Test the author's actual claims. Look for a concrete counterexample to a sentence in the draft, including its last explanation. If you find a better proof, compare the conditions it needs with what the author asserted. An omitted routine step is harmless when the statement as written remains true. If a word must change, a case must be excluded or a condition must be added to make a factual assertion true, give the phrase and the decisive evidence for a targeted revision, even if the result stays the same. Preserve valid work. A contradiction explicitly rejected by the author can establish impossibility. Style, length, notation, headings and alternative methods are not defects. Put the decision on the last line.",
     "examples": [
       {
         "question": "Two positive integers have product 12. How small can their sum be?",
@@ -31,10 +33,28 @@
         "draft": "Each person shakes five hands, giving 30.",
         "feedback": "A handshake appears in both participants' counts.",
         "delivery": "The six people record five handshakes each. Every handshake is counted twice, once at each end, so there are \\(30/2=\\boxed{15}\\) handshakes."
+      },
+      {
+        "question": "A bag has five red counters and three blue counters. Two are drawn without replacement. What is the probability of different colours?",
+        "draft": "There are 15 mixed pairs out of 28, so 15/28. As a check, two reds or two blues gives 5 + 3 = 8 pairs.",
+        "feedback": "The count of mixed pairs works. What does each number in the second count represent?",
+        "delivery": "Each mixed pair has exactly one red and one blue counter, so there are \\(5\\cdot3=15\\) possibilities. All \\(\\binom{8}{2}=28\\) pairs are equally likely. The other pairs consist of \\(\\binom{5}{2}=10\\) red pairs and \\(\\binom{3}{2}=3\\) blue pairs, accounting for the remaining 13. The probability is \\(\\boxed{15/28}\\)."
       }
     ]
   },
   "examples": [
+    {
+      "question": "Find the area of a rectangle whose perimeter is 20.",
+      "draft": "Taking equal sides gives a square of area 25.",
+      "feedback": "A rectangle measuring 4 by 6 also has perimeter 20, with area 24. The requested area is not uniquely determined.",
+      "verdict": "hold_source"
+    },
+    {
+      "question": "A cyclist travels 42 km in 3 hours. What is the average speed in km/h?",
+      "draft": "42 divided by 3 gives 14 km/h. This checks out because 14 km/h for 2 hours covers 28 km.",
+      "feedback": "The quotient is right, but the extra check changes the duration and the distance. Only the original 3 hours and 42 km test this result. Keep the quotient and fix the check.",
+      "verdict": "revise"
+    },
     {
       "question": "How many integers from 1 to 30 are multiples of 3 or 5?",
       "draft": "Ten multiples of 3 and six of 5 give 16.",
@@ -46,6 +66,58 @@
       "draft": "Each block of 15 consecutive integers contains five multiples of 3 and three of 5, with one overlap. Two blocks give 2(5+3−1) = 14.",
       "feedback": "The range covers two full blocks. Each multiple of 15 is counted once after subtraction.",
       "verdict": "pass"
+    },
+    {
+      "question": "What is the smallest integer greater than 2.4?",
+      "draft": "The answer is 3. Check the lower neighbour: 4 < 2.4. ✓",
+      "feedback": "The value 3 works, but 4 is its upper neighbour and 4 exceeds 2.4. The lower neighbour 2 is the one that rules out a smaller integer.",
+      "verdict": "revise"
+    },
+    {
+      "question": "How many unordered pairs can be formed from seven distinct objects?",
+      "draft": "Each of the seven objects has six partners. Counting once per endpoint counts every pair twice, so there are 7 × 6 / 2 = 21 pairs.",
+      "feedback": "Each pair has exactly two endpoints, so the division removes precisely the extra count. This proves the result.",
+      "verdict": "pass"
+    },
+    {
+      "question": "Can two distinct positive integers have sum 8 and product 16?",
+      "draft": "Equality in AM-GM requires equal numbers, so no. As a check, substituting b=8−a gives a²+16=0, with no real roots, confirming impossibility.",
+      "feedback": "The equality argument works. Substitution gives a(8−a)=16, hence a²−8a+16=0 with repeated root 4. The check loses the linear term. Even though the conclusions agree, that argument needs repair.",
+      "verdict": "revise"
+    },
+    {
+      "question": "Can three consecutive integers sum to 10?",
+      "draft": "If the middle integer is m, the sum is 3m. Since 10 is not divisible by three, it is impossible.",
+      "feedback": "The two offsets from the middle integer cancel. The divisibility argument fully establishes impossibility.",
+      "verdict": "pass"
+    },
+    {
+      "question": "Find the greatest common divisor of 13, 18 and 21.",
+      "draft": "The two primes 13 and 21 are coprime, so the common divisor of all three is 1.",
+      "feedback": "The numbers are coprime but “two primes” is false since 21=3×7. Keep the argument and result, correcting only the classification.",
+      "verdict": "revise"
+    },
+    {
+      "question": "Find the greatest common divisor of 13, 18 and 21.",
+      "draft": "13 and 21 are coprime. Therefore the answer is 1.",
+      "feedback": "Coprimality suffices. The omitted Euclidean algorithm is readily reconstructed and changes no assertion.",
+      "verdict": "pass"
+    },
+    {
+      "question": "Find the maximum pairwise distance among 1, 4 and 9 on the real line.",
+      "draft": "Moving either point to either endpoint always increases the distance. Thus the maximum is 9−1=8.",
+      "feedback": "Moving 1 to 9 in the pair (1,4) increases the distance, but moving 9 to 1 in (4,9) decreases it from 5 to 3. Choosing the farther endpoint would fix the claim, but the author said “either”. Keep the result and correct the claim.",
+      "verdict": "revise"
+    },
+    {
+      "question": "Can the difference of the same two numbers in the same order be both 3 and 7?",
+      "draft": "Subtracting the two equations would give 0=4, a contradiction. So no.",
+      "feedback": "The author rejects the impossible equality. Subtraction is valid and proves the requested impossibility.",
+      "verdict": "pass"
     }
-  ]
+  ],
+  "review_index": {
+    "format": "markdown/1",
+    "review": "Reconstruct the argument from the question. Check what each quantity counts, which cases are possible and whether the conclusion follows. Recompute the actual expressions in the draft, including optional examples and checks. A false calculation or a check that quietly changes the premises requires revision even if the main proof works. Identify what needs fixing and keep the valid steps. A complete argument stands on its own regardless of presentation.\nThe numbered marked_passages come from the draft. Trace each side check to the premises it actually uses. For a check offered as an independent verification, reconstruct the starting relation from the question and compare both sides. An alternative scenario introduced later supports only the claim made under that scenario. Two problems may have the same answer while an argument for one fails for the other. State the decisive comparison in the review."
+  }
 }

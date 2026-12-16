@@ -1,6 +1,54 @@
 import pytest
 
 from lib.contexts.workflows.domain.tutor_calculation import calculate, inconsistent_table_total
+from lib.contexts.workflows.domain.tutor_math_evidence import math_delivery_conflicts
+
+
+def test_teacher_checks_numeric_relations_inside_the_full_delivery():
+    text = (r"$\gcd(144,35)=9$ ✓. Check the boundary: if $n = -1$, then $5n+3 = -2 < -10$. "
+            r"$$\sum a_k\;\approx\; 0.2500+0.2727+0.0303+0.0030+0.0056+0.000002 = \boxed{1}$$")
+    errors = math_delivery_conflicts("Check the calculation.", text)
+    assert [e["values"] for e in errors] == [["1", "9"], ["-2", "-10"], ["280801/500000", "1"]]
+    assert all(text[slice(*e["span"])] == e["equation"] for e in errors)
+
+
+def test_teacher_checks_distinguish_claims_from_quotes_and_reductio():
+    text = (r"$n + 2i - 2 = 789 + 1230 - 2$. $\tfrac{12000}{17}=705\tfrac{15}{17}$. "
+            r'He wrote "$462-252=252$". $\gcd(144,35)=9$ is false. '
+            "Therefore\n\n$$2016 \\le 44 \\times 44 = 1936,$$\n\na contradiction.")
+    assert not math_delivery_conflicts("Find the largest possible value.", text)
+
+
+def test_impossible_condition_is_not_asserted_in_a_proof_by_contradiction():
+    equation = "两边约去相同项，得到\n\n$$8=136,$$\n\n"
+    assert not math_delivery_conflicts("这样的三个数存在吗？", equation + "这显然不成立。")
+    assert not math_delivery_conflicts("这样的三个数存在吗？", equation + "这个等式当然不成立。")
+    assert math_delivery_conflicts("这样的三个数存在吗？", equation + "这显然成立。")
+    proof = equation + "这是不可能的。验算如下。\n" + (
+        r"取 $1,3,5$：$1+9+25=35$，而 $3\cdot 5^2+8=27+8=35$ ✓，但 $3\cdot 5^2+136=163\neq 35$。")
+    assert [item["values"] for item in math_delivery_conflicts("这样的三个数存在吗？", proof)] == [
+        ["83", "35"], ["211", "163"]]
+
+
+def test_rounded_value_cannot_be_used_as_a_false_strict_bound():
+    assert not math_delivery_conflicts("Estimate.", "27/7 = 3.86")
+    assert math_delivery_conflicts("Add.", "$0.1+0.1=0.25$")
+    check = r"Numerical check. $(0.0996687)^2-(0.1001674)^2=-0.00009967$."
+    assert not math_delivery_conflicts("Find the limit.", check)
+    assert math_delivery_conflicts("Find the limit.", check.replace("-0.00009967", "-0.0099"))
+    assert not math_delivery_conflicts("Estimate.", r"$\frac{4}{9999}=0.0004$")
+    assert not math_delivery_conflicts("Bound the tail.", r"$0<T<\frac{4}{9999}<0.0004001$")
+    conflict, = math_delivery_conflicts("Bound the tail.", r"$0<T<\frac{4}{9999}<0.0004$")
+    assert conflict["values"] == ["4/9999", "1/2500"]
+
+
+def test_refuting_a_previous_display_requires_the_source_and_the_recalculation():
+    previous = r"$$|s| \ge 2011^2 - 2011 - 3 = 4044118 - 2014 > 3$$"
+    disputed = "The disputed line is\n$$2011^2 - 2011 - 3 = 4044118 - 2014 .$$\n\n"
+    correction = disputed + "The arithmetic is false. The two sides give 4042107 and 4042104."
+    assert not math_delivery_conflicts("Compare.", correction, prior_drafts=[previous])
+    assert math_delivery_conflicts("Compare.", correction)
+    assert math_delivery_conflicts("Compare.", disputed + "That's wrong.", prior_drafts=[previous])
 
 
 def test_revised_intersection_table_checks_both_columns_with_rounding():

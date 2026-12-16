@@ -8,13 +8,13 @@ from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
 from ..application.tutor_lessons import compose_lessons
 from ..domain.guided_training_targets import GuidedTargetHeld
 from ..domain.tutor_comparison_decisions import compare_decisions
-from ..domain.tutor_corrections import tutor_correction_target
+from ..domain.tutor_corrections import tutor_math_target
 from ..domain.tutor_delivery import tutor_instruction_echoes
 from ..domain.tutor_reasoning_edits import preview_quote_edit
 from .tutor_dialogue_records import _digest, _read, replay_teacher_case
 
 
-def _reviewed_source(run, case_id):
+def _reviewed_source(run, case_id, *, replacement_review=None):
     run = Path(run)
     manifest = _read(run / "manifest.json")
     if (manifest.get("task_profile") or {}).get("teacher_context") != "conversation/1":
@@ -23,7 +23,26 @@ def _reviewed_source(run, case_id):
     if case is None:
         raise ValueError("Unknown tutor exercise")
     outcome, receipts = replay_teacher_case(run, manifest, case)
-    if outcome["status"] != "review_passed" or outcome["reviews"][-1]["decision"] != "PASS":
+    if replacement_review is not None:
+        if outcome["status"] != "invalid_review" or receipts[-1]["role"] != "reviewer":
+            raise ValueError("Only a malformed review can be replaced")
+        replacement = Path(replacement_review)
+        other = _read(replacement / "manifest.json")
+        exercise = next((item for item in other["cases"] if item["case_id"] == case_id), None)
+        expected = dict(case_id=case_id, question=case["question"], teacher_work=outcome["teacher_work"])
+        if (exercise != expected or other["max_calls"] != 1 or other["model"] != manifest["model"]
+                or other["task_profile"] != manifest["task_profile"]
+                or other.get("environment") != manifest.get("environment")):
+            raise ValueError("Replacement review must bind the original question, draft, model and profile")
+        verified, logs = replay_teacher_case(replacement, other, exercise)
+        if (verified["status"] != "review_passed" or [log["role"] for log in logs] != ["reviewer"]
+                or verified["reviews"][-1]["decision"] != "PASS"):
+            raise ValueError("The replacement review did not accept this draft")
+        # The first run and its invalid decision remain immutable. Only the offline
+        # projection includes the follow-up review and its separate receipt.
+        outcome = dict(outcome, reviews=[*outcome["reviews"], verified["reviews"][-1]],
+                       replacement_review=dict(manifest=_digest(other), receipts=verified["receipts"]))
+    elif outcome["status"] != "review_passed" or outcome["reviews"][-1]["decision"] != "PASS":
         raise ValueError("Expected a reviewed teacher solution")
     teacher = next((r for r in reversed(receipts) if r["role"] == "teacher"), None)
     if not teacher:
@@ -41,11 +60,21 @@ def _reviewed_exchange(run, case_id):
 
 def prepare_tutor_correction(run, *, case_id, question, reference, parent=None):
     """Replay an approved text repair and project only its actual problem-specific context."""
-    manifest, case, outcome, receipts, teacher = _reviewed_source(run, case_id)
+    return _prepare_math_target(run, case_id, question, reference, parent, require_correction=True)
+
+
+def prepare_tutor_math_target(run, *, case_id, question, reference, parent=None, replacement_review=None):
+    """Apply the same numeric and provenance checks to first drafts and corrections."""
+    return _prepare_math_target(run, case_id, question, reference, parent,
+                                require_correction=False, replacement_review=replacement_review)
+
+
+def _prepare_math_target(run, case_id, question, reference, parent, *, require_correction, replacement_review=None):
+    manifest, case, outcome, receipts, teacher = _reviewed_source(run, case_id, replacement_review=replacement_review)
     profile = manifest["task_profile"]
     if (case["question"] != question or case.get("image") or case.get("teacher_work")
             or not profile.get("revision") or (manifest.get("environment") or {}).get("mode") != "text"):
-        raise ValueError("Expected the original question of a text-only conversation repair")
+        raise ValueError("Expected the original question of a text-only math task")
     reviews = outcome["reviews"]
     if ([r["role"] for r in receipts] != ["teacher", "reviewer"] * len(reviews)
             or any(r["decision"] != "REVISE_TEACHER" for r in reviews[:-1])):
@@ -54,6 +83,8 @@ def prepare_tutor_correction(run, *, case_id, question, reference, parent=None):
                   reference_sha256=_digest(dict(case_id=case_id, question=question, reference=str(reference))),
                   case_archive=f"{case_id}/outcome.json", receipts=outcome["receipts"],
                   answer_receipt=f"{len(receipts) - 1:02}-teacher.json")
+    if replacement_review is not None:
+        source["replacement_review"] = outcome["replacement_review"]
     # A separate follow-up run includes its immediate parent's delivery, not that run's private history.
     history = []
     if prior := case.get("revision"):
@@ -72,7 +103,7 @@ def prepare_tutor_correction(run, *, case_id, question, reference, parent=None):
     for review in reviews[:-1]:
         draft = receipts[review["call"] - 2]["response"]["choices"][0]["message"]
         history.append(dict(earlier_solution=draft["content"], reviewer_observation=review["feedback"]))
-    if not history:
+    if require_correction and not history:
         raise ValueError("A first draft is not a correction")
     # Only actual task turns after the question. Do not pick up revision demonstrations.
     messages = teacher["request"]["messages"]
@@ -86,7 +117,7 @@ def prepare_tutor_correction(run, *, case_id, question, reference, parent=None):
             raise ValueError("Unbound draft or author feedback")
         step["revision_request"] = profile["revision"]["author"]
     try:
-        return tutor_correction_target(case, history, teacher, reference=reference, provenance=source)
+        return tutor_math_target(case, history, teacher, reference=reference, provenance=source)
     except GuidedTargetHeld as exc:
         return dict(id=case_id, status="held", reason=str(exc), evidence=source)
 
