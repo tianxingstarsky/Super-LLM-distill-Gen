@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_calibration.py` 分离盲测输入与标签，读取冻结清单、验证请求链并绑定逐稿验收。离线重读不覆盖原始裁决。[使用与验证](../README.md#证据核查与返修验收)。
+
 `tutor_dialogue_records.py` 冻结单题负责人版本并回放逐次收据。`tutor_lesson_store.py` 按 `draft_call` 定位最终作者稿，禁止用额外单次审查替换负责人裁决。可用 `lib.tutor_compare` 对比两种只审不改的批次。
 
 `tutor_lesson_store.prepare_tutor_math_target` 认证纯文本数值题的生成和审查收据，分别绑定独立首稿、同题返修和格式异常后的独立补审。入口、条件和例子见[数值题入库](../README.md#数值题入库)。

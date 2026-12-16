@@ -1343,6 +1343,173 @@ def test_math_teacher_keeps_feedback_and_checks_the_replacement_not_the_draft(tm
     assert record["messages"][-1]["content"] == good
 
 
+def test_owner_checks_a_faulty_review_without_rewriting_the_answer_or_exposing_the_key(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source, run = tmp_path / "input.jsonl", tmp_path / "run"
+    case = dict(case_id="factor", question="What is the largest prime factor of 721?")
+    source.write_text(json.dumps(dict(case, reference=103, worked_solution="Independent factor table.")))
+    answer = r"The only prime factors are 7 and 103. The larger is \boxed{103}."
+    trace = "Trial divide by primes through ten."
+    endpoint = Endpoint(reply(answer, reasoning_content=trace),
+                        reply(r"The bound is $10.1^2>103$." + "\nREVISE_TEACHER"),
+                        reply("7 times 103 equals 721, and 2,3,5,7 do not divide 103.\nPASS"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    status = run_tutor_batch(endpoint, source, run, None, max_calls=3, task_profile=profile,
+                             evidence_review=True, effort="xhigh")
+    assert status == {"factor": "review_passed"}
+    author, owner, auditor = endpoint.sent
+    assert all(r["chat_template_kwargs"]["reasoning_effort"] == "xhigh" for r in endpoint.sent)
+    assert "Independent factor table." not in str(author)
+    assert json.loads(owner["messages"][-1]["content"])["reference_check"] == "matched"
+    check = json.loads(auditor["messages"][-1]["content"])
+    assert check["assessment_checks"][0]["values"] == ["10201/100", "103"]
+    assert "arithmetic_conflicts" not in check
+    assert run_tutor_batch(Endpoint(), source, run, None) == status
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(Endpoint(), source, run, None, effort="high")
+    with pytest.raises(ValueError, match="reference"):
+        prepare_tutor_math_target(run, **case, reference=13)
+    target = prepare_tutor_math_target(run, **case, reference=103)
+    assert target["messages"][-1] == dict(role="assistant", content=answer, reasoning_content=trace)
+    assert target["guided_training_target"]["answer_receipt"] == "01-teacher.json"
+    assert "Independent factor table." not in str(target)
+
+
+def test_unsubstantiated_verdict_and_wrong_key_cannot_self_approve(tmp_path):
+    from pathlib import Path
+    from lib.contexts.workflows.domain.tutor_assessment import first_error, ordered_step_verdict, statement_checks
+    from lib.contexts.workflows.domain.tutor_math_evidence import cited_contradiction
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source = tmp_path / "in.jsonl"
+    source.write_text(json.dumps(dict(case_id="result", question="How much is fourteen times ten?",
+                                      teacher_work="The factors give the product.\nFinal answer: 140", reference=141)))
+    assert not statement_checks("", "14·1260/126 = 140.")
+    assert statement_checks("", "14·1260/126 = 142.")
+    assert ordered_step_verdict("A false premise\nREVISE_TEACHER\nFIRST_ERROR 1") == (
+        "A false premise\nFIRST_ERROR 1\nREVISE_TEACHER")
+    feedback = "由此得 $8=136$，原稿写出了该式，矛盾与取值无关。"
+    alert = statement_checks("", feedback)[0]
+    draft = "$$8=136,$$\n\n这显然不成立。"
+    assert cited_contradiction(alert, feedback, draft)
+    assert not cited_contradiction(alert, feedback, "$$8=136$$")
+    assert not cited_contradiction(alert, feedback.replace("矛盾", "不存在矛盾"), draft)
+    for index, first in enumerate(("PASS", "Multiplying gives 140.\nPASS")):
+        endpoint = Endpoint(reply(first), reply("I also get 140.\nPASS"))
+        status = run_tutor_batch(endpoint, source, tmp_path / str(index), None,
+                                 evidence_review=True, task_profile=profile)
+        assert status == {"result": "unresolved_dispute"}
+        assert len(endpoint.sent) == 2
+    for marker in ("[1", "[2]", "0\nFIRST_ERROR 1"):
+        assert first_error(dict(decision="REVISE_TEACHER", feedback="Bad sum\nFIRST_ERROR " + marker), 2) is None
+
+
+def test_blind_step_scoring_replays_without_labels_and_never_accepts_a_bare_verdict(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import score_tutor_benchmark
+
+    source, labels = tmp_path / "input.jsonl", tmp_path / "labels.json"
+    questions = [dict(case_id="c", question="How much is two plus one?", steps=["It is three."]),
+                 dict(case_id="e", question="What is the sum of two and two?", steps=["It is five."])]
+    source.write_text("\n".join(map(json.dumps, questions)))
+    endpoint = Endpoint(reply("PASS"), reply("The sum is three.\nPASS"),
+                        reply("Five is one too many.\nFIRST_ERROR [0]\nREVISE_TEACHER"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    run = tmp_path / "blind"
+    run_tutor_batch(endpoint, source, run, None, evidence_review=True, task_profile=profile)
+    assert all("independent_reference" not in str(body) for body in endpoint.sent)
+    labels.write_text(json.dumps({"e": 0, "c": -1}))
+    scores = score_tutor_benchmark(run, labels)
+    assert (scores["exact"], scores["correct_kept"], scores["errors_detected"]) == (2, 1, 1)
+    labels.write_text(json.dumps({"e": 1, "c": -1}))
+    with pytest.raises(ValueError, match="zero-based"):
+        score_tutor_benchmark(run, labels)
+    source.write_text(json.dumps(dict(questions[0], reference="3")))
+    with pytest.raises(ValueError, match="blind"):
+        run_tutor_batch(Endpoint(), source, tmp_path / "leak", None, evidence_review=True, task_profile=profile)
+
+
+def test_one_blind_prefix_check_can_find_an_earlier_error_without_seeing_the_later_draft(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import score_tutor_benchmark
+
+    source, run, labels = tmp_path / "in.jsonl", tmp_path / "run", tmp_path / "labels.json"
+    steps = ["Every hour and minute give a valid sum in seconds.", "At one hour the range ends at sixty."]
+    source.write_text(json.dumps(dict(case_id="clock", question="On a 24-hour clock when is h+m=s?", steps=steps)))
+    endpoint = Endpoint(reply("Sixty is out of range.\nFIRST_ERROR 1\nREVISE_TEACHER"),
+                        reply("At 23:59 the sum exceeds 59.\nFIRST_ERROR\n0\nREVISE_TEACHER"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    run_tutor_batch(endpoint, source, run, None, evidence_review=True, verify_prefix=True, task_profile=profile)
+    audit = str(endpoint.sent[1])
+    assert steps[0] in audit and steps[1] not in audit and "Sixty is out of range" not in audit
+    labels.write_text('{"clock": 0}')
+    assert score_tutor_benchmark(run, labels)["exact"] == 1
+    run_tutor_batch(Endpoint(), source, run, None)
+
+
+def test_shared_passage_is_checked_without_the_initial_vote_and_never_overrides_the_budget(tmp_path):
+    from pathlib import Path
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    draft = "Only the digits 2, 0, 4, 8 are nonzero."
+    source.write_text(json.dumps(dict(case_id="digits", question="Sum the digits of 2048.",
+                                      teacher_work=draft + "\nFinal answer: 14")))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    initial = [reply(f'Test this: "{draft}"'), reply(f'I would keep "{draft}" in context.\nPASS')]
+    endpoint = Endpoint(*initial)
+    status = run_tutor_batch(endpoint, source, run, None, evidence_review=True, self_challenge=True,
+                             task_profile=profile)
+    assert status == {"digits": "unresolved_dispute"} and len(endpoint.sent) == 2
+    endpoint = Endpoint(*initial, reply(f'"{draft}" includes zero.\nREVISE_TEACHER'),
+                        reply("The digits sum to fourteen.\nFinal answer: 14"),
+                        reply("The digit sum is fourteen.\nPASS"))
+    status = run_tutor_batch(endpoint, source, tmp_path / "repair", None, evidence_review=True, self_challenge=True,
+                             max_calls=5, repair_existing=True, task_profile=profile)
+    assert status == {"digits": "review_passed"}
+    check = json.loads(endpoint.sent[2]["messages"][-1]["content"])
+    assert check["original_passages"] == [dict(line=1, quote=draft)]
+    assert "I would keep" not in str(check) and "Test this" not in str(check)
+
+
+def test_disputed_pass_goes_to_audit_and_author_sees_original_line_only(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from lib.bootstrap.tutor_dialogue import inspect_tutor_revisions, score_tutor_revisions, learn_tutor_revision
+
+    source, run = tmp_path / "input.jsonl", tmp_path / "run"
+    case = dict(case_id="digits", question="Sum the digits of 2048.", reference=14,
+                teacher_work="Only the digits 2, 0, 4, 8 are nonzero.\nFinal answer: 14")
+    source.write_text(json.dumps(case))
+    answer = "The nonzero digits are 2, 4 and 8. Their sum is fourteen.\nFinal answer: 14"
+    endpoint = Endpoint(reply("Literally false, but the intended sum is right.\nPASS"),
+                        reply('The claim “Only the digits 2,0,4,8 are nonzero” is false. Unverified aside.\nREVISE_TEACHER'),
+                        reply(answer, reasoning_content="Zero contributes nothing."),
+                        reply("Both the digit list and sum are correct.\nPASS"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    status = run_tutor_batch(endpoint, source, run, None, max_calls=4, task_profile=profile,
+                             evidence_review=True, repair_existing=True)
+    assert status == {"digits": "review_passed"}
+    author = endpoint.sent[2]["messages"][-1]["content"]
+    assert "2, 0, 4, 8" in author and "Unverified aside" not in author
+    form = inspect_tutor_revisions(run)
+    before, after = form["cases"][0]["drafts"]
+    assert score_tutor_revisions(run, form)["first_to_final"]["pending"] == 1
+    before.update(outcome="failure", evidence="Zero is in the nonzero list.")
+    after.update(outcome="success", evidence="The three listed digits are nonzero and sum to 14.")
+    assert score_tutor_revisions(run, form)["first_to_final"]["net_corrections"] == 1
+    bank = SimpleNamespace(learn=lambda scope, observation, **kw: observation)
+    proposal = learn_tutor_revision(run, "digits", form=form, bank=bank)
+    assert "Unverified aside" not in str(proposal)
+    assert "corrected" in proposal["review_observation"]["verdict"]["reason"]
+    before["outcome"], after["outcome"] = "success", "failure"
+    assert score_tutor_revisions(run, form)["first_to_final"]["regressed"] == 1
+    after["answer"] = "not the real answer"
+    with pytest.raises(ValueError, match="changed"):
+        learn_tutor_revision(run, "digits", form=form, bank=bank)
+
+
 def test_manager_can_probe_a_false_challenge_and_preserve_the_author_receipt(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target

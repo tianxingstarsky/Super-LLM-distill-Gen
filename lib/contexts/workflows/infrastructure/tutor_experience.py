@@ -54,7 +54,12 @@ def _replay_delivery(run, case_id, *, contrast):
                 # The host applied a verified author edit. The tool call itself is not the final prose.
                 messages.append({"source": "applied_geometry_patch", "content": answer})
         if number in checks:
-            messages.append({"source": "fallible_review", **checks[number]})
+            review = checks[number]
+            if "author_feedback" in review:
+                messages.append({"source": "fallible_review", "decision": review["decision"],
+                                 "feedback": review["author_feedback"]})
+            else:
+                messages.append({"source": "fallible_review", **review})
         messages.extend({"source": "recorded_tool", "observation": entry}
                         for entry in outcome["observations"] if entry["call"] == number)
     binding = {}

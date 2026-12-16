@@ -2,6 +2,23 @@
 from ..domain.reasoning_bank import verdict_only
 
 
+def revision_observation(form, scores, case_id):
+    """Attach independent findings to each actual draft, never to the reviewer's score."""
+    for case, score in zip(form["cases"], scores["cases"]):
+        if case["case_id"] != case_id:
+            continue
+        drafts = case["drafts"]
+        if (score["change"] in ("pending", "no_revision") or "pending" in score["edits"]
+                or not drafts[-1]["draft_call"] or drafts[0]["answer_sha256"] == drafts[-1]["answer_sha256"]):
+            raise ValueError("A changed answer with independent evidence for every draft is required")
+        evidence = [f'Initial to final: {score["change"]}.']
+        for n, row in enumerate(drafts, 1):
+            evidence.append(f'Draft {n} ({row["outcome"]}): {row["evidence"].strip()}')
+        return dict(manifest_sha256=form["manifest_sha256"], answer_sha256=drafts[-1]["answer_sha256"],
+                    outcome=drafts[-1]["outcome"], evidence="\n".join(evidence))
+    raise ValueError("Unknown tutor exercise")
+
+
 def propose_tutor_memory(bank, delivery, *, manifest_sha256, answer_sha256, outcome, evidence, parent_id=None):
     if delivery["manifest_sha256"] != manifest_sha256 or delivery["answer_sha256"] != answer_sha256:
         raise ValueError("The selected tutor batch or final answer changed")

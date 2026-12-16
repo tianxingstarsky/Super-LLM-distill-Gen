@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_tutor_evidence.py` 持有单题负责人、意见复核、独立前缀检查与定点返修提示。由运行清单选择协议。见[核查入口](../contexts/workflows/README.md#证据核查与返修验收)。
+
 `workflow_tutor_unit.py` 分离同一模型的作者质疑与负责人职责。`self-challenge/2` 增加原句和行号定位，`self-challenge/1` 保留原始提问。负责人沿用运行中任务配置的质量要求。
 
 `open_qa.py` 管理开放问答 v1 的角色说明和批量回答协议。场景、已确认事实与学习者实际发言分开传递。主体名称属于任务输入。原 `open_conversation.py` 仅为保留已有回答的模式服务。

@@ -31,6 +31,13 @@ def main():
                           "Input and output share the slot. Resume uses the frozen value.")
     cli.add_argument("--task-profile", type=Path,
                      help="Versioned JSON task instructions, review examples and allowed teacher tools")
+    cli.add_argument("--evidence-review", action="store_true",
+                     help="Text math only. Give the manager optional reference and worked_solution fields, "
+                          "check disputed feedback on demand. Combine with --self-challenge for an initial critique.")
+    cli.add_argument("--verify-prefix", action="store_true",
+                     help="On numbered blind steps, independently check the prefix preceding a reported error once.")
+    cli.add_argument("--effort", choices=("high", "xhigh"),
+                     help="Reasoning effort for thinking turns. Defaults to high. Resume uses the frozen setting.")
     cli.add_argument("--self-challenge", action="store_true",
                      help="Let the same local author challenge its first answer. A case manager weighs the evidence "
                           "and can request a focused check. Use a text math profile. An imported answer needs "

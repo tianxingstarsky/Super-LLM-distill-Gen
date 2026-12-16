@@ -21,6 +21,9 @@ from lib.prompts.workflow_tutor_dialogue import (
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
 from lib.prompts.workflow_tutor_unit import INITIAL_UNIT_VERSION, UNIT_VERSION
+from lib.prompts.workflow_tutor_evidence import (
+    STEP_REVIEW_VERSION, STEP_VERSIONS, VERSION as EVIDENCE_VERSION, VERSIONS as EVIDENCE_VERSIONS,
+)
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
@@ -116,7 +119,30 @@ def _revision(input_path, row, case, revise_from, parent, parent_digest, origina
     return revision
 
 
-def _prepare(input_path, prefix, task=None, revise_from=None, model=None, environment=None):
+def _review_input(row, case):
+    """Only allow the public problem and candidate steps from a benchmark row."""
+    if "steps" in row:
+        steps = row["steps"]
+        if (not isinstance(steps, list) or not steps or "teacher_work" in case
+                or any(not isinstance(s, str) or not s.strip() for s in steps)
+                or "reference" in row or "worked_solution" in row):
+            raise ValueError("A blind step review needs only the original steps and question")
+        case["teacher_work"] = "\n\n".join(f"[{i}] {s}" for i, s in enumerate(steps))
+        case["step_count"] = len(steps)
+    if "reference" in row or "worked_solution" in row:
+        key = row.get("reference")
+        if type(key) not in (str, int) or not str(key).strip():
+            raise ValueError("Provide a nonempty reference answer as a string or integer")
+        reference = {"answer": str(key)}
+        if "worked_solution" in row:
+            solution = row["worked_solution"]
+            if not isinstance(solution, str) or not solution.strip():
+                raise ValueError("Expected an independent worked solution")
+            reference["worked_solution"] = solution
+        case["reference"] = reference
+
+
+def _prepare(input_path, prefix, task=None, revise_from=None, model=None, environment=None, *, evidence=False):
     cases, seen = [], set()
     document = _read(prefix) if prefix else {"messages": []}
     history = document["messages"]
@@ -183,6 +209,8 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None, enviro
                 case[field] = row[field]
         if any(not isinstance(v, str) or not v.strip() for v in case.values()):
             raise ValueError(f"Empty or invalid input for {key}")
+        if evidence:
+            _review_input(row, case)
         if "available_tools" in row:
             if not environment:
                 raise ValueError("Use --agent-environment for per-exercise tool permissions")
@@ -206,6 +234,10 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None, enviro
         if revise_from:
             case["revision"] = _revision(input_path, row, case, revise_from, parent, parent_digest,
                                          originals.get(key), task)
+            if evidence and "reference" in originals[key]:
+                frozen_key = originals[key]["reference"]
+                if case.setdefault("reference", frozen_key) != frozen_key:
+                    raise ValueError("Cannot change the reference of a parent exercise")
         elif "feedback" in row or "render_report" in row or "geometry_followup" in row:
             raise ValueError("Supply --revise-from to use inspection feedback")
         cases.append(case)
@@ -215,7 +247,8 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None, enviro
 
 
 class RecordedDialogue:
-    def __init__(self, directory, endpoint, *, replay_only=False, image=None, task=None):
+    def __init__(self, directory, endpoint, *, replay_only=False, image=None, task=None, effort="high"):
+        self.effort = effort
         self.teacher_thinking = (task or {}).get("teacher_thinking", True)
         self.image = image
         self.directory, self.endpoint = directory, endpoint
@@ -237,7 +270,7 @@ class RecordedDialogue:
         direct = role == "student" or (role == "teacher" and not self.teacher_thinking)
         body = dict(model=self.endpoint.model, messages=messages, max_tokens=self.endpoint.cap,
                     stream=False, chat_template_kwargs=(
-                        {"enable_thinking": False} if direct else {"reasoning_effort": "high"}))
+                        {"enable_thinking": False} if direct else {"reasoning_effort": self.effort}))
         if tools:
             body.update(tools=tools, tool_choice=tool_choice)
         send = True
@@ -308,7 +341,7 @@ def _record_checks(port, notebook):
 
 
 def _teacher_case(port, manifest, case, comparison_version, review_version, notebook):
-    if manifest.get("work_unit") not in (None, INITIAL_UNIT_VERSION, UNIT_VERSION):
+    if manifest.get("work_unit") not in (None, INITIAL_UNIT_VERSION, UNIT_VERSION, *EVIDENCE_VERSIONS):
         raise ValueError("Unknown tutor work unit")
     environment = manifest.get("environment")
     if environment and (environment.get("version") not in (INITIAL_VERSION, WRAPPED_VERSION, ENVIRONMENT_VERSION)
@@ -322,8 +355,16 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                                   review_version=review_version, task=manifest.get("task_profile"),
                                   environment=environment)
     recheck = case.get("revision", {}).get("recheck", {})
+    evidence = {k: case[k] for k in ("step_count", "reference") if k in case}
+    if "step_review" in manifest:
+        if manifest["step_review"] not in STEP_VERSIONS or "step_count" not in case:
+            raise ValueError("Unknown step review protocol")
+        evidence["step_review"] = manifest["step_review"]
+        evidence["verify_prefix"] = manifest.get("verify_prefix", False)
     return election.run(case["question"], lessons=manifest["lessons"],
                         unit_version=manifest.get("work_unit"),
+                        initial_challenge=manifest.get("initial_challenge", False),
+                        evidence=evidence,
                         teach_draft=manifest.get("draft_examples_version") in (1, 2),
                         recover_missing_draft=manifest.get("draft_examples_version") == 2,
                         teacher_memory=manifest.get("teacher_memory"),
@@ -346,7 +387,7 @@ def replay_teacher_case(directory, manifest, case):
     saved = _read(path / "outcome.json")
     identity = SimpleNamespace(model=manifest["model"], cap=manifest["max_tokens"])
     port = RecordedDialogue(path, identity, replay_only=True, image=case.get("image"),
-                            task=manifest.get("task_profile"))
+                            task=manifest.get("task_profile"), effort=manifest.get("reasoning_effort", "high"))
     # Only the presence of the notebook matters. _record_checks must find every receipt on disk.
     replay = _teacher_case(port, manifest, case, None if modern else version, version if modern else None,
                            manifest.get("notebook"))
@@ -360,7 +401,8 @@ def replay_teacher_case(directory, manifest, case):
 
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
-                    notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False):
+                    notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False,
+                    evidence_review=False, effort=None, verify_prefix=False):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -372,10 +414,18 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             validate_profile(task)
             if notebook is not None and "check_python" not in task["tools"]:
                 raise ValueError("This task profile does not allow the calculation notebook")
-        if "work_unit" in previous and previous["work_unit"] not in (INITIAL_UNIT_VERSION, UNIT_VERSION):
+        if "work_unit" in previous and previous["work_unit"] not in (INITIAL_UNIT_VERSION, UNIT_VERSION, *EVIDENCE_VERSIONS):
             raise ValueError("Unknown tutor work unit")
-        self_challenge = self_challenge or "work_unit" in previous
-        if self_challenge and not environment:
+        if resuming and evidence_review and previous.get("work_unit") not in EVIDENCE_VERSIONS:
+            raise ValueError("Cannot change a frozen dialogue batch")
+        effort = previous.get("reasoning_effort", "high") if effort is None else effort
+        if effort not in ("high", "xhigh"):
+            raise ValueError("Choose high or xhigh reasoning effort")
+        evidence_review = evidence_review or previous.get("work_unit") in EVIDENCE_VERSIONS
+        verify_prefix = verify_prefix or previous.get("verify_prefix", False)
+        self_challenge = self_challenge or previous.get("initial_challenge", False) or (
+            "work_unit" in previous and not evidence_review)
+        if (self_challenge or evidence_review) and not environment:
             environment = "text"
         environment, notebook = bind_environment(task, previous, environment, notebook, notebook_factory)
         if environment and teacher_drafts is None and answers is None:
@@ -385,11 +435,14 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             raise ValueError("Cannot change the task of a frozen dialogue batch")
         if revise_from and (teacher_drafts if teacher_drafts is not None else previous.get("teacher_drafts")) != 1:
             raise ValueError("Revise with a single teacher")
-        cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model, environment)
+        cases, lessons, edition = _prepare(input_path, prefix, task, revise_from, endpoint.model, environment,
+                                           evidence=evidence_review)
         model_review = protocol in MODEL_REVIEW_PROTOCOLS
         imported = all("teacher_work" in case for case in cases)
+        if verify_prefix and (not evidence_review or self_challenge or not all("step_count" in c for c in cases)):
+            raise ValueError("Prefix checking requires blind steps with --evidence-review and no initial challenge")
         if max_calls is None:
-            default_calls = 2 if self_challenge and imported and not repair_existing else DEFAULT_MAX_CALLS
+            default_calls = 2 if (self_challenge or evidence_review) and imported and not repair_existing else DEFAULT_MAX_CALLS
             max_calls = previous["max_calls"] if resuming else default_calls
         if review_mode is None:
             review_mode = previous.get("review_mode", "full" if previous.get("version") == FULL_VERSION else "answer")
@@ -415,6 +468,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             answers = previous.get("answers", 1)
         manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
                         model=endpoint.model, max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
+        if effort != "high" or evidence_review:
+            manifest["reasoning_effort"] = effort
         election_reviewer = ELECTION_REVIEWER
         if teacher_drafts is not None:
             manifest.update(version=comparison_version or TEACHER_ELECTION_VERSION,
@@ -439,24 +494,36 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         memory = teacher_memory if teacher_memory is not None else previous.get("teacher_memory")
         if memory is not None:
             if (not task or memory["profile_sha256"] != _digest(task) or teacher_drafts != 1
-                    or imported and max_calls == (2 if self_challenge else 1)):
+                    or imported and (max_calls == (2 if self_challenge else 1)
+                                     or evidence_review and not (repair_existing or previous.get("repair_existing")))):
                 raise ValueError("Teacher memory requires the original task profile and a single author")
             manifest["teacher_memory"] = memory
         repair_existing = repair_existing or previous.get("repair_existing", False)
-        if self_challenge:
+        if self_challenge or evidence_review:
             if (teacher_drafts != 1 or environment != "text" or not task or not task.get("revision")
                     or not task.get("bind_single_draft") or not task.get("source_review")
                     or not task.get("teacher_context") or any("image" in c or c.get("revision", {}).get("preview")
                                                             for c in cases)):
                 raise ValueError("Self-challenge requires a single author and a text math profile")
-            minimum = 2 if imported else 3
-            if repair_existing:
-                minimum = 4
+            minimum = (3 if repair_existing else 1 if imported else 2) + int(self_challenge)
             if max_calls < minimum:
                 raise ValueError("Reserve calls for the author challenge and the manager decision")
-            if imported and not repair_existing and max_calls != 2:
-                raise ValueError("Use two calls for self-challenge of existing work or enable --repair-existing")
-            manifest["work_unit"] = previous.get("work_unit", UNIT_VERSION)
+            if imported and not repair_existing and max_calls > 2:
+                raise ValueError("Use at most two calls for blind review or enable --repair-existing")
+            if evidence_review:
+                if any("step_count" in case for case in cases):
+                    if repair_existing or revise_from or not all("step_count" in case for case in cases):
+                        raise ValueError("Indexed evaluation only accepts frozen drafts")
+                    if not resuming or "step_review" in previous:
+                        manifest["step_review"] = previous.get("step_review", STEP_REVIEW_VERSION)
+                    if verify_prefix:
+                        if max_calls != 2:
+                            raise ValueError("Reserve exactly two calls for prefix checking")
+                        manifest["verify_prefix"] = True
+                manifest.update(work_unit=previous.get("work_unit", EVIDENCE_VERSION),
+                                initial_challenge=self_challenge)
+            else:
+                manifest["work_unit"] = previous.get("work_unit", UNIT_VERSION)
         if repair_existing:
             if not (environment and imported and "revision" in task and max_calls >= 3):
                 raise ValueError("Repair requires an agent environment, a revision profile, "
@@ -464,7 +531,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest["repair_existing"] = True
         if environment:
             # A blind review never runs the author or grants execution receipts to an imported draft.
-            review_only = max_calls == (2 if self_challenge else 1) and imported
+            review_only = imported and (max_calls == (2 if self_challenge else 1)
+                                        or evidence_review and not repair_existing)
             if (not task or teacher_drafts != 1 or environment not in ("text", "python")
                     or (environment == "python") != (notebook is not None)
                     or (not review_only and not repair_existing and any("teacher_work" in c for c in cases))):
@@ -500,7 +568,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             raise ValueError("Missing outcome in a completed batch")
         for case in cases:
             key = case["case_id"]
-            port = RecordedDialogue(output / key, endpoint, image=case.get("image"), task=task)
+            port = RecordedDialogue(output / key, endpoint, image=case.get("image"), task=task, effort=effort)
             if teacher_drafts is not None:
                 outcome = _teacher_case(port, manifest, case, comparison_version,
                                         protocol if model_review else None, notebook)

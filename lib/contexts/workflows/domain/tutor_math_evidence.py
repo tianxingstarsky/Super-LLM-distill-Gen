@@ -167,6 +167,31 @@ def retracted_equation(error, answer, prior_drafts):
     return False
 
 
+def normalized_products(text):
+    """Parse a multiplication dot as a full operator, retaining original character offsets."""
+    return text.replace("·", "×").replace("⋅", "×")
+
+
+def cited_contradiction(error, feedback, draft):
+    """Only a repeated, explicitly rejected contradiction can be attributed to the proof."""
+    equation = error.get("equation", "")
+    if not re.fullmatch(r"\d+\s*=\s*\d+", equation):
+        return False
+    start, end = error["span"]
+    if equation not in draft or feedback[start:end] != equation:
+        return False
+    # The author must have rejected this literal display. The reviewer must
+    # independently identify it as a contradiction in the same sentence.
+    for match in _FORMULA.finditer(draft):
+        if match[match.lastgroup].strip(" \t\n,，.") != equation or not _RETRACTED.match(draft, match.end()):
+            continue
+        context = re.split(r"[\n。;；]", feedback[end:], maxsplit=1)[0]
+        return bool(re.search(r"矛盾|\b(?:is|a) (?:clear )?contradiction\b", context, re.I)
+                    and not re.search(r"成立|等式正确|(?:并非|不|无|没有|非)[^，,。]{0,6}矛盾|"
+                                      r"\b(?:no|not|isn't)\b", context, re.I))
+    return False
+
+
 def math_delivery_conflicts(question, answer, *, prior_drafts=()):
     """Only refutations are actionable. Unreadable or symbolic work still needs model review."""
     formulas = list(_FORMULA.finditer(answer))

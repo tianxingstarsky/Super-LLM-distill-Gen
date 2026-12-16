@@ -5,7 +5,9 @@ from filelock import FileLock
 
 from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
+from lib.prompts.workflow_tutor_evidence import VERSIONS as EVIDENCE_VERSIONS
 from ..application.tutor_lessons import compose_lessons
+from ..domain.guided_answers import number
 from ..domain.guided_training_targets import GuidedTargetHeld
 from ..domain.tutor_comparison_decisions import compare_decisions
 from ..domain.tutor_corrections import tutor_math_target
@@ -78,14 +80,22 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
             or not profile.get("revision") or (manifest.get("environment") or {}).get("mode") != "text"):
         raise ValueError("Expected the original question of a text-only math task")
     reviews = outcome["reviews"]
+    if "reference" in case:
+        expected = case["reference"]["answer"]
+        if str(reference) != expected and (number(expected) is None or number(reference) != number(expected)):
+            raise ValueError("Training reference differs from the frozen reference")
     # Replay authenticates all turns. Only the manager's binding identifies the
     # delivered author message when self-challenges or focused probes intervene.
     if manifest.get("work_unit"):
         previous_call = 0
         for review in reviews:
             draft = review["draft_call"]
-            if (not previous_call < draft < review["call"] or receipts[draft - 1]["role"] != "teacher"
-                    or receipts[review["call"] - 1]["role"] != "reviewer"):
+            audit = review.get("assessment_audit")
+            first = audit["initial_call"] if audit else review["call"]
+            if (not previous_call < draft < first or receipts[draft - 1]["role"] != "teacher"
+                    or receipts[first - 1]["role"] != "reviewer"
+                    or audit and (audit["status"] != "examined" or review["call"] != first + 1
+                                  or receipts[first]["role"] != "meta_reviewer")):
                 raise ValueError("Unbound work unit decision")
             previous_call = review["call"]
     elif [r["role"] for r in receipts] != ["teacher", "reviewer"] * len(reviews):
@@ -115,7 +125,8 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
         raise ValueError("This case has no parent run")
     for review in reviews[:-1]:
         draft = receipts[review.get("draft_call", review["call"] - 1) - 1]["response"]["choices"][0]["message"]
-        history.append(dict(earlier_solution=draft["content"], reviewer_observation=review["feedback"]))
+        history.append(dict(earlier_solution=draft["content"],
+                            reviewer_observation=review.get("author_feedback", review["feedback"])))
     if require_correction and not history:
         raise ValueError("A first draft is not a correction")
     # Only actual task turns after the question. Do not pick up revision demonstrations.
@@ -131,6 +142,7 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
         step["revision_request"] = profile["revision"]["author"]
     try:
         return tutor_math_target(case, history, teacher, reference=reference, provenance=source,
+                                 check_products=manifest.get("work_unit") in EVIDENCE_VERSIONS,
                                  flexible_result=profile.get("result_binding") == "declared/1")
     except GuidedTargetHeld as exc:
         return dict(id=case_id, status="held", reason=str(exc), evidence=source)
@@ -194,8 +206,12 @@ def build_tutor_prefix(run, output, *, selected=(), reviews=(), checks=None, sco
 
 
 def _blind_decisions(root, manifest):
-    roles = ["challenger", "reviewer"] if manifest.get("work_unit") else ["reviewer"]
-    if (manifest.get("teacher_drafts") != 1 or manifest["max_calls"] != len(roles)
+    adaptive = manifest.get("work_unit") in EVIDENCE_VERSIONS
+    challenge = manifest.get("initial_challenge") if adaptive else manifest.get("work_unit")
+    roles = ["challenger", "reviewer"] if challenge else ["reviewer"]
+    budgets = (len(roles), 2) if adaptive else (len(roles),)
+    if (manifest.get("teacher_drafts") != 1 or manifest["max_calls"] not in budgets
+            or manifest.get("repair_existing")
             or manifest["version"] not in MODEL_REVIEW_PROTOCOLS):
         raise ValueError("Comparison needs two review-only batches without author revisions")
     decisions = {}
@@ -205,10 +221,14 @@ def _blind_decisions(root, manifest):
             raise ValueError("Expected distinct case IDs with a frozen draft")
         outcome, receipts = replay_teacher_case(root, manifest, case)
         actual_roles = [r["role"] for r in receipts]
-        if actual_roles != roles[:len(receipts)] or (outcome["reviews"] and actual_roles != roles):
+        allowed = [roles]
+        if adaptive and not challenge:
+            allowed.append([*roles, "meta_reviewer"])
+        if not any(actual_roles == r[:len(receipts)] and (not outcome["reviews"] or actual_roles == r)
+                   for r in allowed):
             raise ValueError("Expected one independent verdict")
         decision = outcome["reviews"][0]["decision"] if outcome["reviews"] else None
-        decisions[key] = None if decision == "DEFER" else decision
+        decisions[key] = None if decision == "DEFER" or outcome["status"] == "invalid_review" else decision
     return decisions
 
 

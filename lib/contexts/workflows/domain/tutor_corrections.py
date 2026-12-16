@@ -8,7 +8,7 @@ from .guided_training_targets import (
 )
 from .tutor_calculation import refuted_chain_equations
 from .tutor_delivery import delivery_issues, tutor_instruction_echoes
-from .tutor_math_evidence import disputed_arithmetic, math_delivery_conflicts
+from .tutor_math_evidence import disputed_arithmetic, math_delivery_conflicts, normalized_products
 
 
 _PRIVATE_CONTEXT = re.compile(
@@ -78,7 +78,7 @@ def _boxed_value(question, answer):
     return value if len(values) == 1 else None
 
 
-def _declared_result(question, answer):
+def declared_result(question, answer):
     """Bind a result before comparing the key. Never search the solution for a matching number."""
     # Normalize just the parsing copy. The receipt and supervised text stay unchanged.
     def scalar_fraction(match):
@@ -109,7 +109,8 @@ def _declared_result(question, answer):
     return value
 
 
-def tutor_math_target(case, history, receipt, *, reference, provenance, flexible_result=False):
+def tutor_math_target(case, history, receipt, *, reference, provenance, flexible_result=False,
+                      check_products=False):
     """The reviewer checked the delivery. Its private reasoning and verdict stay out of the input."""
     question = case["question"]
     expected = number(reference)
@@ -123,17 +124,20 @@ def tutor_math_target(case, history, receipt, *, reference, provenance, flexible
         raise GuidedTargetHeld("incomplete_correction" if history else "incomplete_solution")
     if _SOURCE_UNRESOLVED.search(answer):
         raise GuidedTargetHeld("unresolved_source")
-    value = _declared_result(question, answer) if flexible_result else _boxed_value(question, answer)
+    value = declared_result(question, answer) if flexible_result else _boxed_value(question, answer)
     if value is None:
         raise GuidedTargetHeld("unresolved_final_value")
     if value != expected:
         raise GuidedTargetHeld("answer_key_mismatch")
     drafts = [step["earlier_solution"] for step in history]
-    findings = math_delivery_conflicts(question, answer, prior_drafts=drafts)
+    arithmetic = normalized_products(answer) if check_products else answer
+    if check_products:
+        drafts = [normalized_products(d) for d in drafts]
+    findings = math_delivery_conflicts(question, arithmetic, prior_drafts=drafts)
     if any("table" in item for item in findings):
         raise GuidedTargetHeld("inconsistent_table_total")
-    if findings or (history and any(disputed_arithmetic(error, answer, drafts)
-                                    for error in refuted_chain_equations(question, answer))):
+    if findings or (history and any(disputed_arithmetic(error, arithmetic, drafts)
+                                    for error in refuted_chain_equations(question, arithmetic))):
         raise GuidedTargetHeld("refuted_delivery_equation")
     if delivery_issues(question, answer, []):
         raise GuidedTargetHeld("language_or_tool_claim")

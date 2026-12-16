@@ -88,6 +88,8 @@
 
 ### 教师经验的同题对照
 
+同一次运行内的返修用 [证据核查与返修验收](../../lib/contexts/workflows/README.md#证据核查与返修验收)。提示词归 `lib/prompts/workflow_tutor_evidence.py`，调度归 `RunTeacherElection` 与 `application/tutor_evidence.py`，核验归 `infrastructure/tutor_calibration.py`。试用候选要经过 `tutor_learning`。独立多次尝试仍用下方 MaTTS 流程。
+
 公开的[所求范围对照题](../../configs/guided-tutor-scope.example.jsonl)共用同一库存与抽样条件，分别询问已测合格数和全库存合格数。参考推导由输入适配器私下保留。先在开发题里选取具体失败，通过 `lib.guided_experience --role disclosure_teacher` 从实际教师草稿提炼候选经验。经过本地复算驳回的草稿可以作为负例，参数 `--case`、`--attempt` 和 `--revision` 指向原始记录。独审放行表示提示通过了该次检查，教学效果用后续作答衡量。
 
 下面是独立封存分片的一次有界对照。先冻结一份带金标的 `worked_solution` 分片，按题文和来源排除开发、提炼及训练所用案例。两臂使用相同端点、协议与预算，只替换教师经验。示例里的 `candidate.json` 是冻结的 `disclosure_teacher` 经验；`holdout.jsonl` 是该轮单独保管的留出题。也可把输入换为上面的公开文件来演练两条命令。

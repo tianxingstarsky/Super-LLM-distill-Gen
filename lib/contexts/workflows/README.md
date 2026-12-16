@@ -263,6 +263,42 @@ python -m lib.tutor_export --run .dataforge/code --code-report .dataforge/checks
 
 交付目录 `tutor-release/1` 中的 `train.jsonl`、`evaluation.jsonl` 沿用 messages 和可选 images 相对路径。只选原问题与终稿，数学解答正文保留推导。旧稿、原生推理、审查记录和内部反馈仍在本地收据。若要训练原生推理，先独立验证该部分。来源、判定和行号见 `audit.jsonl`，汇总见 `manifest.json`。耗时区分排队在内的请求耗时和引擎报告的预填充加解码时间。导出不会训练模型或发布样本。
 
+### 证据核查与返修验收
+
+用于本地纯文字数学单作者任务。启动前准备兼容的本地模型服务。把 `MODEL_ID` 换成实际模型标识。新题 JSONL 每条有 `case_id` 和 `question`，可加 `reference`（数值请用整数或字符串），有独立解法时再加 `worked_solution`。旧稿放在 `teacher_work`。带编号的外部盲测使用另一份输入，只传问题、编号和 `steps` 数组。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-math.json --input questions.jsonl --output .dataforge/answers --evidence-review
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-math-en.json --input drafts.jsonl --output .dataforge/repairs --evidence-review --repair-existing --self-challenge --max-calls 6 --effort high
+```
+
+- 普通新题由教师独立作答，负责人核对稿件和参考。数值只核对末答，证明和举例仍要审。非数值或无法定位的结果标为 `unresolved`。确认存在冲突时，自动放行会被挡住。检查是否误把中间量放进了结果框。
+- 有争议的题可加 `--self-challenge`。只有质疑模式要求首稿先找反例。负责人可选 `PROBE`，最多对该稿追问一次。意见有算错、缺依据或裁决存在矛盾时，在同一调用上限内至多补核一次。复核本身也可能出错。仍有冲突时查 `assessment_audit` 和相应收据，不自动改成成功。
+- 返修优先传递能定位到作者原文的争议行和程序核算结果。评语全文保留在收据中。找到争议行不代表它一定有错。独立读者核查双方共同引用的原句时看不到两人的结论。只有解答与自身的原生推理能成为作者输出。导入稿不会直接成为新生成的训练记录。
+- 缺省思考档为 `high`，支持相应参数的本机服务可用 `xhigh`。这表示请求设置，实际支持程度以引擎为准。换配置要新建批次。恢复原批次复用原命令和目录。
+
+**检查修改方向。** 先导出验收表，再逐稿独立核对。每稿填写 `outcome`（`success` 或 `failure`）和可复查的 `evidence`，未知时两项留空。不能改题目、稿件、顺序和摘要。表内不预填模型意见。
+
+```sh
+python -m lib.tutor_calibration inspect --run .dataforge/repairs --output .dataforge/checks.json
+python -m lib.tutor_calibration score --run .dataforge/repairs --assessments .dataforge/checks.json --output .dataforge/changes.json
+python -m lib.tutor_calibration learn --run .dataforge/repairs --assessments .dataforge/checks.json --case CASE_ID --library .dataforge/lesson-bank --local-url LOCAL_URL_WITH_V1 --model MODEL_ID --output .dataforge/proposal.json
+```
+
+`score` 分别计算相邻修改与首稿到终稿的变化。只保留一个版本时单列。独立验收与自动裁决分开，不能据此更改原批次。前两条命令离线运行。`learn` 只为选中的、每稿均有确认依据的返修生成候选。用同一任务配置在另一题上加 `--teacher-memory EDITION_ID 1 --library .dataforge/lesson-bank` 试用，并与不带该项的请求对照。没有实测收益时维持候选状态。
+
+**外部盲测。** 从 [ProcessBench](https://huggingface.co/datasets/Qwen/ProcessBench) 取四份 JSON 放在 `SPLIT_DIR`。用空目录抽样。题号与源文件摘要保存在 `selection.json`。只在最后一步打开标签。
+
+```sh
+python -m lib.tutor_calibration sample --source SPLIT_DIR --seed 20261216 --per-group 1 --output .dataforge/selected
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-math-en.json --input .dataforge/selected/blind.jsonl --output .dataforge/decisions --evidence-review
+python -m lib.tutor_calibration benchmark --run .dataforge/decisions --labels .dataforge/selected/labels.json --output .dataforge/accuracy.json
+```
+
+盲测应保留全部样本。审查命令退出码 2 代表存在未通过的稿件，含有故意选取的错稿时应继续评分。检查 `decision` 和 `first_error`。只审不修时，明确退修的状态会是 `budget_exhausted`。首错按 0 起算，正确为 -1，未决为空。若要专查早期错误，在新批次加 `--verify-prefix`。只给第二位读者看首错位置之前的段落，后文不可见。前缀无错不能推翻整稿的退修。每题总上限两次，与补核共用。结果提供原记录与离线重读两种口径，未确定首错位置不算准确。小样本准确率与官方全榜指标不同。
+
+详见[验收记录](../../../docs/architecture/tutor-evidence-acceptance.md)。本机输出包含问题、推理与收据，请保留在本地目录。
+
 ### 作者自我质疑与单题负责人
 
 纯文字数学题可以加 `--self-challenge`。适用于需要检查中间断言的题目。普通批次默认关闭。同一个本地模型在不同对话里承担作者、质疑者和负责人。负责人接管原来的审查席位。

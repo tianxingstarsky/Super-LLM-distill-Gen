@@ -10,12 +10,16 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
 from lib.prompts.workflow_tutor_unit import UNIT_VERSION, challenge_messages, manager_instruction
+from lib.prompts.workflow_tutor_evidence import (
+    PILOT as EVIDENCE_PILOT, STEP_REVIEW_VERSION, VERSIONS as EVIDENCE_VERSIONS, review_instruction,
+)
 from lib.prompts.workflow_tutor_task import (
     author_instruction, companion_turns, revision_request, uses_conversation_context, with_author_examples,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
 from ..domain.tutor_work_unit import TutorWorkUnit
+from ..domain.tutor_assessment import first_error, ordered_step_verdict, statement_checks
 from ..domain.tutor_calculation import refuted_chain_equations, refuted_equations
 from ..domain.tutor_math_evidence import math_delivery_conflicts, review_repeats_other_exercise
 from ..domain.tutor_comparison import CitationFormat, check_comparison, marked_passages, numbered_source, question_symbols
@@ -24,6 +28,9 @@ from .tutor_dialogue import (
     CALCULATOR, DialoguePort, _blind_order, _material, _review, _review_excerpts, lesson_view, submit_turn,
 )
 from .tutor_geometry_review import geometry_review, local_repair
+from .tutor_evidence import (
+    bind_revision_focus, check_earlier_steps, examine_assessment, prepare_evidence, unsubstantiated_decision,
+)
 
 
 NOTEBOOK = {"type": "function", "function": {
@@ -78,7 +85,12 @@ class RunTeacherElection:
         self.notebook = notebook
 
     def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None,
-            teach_draft=False, teacher_memory=None, recover_missing_draft=False, unit_version=None):
+            teach_draft=False, teacher_memory=None, recover_missing_draft=False, unit_version=None,
+            evidence=None, initial_challenge=False):
+        evidence_mode = unit_version in EVIDENCE_VERSIONS
+        evidence = evidence or {}
+        indexed = evidence_mode and "step_count" in evidence
+        challenge_first = initial_challenge if evidence_mode else bool(unit_version)
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
         calls = 0
@@ -132,7 +144,8 @@ class RunTeacherElection:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
                 if role == "teacher" and coaching and (revision or revisions):
-                    feedback = reviews[-1]["feedback"] if reviews else revision.get("feedback", "")
+                    feedback = (reviews[-1].get("author_feedback", reviews[-1]["feedback"]) if reviews
+                                else revision.get("feedback", ""))
                     messages = with_author_examples(messages, self.task, question, feedback=feedback)
                 elif role == "teacher" and coaching and teach_draft:
                     messages = with_author_examples(messages, self.task, question)
@@ -186,7 +199,7 @@ class RunTeacherElection:
         for index in range(len(candidates), self.drafts):
             # Never share a candidate's tool observations, draft or assistant history.
             start = calls + 1
-            message, failure = turn("teacher", list(initial), self.drafts - index + 1 + int(bool(unit_version)))
+            message, failure = turn("teacher", list(initial), self.drafts - index + 1 + int(challenge_first))
             if failure == "incomplete_output":
                 # A truncated solve cannot vote or prevent the other independent draws.
                 election.setdefault("incomplete", []).append(dict(start_call=start, call=calls))
@@ -205,6 +218,8 @@ class RunTeacherElection:
         math_check = (self.task or {}).get("solution_check")
         prior_drafts = [revision["draft"]] if revision and "draft" in revision else []
         unit = TutorWorkUnit(calls, revision) if unit_version else None
+        if unit:
+            unit.initial_check_due = challenge_first
         while True:
             material = dict(question=question, candidate_answers=anonymous)
             if unit:
@@ -212,12 +227,14 @@ class RunTeacherElection:
                     if self.max_calls - calls < 2:
                         return finish("budget_exhausted")
                     focus = (unit.focus or {}).get("manager_question", "")
-                    excerpts = _review_excerpts(work, "").get("teacher", []) if unit_version == UNIT_VERSION else ()
+                    excerpts = _review_excerpts(work, "").get("teacher", []) if evidence_mode or unit_version == UNIT_VERSION else ()
                     attack, failure = turn("challenger", challenge_messages(question, work, focus, excerpts), 2)
                     if failure:
                         return finish(failure)
                     unit.record_challenge(calls, attack["content"])
                 material["work_unit"] = unit.situation(self.max_calls - calls - 1)
+                if evidence_mode:
+                    prepare_evidence(material, evidence, work)
             if context_policy and prior_drafts and len(anonymous) == 1:
                 current = next(iter(anonymous.values()))
                 if current.strip() == prior_drafts[-1].strip():
@@ -229,7 +246,9 @@ class RunTeacherElection:
             if math_check:
                 for label, draft in anonymous.items():
                     history = prior_drafts if math_check == "literal-math/2" else ()
-                    if errors := math_delivery_conflicts(question, draft, prior_drafts=history):
+                    errors = (statement_checks(question, draft, history) if evidence_mode else
+                              math_delivery_conflicts(question, draft, prior_drafts=history))
+                    if errors:
                         arithmetic[label] = errors
                 if arithmetic:
                     material["arithmetic_conflicts"] = arithmetic
@@ -273,7 +292,11 @@ class RunTeacherElection:
                         material["marked_passages"] = passages
                 messages = review_messages("teacher", version=self.review_version,
                                            demonstrations=review_lessons, task=self.task, **material)
-                if unit:
+                if evidence_mode:
+                    messages[0]["content"] = review_instruction(question, self.task, indexed=indexed,
+                                                                 version=unit_version,
+                                                                 step_review=evidence.get("step_review"))
+                elif unit:
                     messages[0]["content"] += "\n\n" + manager_instruction(question)
             else:
                 messages = [{"role": "system", "content": reviewer},
@@ -285,10 +308,15 @@ class RunTeacherElection:
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
             sole_author = self.drafts == 1 or (context_policy is not None and len(anonymous) == 1)
             bind_single = sole_author and (self.task or {}).get("bind_single_draft", False)
-            review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
+            content = message["content"]
+            if indexed and evidence.get("step_review") == STEP_REVIEW_VERSION:
+                content = ordered_step_verdict(content)
+            review = _review(content, anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
                              source_review="source_review" in (self.task or {}),
                              managed=bool(unit),
                              accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
+            if not review and evidence_mode and unit_version != EVIDENCE_PILOT:
+                review = unsubstantiated_decision(message["content"], anonymous)
             if (review and (self.task or {}).get("source_review") == "question/2"
                     and review_repeats_other_exercise(
                         messages, review["feedback"], question, anonymous,
@@ -300,10 +328,25 @@ class RunTeacherElection:
             if unit and review:
                 if review["decision"] not in material["work_unit"]["available_actions"]:
                     return finish("invalid_review")
+                if evidence_mode:
+                    review, failure = examine_assessment(self.task, material, review, calls, turn,
+                                                         indexed=indexed, version=unit_version,
+                                                         step_review=evidence.get("step_review"),
+                                                         step_count=evidence.get("step_count"))
+                    if failure:
+                        return finish(failure)
+                    if evidence.get("verify_prefix") and "assessment_audit" not in review:
+                        review, failure = check_earlier_steps(material, review, calls, turn, evidence["step_count"])
+                        if failure:
+                            return finish(failure)
                 if review["decision"] == "PROBE":
                     unit.request_probe(calls, review["feedback"])
                     continue
                 unit.bind_decision(review)
+                if "reference_check" in material:
+                    review["reference_check"] = material["reference_check"]
+                    if review["reference_check"] == "mismatched" and review["decision"] == "PASS":
+                        review.update(model_decision="PASS", decision="DEFER")
                 if review["decision"] == "DEFER":
                     reviews.append(dict(call=calls, **review))
                     return finish("unresolved_dispute")
@@ -320,11 +363,11 @@ class RunTeacherElection:
                 # this author and this draft, including on a reviewer disagreement.
                 review["arithmetic_conflicts"] = arithmetic[label]
                 review["model_feedback"] = review["feedback"]
-                evidence = _material(arithmetic_conflicts=arithmetic[label])
+                calculation_note = _material(arithmetic_conflicts=arithmetic[label])
                 if review["decision"] == "PASS":
-                    review.update(model_decision="PASS", decision="REVISE_TEACHER", feedback=evidence)
+                    review.update(model_decision="PASS", decision="REVISE_TEACHER", feedback=calculation_note)
                 else:
-                    review["feedback"] += "\n" + evidence
+                    review["feedback"] += "\n" + calculation_note
             findings = conflicts.get(label, [])
             if findings:
                 review["drawing_observations"] = findings
@@ -339,7 +382,15 @@ class RunTeacherElection:
                 if review["decision"] == "PASS":
                     review.update(model_decision="PASS", model_feedback=review["feedback"],
                                   decision="REVISE_TEACHER", feedback="\n".join(issues))
+            if indexed:
+                review["first_error"] = first_error(review, evidence["step_count"],
+                                                    version=1 if unit_version == EVIDENCE_PILOT else 2)
+                if review["first_error"] is None:
+                    reviews.append(dict(call=calls, **review))
+                    return finish("invalid_review")
             accepted = review["decision"] == "PASS"
+            if not accepted and evidence_mode and unit_version != EVIDENCE_PILOT and not indexed:
+                bind_revision_focus(question, work, review)
             if self.compare and accepted:
                 review["evidence"] = check_comparison(review["feedback"], question, work,
                                                       locate_math=self.source_delivery, inline_math=self.inline_math,
@@ -405,7 +456,8 @@ class RunTeacherElection:
                 if self.environment:
                     author_start = len(observations)
                 if coaching or (self.environment or {}).get("version") == ENVIRONMENT_VERSION:
-                    revisions.extend(revision_request(work, review["feedback"], None, coaching=coaching))
+                    focus = review.get("author_feedback", review["feedback"])
+                    revisions.extend(revision_request(work, focus, None, coaching=coaching))
                 else:
                     revisions.extend(resume_work(work, review["feedback"]))
                 repair = [*initial, *revisions]

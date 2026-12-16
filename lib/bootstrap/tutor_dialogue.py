@@ -5,6 +5,9 @@ from urllib.parse import urlsplit
 from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_CONTEXT
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
+from lib.contexts.workflows.infrastructure.tutor_calibration import (
+    inspect_tutor_revisions, sample_processbench, score_tutor_benchmark, score_tutor_revisions,
+)
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import (
     build_tutor_prefix, compare_tutor_reviews, prepare_tutor_continuation, prepare_tutor_correction,
     prepare_tutor_math_target, preview_tutor_reasoning_edit,
@@ -18,7 +21,8 @@ from .guided_answers import _native_slot_pool
 
 __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compare_tutor_reviews", "TutorEndpoint",
            "prepare_tutor_continuation", "prepare_tutor_correction", "prepare_tutor_math_target",
-           "preview_tutor_reasoning_edit",
+           "preview_tutor_reasoning_edit", "inspect_tutor_revisions", "sample_processbench",
+           "score_tutor_benchmark", "score_tutor_revisions", "learn_tutor_revision",
            "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 
@@ -26,6 +30,14 @@ def learn_tutor_experience(run, case_id, *, bank, manifest_sha256, answer_sha256
     """Propose a candidate using the caller's configured, user-scoped Google ReasoningBank."""
     return propose_tutor_memory(bank, tutor_experience(run, case_id), manifest_sha256=manifest_sha256,
                                 answer_sha256=answer_sha256, outcome=outcome, evidence=evidence, parent_id=parent_id)
+
+
+def learn_tutor_revision(run, case_id, *, form, bank, parent_id=None):
+    """Propose one teacher memory only after checking the same independent draft labels."""
+    from lib.contexts.workflows.application.tutor_learning import revision_observation
+    scores = score_tutor_revisions(run, form)
+    observation = revision_observation(form, scores, case_id)
+    return learn_tutor_experience(run, case_id, bank=bank, parent_id=parent_id, **observation)
 
 
 def inspect_tutor_contrast(runs, case_id):
@@ -58,7 +70,8 @@ def geometry_companion(*, run, output, selected, **settings):
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None,
                    task_profile=None, revise_from=None, agent_environment=None, repair_existing=False,
-                   teacher_memory=None, memory_bank=None, self_challenge=False):
+                   teacher_memory=None, memory_bank=None, self_challenge=False, evidence_review=False, effort=None,
+                   verify_prefix=False):
     if urlsplit(local_url).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("The tutor dialogue runs on a local server only")
     if notebook and agent_environment:
@@ -80,4 +93,5 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
                            answers=answers, teacher_drafts=teacher_drafts, notebook=check,
                            task_profile=task_profile, revise_from=revise_from, environment=agent_environment,
                            notebook_factory=make_notebook, repair_existing=repair_existing, teacher_memory=memory,
-                           self_challenge=self_challenge)
+                           self_challenge=self_challenge, evidence_review=evidence_review, effort=effort,
+                           verify_prefix=verify_prefix)

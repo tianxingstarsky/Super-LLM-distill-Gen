@@ -1,5 +1,7 @@
 # 工作流用例
 
+`tutor_evidence.py` 由单题负责人按需调用，区分稿件缺陷、评语算错与无依据裁决，补核和前缀检查共享一次额度。`tutor_learning.py` 将逐稿独立验收交给既有经验提案流程。[使用与验证](../README.md#证据核查与返修验收)。
+
 `RunTeacherElection` 在[作者自我质疑](../README.md#作者自我质疑与单题负责人)模式下沿用原作者和审查席位。首稿质疑后，由负责人按证据决定是否追问或退修。新稿保留此前分歧，旧稿上的反例不会自动成为新稿的问题。验证见 `tests/test_tutor_dialogue.py`。
 
 `teacher_election.py` 在数学配置启用时将各候选的复算冲突交给同一次审查。选定稿件的客观冲突阻止放行，按原预算返修。缺题时停在 `incomplete_source`。自适应单稿复审仅在作者保留原稿时传递待核意见，稿件和意见均重复则以 `unresolved_dispute` 停在本题，保留两次收据。回放与返修验证见 `tests/test_tutor_dialogue.py`。

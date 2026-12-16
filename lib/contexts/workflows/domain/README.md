@@ -1,5 +1,7 @@
 # 工作流规则
 
+`tutor_assessment.py` 负责核对末答、定位原句和读取首错位置。`tutor_calibration.py` 依据独立标签统计首错及返修方向。未标注的稿件没有正负奖励。[使用与验证](../README.md#证据核查与返修验收)。
+
 `tutor_work_unit.TutorWorkUnit` 保存单题稿次、质疑依据、负责人追问和可用动作。每次决定绑定当前稿的调用序号。调用与落盘由外层负责。
 
 `tutor_math_evidence.py` 复用有界计算器，对正式数学解答中的完整数值关系定位矛盾，保留原文偏移。变量、引述、混合数和反证需要结合上下文判断。`tutor_corrections.py` 负责首稿与返修稿共同的数值题训练准入，原生推理与正文保持同稿。验证见 `tests/test_tutor_calculation.py`、`tests/test_tutor_dialogue.py`。
