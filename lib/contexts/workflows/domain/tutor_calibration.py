@@ -38,6 +38,58 @@ def paired_review_scores(control, trial):
                 correct_kept_delta=trial["correct_kept"] - control["correct_kept"], comparisons=comparisons)
 
 
+def review_feedback_scores(cases):
+    """Score evidenced claims separately from benchmark labels. A blank check stays unknown."""
+    summaries = {}
+    counts = {}
+    for side in ("control", "trial"):
+        kinds = Counter()
+        checked, affected, material, uncertain, candidates = [], [], [], [], []
+        for case in cases:
+            key = case["case_id"]
+            assessment = case[side]["assessment"]
+            if assessment is None:
+                continue
+            text = case[side]["comment"]
+            if (not text or not isinstance(assessment, dict)
+                    or not isinstance(assessment.get("check"), str) or not assessment["check"].strip()
+                    or not isinstance(assessment.get("findings"), list)):
+                raise ValueError("Provide an independent check and findings for each assessed review")
+            checked.append(key)
+            impacts, anchors, evidence = set(), set(), []
+            for finding in assessment["findings"]:
+                if not isinstance(finding, dict):
+                    raise ValueError("Expected an anchored review finding")
+                quote, kind, impact, reason = (finding.get(k) for k in ("quote", "kind", "impact", "evidence"))
+                if (not isinstance(quote, str) or not quote.strip() or quote not in text
+                        or not isinstance(reason, str) or not reason.strip()
+                        or kind not in ("calculation", "logic", "conditions", "attribution", "counterexample")
+                        or impact not in ("material", "minor", "disputed")
+                        or (quote.strip(), kind) in anchors):
+                    raise ValueError("Use a distinct quote from this review, a category, impact and evidence")
+                anchors.add((quote.strip(), kind))
+                impacts.add(impact)
+                if impact != "disputed":
+                    kinds[kind] += 1
+                    evidence.append(f"{kind} ({impact}): {quote}\n{reason.strip()}")
+            if "disputed" in impacts:
+                uncertain.append(key)
+            if "material" in impacts:
+                material.append(key)
+            if evidence:
+                affected.append(key)
+                # Keep each source separate. A follow-up can group several tasks in one coaching turn.
+                candidates.append(dict(case_id=key, kind="review_error", evidence="\n\n".join(evidence)))
+        counts[side] = set(checked), set(affected)
+        summaries[side] = dict(checked=len(checked), unchecked=len(cases) - len(checked),
+                               errors=sum(kinds.values()), by_kind=dict(kinds), affected=affected,
+                               material=material, disputed=uncertain, coaching_candidates=candidates)
+    (before, bad_before), (after, bad_after) = counts["control"], counts["trial"]
+    paired = before & after
+    return dict(**summaries, paired=len(paired), cleared=sorted((bad_before - bad_after) & paired),
+                introduced=sorted((bad_after - bad_before) & paired), persistent=sorted(bad_before & bad_after))
+
+
 _TRANSITIONS = {
     ("failure", "success"): "corrected", ("success", "failure"): "regressed",
     ("success", "success"): "retained", ("failure", "failure"): "still_wrong",

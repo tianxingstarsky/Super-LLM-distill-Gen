@@ -172,6 +172,42 @@ def normalized_products(text):
     return text.replace("·", "×").replace("⋅", "×")
 
 
+def refuted_review_calculation(error, feedback, draft):
+    """Require a local arithmetic witness before treating a false equality as a rebuttal."""
+    if "equation" not in error or error["equation"].count("=") != 1 or len(error.get("values", ())) != 2:
+        return False
+    start, end = error["span"]
+    feedback = normalized_products(feedback)
+    if feedback[start:end] != error["equation"]:
+        return False
+    display = next((m for m in _FORMULA.finditer(feedback) if m.start() < start and end < m.end()), None)
+    if not display or feedback[end:display.end(display.lastgroup)].strip(" \t.,，。"):
+        return False
+    # An impossible equality can be the point of a reductio. Require its *own*
+    # computed pair in the adjacent rejected restatement, in the same order.
+    after = _FORMULA.search(feedback, display.end())
+    if not after:
+        return False
+    link = feedback[display.end():after.start()].strip(" \t\n,，:：").casefold()
+    restatement = after[after.lastgroup].strip()
+    if link in ("i.e.", "that is", "即", "也就是"):
+        return (display[display.lastgroup].strip() == error["equation"]
+                and "".join(restatement.split()) == "=".join(error["values"])
+                and bool(_RETRACTED.match(feedback, after.end())))
+    if link not in ("but", "whereas", "但", "但是", "而", "实际", "实际上"):
+        return False
+    # A copied display followed by a correction must be present in the draft,
+    # and the corrected value must equal the computed left side of that exact claim.
+    original = "".join(display[display.lastgroup].split()).rstrip(".,，。")
+    if not any("".join(m[m.lastgroup].split()).rstrip(".,，。") == original
+               for m in _FORMULA.finditer(normalized_products(draft))):
+        return False
+    lhs, _, rhs = restatement.partition("=")
+    lhs = re.sub(r"\\frac(\d)(\d)(?!\d)", r"\\frac{\1}{\2}", lhs)
+    return ("".join(lhs.split()) == "".join(error["equation"].partition("=")[0].split())
+            and _operand(rhs) == Fraction(error["values"][0]))
+
+
 def cited_contradiction(error, feedback, draft):
     """Only a repeated, explicitly rejected contradiction can be attributed to the proof."""
     equation = error.get("equation", "")

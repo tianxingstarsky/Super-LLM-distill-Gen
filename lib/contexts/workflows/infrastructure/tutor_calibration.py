@@ -8,10 +8,10 @@ from types import SimpleNamespace
 from filelock import FileLock
 
 from lib.io_utils import atomic_json
-from lib.prompts.workflow_tutor_evidence import CALIBRATION_VERSION, STEP_REVIEW_VERSION, VERSIONS
+from lib.prompts.workflow_tutor_evidence import CALIBRATION_VERSION, ORDERED_STEPS, VERSIONS
 from ..application.tutor_learning import coach_reviewer
 from ..domain.tutor_assessment import first_error, ordered_step_verdict
-from ..domain.tutor_calibration import benchmark_scores, correction_scores, paired_review_scores
+from ..domain.tutor_calibration import benchmark_scores, correction_scores, paired_review_scores, review_feedback_scores
 from .tutor_dialogue_records import RecordedDialogue, _digest, _read, _teacher_case, question_key, replay_teacher_case
 
 
@@ -190,7 +190,7 @@ def _reread_step_order(run, manifest, case, receipts):
     port = RecordedDialogue(run / case["case_id"], endpoint, replay_only=True, task=manifest["task_profile"],
                             effort=manifest["reasoning_effort"])
     try:
-        reread = _teacher_case(port, dict(manifest, step_review=STEP_REVIEW_VERSION), case, None,
+        reread = _teacher_case(port, dict(manifest, step_review=ORDERED_STEPS), case, None,
                                manifest["version"], None)
     except ValueError:
         # A missing supplemental receipt cannot be replaced by a prediction.
@@ -200,11 +200,15 @@ def _reread_step_order(run, manifest, case, receipts):
     return None
 
 
-def _predictions(run, manifest):
+def _predictions(run, manifest, comments=None):
     predictions = []
     for case in manifest["cases"]:
         outcome, receipts = replay_teacher_case(run, manifest, case)
         review = outcome["reviews"][0] if len(outcome["reviews"]) == 1 else {}
+        if comments is not None:
+            texts = [r["response"]["choices"][0]["message"].get("content") or "" for r in receipts
+                     if r["role"] in ("reviewer", "meta_reviewer")]
+            comments.append(dict(receipts=outcome["receipts"], assessment=None, comment="\n\n".join(texts).strip()))
         prediction = first_error(review, case["step_count"]) if "first_error" in review else None
         if not review and outcome["status"] == "invalid_review":
             prediction = _reread_step_order(run, manifest, case, receipts)
@@ -214,18 +218,52 @@ def _predictions(run, manifest):
     return predictions
 
 
+def _paired_readings(run, control):
+    before, trial = _batch(control, indexed=True), _batch(run, indexed=True)
+    if ("review_memory" in before or "review_memory" not in trial
+            or {k: v for k, v in before.items() if k != "started"} !=
+               {k: v for k, v in trial.items() if k not in ("started", "review_memory")}):
+        raise ValueError("Compare identical blind runs differing only by the reviewer note")
+    return before, trial
+
+
+def inspect_review_feedback(run, control):
+    """Include both the initial critique and any follow-up, without host suffixes or public labels."""
+    run, control = Path(run), Path(control)
+    before, trial = _paired_readings(run, control)
+    left, right = [], []
+    _predictions(control, before, left)
+    _predictions(run, trial, right)
+    cases = [dict(case_id=c["case_id"], question=c["question"], solution=c["teacher_work"], control=x, trial=y)
+             for c, x, y in zip(trial["cases"], left, right, strict=True)]
+    return dict(version="tutor-feedback/1", control_sha256=_digest(before), trial_sha256=_digest(trial), cases=cases)
+
+
+def score_review_feedback(run, control, form):
+    """Reauthenticate sources and reject edits to anything other than the assessment slots."""
+    expected = inspect_review_feedback(run, control)
+    if not isinstance(form, dict) or not isinstance(form.get("cases"), list):
+        raise ValueError("Expected a paired feedback form")
+    try:
+        for source, row in zip(expected["cases"], form["cases"], strict=True):
+            for side in ("control", "trial"):
+                source[side]["assessment"] = row[side]["assessment"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid review feedback form") from exc
+    if form != expected:
+        raise ValueError("Changed paired feedback source or receipts")
+    return dict(form_sha256=_digest(form), **review_feedback_scores(form["cases"]))
+
+
 def score_tutor_benchmark(run, labels, *, control=None):
     run = Path(run)
-    manifest = _batch(run, indexed=True)
-    trial_rows = _predictions(run, manifest)
-    if control is not None:
+    if control is None:
+        manifest = _batch(run, indexed=True)
+    else:
         control = Path(control)
-        before = _batch(control, indexed=True)
-        if ("review_memory" in before or "review_memory" not in manifest
-                or {k: v for k, v in before.items() if k != "started"} !=
-                   {k: v for k, v in manifest.items() if k not in ("started", "review_memory")}):
-            raise ValueError("Compare identical blind runs differing only by the reviewer note")
+        before, manifest = _paired_readings(run, control)
         control_rows = _predictions(control, before)
+    trial_rows = _predictions(run, manifest)
     expected = _read(Path(labels))
     trial = dict(manifest_sha256=_digest(manifest), **benchmark_scores(trial_rows, expected))
     if control is None:

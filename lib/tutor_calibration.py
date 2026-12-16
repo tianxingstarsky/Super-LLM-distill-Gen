@@ -5,8 +5,8 @@ from pathlib import Path
 
 from lib.bootstrap.guided_teacher_feedback import local_teacher_induction
 from lib.bootstrap.tutor_dialogue import (
-    coach_tutor_reviews, inspect_tutor_revisions, learn_tutor_revision, sample_processbench,
-    score_tutor_benchmark, score_tutor_revisions,
+    coach_tutor_reviews, inspect_review_feedback, inspect_tutor_revisions, learn_tutor_revision, sample_processbench,
+    score_review_feedback, score_tutor_benchmark, score_tutor_revisions,
 )
 
 
@@ -31,13 +31,16 @@ def main(argv=None):
         action.add_argument("--model", required=True)
         action.add_argument("--local-url", required=True)
         action.add_argument("--max-tokens", type=int)
-    for name in ("benchmark", "inspect", "score", "learn"):
+    for name in ("benchmark", "inspect", "score", "learn", "feedback"):
         command = actions.add_parser(name)
         command.add_argument("--run", required=True, type=Path)
         command.add_argument("--output", type=Path, required=True, help="New JSON file")
         if name == "benchmark":
             command.add_argument("--labels", type=Path, required=True)
             command.add_argument("--control", type=Path, help="Also compare a matching focused run without the note")
+        if name == "feedback":
+            command.add_argument("--control", type=Path, required=True)
+            command.add_argument("--assessments", type=Path, help="Score an annotated form. Omit for a blank form.")
         if name in ("score", "learn"):
             command.add_argument("--assessments", type=Path, required=True)
         if name == "learn":
@@ -67,6 +70,12 @@ def main(argv=None):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.action == "benchmark":
         result = score_tutor_benchmark(args.run, args.labels, control=args.control)
+    elif args.action == "feedback":
+        if args.assessments is None:
+            result = inspect_review_feedback(args.run, args.control)
+        else:
+            result = score_review_feedback(args.run, args.control,
+                                           json.loads(args.assessments.read_text(encoding="utf-8-sig")))
     elif args.action == "inspect":
         result = inspect_tutor_revisions(args.run)
     else:

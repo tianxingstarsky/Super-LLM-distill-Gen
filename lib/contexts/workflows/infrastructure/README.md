@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_calibration.inspect_review_feedback` 回放同题两组收据，导出不带标签的评语。`score_review_feedback` 重新校对原题、评语与收据，只接受核查栏变化。
+
 `tutor_calibration.py` 回放旧题、冻结调教对话和笔记版本，按题面指纹排除重复。`tutor_dialogue_records.py` 只给已选定的新批次绑定笔记。[使用方法](../../../../docs/architecture/reviewer-calibration.md)
 
 `tutor_calibration.py` 分离盲测输入与标签，读取冻结清单、验证请求链并绑定逐稿验收。离线重读不覆盖原始裁决。[使用与验证](../README.md#证据核查与返修验收)。

@@ -6,8 +6,8 @@ from lib.contexts.workflows.infrastructure.guided_llama import MIN_OUTPUT, MIN_C
 from lib.contexts.workflows.infrastructure.tutor_endpoint import TutorEndpoint
 from lib.contexts.workflows.infrastructure.tutor_dialogue_records import run_tutor_batch
 from lib.contexts.workflows.infrastructure.tutor_calibration import (
-    calibrate_reviewer, inspect_tutor_revisions, read_review_memory, sample_processbench,
-    score_tutor_benchmark, score_tutor_revisions,
+    calibrate_reviewer, inspect_review_feedback, inspect_tutor_revisions, read_review_memory, sample_processbench,
+    score_review_feedback, score_tutor_benchmark, score_tutor_revisions,
 )
 from lib.contexts.workflows.infrastructure.tutor_lesson_store import (
     build_tutor_prefix, compare_tutor_reviews, prepare_tutor_continuation, prepare_tutor_correction,
@@ -24,6 +24,7 @@ __all__ = ["tutor_dialogue", "geometry_companion", "build_tutor_prefix", "compar
            "prepare_tutor_continuation", "prepare_tutor_correction", "prepare_tutor_math_target",
            "preview_tutor_reasoning_edit", "inspect_tutor_revisions", "sample_processbench",
            "score_tutor_benchmark", "score_tutor_revisions", "learn_tutor_revision", "coach_tutor_reviews",
+           "inspect_review_feedback", "score_review_feedback",
            "tutor_experience", "learn_tutor_experience", "inspect_tutor_contrast", "learn_tutor_contrast"]
 
 

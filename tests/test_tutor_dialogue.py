@@ -1484,6 +1484,67 @@ def test_review_coaching_carries_only_verified_note_into_fresh_questions(tmp_pat
         read_review_memory(proposal)
 
 
+def test_indexed_review_distinguishes_a_checked_rebuttal_from_a_new_false_equality(tmp_path):
+    from pathlib import Path
+    from lib.contexts.workflows.domain.tutor_assessment import statement_checks
+    from lib.contexts.workflows.domain.tutor_math_evidence import refuted_review_calculation
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source = tmp_path / "input.jsonl"
+    draft = r"\[ a_3 = \frac{1^2+1}{1+1}-1 = \frac{2}{2}-1 = 1. \]"
+    source.write_text(json.dumps(dict(case_id="a", question="Does the constant sequence work?", steps=[draft])))
+    quote = r"It computes $$a_3=\frac{1^2+1}{1+1}-1=\frac{2}{2}-1=1,$$ but $\frac22-1=0$."
+    reductio = "For the constant sequence one needs $(1+1)(1+1)=1^2+1$, i.e. $4=2$, which is false."
+    endpoint = Endpoint(reply(quote + "\n" + reductio + "\nFIRST_ERROR 0\nREVISE_TEACHER"))
+    run_tutor_batch(endpoint, source, tmp_path / "review", None, evidence_review=True,
+                    task_profile=profile, focused_steps=True)
+    review, = json.loads((tmp_path / "review/a/outcome.json").read_bytes())["reviews"]
+    assert review["first_error"] == 0 and len(review["verified_rebuttals"]) == 2 and len(endpoint.sent) == 1
+    for text, source_text in ((quote, "Different draft"), (quote.replace("-1=0", "-1=8"), draft),
+                              (reductio.replace("4=2", "5=2"), draft), (reductio.replace("false", "true"), draft)):
+        first = statement_checks("", text, [source_text])[0]
+        assert not refuted_review_calculation(first, text, source_text)
+
+
+def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import inspect_review_feedback, score_review_feedback
+    from lib.contexts.workflows.infrastructure.tutor_calibration import calibrate_reviewer, read_review_memory
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source, control, trial = tmp_path / "input.jsonl", tmp_path / "control", tmp_path / "trial"
+    source.write_text(json.dumps(dict(case_id="a", question="Are all positive integers odd?", steps=["Yes."])))
+    run_tutor_batch(Endpoint(reply("Every number ends in one.\nPASS")), source, tmp_path / "prior", None,
+                    task_profile=profile, evidence_review=True)
+    prior = [[dict(case_id="a", kind="miss", evidence="Two is even.")]]
+    note = calibrate_reviewer([tmp_path / "prior"], prior, tmp_path / "lesson",
+                              Endpoint(reply("Use two."), reply("Test the boundary.")))
+    source.write_text(json.dumps(dict(case_id="b", question="Is 4 prime?", steps=["It is prime."])))
+    for root, text, lesson in [(control, "Four is divisible by two. Two is composite.", None),
+                               (trial, "Four is twice two.", read_review_memory(note))]:
+        run_tutor_batch(Endpoint(reply(text + "\nFIRST_ERROR 0\nREVISE_TEACHER")), source, root, None,
+                        task_profile=profile, evidence_review=True, focused_steps=True, review_memory=lesson)
+    form = inspect_review_feedback(trial, control)
+    case = form["cases"][0]
+    defect = dict(quote="Two is composite.", kind="logic", impact="material", evidence="Two has only divisors 1 and 2.")
+    case["control"]["assessment"] = dict(check="4 is composite.", findings=[defect])
+    partial = score_review_feedback(trial, control, form)
+    assert partial["paired"] == 0 and partial["cleared"] == [] and partial["trial"]["unchecked"] == 1
+    tentative = dict(defect, quote="Four is twice two.", impact="disputed", evidence="The wording was questioned.")
+    case["trial"]["assessment"] = dict(check="4 equals 2 times 2.", findings=[tentative])
+    complete = score_review_feedback(trial, control, form)
+    assert complete["cleared"] == ["b"] and complete["control"]["material"] == ["b"]
+    assert complete["trial"]["disputed"] == ["b"] and not complete["trial"]["coaching_candidates"]
+    candidate, = complete["control"]["coaching_candidates"]
+    assert candidate["kind"] == "review_error" and defect["quote"] in candidate["evidence"]
+    case["trial"]["assessment"]["findings"].append(defect)
+    with pytest.raises(ValueError, match="quote"):
+        score_review_feedback(trial, control, form)
+    case["trial"]["comment"] = case["control"]["comment"]
+    with pytest.raises(ValueError, match="Changed paired"):
+        score_review_feedback(trial, control, form)
+
+
 def test_one_blind_prefix_check_can_find_an_earlier_error_without_seeing_the_later_draft(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import score_tutor_benchmark

@@ -1,12 +1,12 @@
 """Arbitrate questionable assessments inside the existing tutor call budget."""
 from lib.prompts.workflow_tutor_evidence import (
-    CONTESTED, PILOT, VERSION, audit_messages, prefix_messages, revision_focus,
+    CONTESTED, PILOT, STEP_REVIEW_VERSION, VERSION, audit_messages, prefix_messages, revision_focus,
 )
 
 from ..domain.tutor_assessment import (
     disputed_passages, first_error, possible_reinterpretation, reference_check, statement_checks,
 )
-from ..domain.tutor_math_evidence import cited_contradiction, review_repeats_other_exercise
+from ..domain.tutor_math_evidence import cited_contradiction, refuted_review_calculation, review_repeats_other_exercise
 from .tutor_dialogue import _disputed_pass, _review
 
 
@@ -70,6 +70,13 @@ def examine_assessment(task, material, review, call, turn, *, indexed, version=V
     question = material["question"]
     candidates = material["candidate_answers"]
     errors = statement_checks(question, review["feedback"], list(candidates.values()))
+    if (errors and indexed and step_review == STEP_REVIEW_VERSION and review["decision"] == "REVISE_TEACHER"
+            and step_count and first_error(review, step_count) is not None):
+        draft = candidates[review["label"]]
+        rebuttals = [e for e in errors if refuted_review_calculation(e, review["feedback"], draft)]
+        if rebuttals:
+            review = dict(review, verified_rebuttals=rebuttals)
+            errors = [e for e in errors if e not in rebuttals]
     disagreement = (version != PILOT and material.get("reference_check") == "mismatched"
                     and review["decision"] == "PASS")
     disputed = (version in (CONTESTED, VERSION) and not indexed and review["decision"] == "PASS"

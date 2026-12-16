@@ -45,4 +45,32 @@ python -m lib.tutor_calibration benchmark --control .dataforge/control --run .da
 - 审查退出码 2 可能表示正确指出错稿。确认所有题目已有收据再评分。计分前核验两组的输入和配置是否一致，除开始时间和笔记外，清单不允许有差异。输出列出 `gained`、`lost`、`net_exact`、`correct_kept_delta` 和逐题变化。位置错、漏报、未决均不算命中。原标签争议在旁注解释，不修改分母。
 - 如果笔记不能提升同题表现，可保留为待验证候选，下一批只用 `--focused-steps`。没有按时间自动上线的最新笔记。调教、实测与实际采用是三个独立事件。
 
+## 评语自身有没有引入错误
+
+首错定位和评语中的新增断言分开计分。同一份评语可能定位正确，却给出错误的替代修法。以下两步只回放收据，无需启动模型。第一次导出的表不带公开标签，仍可看到两组身份和评语原文。
+
+```sh
+python -m lib.tutor_calibration feedback --control .dataforge/control --run .dataforge/trial --output .dataforge/comments.json
+python -m lib.tutor_calibration feedback --control .dataforge/control --run .dataforge/trial --assessments .dataforge/checked.json --output .dataforge/feedback-scores.json
+```
+
+将表复制为 `checked.json`，只填每题 `control` 和 `trial` 下的 `assessment`。未读保留 `null`。已查且未发现问题时写出复算依据并使用空的 `findings`。例如，原题问 4 是否为素数，评语解释时又把 2 判作合数，可以这样记。
+
+```json
+{
+  "check": "4 = 2 × 2，评语对 4 的判断成立。",
+  "findings": [{
+    "quote": "Two is composite.",
+    "kind": "logic",
+    "impact": "material",
+    "evidence": "2 恰有 1、2 两个正因子。若把这句写入修订稿，会错误排除唯一的偶素数。"
+  }]
+}
+```
+
+- 将可单独核对的断言定位到原文。按 `calculation` 计算、`logic` 推断、`conditions` 条件、`attribution` 归属、`counterexample` 反例分类。同一根因在一份评语中重复出现只记一次。引用原稿错误加以反驳不计入。
+- `material` 会误导修订，`minor` 是可证伪的局部错误，两者计入错误数。有不同合理解释或证据不足用 `disputed` 单列。单纯不同意公开标签或个别语气差异不作为错误。
+- `errors` 统计断言，`affected` 列出至少一个确认错误的题号。`cleared`、`introduced`、`persistent` 仅在两边已核查的题上比较有无确认错误。两边都有问题时，具体错误可能不同。程序核对原文、证据字段和收据，语义判断仍由核查者负责。
+- 同一题有了新证据，可以保留旧表、另存新版再评分。每侧的 `coaching_candidates` 仅汇集已确认的原句与证据，可按同类失误跨题分组，按上文的轮次数组交给 `coach`。选用对应的原批次和父笔记，勿将两组的同一题重复喂入。评分不会自动调用模型、启用笔记或改变旧任务。
+
 借鉴 [Codex 的上下文压缩](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)对摘要与会话历史的区分。本地调用保留原始收据，沿用本地模型和槽位调度，不要求额外的云端会话。评分遵循 [ProcessBench 首错题意](https://github.com/QwenLM/ProcessBench/blob/main/code/templates/critique_template.txt)，小样本精确一致数不能等同于全榜分数。

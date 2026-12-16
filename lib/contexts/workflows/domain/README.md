@@ -1,5 +1,7 @@
 # 工作流规则
 
+`tutor_calibration.review_feedback_scores` 单独统计评语自身的错误，区分已证实、影响返修、存在歧义和未核查。每题合并已确认的证据，供后续调教选择。
+
 `tutor_calibration.paired_review_scores` 按题号和原标签比较两次首错判断，分列新增命中、损失命中和正确稿保留变化。未决不计命中。
 
 `tutor_assessment.py` 负责核对末答、定位原句和读取首错位置。`tutor_calibration.py` 依据独立标签统计首错及返修方向。未标注的稿件没有正负奖励。[使用与验证](../README.md#证据核查与返修验收)。

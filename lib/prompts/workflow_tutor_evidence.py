@@ -8,8 +8,9 @@ PILOT = "evidence/1"
 CONTESTED = "evidence/3"
 VERSION = "evidence/4"
 VERSIONS = (PILOT, "evidence/2", CONTESTED, VERSION)
-STEP_REVIEW_VERSION = "first-error/3"
-STEP_VERSIONS = ("first-error/2", STEP_REVIEW_VERSION)
+ORDERED_STEPS = "first-error/3"
+STEP_REVIEW_VERSION = "first-error/4"
+STEP_VERSIONS = ("first-error/2", ORDERED_STEPS, STEP_REVIEW_VERSION)
 
 CALIBRATION_VERSION = "review-calibration/1"
 FOCUSED_STEPS = "numbered-reading/1"

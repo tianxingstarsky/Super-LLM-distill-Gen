@@ -11,7 +11,7 @@ from lib.prompts.workflow_tutor_dialogue import (
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
 from lib.prompts.workflow_tutor_unit import UNIT_VERSION, challenge_messages, manager_instruction
 from lib.prompts.workflow_tutor_evidence import (
-    PILOT as EVIDENCE_PILOT, STEP_REVIEW_VERSION, VERSIONS as EVIDENCE_VERSIONS, review_instruction,
+    ORDERED_STEPS, PILOT as EVIDENCE_PILOT, STEP_REVIEW_VERSION, VERSIONS as EVIDENCE_VERSIONS, review_instruction,
     numbered_review_messages,
 )
 from lib.prompts.workflow_tutor_task import (
@@ -314,7 +314,7 @@ class RunTeacherElection:
             sole_author = self.drafts == 1 or (context_policy is not None and len(anonymous) == 1)
             bind_single = sole_author and (self.task or {}).get("bind_single_draft", False)
             content = message["content"]
-            if indexed and evidence.get("step_review") == STEP_REVIEW_VERSION:
+            if indexed and evidence.get("step_review") in (ORDERED_STEPS, STEP_REVIEW_VERSION):
                 content = ordered_step_verdict(content)
             review = _review(content, anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
                              source_review="source_review" in (self.task or {}),
