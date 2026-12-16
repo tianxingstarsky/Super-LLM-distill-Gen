@@ -2,7 +2,7 @@
 import re
 
 from lib.contexts.datasets.contracts import assistant_target_repetition
-from .guided_answers import number
+from .guided_answers import answer_tail, final_declaration_spans, number, numerical_statement
 from .guided_training_targets import (
     GUIDED_TARGET_SCHEMA, GuidedTargetHeld, assemble_guided_target, correction_exercise,
 )
@@ -78,7 +78,38 @@ def _boxed_value(question, answer):
     return value if len(values) == 1 else None
 
 
-def tutor_math_target(case, history, receipt, *, reference, provenance):
+def _declared_result(question, answer):
+    """Bind a result before comparing the key. Never search the solution for a matching number."""
+    # Normalize just the parsing copy. The receipt and supervised text stay unchanged.
+    def scalar_fraction(match):
+        value = number(match[1])
+        return match[0] if value is None else r"\boxed{" + str(value) + "}"
+
+    answer = re.sub(r"\\boxed\s*\{\s*([+-]?\\[dt]?frac\{[+-]?\d+\}\{[+-]?\d+\})\s*\}",
+                    scalar_fraction, answer)
+    text = re.sub(r"(?im)^([ \t]*(?:#+\s+)?(?:\*\*|__)?)(answer)(?=[ \t]*[:：])",
+                  r"\1Final answer", answer)
+    has_box = bool(re.search(r"\\boxed\s*\{", answer))
+    boxed = _boxed_value(question, answer) if has_box else None
+    if has_box and boxed is None:
+        return None
+    start, tail = answer_tail(text)
+    if tail is None:
+        # A stray, repeated or unfinished answer line makes a previous box ambiguous.
+        return None if final_declaration_spans(text) else boxed
+    if not text[:start].strip():
+        raise GuidedTargetHeld("missing_explanation")
+    if re.fullmatch(r"(?:\$+|\\[([])?\s*\\boxed\s*\{[^{}]*\}\s*(?:\$+|\\[)\]])?[。.]?", tail):
+        return boxed
+    value = number(tail.removesuffix("。").removesuffix("."))
+    if value is None:
+        value = number(numerical_statement(tail))
+    if has_box and boxed != value:
+        return None
+    return value
+
+
+def tutor_math_target(case, history, receipt, *, reference, provenance, flexible_result=False):
     """The reviewer checked the delivery. Its private reasoning and verdict stay out of the input."""
     question = case["question"]
     expected = number(reference)
@@ -92,7 +123,7 @@ def tutor_math_target(case, history, receipt, *, reference, provenance):
         raise GuidedTargetHeld("incomplete_correction" if history else "incomplete_solution")
     if _SOURCE_UNRESOLVED.search(answer):
         raise GuidedTargetHeld("unresolved_source")
-    value = _boxed_value(question, answer)
+    value = _declared_result(question, answer) if flexible_result else _boxed_value(question, answer)
     if value is None:
         raise GuidedTargetHeld("unresolved_final_value")
     if value != expected:

@@ -18,7 +18,14 @@ _PROFILE = Draft202012Validator({
         "version": _TEXT, "teacher": _TEXT, "student": _TEXT, "review": _TEXT,
         "teacher_thinking": {"type": "boolean"},
         "teacher_context": {"const": "conversation/1"},
+        "context_policy": {
+            "type": "object", "additionalProperties": False,
+            "required": ["mode", "example_groups"],
+            "properties": {"mode": {"const": "adaptive/1"}, "example_intro": _TEXT,
+                           "example_groups": {"type": "integer", "minimum": 0}},
+        },
         "solution_check": {"enum": ["literal-math/1", "literal-math/2"]},
+        "result_binding": {"const": "declared/1"},
         "source_review": {"enum": ["question/1", "question/2"]},
         "bind_single_draft": {"type": "boolean"},
         "revision": {
@@ -31,7 +38,7 @@ _PROFILE = Draft202012Validator({
                 "examples": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False,
                     "required": ["question", "draft", "feedback", "delivery"],
-                    "properties": dict.fromkeys(("question", "draft", "feedback", "delivery"), _TEXT),
+                    "properties": dict.fromkeys(("question", "draft", "feedback", "delivery", "takeaway"), _TEXT),
                 }},
             },
         },

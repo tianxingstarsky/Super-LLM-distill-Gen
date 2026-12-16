@@ -28,13 +28,22 @@ _RETRACTED = re.compile(
 _OPERATORS = str.maketrans("−×÷", "-*/")
 
 
-def review_repeats_other_exercise(messages, feedback, question, candidates):
+def review_repeats_other_exercise(messages, feedback, question, candidates, *, known_questions=()):
     """A verdict that answers an earlier exercise cannot decide the current one."""
     def normalized(text):
         return " ".join(text.casefold().split())
 
     current = normalized("\n".join([question, *candidates.values()]))
     response = normalized(feedback)
+
+    def misplaced(text):
+        other = normalized(text)
+        return bool(other and other not in current and other in response)
+
+    # Selecting fewer examples for the prompt must not disable an existing
+    # off-topic check. A match alone does not establish how it got there.
+    if any(misplaced(q) for q in known_questions):
+        return True
     for message in messages[:-1]:
         if message["role"] != "user" or not isinstance(message["content"], str):
             continue
@@ -44,8 +53,7 @@ def review_repeats_other_exercise(messages, feedback, question, candidates):
             continue
         if not isinstance(material, dict) or not isinstance(material.get("question"), str):
             continue
-        other = normalized(material["question"])
-        if other and other not in current and other in response:
+        if misplaced(material["question"]):
             return True
     return False
 

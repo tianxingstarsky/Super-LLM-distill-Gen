@@ -10,7 +10,7 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
 from lib.prompts.workflow_tutor_task import (
-    author_instruction, companion_turns, draft_lessons, revision_lessons, revision_request, uses_conversation_context,
+    author_instruction, companion_turns, revision_request, uses_conversation_context, with_author_examples,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, VERSION as ENVIRONMENT_VERSION, environment_instruction
 from ..domain.tutor_material import material as exercise_material
@@ -85,6 +85,7 @@ class RunTeacherElection:
         offered_tools = []
         author = author_instruction(self.task, teacher_memory) if self.task else TEACHER
         coaching = (self.task or {}).get("revision")
+        context_policy = (self.task or {}).get("context_policy")
         initial = [{"role": "system", "content": author}, *lessons,
                    {"role": "user", "content": question}]
         if revision and "protocol" in revision:
@@ -127,9 +128,10 @@ class RunTeacherElection:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
                 if role == "teacher" and coaching and (revision or revisions):
-                    messages = [messages[0], *revision_lessons(coaching, question), *messages[1:]]
+                    feedback = reviews[-1]["feedback"] if reviews else revision.get("feedback", "")
+                    messages = with_author_examples(messages, self.task, question, feedback=feedback)
                 elif role == "teacher" and coaching and teach_draft:
-                    messages = [messages[0], *draft_lessons(coaching, question), *messages[1:]]
+                    messages = with_author_examples(messages, self.task, question)
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
@@ -200,6 +202,13 @@ class RunTeacherElection:
         prior_drafts = [revision["draft"]] if revision and "draft" in revision else []
         while True:
             material = dict(question=question, candidate_answers=anonymous)
+            if context_policy and prior_drafts and len(anonymous) == 1:
+                current = next(iter(anonymous.values()))
+                if current.strip() == prior_drafts[-1].strip():
+                    # An author can stand by a valid proof. Reconsider the objection
+                    # on the already scheduled review, without assuming it was true.
+                    material["disputed_observation"] = (reviews[-1]["feedback"] if reviews
+                                                        else revision["feedback"])
             arithmetic = {}
             if math_check:
                 for label, draft in anonymous.items():
@@ -256,12 +265,16 @@ class RunTeacherElection:
             if failure:
                 return finish(failure)
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
-            bind_single = self.drafts == 1 and (self.task or {}).get("bind_single_draft", False)
+            sole_author = self.drafts == 1 or (context_policy is not None and len(anonymous) == 1)
+            bind_single = sole_author and (self.task or {}).get("bind_single_draft", False)
             review = _review(message["content"], anonymous, wrapped_label=wrapped_label, bind_single=bind_single,
                              source_review="source_review" in (self.task or {}),
                              accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
             if (review and (self.task or {}).get("source_review") == "question/2"
-                    and review_repeats_other_exercise(messages, review["feedback"], question, anonymous)):
+                    and review_repeats_other_exercise(
+                        messages, review["feedback"], question, anonymous,
+                        known_questions=(row["question"] for row in self.task["examples"]) if context_policy else (),
+                    )):
                 work = anonymous[review["label"]]
                 election["review_issue"] = "different_exercise"
                 return finish("invalid_review")
@@ -311,6 +324,12 @@ class RunTeacherElection:
             reviews.append(dict(call=calls, **review))
             if accepted:
                 return finish("review_passed")
+            if ("disputed_observation" in material
+                    and not material.get("execution", {}).get("observations")
+                    and material["disputed_observation"].strip() == review["feedback"].strip()):
+                # Same work, same objection. Keep both receipts and move to the
+                # next exercise rather than buying identical exchanges.
+                return finish("unresolved_dispute")
             if findings and (any(item["field"] == "svg" for item in findings)
                              or self.environment or patch_attempted):
                 return finish("drawing_conflict")

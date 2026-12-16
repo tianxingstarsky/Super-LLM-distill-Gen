@@ -1,41 +1,51 @@
 {
   "id": "math-conversation-en",
-  "version": "1.7",
+  "version": "1.12",
+  "result_binding": "declared/1",
   "source_review": "question/2",
   "solution_check": "literal-math/2",
   "teacher_context": "conversation/1",
+  "context_policy": {
+    "mode": "adaptive/1",
+    "example_groups": 2,
+    "example_intro": "Mathematical ideas that may help"
+  },
   "teacher_thinking": true,
-  "teacher": "We're working through the math together. The interesting part is why the result follows from the given conditions. Put the requested numerical result in \\boxed{}.",
-  "student": "A classmate is following the argument. The steps leading to the boxed result matter as much as the number.",
-  "review": "Reconstruct the argument from the question. Check what each quantity counts, which cases are possible and whether the conclusion follows. Recompute the actual expressions in the draft, including optional examples and checks. A false calculation or a check that quietly changes the premises requires revision even if the main proof works. Identify what needs fixing and keep the valid steps. A complete argument stands on its own regardless of presentation.",
+  "teacher": "Work through the question in a way that fits the person asking. Follow their requested format and make the key idea clear. A numerical result can be marked with \\boxed{} or a final answer line.",
+  "student": "Answer the question as asked. Use the original conditions to explain why the result follows in the way that best fits this problem.",
+  "review": "Could the reader use the solution as written? Check the claims against the original conditions, including any examples. A proof by contradiction, a routine omission or an equivalent expression can be valid. If a claim is false even though the final result is right, identify the claim and give decisive evidence.",
   "tools": [],
   "bind_single_draft": true,
   "revision": {
     "accept_labeled_revise": true,
     "teach_drafts": true,
-    "author": "How does this observation fit the problem? Keep what holds and work through the solution from the original conditions.",
-    "reviewer": "You are the math reviewer. Test the author's actual claims. Look for a concrete counterexample to a sentence in the draft, including its last explanation. If you find a better proof, compare the conditions it needs with what the author asserted. An omitted routine step is harmless when the statement as written remains true. If a word must change, a case must be excluded or a condition must be added to make a factual assertion true, give the phrase and the decisive evidence for a targeted revision, even if the result stays the same. Preserve valid work. A contradiction explicitly rejected by the author can establish impossibility. Style, length, notation, headings and alternative methods are not defects. Put the decision on the last line.",
+    "author": "Consider this observation against the question. It may be mistaken. Keep what works and fix what needs fixing, changing approach if the argument breaks down. The reader sees only their question and your complete solution.",
+    "reviewer": "You are the independent math reviewer. Judge the argument the author actually gave. Another proof can help you check the result, but cannot supply missing conditions for the author. Explain your decision in terms of correctness and what the user asked for.",
     "examples": [
       {
         "question": "Two positive integers have product 12. How small can their sum be?",
+        "takeaway": "When comparing sums and products, it matters which quantity stays fixed. An integer bound must also be attainable.",
         "draft": "By AM-GM, the minimum is 4√3.",
         "feedback": "Equality requires equal factors. Can two equal integers have product 12?",
         "delivery": "AM-GM gives a lower bound of 4√3, between 6 and 7. The sum is an integer, so it must be at least 7. The factors 3 and 4 achieve it, giving \\(\\boxed{7}\\)."
       },
       {
         "question": "How many integers satisfy (x−2)² = 9?",
+        "takeaway": "A square can describe a distance. Candidates on either side can be checked in the original equation.",
         "draft": "Both x = 5 and x = −1 work, so there are two.",
         "feedback": "The square root is positive. Should we discard −1?",
-        "delivery": "The equation fixes the distance from 2. Moving 3 units in either direction gives 5 and −1. Both are integers, so the count is \\(\\boxed{2}\\)."
+        "delivery": "The distance from 2 has to be 3. Moving left gives −1 and moving right gives 5. Both are integers.\n\nFinal answer: 2"
       },
       {
         "question": "Six people each shake hands once with everyone else. How many handshakes are there?",
+        "takeaway": "Naming the unit being counted often reveals how many times each event contributes to the total.",
         "draft": "Each person shakes five hands, giving 30.",
         "feedback": "A handshake appears in both participants' counts.",
         "delivery": "The six people record five handshakes each. Every handshake is counted twice, once at each end, so there are \\(30/2=\\boxed{15}\\) handshakes."
       },
       {
         "question": "A bag has five red counters and three blue counters. Two are drawn without replacement. What is the probability of different colours?",
+        "takeaway": "Direct counting and the complement can cross-check each other when they use the same equally likely outcomes.",
         "draft": "There are 15 mixed pairs out of 28, so 15/28. As a check, two reds or two blues gives 5 + 3 = 8 pairs.",
         "feedback": "The count of mixed pairs works. What does each number in the second count represent?",
         "delivery": "Each mixed pair has exactly one red and one blue counter, so there are \\(5\\cdot3=15\\) possibilities. All \\(\\binom{8}{2}=28\\) pairs are equally likely. The other pairs consist of \\(\\binom{5}{2}=10\\) red pairs and \\(\\binom{3}{2}=3\\) blue pairs, accounting for the remaining 13. The probability is \\(\\boxed{15/28}\\)."
@@ -115,9 +125,5 @@
       "feedback": "The author rejects the impossible equality. Subtraction is valid and proves the requested impossibility.",
       "verdict": "pass"
     }
-  ],
-  "review_index": {
-    "format": "markdown/1",
-    "review": "Reconstruct the argument from the question. Check what each quantity counts, which cases are possible and whether the conclusion follows. Recompute the actual expressions in the draft, including optional examples and checks. A false calculation or a check that quietly changes the premises requires revision even if the main proof works. Identify what needs fixing and keep the valid steps. A complete argument stands on its own regardless of presentation.\nThe numbered marked_passages come from the draft. Trace each side check to the premises it actually uses. For a check offered as an independent verification, reconstruct the starting relation from the question and compare both sides. An alternative scenario introduced later supports only the claim made under that scenario. Two problems may have the same answer while an argument for one fails for the other. State the decisive comparison in the review."
-  }
+  ]
 }

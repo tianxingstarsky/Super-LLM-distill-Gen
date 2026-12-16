@@ -223,10 +223,14 @@ def _answer_declarations(lines, marked_finals):
         offset += len(line)
 
 
-def repeated_final_declaration_spans(text):
-    """Locate duplicate public declarations in the original draft without interpreting their values."""
+def final_declaration_spans(text):
+    """Locate public declarations without interpreting their values."""
     lines = text.splitlines(keepends=True)
-    spans = [[start, start + len(lines[i].rstrip("\r\n"))] for i, start, _ in _answer_declarations(lines, True)]
+    return [[start, start + len(lines[i].rstrip("\r\n"))] for i, start, _ in _answer_declarations(lines, True)]
+
+
+def repeated_final_declaration_spans(text):
+    spans = final_declaration_spans(text)
     return spans if len(spans) > 1 else []
 
 

@@ -1283,6 +1283,8 @@ def test_correction_rechecks_bad_arithmetic_and_replays_followup_parent(tmp_path
     legacy = json.loads(current.read_bytes())
     legacy.pop("solution_check")
     legacy.pop("source_review")
+    legacy.pop("context_policy")
+    legacy.pop("result_binding")
     legacy.update(version="1.0", examples=[x for x in legacy["examples"] if x["verdict"] != "hold_source"])
     profile = tmp_path / "prior.json"
     profile.write_text(json.dumps(legacy))
@@ -1332,12 +1334,104 @@ def test_math_teacher_keeps_feedback_and_checks_the_replacement_not_the_draft(tm
     assert finding["values"] == ["210", "252"]
     assert "462 - 252 = 252" in repair["messages"][-1]["content"]
     assert "Everything checks out." not in repair["messages"][-1]["content"]
-    assert "arithmetic_conflicts" not in json.loads(final["messages"][-1]["content"])
+    checked = json.loads(final["messages"][-1]["content"])
+    assert "arithmetic_conflicts" not in checked and "disputed_observation" not in checked
     votes = json.loads((folder / "locks/outcome.json").read_bytes())["reviews"]
     assert votes[0]["model_decision"] == "PASS" and votes[0]["decision"] == "REVISE_TEACHER"
     record = prepare_tutor_math_target(folder, **task, reference=462)
     assert record["guided_training_target"]["objective"] == "guided_correction"
     assert record["messages"][-1]["content"] == good
+
+
+def test_author_can_keep_a_valid_proof_and_dispute_a_review_without_an_extra_call(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    exercise = dict(case_id="union", question="How many integers from 1 to 15 are multiples of 3 or 5?")
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    source.write_text(json.dumps(exercise))
+    draft = "Five multiples of 3 and three of 5 overlap at 15. Count it once.\nFinal answer: 7"
+    objection = "Should 15 count twice?"
+    reasoning = "It belongs to both sets but is one integer."
+    endpoint = Endpoint(reply(draft), reply(objection + "\nREVISE_TEACHER"),
+                        reply(draft, reasoning_content=reasoning), reply("It is a union.\nPASS"))
+    profile = json.loads((Path(__file__).parents[1] / "configs/tutor-math-en.json").read_bytes())
+    profile["context_policy"]["example_groups"] = 1
+    task = tmp_path / "one-topic.json"
+    task.write_text(json.dumps(profile))
+    run_tutor_batch(endpoint, source, run, None, teacher_drafts=1, environment="text", max_calls=4,
+                    task_profile=task)
+    _, first, author, second = [body["messages"] for body in endpoint.sent]
+    examples = [json.loads(m["content"])["question"] for m in first[1:-1] if m["role"] == "user"]
+    assert examples == ["How many integers from 1 to 30 are multiples of 3 or 5?"] * 2
+    assert "disputed_observation" not in json.loads(first[-1]["content"])
+    assert objection in author[-1]["content"] and objection not in author[0]["content"]
+    assert json.loads(second[-1]["content"])["disputed_observation"] == objection
+    record = prepare_tutor_math_target(run, **exercise, reference=7)
+    assert record["messages"][-1] == dict(role="assistant", content=draft, reasoning_content=reasoning)
+
+
+def test_repeated_dispute_stops_only_that_exercise_and_preserves_both_reviews(tmp_path):
+    from pathlib import Path
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    cases = [dict(case_id="stuck", question="Is 1 prime?"), dict(case_id="next", question="Is 2 prime?")]
+    source.write_text("\n".join(map(json.dumps, cases)))
+    draft = reply("Yes, only 1 divides it.")
+    objection = reply("A prime must have two distinct positive divisors.\nREVISE_TEACHER")
+    endpoint = Endpoint(draft, objection, draft, objection, reply("Yes, its divisors are 1 and 2."),
+                        reply("Exactly two positive divisors.\nPASS"))
+    options = dict(teacher_drafts=1, max_calls=10, environment="text",
+                   task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json")
+    statuses = run_tutor_batch(endpoint, source, run, None, **options)
+    assert statuses == {"stuck": "unresolved_dispute", "next": "review_passed"}
+    outcome = json.loads((run / "stuck/outcome.json").read_bytes())
+    assert outcome["calls"] == 4 and len(outcome["reviews"]) == 2
+    assert run_tutor_batch(Endpoint(), source, run, None, **options) == statuses
+
+
+def test_worked_examples_are_not_a_previous_question_from_the_reader(tmp_path):
+    from pathlib import Path
+
+    question = "Two positive integers have product 18. How small can their sum be?"
+    source = tmp_path / "in.jsonl"
+    source.write_text(json.dumps(dict(case_id="example", question=question)))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    practice = json.loads(profile.read_bytes())["revision"]["examples"][0]
+    endpoint = Endpoint(reply("The factor pairs give sums 19, 11 and 9. The least is 9."),
+                        reply("All factor pairs checked.\nPASS"))
+    run_tutor_batch(endpoint, source, tmp_path / "run", None, teacher_drafts=1, environment="text",
+                    task_profile=profile)
+    opening, request = endpoint.sent[0]["messages"]
+    assert opening["role"] == "system" and practice["takeaway"] in opening["content"]
+    assert all(practice[k] not in opening["content"] for k in ("question", "draft", "feedback", "delivery"))
+    assert request == {"role": "user", "content": question}
+
+
+def test_math_projection_accepts_explicit_results_but_never_picks_a_matching_number(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source, run = tmp_path / "in.jsonl", tmp_path / "run"
+    answers = {
+        "fraction": r"Two successes among seven equal outcomes give \(\boxed{\frac{2}{7}}\).",
+        "plain": "Two of seven equally likely outcomes count.\n答案：2/7",
+        "unclear": "The proportions to compare are 2/7 and 5/7.",
+        "conflict": r"The probability is \boxed{2/7}." + "\nAnswer: 5/7\nChecked.",
+    }
+    cases = [dict(case_id=key, question="Two of seven equal outcomes win. What is the probability of winning?")
+             for key in answers]
+    source.write_text("\n".join(map(json.dumps, cases)))
+    endpoint = Endpoint(*(choice for answer in answers.values() for choice in (
+        reply(answer, reasoning_content="The outcomes have equal weights."), reply("Agreed.\nPASS"))))
+    run_tutor_batch(endpoint, source, run, None, teacher_drafts=1, environment="text",
+                    task_profile=Path(__file__).parents[1] / "configs/tutor-math-en.json")
+    for case in cases:
+        target = prepare_tutor_math_target(run, **case, reference="2/7")
+        if case["case_id"] in {"fraction", "plain"}:
+            assert target["messages"][-1]["content"] == answers[case["case_id"]]
+        else:
+            assert target["reason"] == "unresolved_final_value" and "messages" not in target
 
 
 def test_math_target_requires_original_problem_and_retains_native_exploration(tmp_path):

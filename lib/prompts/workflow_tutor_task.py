@@ -1,6 +1,8 @@
 """Task-scoped local teaching prompts. Only the selected task's examples enter the conversation."""
 import json
 
+from lib.domain.knowledge import search_tokens
+
 from .workflow_tutor_environment import REVIEW_EXECUTION
 
 
@@ -67,16 +69,29 @@ def revision_request(draft, feedback, preview, *, geometry=False, coaching=None)
             {"role": "user", "name": "workflow", "content": message}]
 
 
-def revision_lessons(coaching, question):
-    """Model how to handle unreliable advice, only when an author receives feedback."""
+def with_author_examples(messages, task, question, *, feedback=None):
+    """Only the exercise's real history belongs to its participants. Preserve frozen lesson formats."""
+    coaching = task["revision"]
+    policy = task.get("context_policy")
+    examples = related_examples(coaching["examples"], question, policy, context=feedback or "")
+    rows = [row for row in examples if row["question"].strip() != question.strip()]
+    if not rows:
+        return messages
+    if policy and "example_intro" in policy:
+        # Only profile-owned material belongs here. A method can transfer without
+        # carrying the example's numbers or a fictitious user history with it.
+        fields = ("question", "delivery") if feedback is None else ("question", "draft", "feedback", "delivery")
+        practice = [row.get("takeaway") or {key: row[key] for key in fields} for row in rows]
+        notes = json.dumps(practice, ensure_ascii=False)
+        opening = "\n".join((messages[0]["content"], "", policy["example_intro"], notes))
+        return [dict(messages[0], content=opening), *messages[1:]]
     turns = []
-    for row in coaching["examples"]:
-        if row["question"].strip() == question.strip():
-            continue
+    for row in rows:
         turns.append({"role": "user", "content": row["question"]})
-        turns.extend(revision_request(row["draft"], row["feedback"], None, coaching=coaching))
+        if feedback is not None:
+            turns.extend(revision_request(row["draft"], row["feedback"], None, coaching=coaching))
         turns.append({"role": "assistant", "content": row["delivery"]})
-    return turns
+    return [messages[0], *turns, *messages[1:]]
 
 
 def uses_conversation_context(task):
@@ -91,11 +106,44 @@ def author_instruction(task, memory=None):
     return instruction
 
 
-def draft_lessons(coaching, question):
-    """For a fresh first draft teach only completed deliveries, never corrections or failed drafts."""
-    return [{"role": role, "content": row[field]}
-            for row in coaching["examples"] if row["question"].strip() != question.strip()
-            for role, field in (("user", "question"), ("assistant", "delivery"))]
+_FILLER = frozenset("that this what with from find have there each when then which does into they their "
+                    "only will were would show answer given result using such some both also than other "
+                    "many because check gives since".split())
+
+
+def _terms(text):
+    return {word for word in search_tokens(text)
+            if word.isalpha() and word not in _FILLER
+            and (len(word) >= 4 if word.isascii() else len(word) > 1)}
+
+
+def related_examples(rows, question, policy, *, context=""):
+    """Choose whole contrast sets from built-ins. Never rank or drop the operator's own history."""
+    if not policy:
+        return rows
+    limit = int(policy["example_groups"])
+    if not limit:
+        return []
+    query = _terms(question)
+    cues = _terms(context)
+    groups = {}
+    key = " ".join(question.casefold().split())
+    for row in rows:
+        name = " ".join(row["question"].casefold().split())
+        if name != key:
+            groups.setdefault(name, []).append(row)
+
+    def score(group):
+        topic = _terms(group[0]["question"])
+        # No answer, review verdict or solution text is used to choose a first-draft example.
+        draft = _terms(" ".join(row["draft"] for row in group)) if cues else set()
+        return len(query & topic) + len((query | cues) & (draft | topic))
+
+    ranked = [(score(group), group) for group in groups.values()]
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    # An isolated word in the draft (e.g. “pairs”) is not enough to import
+    # a worked exercise from another conversation.
+    return [row for relevance, group in ranked[:limit] if relevance > 2 for row in group]
 
 
 def writer_instruction(task, index):
@@ -109,9 +157,12 @@ def _material(fields):
 def task_review_messages(task, scope, material, demonstrations):
     teacher = scope == "teacher"
     choosing = "candidate_answers" in material
+    context_policy = task.get("context_policy")
+    single = (teacher and context_policy and choosing and len(material["candidate_answers"]) == 1
+              and task.get("bind_single_draft"))
     policy = task["review_index"] if "marked_passages" in material else task
     rules = [task["revision"]["reviewer"] if "revision" in task else _JUDGE, policy["review"]]
-    if "execution" in material:
+    if "execution" in material and (not context_policy or any(material["execution"].values())):
         rules.append(REVIEW_EXECUTION)
     if "illustration_svg" in material:
         rules.append("本次交付包含 illustration_svg 和配图解答。核对图中对象与正文中构造的对应关系、"
@@ -134,12 +185,19 @@ def task_review_messages(task, scope, material, demonstrations):
         if task["source_review"] == "question/2":
             rules.append("本次判定只针对最后一条消息中的 question 和 candidate_answers。"
                          "评语里的条件和例证应能对应到这道题。")
-    if choosing:
+    if "disputed_observation" in material:
+        rules.append("作者保留了原解。disputed_observation 是对该稿的待核意见。"
+                     "结合题设独立核对，意见也可能有错。")
+    if single:
+        rules.append("只有一份稿件。一并说明决定依据，末行只写决定。")
+    elif choosing:
         rules.append("逐份判断 candidate_answers。选能直接交付的一份；均有缺陷时选择最值得修的一份。决定后加空格与选中的字母。")
     messages = [{"role": "system", "content": "\n\n".join(rules)}]
-    for example in task["examples"]:
-        if "requires" in example and example["requires"] not in material:
-            continue
+    candidates = material["candidate_answers"].values() if choosing else [material.get("student_answer", "")]
+    available = [row for row in task["examples"] if ("requires" not in row or row["requires"] in material)
+                 and (inspect_source or row["verdict"] != "hold_source")]
+    draft_context = "\n".join(candidates) if context_policy else ""
+    for example in related_examples(available, material["question"], context_policy, context=draft_context):
         if example["question"].strip() == material["question"].strip():
             continue
         draft = example["draft"]
@@ -148,9 +206,7 @@ def task_review_messages(task, scope, material, demonstrations):
         if example["verdict"] == "pass":
             verdict = "PASS"
         elif example["verdict"] == "hold_source":
-            if not inspect_source:
-                continue
             verdict = "HOLD_SOURCE"
         messages.extend([_material({"question": example["question"], **fields}),
-                         {"role": "assistant", "content": example["feedback"] + "\n" + verdict + (" A" if choosing else "")}])
+                         {"role": "assistant", "content": example["feedback"] + "\n" + verdict + (" A" if choosing and not single else "")}])
     return [*messages, *demonstrations, _material(material)]

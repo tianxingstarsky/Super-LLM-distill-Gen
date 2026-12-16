@@ -117,7 +117,8 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
             raise ValueError("Unbound draft or author feedback")
         step["revision_request"] = profile["revision"]["author"]
     try:
-        return tutor_math_target(case, history, teacher, reference=reference, provenance=source)
+        return tutor_math_target(case, history, teacher, reference=reference, provenance=source,
+                                 flexible_result=profile.get("result_binding") == "declared/1")
     except GuidedTargetHeld as exc:
         return dict(id=case_id, status="held", reason=str(exc), evidence=source)
 
