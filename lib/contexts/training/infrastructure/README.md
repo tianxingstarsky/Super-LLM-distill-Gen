@@ -1,6 +1,6 @@
 # Local training adapters
 
-`full_sft_attention.py` scopes CUDA backend selection to the full SFT training thread. For causal grouped-query attention without a mask or dropout on builds without FlashAttention, it uses Transformers' K/V expansion only when native grouped kernels are unavailable and PyTorch accepts the expanded tensors for efficient attention. Tests in `tests/test_full_language_weights.py` compare both activations and gradients.
+`full_sft_attention.py` scopes CUDA backend selection to the full SFT training thread. For causal grouped-query attention without a mask or dropout on builds without FlashAttention, it uses Transformers' K/V expansion only when native grouped kernels are unavailable and PyTorch accepts the expanded tensors for efficient attention. The same mode runs during activation checkpoint replay. `tests/test_full_language_weights.py` compares the checkpointed forward pass and gradients after `Tensor.backward` with the native math kernel.
 
 `visual_latex.py` preflights both splits with the local Qwen3.5 processor and
 indexes only the train stream in temporary storage. The shared Trainer receives

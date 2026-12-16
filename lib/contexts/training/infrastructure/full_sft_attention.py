@@ -17,6 +17,18 @@ def full_sft_attention():
     class GroupedAttention(torch.overrides.TorchFunctionMode):
         def __torch_function__(self, func, types, args=(), kwargs=None):
             options = kwargs or {}
+            if func is torch.Tensor.backward and len(args) == 1 and type(args[0]) is torch.Tensor:
+                # PyTorch pops this mode while dispatching Tensor.backward. Re-enter
+                # it at the functional entry point so checkpoint replay uses the
+                # same grouped attention kernel and saved tensors as the forward.
+                with self:
+                    return torch.autograd.backward(
+                        args[0],
+                        grad_tensors=options.get("gradient"),
+                        retain_graph=options.get("retain_graph"),
+                        create_graph=options.get("create_graph", False),
+                        inputs=options.get("inputs"),
+                    )
             if (func is sdpa and len(args) == 3 and options.get("enable_gqa")
                     and options.get("is_causal") and options.get("attn_mask") is None
                     and not options.get("dropout_p") and args[0].is_cuda):

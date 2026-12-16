@@ -13,6 +13,7 @@ def test_full_sft_grouped_attention_on_cuda_without_flash():
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported() or torch.backends.cuda.is_flash_attention_available():
         pytest.skip("requires a BF16 CUDA build without FlashAttention")
     from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.utils.checkpoint import checkpoint
     from lib.contexts.training.infrastructure.full_sft_attention import full_sft_attention
 
     torch.manual_seed(47)
@@ -23,16 +24,19 @@ def test_full_sft_grouped_attention_on_cuda_without_flash():
     inputs = (heads(8), heads(2), heads(2))
     tangent = torch.randn_like(inputs[0])
 
-    def compute():
-        attention = torch.nn.functional.scaled_dot_product_attention(
-            *inputs, is_causal=True, enable_gqa=True, scale=0.06
+    def attend(*tensors):
+        return torch.nn.functional.scaled_dot_product_attention(
+            *tensors, is_causal=True, enable_gqa=True, scale=0.06
         )
-        return (attention.detach(), *torch.autograd.grad(attention, inputs, tangent))
 
     with sdpa_kernel(SDPBackend.MATH):
-        reference = compute()
+        attention = attend(*inputs)
+        reference = (attention.detach(), *torch.autograd.grad(attention, inputs, tangent))
     with full_sft_attention(), sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
-        actual = compute()
+        # The training loop uses Tensor.backward and non-reentrant activation checkpointing.
+        attention = checkpoint(attend, *inputs, use_reentrant=False)
+        attention.backward(tangent)
+        actual = (attention.detach(), *(x.grad for x in inputs))
     for expected, output in zip(reference, actual, strict=True):
         assert (expected.float() - output.float()).norm() < 0.01 * expected.float().norm()
 
