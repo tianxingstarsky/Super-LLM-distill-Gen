@@ -38,20 +38,32 @@ def paired_review_scores(control, trial):
                 correct_kept_delta=trial["correct_kept"] - control["correct_kept"], comparisons=comparisons)
 
 
+def _review_speaker(entry, finding):
+    quote = finding["quote"]
+    if "turns" not in entry:
+        if quote not in entry["comment"]:
+            raise ValueError("Use a distinct quote from this review")
+        return None
+    hits = [turn for turn in entry["turns"] if quote in turn["text"]
+            and ("call" not in finding or (type(finding["call"]) is int and turn["call"] == finding["call"]))]
+    if len(hits) != 1:
+        raise ValueError("Anchor each quote to one review turn using its call number")
+    return hits[0]
+
+
 def review_feedback_scores(cases):
     """Score evidenced claims separately from benchmark labels. A blank check stays unknown."""
     summaries = {}
     counts = {}
     for side in ("control", "trial"):
-        kinds = Counter()
+        kinds, speakers = Counter(), Counter()
         checked, affected, material, uncertain, candidates = [], [], [], [], []
         for case in cases:
             key = case["case_id"]
             assessment = case[side]["assessment"]
             if assessment is None:
                 continue
-            text = case[side]["comment"]
-            if (not text or not isinstance(assessment, dict)
+            if (not (case[side].get("turns") or case[side].get("comment")) or not isinstance(assessment, dict)
                     or not isinstance(assessment.get("check"), str) or not assessment["check"].strip()
                     or not isinstance(assessment.get("findings"), list)):
                 raise ValueError("Provide an independent check and findings for each assessed review")
@@ -61,17 +73,22 @@ def review_feedback_scores(cases):
                 if not isinstance(finding, dict):
                     raise ValueError("Expected an anchored review finding")
                 quote, kind, impact, reason = (finding.get(k) for k in ("quote", "kind", "impact", "evidence"))
-                if (not isinstance(quote, str) or not quote.strip() or quote not in text
+                if (not isinstance(quote, str) or not quote.strip()
                         or not isinstance(reason, str) or not reason.strip()
                         or kind not in ("calculation", "logic", "conditions", "attribution", "counterexample")
                         or impact not in ("material", "minor", "disputed")
                         or (quote.strip(), kind) in anchors):
                     raise ValueError("Use a distinct quote from this review, a category, impact and evidence")
+                speaker = _review_speaker(case[side], finding)
                 anchors.add((quote.strip(), kind))
                 impacts.add(impact)
                 if impact != "disputed":
                     kinds[kind] += 1
-                    evidence.append(f"{kind} ({impact}): {quote}\n{reason.strip()}")
+                    source = ""
+                    if speaker:
+                        speakers[speaker["role"]] += 1
+                        source = f'{speaker["role"]} #{speaker["call"]} '
+                    evidence.append(f"{source}{kind} ({impact}): {quote}\n{reason.strip()}")
             if "disputed" in impacts:
                 uncertain.append(key)
             if "material" in impacts:
@@ -84,6 +101,8 @@ def review_feedback_scores(cases):
         summaries[side] = dict(checked=len(checked), unchecked=len(cases) - len(checked),
                                errors=sum(kinds.values()), by_kind=dict(kinds), affected=affected,
                                material=material, disputed=uncertain, coaching_candidates=candidates)
+        if cases and "turns" in cases[0][side]:
+            summaries[side]["by_role"] = dict(speakers)
     (before, bad_before), (after, bad_after) = counts["control"], counts["trial"]
     paired = before & after
     return dict(**summaries, paired=len(paired), cleared=sorted((bad_before - bad_after) & paired),

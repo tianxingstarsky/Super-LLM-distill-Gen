@@ -1,7 +1,8 @@
 """Run a local, resumable dialogue with model review of student answers or teacher drafts.
 
-With --task-profile, runs use tutor-dialogue/1.20-task. Each review checks the current delivery
-in one request without tools. Resumed runs keep their original protocol and settings.
+With --task-profile, reviews normally check the current delivery in one request. Numbered
+drafts can opt into --review-session for follow-up evidence without editing the submission.
+Resumed runs keep their original protocol and settings.
 """
 import argparse
 from pathlib import Path
@@ -12,7 +13,8 @@ from lib.bootstrap.tutor_dialogue import build_tutor_prefix, tutor_dialogue
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--input", dest="input_path", type=Path, required=True,
-                     help="JSONL with case_id, question, optional relative PNG/JPEG image, teacher_work and student_answer")
+                     help="JSONL with case_id and question. For --review-session include steps (numbered in order "
+                          "from zero by the reader). Other modes may use an image, teacher_work and student_answer.")
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--prefix", type=Path, help="Teacher messages or a paired edition from lib.tutor_lessons")
     cli.add_argument("--teacher-memory", nargs=2, metavar=("EDITION_ID", "ITEM"),
@@ -38,6 +40,9 @@ def main():
                      help="On numbered blind steps, independently check the prefix preceding a reported error once.")
     cli.add_argument("--focused-steps", action="store_true",
                      help="Use the dedicated numbered-solution reader without author editing examples.")
+    cli.add_argument("--review-session", action="store_true",
+                     help="Keep a numbered review open for optional calculations and fresh prefix readings. "
+                          "Includes --evidence-review and --focused-steps. Up to five model calls by default.")
     cli.add_argument("--review-memory", type=Path,
                      help="Explicitly select a reviewed calibration proposal for new numbered solutions only.")
     cli.add_argument("--effort", choices=("high", "xhigh"),
@@ -64,7 +69,8 @@ def main():
                      help="Single teacher, unchanged task. Auto offers an installed, permitted Python notebook. "
                           "Text disables execution. Python requires the notebook but never forces a call.")
     cli.add_argument("--max-calls", type=int,
-                     help="Per-case request limit including tool continuations, revisions and reviews (default 10). "
+                     help="Per-case request limit including tool continuations, revisions and reviews. "
+                          "Defaults to 5 for --review-session, at most 2 for traditional blind review, 10 otherwise. "
                           "With --teacher-drafts 1 and teacher_work on every row, use 1 for review only. "
                           "A revision request then ends the case as budget_exhausted.")
     cli.add_argument("--next-prefix", type=Path,

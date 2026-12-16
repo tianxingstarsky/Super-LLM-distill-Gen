@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_tutor_evidence.py` 负责 `review-session/1` 的主审指引、`probe_step` 工具协议与独立阅读的角色。复读者只拿到原题、指定段及之前的原稿和主审提出的疑点。
+
 `workflow_tutor_evidence.py` 分开管理多轮复盘与独立首错阅读的提示词版本。[校准和对照](../../docs/architecture/reviewer-calibration.md)
 
 `workflow_tutor_evidence.py` 持有单题负责人、意见复核、独立前缀检查与定点返修提示。由运行清单选择协议。见[核查入口](../contexts/workflows/README.md#证据核查与返修验收)。

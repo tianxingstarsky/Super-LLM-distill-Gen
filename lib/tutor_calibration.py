@@ -21,7 +21,10 @@ def main(argv=None):
     sample.add_argument("--output", type=Path, required=True, help="New directory")
     coach = actions.add_parser("coach", help="Revisit verified disagreements and propose a reviewer note")
     coach.add_argument("--run", required=True, type=Path, action="append", help="One blind run, repeat as needed")
-    coach.add_argument("--rounds", required=True, type=Path, help="JSON array of groups of findings")
+    inputs = coach.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--rounds", type=Path, help="JSON array of groups of findings")
+    inputs.add_argument("--assessments", type=Path, help="Paired feedback form with verified review errors")
+    coach.add_argument("--control", type=Path, help="Matching unassisted batch for --assessments")
     coach.add_argument("--parent", type=Path, help="Previously selected reviewer note")
     refine = actions.add_parser("refine", help="Reconsider a compressed note without replaying old questions")
     refine.add_argument("--parent", required=True, type=Path)
@@ -54,8 +57,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action in ("coach", "refine"):
         learning = args.action == "coach"
+        if learning and bool(args.control) != bool(args.assessments):
+            parser.error("Supply --control and --assessments together")
+        def read(path):
+            return json.loads(path.read_text(encoding="utf-8-sig"))
         path = coach_tutor_reviews(runs=args.run if learning else [],
-                                   rounds=json.loads(args.rounds.read_text(encoding="utf-8-sig")) if learning else [],
+                                   rounds=read(args.rounds) if learning and args.rounds else [],
+                                   control=args.control if learning else None,
+                                   assessments=read(args.assessments) if learning and args.assessments else None,
                                    feedback=None if learning else args.feedback.read_text(encoding="utf-8-sig"),
                                    output=args.output, model=args.model, local_url=args.local_url,
                                    max_tokens=args.max_tokens, parent=args.parent)

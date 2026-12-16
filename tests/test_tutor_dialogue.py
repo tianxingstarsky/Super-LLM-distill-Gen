@@ -1506,7 +1506,41 @@ def test_indexed_review_distinguishes_a_checked_rebuttal_from_a_new_false_equali
         assert not refuted_review_calculation(first, text, source_text)
 
 
-def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback(tmp_path):
+def test_review_session_follows_a_doubt_and_resumes_without_reissuing_tools_or_editing(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import score_tutor_benchmark
+
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    source, run = tmp_path / "case.jsonl", tmp_path / "session"
+    source.write_text(json.dumps(dict(case_id="sum", question="Compute 7 times 8.",
+                                      steps=["The product equals 58.", "A later assertion."])))
+    probe = dict(id="probe", type="function", function=dict(name="probe_step", arguments=json.dumps(
+        dict(step=0, doubt="Can the product be verified?"))))
+    first = calculation("mul", "7*8")
+    first["message"]["reasoning_content"] = "x" * 48000
+    follow = reply(None, finish="tool_calls", tool_calls=[probe])
+    endpoint = Endpoint(first, follow, reply("It equals 56."), reply("58 is false.\nFIRST_ERROR 0\nREVISE_TEACHER"))
+    status = run_tutor_batch(endpoint, source, run, None, task_profile=profile, review_session=True)
+    assert status == {"sum": "review_rejected"} and len(endpoint.sent) == 4
+    assert "A later assertion" not in str(endpoint.sent[2])
+    final = endpoint.sent[-1]["messages"]
+    assert "reasoning_content" not in final[2] and "A later assertion" in final[1]["content"]
+    assert json.loads(final[3]["content"])["value"] == "56"
+    assert json.loads(final[-1]["content"])["independent_reading"] == "It equals 56."
+    assert json.loads((run / "sum/01-reviewer.json").read_bytes())["response"]["choices"][0] == first
+    labels = tmp_path / "labels.json"
+    labels.write_text('{"sum":0}')
+    assert score_tutor_benchmark(run, labels)["exact"] == 1
+    (run / "sum/outcome.json").unlink()
+    (run / "summary.json").unlink()
+    (run / "sum/04-reviewer.json").unlink()
+    resume = Endpoint(reply("58 is false.\nFIRST_ERROR 0\nREVISE_TEACHER"))
+    assert run_tutor_batch(resume, source, run, None) == status
+    assert resume.sent == endpoint.sent[-1:]
+
+
+@pytest.mark.parametrize("session", [False, True])
+def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback(tmp_path, session):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import inspect_review_feedback, score_review_feedback
     from lib.contexts.workflows.infrastructure.tutor_calibration import calibrate_reviewer, read_review_memory
@@ -1522,8 +1556,15 @@ def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback
     source.write_text(json.dumps(dict(case_id="b", question="Is 4 prime?", steps=["It is prime."])))
     for root, text, lesson in [(control, "Four is divisible by two. Two is composite.", None),
                                (trial, "Four is twice two.", read_review_memory(note))]:
-        run_tutor_batch(Endpoint(reply(text + "\nFIRST_ERROR 0\nREVISE_TEACHER")), source, root, None,
-                        task_profile=profile, evidence_review=True, focused_steps=True, review_memory=lesson)
+        turns = []
+        if session and root == control:
+            probe = dict(id="p", type="function", function=dict(name="probe_step", arguments=json.dumps(
+                dict(step=0, doubt="Which integers divide four?"))))
+            turns = [reply(None, finish="tool_calls", tool_calls=[probe]), reply(text)]
+            text = "Four has a divisor other than one and itself."
+        run_tutor_batch(Endpoint(*turns, reply(text + "\nFIRST_ERROR 0\nREVISE_TEACHER")), source, root, None,
+                        task_profile=profile, evidence_review=True, focused_steps=True, review_memory=lesson,
+                        review_session=session)
     form = inspect_review_feedback(trial, control)
     case = form["cases"][0]
     defect = dict(quote="Two is composite.", kind="logic", impact="material", evidence="Two has only divisors 1 and 2.")
@@ -1535,12 +1576,27 @@ def test_right_verdict_does_not_erase_new_critic_errors_or_count_unread_feedback
     complete = score_review_feedback(trial, control, form)
     assert complete["cleared"] == ["b"] and complete["control"]["material"] == ["b"]
     assert complete["trial"]["disputed"] == ["b"] and not complete["trial"]["coaching_candidates"]
+    if session:
+        assert complete["control"]["by_role"] == {"step_reader": 1}
+        defect["call"] = 3
+        with pytest.raises(ValueError, match="quote"):
+            score_review_feedback(trial, control, form)
+        defect["call"] = 2
     candidate, = complete["control"]["coaching_candidates"]
     assert candidate["kind"] == "review_error" and defect["quote"] in candidate["evidence"]
+    coach = Endpoint(reply("Two is prime."), reply("Check supplementary assertions."))
+    proposal = calibrate_reviewer([trial], [], tmp_path / "next", coach, parent=note,
+                                  control=control, assessments=form)
+    lesson = read_review_memory(proposal)
+    assert lesson["parent_sha256"] == note.stem and len(lesson["questions"]) == 2
+    material = coach.sent[0]["messages"][-1]["content"]
+    assert defect["quote"] in material and tentative["evidence"] not in material
+    assert "Four is twice two." not in material
     case["trial"]["assessment"]["findings"].append(defect)
     with pytest.raises(ValueError, match="quote"):
         score_review_feedback(trial, control, form)
-    case["trial"]["comment"] = case["control"]["comment"]
+    field = "turns" if session else "comment"
+    case["trial"][field] = case["control"][field]
     with pytest.raises(ValueError, match="Changed paired"):
         score_review_feedback(trial, control, form)
 

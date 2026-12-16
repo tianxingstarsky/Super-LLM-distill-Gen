@@ -23,7 +23,7 @@ from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTO
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
 from lib.prompts.workflow_tutor_unit import INITIAL_UNIT_VERSION, UNIT_VERSION
 from lib.prompts.workflow_tutor_evidence import (
-    CALIBRATION_VERSION, FOCUSED_STEPS,
+    CALIBRATION_VERSION, FOCUSED_STEPS, REVIEW_SESSION,
     STEP_REVIEW_VERSION, STEP_VERSIONS, VERSION as EVIDENCE_VERSION, VERSIONS as EVIDENCE_VERSIONS,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
@@ -372,6 +372,10 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
         if manifest["focused_steps"] != FOCUSED_STEPS or "step_review" not in evidence:
             raise ValueError("Unknown focused reading protocol")
         evidence["focused_steps"] = True
+        if "review_session" in manifest:
+            if manifest["review_session"] != REVIEW_SESSION:
+                raise ValueError("Unknown reviewer session")
+            evidence["review_session"] = REVIEW_SESSION
         if "review_memory" in manifest:
             evidence["review_note"] = manifest["review_memory"]["note"]
     return election.run(case["question"], lessons=manifest["lessons"],
@@ -415,7 +419,8 @@ def replay_teacher_case(directory, manifest, case):
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
                     notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False,
-                    evidence_review=False, effort=None, verify_prefix=False, focused_steps=False, review_memory=None):
+                    evidence_review=False, effort=None, verify_prefix=False, focused_steps=False, review_memory=None,
+                    review_session=False):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
@@ -434,11 +439,12 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         effort = previous.get("reasoning_effort", "high") if effort is None else effort
         if effort not in ("high", "xhigh"):
             raise ValueError("Choose high or xhigh reasoning effort")
-        evidence_review = evidence_review or previous.get("work_unit") in EVIDENCE_VERSIONS
+        review_session = review_session or bool(previous.get("review_session"))
+        evidence_review = evidence_review or review_session or previous.get("work_unit") in EVIDENCE_VERSIONS
         verify_prefix = verify_prefix or previous.get("verify_prefix", False)
         if review_memory is None:
             review_memory = previous.get("review_memory")
-        focused_steps = focused_steps or bool(previous.get("focused_steps")) or review_memory is not None
+        focused_steps = focused_steps or review_session or bool(previous.get("focused_steps")) or review_memory is not None
         self_challenge = self_challenge or previous.get("initial_challenge", False) or (
             "work_unit" in previous and not evidence_review)
         if (self_challenge or evidence_review) and not environment:
@@ -467,6 +473,13 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                 seen = set(review_memory["questions"])
                 if any(question_key(case["question"]) in seen for case in cases):
                     raise ValueError("Calibration question cannot be measured as a fresh exercise")
+        if review_session:
+            if verify_prefix or repair_existing or revise_from:
+                raise ValueError("A review session owns its evidence requests and cannot rewrite a submission")
+            if max_calls is None:
+                max_calls = previous.get("max_calls", 5)
+            if type(max_calls) is not int or not 2 <= max_calls <= DEFAULT_MAX_CALLS:
+                raise ValueError("Select two to ten calls per review session")
         if max_calls is None:
             default_calls = 2 if (self_challenge or evidence_review) and imported and not repair_existing else DEFAULT_MAX_CALLS
             max_calls = previous["max_calls"] if resuming else default_calls
@@ -534,7 +547,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             minimum = (3 if repair_existing else 1 if imported else 2) + int(self_challenge)
             if max_calls < minimum:
                 raise ValueError("Reserve calls for the author challenge and the manager decision")
-            if imported and not repair_existing and max_calls > 2:
+            if imported and not repair_existing and not review_session and max_calls > 2:
                 raise ValueError("Use at most two calls for blind review or enable --repair-existing")
             if evidence_review:
                 if any("step_count" in case for case in cases):
@@ -544,6 +557,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                         manifest["step_review"] = previous.get("step_review", STEP_REVIEW_VERSION)
                     if focused_steps:
                         manifest["focused_steps"] = FOCUSED_STEPS
+                        if review_session:
+                            manifest["review_session"] = REVIEW_SESSION
                         if review_memory is not None:
                             manifest["review_memory"] = review_memory
                     if verify_prefix:

@@ -1,6 +1,6 @@
 # 工作流规则
 
-`tutor_calibration.review_feedback_scores` 单独统计评语自身的错误，区分已证实、影响返修、存在歧义和未核查。每题合并已确认的证据，供后续调教选择。
+`tutor_calibration.review_feedback_scores` 单独统计评语自身的错误，区分已证实、影响返修、存在歧义和未核查。会话式评审按原句和调用序号定位发言角色。每题合并已确认的证据，供后续调教选择。
 
 `tutor_calibration.paired_review_scores` 按题号和原标签比较两次首错判断，分列新增命中、损失命中和正确稿保留变化。未决不计命中。
 

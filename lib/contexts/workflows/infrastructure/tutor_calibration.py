@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from filelock import FileLock
 
 from lib.io_utils import atomic_json
-from lib.prompts.workflow_tutor_evidence import CALIBRATION_VERSION, ORDERED_STEPS, VERSIONS
+from lib.prompts.workflow_tutor_evidence import CALIBRATION_VERSION, ORDERED_STEPS, REVIEW_SESSION, VERSIONS
+from ..application.tutor_dialogue import DEFAULT_MAX_CALLS
 from ..application.tutor_learning import coach_reviewer
 from ..domain.tutor_assessment import first_error, ordered_step_verdict
 from ..domain.tutor_calibration import benchmark_scores, correction_scores, paired_review_scores, review_feedback_scores
@@ -79,7 +80,8 @@ def _batch(run, *, indexed):
     if (manifest.get("work_unit") not in VERSIONS or not manifest.get("cases")
             or any(("step_count" in c) != indexed for c in manifest["cases"])):
         raise ValueError("Expected a matching evidence-review batch")
-    if indexed and (manifest.get("repair_existing") or manifest.get("max_calls") > 2
+    session = manifest.get("review_session") == REVIEW_SESSION and manifest.get("focused_steps")
+    if indexed and (manifest.get("repair_existing") or manifest.get("max_calls") > (DEFAULT_MAX_CALLS if session else 2)
                     or any("reference" in c or "revision" in c for c in manifest["cases"])):
         raise ValueError("Benchmark requires blind review without revisions or references")
     return manifest
@@ -152,9 +154,40 @@ def read_review_memory(path):
     return memory
 
 
-def calibrate_reviewer(sources, rounds, directory, endpoint, *, parent=None, feedback=None):
+def _paired_coaching_plan(sources, control, form, endpoint, prior):
+    """Bind confirmed mistakes to their own speaker. Never teach from scores or disputed claims."""
+    if len(sources) != 1 or not control or not prior:
+        raise ValueError("Select a paired trial, its control and its frozen parent note")
+    trial, = sources
+    scores = score_review_feedback(trial, control, form)
+    by_case = {}
+    for side in ("trial", "control"):
+        for item in scores[side]["coaching_candidates"]:
+            by_case.setdefault(item["case_id"], {})[side] = item["evidence"]
+    if not by_case:
+        raise ValueError("No confirmed review errors to learn from")
+    groups = [[dict(case_id=key, kind="review_error", evidence=json.dumps(evidence, ensure_ascii=False))
+               for key, evidence in by_case.items()]]
+    plan = _coaching_plan([trial], groups, endpoint, prior)
+    rows = {row["case_id"]: row for row in form["cases"]}
+    for exercise in plan["rounds"][0]:
+        key = exercise["case_id"]
+        transcript = "turns" if form["version"] == "tutor-feedback/2" else "comment"
+        exercise["reviews"] = {side: rows[key][side][transcript] for side in by_case[key]}
+        exercise["receipts"] = {side: rows[key][side]["receipts"] for side in by_case[key]}
+    plan["feedback_sha256"] = scores["form_sha256"]
+    plan["questions"] = sorted(set(plan["questions"]) | {question_key(c["question"]) for c in rows.values()})
+    return plan
+
+
+def calibrate_reviewer(sources, rounds, directory, endpoint, *, parent=None, feedback=None,
+                       control=None, assessments=None):
     prior = read_review_memory(parent) if parent else None
-    if feedback is not None:
+    if control is not None or assessments is not None:
+        if feedback is not None or rounds:
+            raise ValueError("Use only the verified pair for this update")
+        plan = _paired_coaching_plan(sources, control, assessments, endpoint, prior)
+    elif feedback is not None:
         if not prior or prior["model"] != endpoint.model or not feedback.strip() or sources or rounds:
             raise ValueError("Refining a note requires its original model, a parent and feedback only")
         plan = dict(version=CALIBRATION_VERSION, model=endpoint.model, max_tokens=endpoint.cap,
@@ -206,9 +239,14 @@ def _predictions(run, manifest, comments=None):
         outcome, receipts = replay_teacher_case(run, manifest, case)
         review = outcome["reviews"][0] if len(outcome["reviews"]) == 1 else {}
         if comments is not None:
-            texts = [r["response"]["choices"][0]["message"].get("content") or "" for r in receipts
-                     if r["role"] in ("reviewer", "meta_reviewer")]
-            comments.append(dict(receipts=outcome["receipts"], assessment=None, comment="\n\n".join(texts).strip()))
+            turns = [dict(call=i, role=r["role"], text=r["response"]["choices"][0]["message"].get("content") or "")
+                     for i, r in enumerate(receipts, 1) if r["role"] in ("reviewer", "meta_reviewer", "step_reader")]
+            entry = dict(receipts=outcome["receipts"], assessment=None)
+            if manifest.get("review_session"):
+                entry["turns"] = [t for t in turns if t["text"].strip()]
+            else:
+                entry["comment"] = "\n\n".join(t["text"] for t in turns).strip()
+            comments.append(entry)
         prediction = first_error(review, case["step_count"]) if "first_error" in review else None
         if not review and outcome["status"] == "invalid_review":
             prediction = _reread_step_order(run, manifest, case, receipts)
@@ -236,7 +274,8 @@ def inspect_review_feedback(run, control):
     _predictions(run, trial, right)
     cases = [dict(case_id=c["case_id"], question=c["question"], solution=c["teacher_work"], control=x, trial=y)
              for c, x, y in zip(trial["cases"], left, right, strict=True)]
-    return dict(version="tutor-feedback/1", control_sha256=_digest(before), trial_sha256=_digest(trial), cases=cases)
+    version = "tutor-feedback/2" if trial.get("review_session") else "tutor-feedback/1"
+    return dict(version=version, control_sha256=_digest(before), trial_sha256=_digest(trial), cases=cases)
 
 
 def score_review_feedback(run, control, form):

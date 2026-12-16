@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_dialogue_records.py` 冻结 `review-session/1` 版本和总调用上限。复读和续审都使用原收据链。`tutor_calibration.py` 可将两组已核实的评语错误按题合并，绑定父笔记和核查表摘要，输出供下一批选择的候选。
+
 `tutor_calibration.inspect_review_feedback` 回放同题两组收据，导出不带标签的评语。`score_review_feedback` 重新校对原题、评语与收据，只接受核查栏变化。
 
 `tutor_calibration.py` 回放旧题、冻结调教对话和笔记版本，按题面指纹排除重复。`tutor_dialogue_records.py` 只给已选定的新批次绑定笔记。[使用方法](../../../../docs/architecture/reviewer-calibration.md)

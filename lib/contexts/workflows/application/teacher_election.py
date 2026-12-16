@@ -29,6 +29,7 @@ from .tutor_dialogue import (
     CALCULATOR, DialoguePort, _blind_order, _material, _review, _review_excerpts, lesson_view, submit_turn,
 )
 from .tutor_geometry_review import geometry_review, local_repair
+from .reviewer_session import ReviewerSession
 from .tutor_evidence import (
     bind_revision_focus, check_earlier_steps, examine_assessment, prepare_evidence, unsubstantiated_decision,
 )
@@ -91,6 +92,8 @@ class RunTeacherElection:
         evidence_mode = unit_version in EVIDENCE_VERSIONS
         evidence = evidence or {}
         indexed = evidence_mode and "step_count" in evidence
+        session = (ReviewerSession(question, teacher_work, evidence["step_count"])
+                   if indexed and evidence.get("review_session") else None)
         challenge_first = initial_challenge if evidence_mode else bool(unit_version)
         candidates, reviews, observations = [], [], []
         election = dict(candidates=candidates, order={}, selected=None)
@@ -128,6 +131,8 @@ class RunTeacherElection:
             remaining = self.max_calls - calls
             if self.review_version:
                 tools = []
+                if session and role == "reviewer":
+                    tools = session.start(messages, CALCULATOR, remaining)
                 if role == "teacher" and remaining > required:
                     tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
                     if self.task:
@@ -157,7 +162,7 @@ class RunTeacherElection:
                     required=required, notebook=self.notebook, tool_retry="default" if self.environment else "off",
                     preserve_history=True,
                     recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "",
-                    declared_only=bool(self.task),
+                    declared_only=bool(self.task), review_session=session if role == "reviewer" else None,
                     recover_missing_draft=(recover_missing_draft and role == "teacher"
                                            and not revision and not revisions and not reviews))
                 return message, failure
@@ -310,6 +315,8 @@ class RunTeacherElection:
             message, failure = turn("reviewer", messages, 1)
             if failure:
                 return finish(failure)
+            if session:
+                material["work_unit"]["calls_after_decision"] = self.max_calls - calls
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
             sole_author = self.drafts == 1 or (context_policy is not None and len(anonymous) == 1)
             bind_single = sole_author and (self.task or {}).get("bind_single_draft", False)
@@ -409,6 +416,9 @@ class RunTeacherElection:
             reviews.append(dict(call=calls, **review))
             if accepted:
                 return finish("review_passed")
+            if session:
+                # Additional capacity is for evidence only. Never edit a blind submission.
+                return finish("review_rejected")
             if ("disputed_observation" in material
                     and not material.get("execution", {}).get("observations")
                     and material["disputed_observation"].strip() == review["feedback"].strip()):

@@ -81,16 +81,18 @@ def _local_tutor(model, local_url, output, max_tokens, runtime_root=None):
     return endpoint
 
 
-def coach_tutor_reviews(*, runs, rounds, output, model, local_url, parent=None, max_tokens=None, feedback=None):
+def coach_tutor_reviews(*, runs, rounds, output, model, local_url, parent=None, max_tokens=None, feedback=None,
+                        control=None, assessments=None):
     endpoint = _local_tutor(model, local_url, output, max_tokens)
-    return calibrate_reviewer(runs, rounds, output, endpoint, parent=parent, feedback=feedback)
+    return calibrate_reviewer(runs, rounds, output, endpoint, parent=parent, feedback=feedback,
+                              control=control, assessments=assessments)
 
 
 def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=None, runtime_root=None,
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None,
                    task_profile=None, revise_from=None, agent_environment=None, repair_existing=False,
                    teacher_memory=None, memory_bank=None, self_challenge=False, evidence_review=False, effort=None,
-                   verify_prefix=False, focused_steps=False, review_memory=None):
+                   verify_prefix=False, focused_steps=False, review_memory=None, review_session=False):
     if notebook and agent_environment:
         raise ValueError("Use --agent-environment instead of --notebook")
     check = make_notebook() if notebook else None
@@ -107,4 +109,5 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
                            task_profile=task_profile, revise_from=revise_from, environment=agent_environment,
                            notebook_factory=make_notebook, repair_existing=repair_existing, teacher_memory=memory,
                            self_challenge=self_challenge, evidence_review=evidence_review, effort=effort,
-                           verify_prefix=verify_prefix, focused_steps=focused_steps, review_memory=calibration)
+                           verify_prefix=verify_prefix, focused_steps=focused_steps, review_memory=calibration,
+                           review_session=review_session)

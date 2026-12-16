@@ -199,7 +199,7 @@ def _calculation_feedback(question, teacher_work, student_answer):
 def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, required,
                 lesson_count=0, observation_start=0, reserve=0, recover_tags=True, notebook=None, preserve_history=False,
                 tool_retry: Literal["default", "off", "recheck"] = "default", delivery_note="",
-                declared_only=False, recover_missing_draft=False):
+                declared_only=False, recover_missing_draft=False, review_session=None):
     """Run a model turn, charging tool continuations while reserving downstream requests."""
     tool_round = 0
     recovered = False
@@ -251,7 +251,11 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
                    or item["function"]["name"] not in offered for item in requests):
                 return calls, None, "invalid_tool_request"
         messages.append(message)
-        results = [_observe(item, notebook) for item in requests]
+        tool_call = calls
+        if review_session:
+            calls, results = review_session.collect(port, requests, calls, max_calls - reserve)
+        else:
+            results = [_observe(item, notebook) for item in requests]
         tool_round += 1
         # A notebook can run successfully yet reveal a flaw in the author's calculation.
         # Leave one opportunity for a corrected cell, still reserving delivery and review.
@@ -260,8 +264,12 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
             retry = retry and (role == "reviewer" or any("error" in result for result in results))
         elif tool_retry == "off":
             retry = False
+        if review_session:
+            tools = review_session.available(tools, max_calls - calls - reserve)
+            retry = bool(tools) and not all(r.get("reused") for r in results)
+            review_session.compact(messages)
         for item, observation in zip(requests, results):
-            observations.append(dict(call=calls, role=role, **observation))
+            observations.append(dict(call=tool_call, role=role, **observation))
             notice = {}
             if delivery_note or role == "reviewer" or "error" in observation or tool_round > 1 or tool_retry == "recheck":
                 notice = {"more_tools_available": retry}
