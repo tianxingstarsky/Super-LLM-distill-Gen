@@ -4,6 +4,13 @@ from lib.contexts.workflows.application.generate_batch import GenerateDatasetBat
 from lib.contexts.workflows.infrastructure.execution_runtime import (
     CheckpointedBatchRuntime, FilesystemRunSession,
 )
+from lib.contexts.workflows.application.production_lead import LeadProduction
+from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLeadReviews, freeze_run_options
+
+
+def production_lead(runtime):
+    if runtime.recipe.get("production_lead"):
+        return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime))
 
 
 def workflow_execution(runtime) -> ExecuteWorkflowRun:

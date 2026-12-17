@@ -85,10 +85,17 @@ class FilesystemProductionAdapter:
             runtime._production_identities = identities
             runtime._production_corpus = resources.enter_context(closing(self._corpus_index(directory / "accepted-cpt.sqlite3")))
             runtime._production_counts = dict(production["counts"])
+            lead = getattr(runtime, "production_lead", None)
+            if lead:
+                lead.reset_committed()
             for receipt in receipts:
+                if lead:
+                    lead.committed.trial = None
                 for target in runtime.recipe["targets"]:
                     rows = ProductionCollections(directory, [receipt], target)
                     for row in rows:
+                        if lead:
+                            lead.committed.observe(target, row)
                         if row["status"] == "eligible":
                             from lib.contexts.datasets.contracts import preferred_training_record
                             payload = preferred_training_record(target, row, runtime.recipe.get("generation_preferences"),
@@ -120,6 +127,9 @@ class FilesystemProductionAdapter:
         round_dir.mkdir(exist_ok=True)
         production["round"] = number
         production["current_batch"] = {"attempted": size, "targets": list(active)}
+        if lead := getattr(runtime, "production_lead", None):
+            lead.begin_window(active)
+            runtime.state["production_lead"] = lead.progress.snapshot()
         runtime.save()
         runtime._production_destination = round_dir / "artifacts"
         runtime._production_collecting = True
@@ -272,6 +282,9 @@ class FilesystemProductionAdapter:
             receipt["sha256"]["planning.json"] = _hash_file(round_dir / "planning.json")
         atomic_json(round_dir / "receipt.json", receipt)
         identities.commit()
+        if lead := getattr(runtime, "production_lead", None):
+            lead.committed = runtime.pending_lead_delivery
+            runtime.state["production_lead"] = lead.committed.snapshot()
         return receipt
 
     def refresh_progress(self, progress):

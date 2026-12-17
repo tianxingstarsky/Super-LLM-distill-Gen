@@ -258,7 +258,7 @@ def _wire_messages(messages, api):
 
 def _request_kwargs(client, messages, tools, max_tokens, temperature, *, tool_choice="auto"):
     api = client.api_format
-    kwargs = {"model": client.model, **_wire_messages(messages, api), "temperature": temperature}
+    kwargs = {"model": client.model, **_wire_messages(messages, api), **client.request_sampling(temperature)}
     kwargs.update(reasoning_request(client.reasoning, api_format=api, base_url=client.base_url,
                                    model_info=client.model_info, max_tokens=max_tokens))
     if api == "chat":

@@ -37,12 +37,19 @@ class ReleaseAdvisoryCandidate:
         observation = ({"status": "not_called", "model_called": False,
             "reason": "incomplete_multiturn_candidate", "local_reason": row.get("reason")}
             if incomplete else None)
-        if (blocked and previous.get("status") == "rejected"
+        if (previous.get("status") == "rejected"
                 and previous.get("candidate_sha256") == candidate_hash
                 and previous.get("config_sha256") == candidate_digest(self.config)
                 and isinstance(row.get("review_observation"), dict)
                 and previous.get("observation_sha256") == candidate_digest(row["review_observation"])):
-            observation = deepcopy(row["review_observation"])
+            # The batch view has changed since the director's window. A missing
+            # verdict still has a terminal negative receipt, never an approval.
+            if (previous.get("terminal") is True and row.get("status") == "quarantined"
+                    and row.get("reason") == previous.get("original_reason")
+                    and row["review_observation"].get("production_lead")):
+                return [{**row, "_review_target": target}]
+            if blocked:
+                observation = deepcopy(row["review_observation"])
         if observation is None and previous.get("candidate_sha256") == candidate_hash and isinstance(previous.get("verdict"), dict):
             try:
                 checked = verdict(previous["verdict"])

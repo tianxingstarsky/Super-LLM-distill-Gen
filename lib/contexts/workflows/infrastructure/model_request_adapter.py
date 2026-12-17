@@ -53,6 +53,16 @@ class CheckpointedModelRequest:
             require_vision_model(runtime.root, parser.get("assistance",parser)["binding"])
         field = {"judge": "judge", "jev": "jev", "question": "questioner"}.get(role, "generator")
         client = getattr(runtime, field)
+        sampling = runtime.recipe.get("workflow_sampling")
+        if client is not None and sampling and isinstance(client, ChatClient):
+            # Injected clients may be reused by another run. Share the HTTP pool
+            # and usage counter without changing that caller's sampling policy.
+            from copy import copy
+            with runtime._lock:
+                copies = vars(runtime).setdefault("_sampled_clients", {})
+                if id(client) not in copies:
+                    copies[id(client)] = copy(client)
+                client = copies[id(client)]
         if client is None:
             cache = getattr(runtime._local, "clients", None)
             if cache is None:
@@ -84,12 +94,16 @@ class CheckpointedModelRequest:
             client.additional_budget = runtime._task_budget
         if isinstance(client, ChatClient):
             client.cancel_check = runtime.check_cancel
+            if sampling and client.api_format in {"chat", "responses"}:
+                client.workflow_sampling = sampling
         endpoint_identity = str(getattr(getattr(client, "client", None), "base_url", "injected"))
         api_format = str(getattr(client, "api_format", "chat"))
         if api_format != "chat":
             endpoint_identity += "|" + api_format
         identity = {"model": getattr(client, "model", type(client).__name__),
                     "endpoint_hash": digest(endpoint_identity)}
+        if sampling and isinstance(client, ChatClient) and api_format in {"chat", "responses"}:
+            identity["sampling_requested"] = dict(sampling)
         model_key = f"{stage}.{role}" if runtime.recipe.get("node_models", {}).get(stage, {}).get(role) else role
         with runtime._lock:
             pinned = runtime.state.setdefault("models", {}).get(model_key)
@@ -141,6 +155,17 @@ class CheckpointedModelRequest:
 
     def messages(self, client, request):
         messages = self._base_messages(client, request)
+        lead = getattr(self.runtime, "production_lead", None)
+        if lead and messages and messages[0]["role"] == "system":
+            guidance = None
+            if (request.prompt_id in {"workflow.review_score", "workflow.preference_design_check"}
+                    and isinstance(request.data, dict) and "production_context" in request.data):
+                guidance = lead.policy["review"]
+            elif (request.role == "generation" and request.prompt_id in
+                  (_READING_AUTHOR_PROMPTS | {"workflow.cot_native_joint"}) and not request.reasoning_prefix):
+                guidance = lead.author_check(self.runtime.stage)
+            if guidance:
+                messages = [{**messages[0], "content": messages[0]["content"] + "\n" + guidance}, *messages[1:]]
         profile = self.runtime.recipe.get("open_qa")
         if not profile:
             return messages

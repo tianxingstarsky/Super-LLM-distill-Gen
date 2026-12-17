@@ -866,6 +866,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if memory_selection:
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
+    from lib.bootstrap.workflow_execution import freeze_run_options
+    freeze_run_options(recipe)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,
@@ -2245,6 +2247,9 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
             self.stage = "package"
             self.state["stages"]["package"].update(status="running", phase="writing_artifacts", done=0, total=1)
             self.save()
+        lead = getattr(self, "production_lead", None)
+        if lead:
+            self.pending_lead_delivery = lead.delivery(final=getattr(self, "_production_finalizing", False))
         with self.qa_publication_guard() as qa_history:
             for target in self.recipe["targets"]:
                 self.check_cancel()
@@ -2313,6 +2318,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                 if self.recipe.get("qa_agent_memory_version") == 1:
                                     self.register_final_qa_input(row, target)
                                 training.append(export_payload)
+                        if lead:
+                            self.pending_lead_delivery.observe(target, row)
                         records.append(row)
                 finally:
                     records.close()
@@ -2410,6 +2417,10 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     report["targets"][target]["negative"] = negative_count
             if next_review is not None:
                 raise ValueError("package_review_checkpoint_mismatch")
+            if lead:
+                report["production_lead"] = self.pending_lead_delivery.snapshot()
+                if not getattr(self, "_production_collecting", False):
+                    self.state["production_lead"] = report["production_lead"]
             if getattr(self, "_production_finalizing", False):
                 self._production_report(report)
             input_records=self.path/"input_records.json"

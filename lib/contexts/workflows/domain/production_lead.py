@@ -1,0 +1,125 @@
+"""Run-local, bounded production evidence. Only predefined checks cross question boundaries."""
+from copy import deepcopy
+
+from lib.prompts.workflow_production_lead import VERSION, REVIEW, AUTHOR_CHECKS
+from .tutor_assessment import statement_checks
+from .native_generation import native_generation_enabled
+from .targets import PREFERENCE_TARGETS
+
+
+def freeze_production_lead(recipe):
+    """Only move an existing review. Never opt a task into model calls."""
+    if (recipe.get("review_repair") or {}).get("mode") == "auto" and not recipe.get("repair_inputs"):
+        return {"version": VERSION, "review": REVIEW, "checks": dict(AUTHOR_CHECKS)}
+
+
+def can_review_early(recipe, target, active):
+    """The reviewed body must still be canonical when packaging runs."""
+    if target not in {"sft", "multiturn"} or (recipe.get("reasoning_trim") or {}).get("enabled"):
+        return False
+    if target == "sft":
+        native = native_generation_enabled(recipe, target)
+        if "cot" in recipe["targets"] and not native:
+            return False  # A subsequent CoT author may change the SFT answer.
+        if set(active) & PREFERENCE_TARGETS and not recipe.get("preference_source_review_version"):
+            return False  # Preserve the configured pairing source.
+        return ("sft" in active or native and "cot" in active or
+                bool(set(active) & PREFERENCE_TARGETS and recipe.get("preference_source_review_version")))
+    return target in active
+
+
+def arithmetic_leads(target, candidate):
+    """Recalculate public assertions. References, reasoning and tool results are not deliveries."""
+    if target not in {"sft", "cot", "multiturn", "gsm8k"}:
+        return []
+    messages = candidate.get("messages") or []
+    if not messages and isinstance(candidate.get("answer"), str):
+        question = candidate.get("question")
+        history = question if isinstance(question, list) else [{"role": "user", "content": question}]
+        messages = [*history, {"role": "assistant", "content": candidate["answer"]}]
+    question, turn, leads = "", 0, []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        text = message.get("content")
+        if message.get("role") == "user":
+            question = text if isinstance(text, str) else ""
+        if message.get("role") != "assistant" or message.get("tool_calls"):
+            continue
+        turn += 1
+        if not isinstance(text, str) or "=" not in text or "~~~" in text or "```" in text:
+            continue
+        for error in statement_checks(question, text):
+            if error.get("equation") and error.get("values"):
+                leads.append({"turn": turn, "equation": error["equation"], "values": error["values"]})
+                if len(leads) == 4:
+                    return leads
+    return leads
+
+
+def _repair_signal(row):
+    """A low score alone or a second answer without a new approval cannot coach an author."""
+    audit = row.get("guided_review") or {}
+    attempts = audit.get("attempts") or []
+    if audit.get("stop") != "accepted" or len(attempts) < 2:
+        return None
+    final = attempts[-1]["observation"]
+    final_scores = (final.get("verdict") or {}).get("scores", {})
+    if final.get("production_lead", {}).get("arithmetic"):
+        return None
+    for attempt in reversed(attempts[:-1]):
+        hint = attempt.get("hint")
+        if not hint:
+            continue
+        observed = attempt["observation"]
+        defect = (observed.get("focus") or {}).get("defect", "")
+        if any(lead["turn"] == hint["turn"] and lead["equation"] in defect for lead in
+               observed.get("production_lead", {}).get("arithmetic", [])):
+            return "arithmetic"
+        scores = (observed.get("verdict") or {}).get("scores", {})
+        weak = {k: score for k, score in scores.items()
+                if k in AUTHOR_CHECKS and score < 4 and final_scores.get(k, 0) > score}
+        if weak:
+            return min(weak, key=lambda key: (weak[key], key))
+    return None
+
+
+class LeadProgress:
+    """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
+
+    def __init__(self):
+        self.targets = {}
+        self.trial = None
+        self.window = 0
+
+    def snapshot(self):
+        return {"version": VERSION, "window": self.window,
+                "targets": deepcopy(self.targets), "trial": deepcopy(self.trial)}
+
+    def observe(self, target, row):
+        # Package files are grouped by format, not by production order. Do
+        # not resurrect an already consumed trial when replaying earlier rows.
+        observation = row.get("review_observation") or (row.get("reviewed_first_draft") or {}).get("observation") or {}
+        window = (observation.get("production_lead") or {}).get("window", 0)
+        if window > self.window:
+            self.window, self.trial = window, None
+        counts = self.targets.setdefault(target, dict(seen=0, eligible=0, approved=0,
+            repaired_and_approved=0, revised_unassessed=0, rejected=0, unassessed=0))
+        receipt = row.get("review_repair") or {}
+        status = receipt.get("review_status", receipt.get("status"))
+        eligible = row.get("status") == "eligible"
+        counts["seen"] += 1
+        counts["eligible"] += int(eligible)
+        if (receipt.get("status") == "accepted" and row.get("semantic_status") != "not_assessed"
+                or receipt.get("status") == "released_advisory" and status == "accepted"):
+            counts["approved"] += 1
+            if eligible and receipt.get("attempts"):
+                counts["repaired_and_approved"] += 1
+                if window == self.window and target in {"sft", "multiturn"} and (signal := _repair_signal(row)):
+                    self.trial = {"check": signal, "target": target, "source": receipt["candidate_sha256"]}
+        elif status in {"rejected", "delivery_rejected"} and observation.get("status") == "observed":
+            counts["rejected"] += 1
+        else:
+            counts["unassessed"] += 1
+            if (row.get("native_sft_review_evolution") or {}).get("action") == "revised":
+                counts["revised_unassessed"] += 1

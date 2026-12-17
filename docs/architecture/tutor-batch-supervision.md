@@ -20,7 +20,7 @@ python -m lib.tutor_dialogue --input QUESTIONS.jsonl --output NEW_RUN --task-pro
 
 ### 采样
 
-默认省略 `temperature` 与 `top_p`，由本机服务决定。要固定采样，在新目录运行时附上例如 `--temperature 0.6 --top-p 0.9`。两者也可分别设置。显式值会写入请求和任务清单，续跑时不允许更改。省略参数的任务依赖服务当时的默认配置，若服务升级或更换，历史请求不能证明当时实际使用的默认值。`--effort` 单独控制思考强度。
+新批次优先读取显式参数（如 `--temperature 0.6 --top-p 0.9`），缺省项使用[全局采样设置](../../lib/contexts/workflows/README.md#全局采样设置)。两处都没设置的参数会省略，由本机服务决定。显式值会写入请求和任务清单，续跑时不允许更改。服务升级或更换后，历史请求不能证明当时实际使用的服务默认值。`--effort` 单独控制思考强度。
 
 ## 已完成批次的只读调查
 

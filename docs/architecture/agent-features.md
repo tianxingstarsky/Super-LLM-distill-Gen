@@ -1,5 +1,7 @@
 # Agent 功能与维护入口
 
+[工作流生产调度](../../lib/contexts/workflows/README.md#跨节点生产调度) 由 `lib/bootstrap/workflow_execution.py` 装配。提示和可跨题使用的核查方向在 `lib/prompts/workflow_production_lead.py`，提前处理条件和覆盖统计在工作流域的 `domain/production_lead.py`，批内调度在 `application/production_lead.py`，运行快照与断点在 `infrastructure/production_lead.py`。最终决定、返修轮限、评审证据仍归审核域。用 `tests/test_workflow_production_lead.py` 核对提前返修、断点重放和实际请求参数。
+
 [数学生产调度](tutor-batch-supervision.md) 的提示与试用方向在 `workflow_tutor_production.py`。批内状态归 `application/tutor_production.py`，单题执行归 `RunTeacherElection`，采样、进度与回放归 `tutor_dialogue_records.py`。独立的 `supervise` 仍用于事后调查。
 
 [数学评审的多轮校准](reviewer-calibration.md) 使用 `workflow_tutor_evidence`、`tutor_learning.coach_reviewer` 与 `tutor_calibration`。批次只读显式试用的笔记，作者经验单独管理。

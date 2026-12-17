@@ -452,7 +452,8 @@ def replay_teacher_case(directory, manifest, case):
 
 
 def _sampling(previous, temperature, top_p):
-    sampling = dict(previous.get("sampling", {}))
+    from .production_lead import workflow_sampling
+    sampling = dict(previous.get("sampling", {})) if previous else workflow_sampling()
     if sampling.keys() - {"temperature", "top_p"}:
         raise ValueError("Unknown tutor sampling parameter")
     for key, value in (("temperature", temperature), ("top_p", top_p)):

@@ -1189,6 +1189,8 @@ class WorkflowQADirector:
                                 task["question_brief"] = {name: value for name, value in task["question_brief"].items()
                                                           if name != "user_language"}
                         controls = _task_controls(candidate)
+                        if lead := getattr(self, "production_lead", None):
+                            task = lead.bind_visibility(candidate, task)
                         source_text = self._director_evidence_text(candidate)
                         evidence_context = (candidate, task, source_text)
                         contracts[candidate["id"]] = validate_director_task(
@@ -1462,18 +1464,23 @@ class WorkflowQADirector:
                 for future in futures:
                     future.cancel()
                 raise
+            pending = []
+            for index, unit in enumerate(batch):
+                rows, cached = ordered[index]
+                metrics["cached"] += int(cached)
+                for row in rows:
+                    historical = self.qa_history_row(row, stage)
+                    if historical is not None and not local_history.add(historical, namespace=stage,
+                                                                      learner_task_dedup=self.qa_core_dedup(stage)):
+                        row = {**self.rejected(unit, "duplicate_qa_contract"),
+                               "qa_contract": unit["qa_contract"], "family_id": unit["family_id"]}
+                    pending.append(attach_node_control_text(row, stage, self.recipe))
+            if lead := getattr(self, "production_lead", None):
+                pending = lead.supervise(stage, pending, executor)
+        results = iter(pending)
         for index, unit in enumerate(batch):
-            rows, cached = ordered[index]
-            metrics["cached"] += int(cached)
-            for row in rows:
-                historical = self.qa_history_row(row, stage)
-                if historical is not None and not local_history.add(historical, namespace=stage,
-                                                                  learner_task_dedup=self.qa_core_dedup(stage)):
-                    row = {**self.rejected(unit, "duplicate_qa_contract"),
-                           "qa_contract": unit["qa_contract"], "family_id": unit["family_id"]}
-                # Directed batches bypass stage_items. Bind their frozen author
-                # configuration here as well, including cached/quarantined rows.
-                row = attach_node_control_text(row, stage, self.recipe)
+            for _ in ordered[index][0]:
+                row = next(results)
                 metrics["outputs"] += 1
                 metrics["eligible"] += int(row["status"] == "eligible")
                 metrics["quarantined"] += int(row["status"] == "quarantined")

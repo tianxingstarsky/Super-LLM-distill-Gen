@@ -54,6 +54,10 @@ class FilesystemRunSession:
         runtime.recipe = read_json(runtime.path / "recipe.json")
         if digest(runtime.recipe) != runtime.state["recipe_hash"] or runtime.recipe["version"] not in self._supported_recipe_versions:
             raise ValueError("recipe_changed_create_new_run")
+        from lib.bootstrap.workflow_execution import production_lead
+        runtime.production_lead = production_lead(runtime)
+        if runtime.production_lead:
+            runtime.state["production_lead"] = runtime.production_lead.progress.snapshot()
         if runtime.recipe["version"] >= 9:
             validate_node_prompt_snapshot(runtime.recipe.get("node_prompt_templates"),
                                           runtime.recipe.get("node_prompt_system"),
@@ -232,6 +236,14 @@ class CheckpointedBatchRuntime:
 
         def first_draft(record):
             if record.get("status") != "eligible" or not record.get("native_generation"):
+                return [record]
+            if runtime.recipe.get("production_lead") and record.get("review_repair"):
+                # This source has already been handled by the director's review window.
+                # Only an authenticated body can seed a preference pair.
+                from lib.contexts.review.contracts import guided_release_valid, native_sft_review_evolution_release_valid
+                verify = guided_release_valid if runtime.recipe.get("guided_review") else native_sft_review_evolution_release_valid
+                if not verify(record, runtime._review_payload("sft", record), runtime.recipe["review_repair"]):
+                    raise ValueError("preference_source_review_changed")
                 return [record]
             return runtime._review_repair_item({"target": "sft", "record": record})
 

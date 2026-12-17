@@ -32,6 +32,7 @@ def review_once(runtime, target, row, evidence, instruction):
     guided = (instruction in ("guided_review_v1", "answer_delivery_v1")
               and target in {"sft", "multiturn"} and runtime.recipe.get("guided_review"))
     pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
+    lead = getattr(runtime, "production_lead", None)
     if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
         if excerpt is not None:
@@ -42,6 +43,8 @@ def review_once(runtime, target, row, evidence, instruction):
         "candidate": candidate, "source_evidence": deepcopy(evidence),
         "task_design_metadata": learner_contract(row.get("qa_contract")),
         "instruction": instruction or ""}
+    if lead and not delivery:
+        payload["production_context"] = lead.review_context(target, candidate)
     if pair:
         from ..domain.preference_comparison import comparison_labels
         labels = comparison_labels(row["id"])
@@ -165,4 +168,7 @@ def review_once(runtime, target, row, evidence, instruction):
                     "memory_proposal": deepcopy(parsed["memory_proposal"])} if evolving else {}),
                 **({"response_details": details} if evolving or dialogue_tool else {})}
 
-    return runtime.checkpoint(observation_key, observe)
+    result = runtime.checkpoint(observation_key, observe)
+    if "production_context" in payload:
+        result = {**result, "production_lead": payload["production_context"]}
+    return result

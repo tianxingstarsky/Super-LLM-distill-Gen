@@ -7,14 +7,19 @@ from .reasoning_agent_adapter import CheckpointedReasoningAgent
 
 def author_identity(client, binding):
     sdk = getattr(client, "client", None)
+    sampling = getattr(client, "workflow_sampling", None)
     return checklist_digest({"model": getattr(client, "model", type(client).__name__),
         "endpoint": str(getattr(sdk, "base_url", getattr(client, "base_url", "injected"))),
         "credential": str(getattr(sdk, "api_key", "injected")),
         "api_format": getattr(client, "api_format", "chat"),
-        "reasoning": getattr(client, "reasoning", None), "binding": binding})
+        "reasoning": getattr(client, "reasoning", None), "binding": binding,
+        **({"sampling": sampling} if isinstance(sampling, dict) and sampling else {})})
 
 
 def author_session(client, binding, messages, tools, *, stage, role, max_tokens, temperature=0.2):
+    sampling = getattr(client, "workflow_sampling", None)
+    if isinstance(sampling, dict):
+        temperature = sampling.get("temperature", temperature)
     return {"version": 1, "stage": stage, "role": role,
         "author": author_identity(client, binding),
         "messages": deepcopy(messages), "tools": deepcopy(tools),

@@ -17,6 +17,12 @@ SUBMISSION_INSTRUCTION = (
 )
 
 
+def _review_system(runtime, system, payload):
+    if "production_context" in payload:
+        return system + "\n" + runtime.recipe["production_lead"]["review"]
+    return system
+
+
 def request_preference_review(runtime, key, role, payload):
     from lib.infrastructure.workflow_agent_experience import experience_system
     name = "submit_preference_review"
@@ -32,7 +38,7 @@ def request_preference_review(runtime, key, role, payload):
         if not payload["contrast_required"]:
             practice = {**practice, "pairs": [(question, {k: v for k, v in grade.items() if not k.startswith("contrast_")})
                                                for question, grade in practice["pairs"]]}
-    prepared = _practice_messages(system, practice, name)
+    prepared = _practice_messages(_review_system(runtime, system, payload), practice, name)
     prepared.append({"role": "user", "content": canonical(payload)})
     return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
 
@@ -69,7 +75,7 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
         tool = {"type": "function", "function": {"name": name, "strict": True,
             "description": description, "parameters": schema}}
         if practice:
-            prepared = _practice_messages(system, {**practice, "opening": ""}, name)
+            prepared = _practice_messages(_review_system(runtime, system, payload), {**practice, "opening": ""}, name)
             prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
@@ -106,7 +112,7 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
         system = runtime.prompt_text("workflow.review_score", stage="review") + "\n\n" + SUBMISSION_INSTRUCTION
     tool = {"type": "function", "function": {"name": name, "description": description,
         "strict": True, "parameters": schema}}
-    prepared = _practice_messages(system, examples, name)
+    prepared = _practice_messages(_review_system(runtime, system, payload), examples, name)
     content = canonical(payload)
     if examples and examples["version"] in (3, 4, 5, 6):
         # Canonical ordering puts private reasoning after the delivered answer. Keep every

@@ -560,7 +560,7 @@ class ChatClient:
                                getattr(response, "stop_reason", None), {"end_turn", "stop_sequence"})
         if self.api_format == "responses":
             kwargs: Dict[str, Any] = {"model": self.model, "input": responses_input(messages),
-                                      "temperature": temperature, "store": False}
+                                      **self.request_sampling(temperature), "store": False}
             kwargs.update(reasoning_kwargs)
             if replayed_tools:
                 kwargs["tool_choice"] = "none"
@@ -588,7 +588,7 @@ class ChatClient:
                                getattr(response, "status", None), {"completed"})
         from lib.model_protocols import _paired_tools
         _paired_tools(messages)
-        kwargs = {"model": self.model, "messages": messages, "temperature": temperature}
+        kwargs = {"model": self.model, "messages": messages, **self.request_sampling(temperature)}
         kwargs.update(reasoning_kwargs)
         create_completion = self.client.chat.completions.create
         if reasoning_prefix is not None:
@@ -650,6 +650,13 @@ class ChatClient:
         return full_result(response, (content, getattr(usage, "prompt_tokens", 0) or 0,
                                       getattr(usage, "completion_tokens", 0) or 0),
                            getattr(response.choices[0], "finish_reason", None), {"stop"})
+
+    def request_sampling(self, temperature):
+        """Resolve before choosing strict-stream or standard SDK transport."""
+        options = {"temperature": temperature}
+        if self.api_format in {"chat", "responses"}:
+            options.update(getattr(self, "workflow_sampling", {}))
+        return options
 
     def _create(self, create, kwargs):
         """Negotiate only an explicit pre-stream capability rejection."""

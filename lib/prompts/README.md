@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_production_lead.py` 保存工作流评审的调度说明和下一组作者可用的通用核查方向。更新时递增版本号。新任务冻结正文，历史任务按原快照执行。
+
 `workflow_tutor_production.py` 管理文本数学生产过程的负责人指令、跨题试用的核查方向和交付反馈。
 
 `workflow_tutor_supervision.py` 管理教师批次总审、证据复读、独立解题及报告交接的职责和可用工具。独立解题只接收原题。

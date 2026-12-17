@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`production_lead.py` 保存新任务的负责人策略和采样选项，在已有执行池中复用审核检查点。`production_adapter.py` 从已提交轮次的记录恢复进度。参见[跨节点生产调度](../README.md#跨节点生产调度)。
+
 `tutor_dialogue_records.py` 保存显式采样参数、批内调度版本和前一题收据摘要，落盘后再更新生产进度。`tutor_lesson_store.py` 绑定导入底稿与真正获准的教师回执。
 
 `tutor_supervision.py` 逐题重放认证记录，按需读取原文，关联参考表与导出摘要。总审回执保存在独立目录，不重跑历史工具。
