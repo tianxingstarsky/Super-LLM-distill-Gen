@@ -254,7 +254,8 @@ def test_goal_delivery_attached_note_cannot_replace_the_tool(setup_guided, monke
         assert observed["raw_response"] == submitted
 
 
-@pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score"])
+@pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",
+                                  "repair_reference", "omitted_reason"])
 def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_guided, monkeypatch, case):
     from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
 
@@ -275,6 +276,18 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
     patch = {"check_1_premise": "U1.1", "check_1_claim": "A1.1"}
     submitted["checks"][0]["request"] = "U1.1 核对断电要求"
     patch["check_1_request"] = "U1.1"
+    if case in {"repair_reference", "omitted_reason"}:
+        from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+        from lib.contexts.review.contracts import goal_example
+        port.recipe["production_lead"]["goal"]["conversation"] = freeze_conversation(None)
+        if case == "repair_reference":
+            submitted = goal_example(grade(False, checks=[check]))
+            submitted["memory_items"] = [dict(title="复核", description="检查单位", content="核对等式",
+                                              context_types=["common", "direct", "iterative"])]
+        else:
+            submitted = goal_example(grade(True))
+            submitted["checks"][0].pop("turn", None)
+            patch = {"reason": submitted.pop("reason")}
     if case == "overwrite":
         patch["action"] = "check"
     if case == "unresolved":
@@ -288,7 +301,8 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
                     "name": name, "arguments": json.dumps(args)}}]}}
 
     initial = response("submit_guided_review", submitted)
-    submit = Mock(side_effect=[initial, response("complete_review_evidence", patch)])
+    tool = "complete_review_fields" if case == "omitted_reason" else "complete_review_evidence"
+    submit = Mock(side_effect=[initial, response(tool, patch)])
     monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
                         lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
     observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
@@ -300,7 +314,18 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
     assert follow[2][:-1] == [*original[2], initial["assistant"]]
     assert follow[2][-1]["role"] == "tool" and follow[2][-1]["tool_call_id"] == "turn-1"
     schema = follow[3][0]["function"]["parameters"]
+    if case == "omitted_reason":
+        assert schema["required"] == ["reason"]
+        assert observed["raw_response"] == {**submitted, **patch}
+        return
     assert set(schema["properties"]) == {"check_1_premise", "check_1_claim", "check_1_request"}
+    if case == "repair_reference":
+        assert observed["response_details"]["original_submission"] == submitted
+        assert observed["response_details"]["withheld_memory"] == submitted["memory_items"]
+        assert observed["raw_response"]["memory_items"] == []
+        assert observed["action"] == "repair" and not observed["verdict"]["keep"]
+        assert observed["raw_response"]["correction"] == submitted["correction"]
+        return
     assert observed["response_details"]["evidence_completion"]["submitted"] == submitted
     if case == "complete":
         assert observed["raw_response"] == {**submitted, "checks": [

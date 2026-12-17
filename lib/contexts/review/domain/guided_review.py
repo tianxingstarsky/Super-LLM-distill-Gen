@@ -155,7 +155,7 @@ def _grounded_in_turns(document, checks):
     return True
 
 
-def evidence_completion_schema(raw, turns, config):
+def evidence_completion_schema(raw, turns, config, *, allow_repair=False):
     """Ask for unresolved references only. A missing decision or test is not a citation error."""
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
         return None
@@ -163,7 +163,8 @@ def evidence_completion_schema(raw, turns, config):
         decision = parse_guided_submission({**raw, "checks": []}, goal=True)["verdict"]
     except (KeyError, TypeError, ValueError):
         return None
-    if (not accepted(decision) or min(decision["scores"].values()) / 5 < config["score_threshold"]
+    repair = allow_repair and raw.get("action") == "repair"
+    if (not repair and (not accepted(decision) or min(decision["scores"].values()) / 5 < config["score_threshold"])
             or len(raw["checks"]) < len(turns)):
         return None
     channels = {"premise": "user", "inference": "reasoning", "claim": "answer", "request": "user"}

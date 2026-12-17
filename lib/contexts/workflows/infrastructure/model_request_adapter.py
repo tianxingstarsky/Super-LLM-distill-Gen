@@ -217,6 +217,9 @@ class CheckpointedModelRequest:
                 for question, submission in guided["pairs"]:
                     prefix.extend([{"role": "user", "content": question},
                                    {"role": "assistant", "content": canonical(goal_example(submission))}])
+                if goal.get("conversation") and (lead := getattr(runtime, "production_lead", None)):
+                    current = {"role": "user", "content": canonical(data)}
+                    prefix.extend(lead.review_dialogue(client, request.role, [*prefix, current]))
             elif practice:
                 # Use the snapshot, never a later prompt or a previous grade.
                 pairs = practice["pairs"] if data["assessment"] == "answer_delivery" else guided["pairs"]
@@ -239,11 +242,16 @@ class CheckpointedModelRequest:
         if request.prompt_id in READING_PROMPTS:
             return reading_request_messages(request.prompt_id, runtime.prompt_text(request.prompt_id, stage=request.prompt_stage), data, instruction)
         if request.prompt_id == "workflow.cot_native_joint":
+            from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             from .native_cot_messages import native_cot_messages
             stage = request.prompt_stage or runtime.stage
             author = goal.get("author") if stage in {"sft", "multiturn"} else None
+            coaching = goal.get("conversation", {}).get("coaching", {})
+            question_only = (stage == "sft" and coaching.get("author_input") == "question_only"
+                             and not runtime.recipe.get("open_qa")
+                             and (runtime.recipe.get("qa_director") or {}).get("answer_rules") == DEFAULT_ANSWER_RULES)
             return native_cot_messages(runtime.prompt_text(request.prompt_id, stage=request.prompt_stage),
-                                       data, instruction, goal_author=author)
+                                       data, instruction, goal_author=author, question_only=question_only)
         from ..domain.authored_task_contract import (
             task_contract_enabled, compile_task_contract, project_task_context, task_contract_instruction,
         )

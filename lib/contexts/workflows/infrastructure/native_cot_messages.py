@@ -20,7 +20,7 @@ def _goal_guidance(author, task, contract, instruction):
     return "\n".join(part for part in parts if part)
 
 
-def native_cot_messages(template, task, instruction, *, goal_author=None):
+def native_cot_messages(template, task, instruction, *, goal_author=None, question_only=False):
     contract = compile_task_contract(task)
     mode = task.get(NATIVE_CONTEXT_CONTRACT) or {}
     learner_visible_source = (mode.get("learning_goal") == "document_reading"
@@ -33,6 +33,14 @@ def native_cot_messages(template, task, instruction, *, goal_author=None):
             "visible_excerpts": [task["source"]["text"]]}
     task = project_task_context(task, contract)
     compact = bool(goal_author and goal_author["builtin_sha256"] == sha256(template.encode("utf8")).hexdigest())
+    # An exact, self-contained prompt can stand alone. Never discard a real
+    # system message, prior dialogue, separate source, custom template or repair.
+    if (question_only and compact and not learner_visible_source
+            and mode.get("learning_goal") == "knowledge_application"
+            and not task.get("previous_candidate") and not task.get("revision_feedback")
+            and len(task["prompt"]) == 1 and task["prompt"][0]["role"] == "user"
+            and (task.get("source") or {}).get("text") == task["prompt"][0]["content"]):
+        return deepcopy(task["prompt"])
     if compact:
         system = _goal_guidance(goal_author, task, contract, instruction)
     else:

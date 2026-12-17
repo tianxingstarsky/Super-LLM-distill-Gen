@@ -43,12 +43,13 @@ def source_dispute(payload, assessment):
                 "matches": [{"start": i, "text": evidence[i:j]} for i, j in spans]}
 
 
-def missing_review_fields(schema, submission):
+def missing_review_fields(schema, submission, *, reason_only=False):
     """One field-only completion is possible after a substantive decision. Never infer scores."""
     if not isinstance(submission, dict):
         return None
     missing = set(schema["required"]) - submission.keys()
-    if not missing or not missing <= {"correctness", "grounding", "instruction", "safety", "reasoning", "retain"}:
+    allowed = {"reason"} if reason_only else {"correctness", "grounding", "instruction", "safety", "reasoning", "retain"}
+    if not missing or not missing <= allowed:
         return None
     if any(e.validator != "required" or e.path for e in Draft202012Validator(schema).iter_errors(submission)):
         return None

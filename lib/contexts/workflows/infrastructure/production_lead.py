@@ -7,10 +7,10 @@ from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
 
 
-def freeze_run_options(recipe, *, objective=None):
+def freeze_run_options(recipe, *, objective=None, goal_coaching=None):
     policy = freeze_production_lead(recipe)
     if objective:
-        policy["goal"] = freeze_goal(objective)
+        policy["goal"] = freeze_goal(objective, goal_coaching)
         recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy
@@ -35,8 +35,17 @@ def workflow_sampling():
 
 
 class CheckpointedLeadReviews:
-    def __init__(self, runtime):
+    def __init__(self, runtime, input_size):
         self.runtime = runtime
+        self.input_size = input_size
+
+    def history_capacity(self, client, role, prepared, tools):
+        window = getattr(client, "context_window_tokens", None)
+        if not isinstance(window, int):
+            return None
+        binding = self.runtime.recipe.get("node_models", {}).get("review", {}).get(role, {})
+        output = binding.get("max_output_tokens") or 32768
+        return window - output - self.input_size(prepared, tools)
 
     def review(self, stage, rows, progress, workers):
         runtime = self.runtime

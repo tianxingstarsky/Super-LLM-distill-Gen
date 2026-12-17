@@ -1,10 +1,11 @@
-"""Run-local, bounded production evidence. Only predefined checks cross question boundaries."""
+"""Run-local production evidence, distinct from instructions for individual authors."""
 from copy import deepcopy
 
 from lib.prompts.workflow_production_lead import VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION
 from .tutor_assessment import statement_checks
 from .native_generation import native_generation_enabled
 from .targets import PREFERENCE_TARGETS
+from .goal_conversation import GoalConversation
 
 
 def freeze_production_lead(recipe):
@@ -88,7 +89,7 @@ def _repair_signal(row):
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
-    def __init__(self, version=VERSION, *, objective=None, goals=None):
+    def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None):
         self.version = version
         self.targets = {}
         self.trial = None
@@ -97,6 +98,7 @@ class LeadProgress:
         self.goals = dict(goals or {})
         self.actions = {}
         self.recent = []
+        self.conversation = GoalConversation(conversation) if conversation else None
 
     def snapshot(self):
         state = {"version": self.version, "window": self.window,
@@ -106,11 +108,16 @@ class LeadProgress:
                          for key, total in self.goals.items()}
             state["goal"] = {"objective": self.objective, "remaining": remaining,
                              "actions": dict(self.actions), "recent": deepcopy(self.recent)}
+            if self.conversation:
+                state["goal"]["conversation"] = self.conversation.snapshot()
         return state
 
     def _record_decision(self, target, row, eligible):
         audit = row.get("guided_review") or {}
         if audit.get("target") != target:
+            if (self.conversation and not audit and not eligible and target in {"sft", "multiturn"}
+                    and row.get("qa_contract") and row.get("id")):
+                self.conversation.report_failure(row)
             return  # An additional training format is not a fresh decision.
         path = []
         for attempt in audit["attempts"]:
@@ -125,6 +132,11 @@ class LeadProgress:
         if eligible and (signal := _repair_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]
+        if self.conversation:
+            self.conversation.remember(audit)
+            final = audit["attempts"][-1]["observation"]
+            if final.get("status") != "observed":
+                self.conversation.report_failure(row, final)
 
     def observe(self, target, row):
         # Package files are grouped by format, not by production order. Do

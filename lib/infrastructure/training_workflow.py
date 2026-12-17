@@ -210,7 +210,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
-               knowledge_edit=False, open_qa_facts=None):
+               knowledge_edit=False, open_qa_facts=None, goal_coaching=None):
     if type(knowledge_edit) is not bool:
         raise ValueError("invalid_knowledge_edit")
     if type(native_answer_examples) is not bool:
@@ -251,6 +251,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         reasoning_required=reasoning_required, preference_design=preference_design)
     from lib.contexts.workflows.domain.production_goal import prepare_goal_options, requested_goal, validate_goal_route
     objective = requested_goal(brief)
+    if goal_coaching is not None and not objective:
+        raise ValueError("goal_coaching_requires_objective")
     if objective:
         brief = objective
         node_generation, qa_director, review_repair = prepare_goal_options(
@@ -878,7 +880,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
     from lib.bootstrap.workflow_execution import freeze_run_options
-    freeze_run_options(recipe, objective=objective)
+    freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,

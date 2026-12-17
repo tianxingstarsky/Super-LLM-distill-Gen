@@ -19,7 +19,7 @@ def _safe_error(error, fallback):
     return code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", code) else fallback
 
 
-def review_once(runtime, target, row, evidence, instruction):
+def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=()):
     """Read an unchanged candidate once and checkpoint even an unavailable review.
 
     Original provider output remains in the ordinary request checkpoint. The
@@ -96,6 +96,15 @@ def review_once(runtime, target, row, evidence, instruction):
             examples = {**guided, "system": goal["review"], "closing": goal.get("submit", GOAL_SUBMIT_V1),
                         "pairs": [[case, goal_example(example)] for case, example in guided["pairs"]]}
             payload["submission_contract"] = "goal_review_v1"
+            if prior_attempts:
+                # Only the same case's grounded work follows a revision. Never
+                # forward a previous review to the independent delivery reader.
+                payload["prior_revisions"] = [{
+                    "draft": review_document(entry["payload"]["messages"]),
+                    "decision": entry["observation"]["raw_response"],
+                    "delivery": entry.get("delivery", {}).get("raw_response"),
+                    "guidance": entry["hint"],
+                } for entry in prior_attempts]
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]

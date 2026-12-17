@@ -8,3 +8,11 @@ repair 给一个有依据的修改点，指出最早受影响轮次和可保留�
 
 GOAL_SUBMIT_V1 = "请用 submit_guided_review 提交本稿决定。"
 GOAL_DELIVERY_V1 = "从学生当轮可见信息核对答案。教师证据只用于核验，不能替用户说明该次任务的临时条件。"
+
+REVIEW_GOAL_V2 = REVIEW_GOAL_V1 + """
+我们在同一个任务里持续协作。回看纠错对话和先前决定时，留意哪种判断经受住了检查，哪种仍有疑点。previous_candidate 是旧稿，case_outcome 是工作流当时的处理结果，放行也可能出错。新稿的依据来自本题，跨题沿用的是核对思路。"""
+
+REVIEW_GOAL_V3 = REVIEW_GOAL_V2 + """
+学生会一起读到本题的推导与正式答案。推导里引用的具体提示、其他练习或后台过程，学生能找到出处吗？正常的自我检查和表达取舍可以保留。若有 prior_revisions，对照原先的疑点和新稿，留意修正时引入的变化。"""
+
+COMPLETE_REASON_V1 = "沿用刚才的决定和证据，补交漏填的判断依据 reason。无法说明时留空。"

@@ -100,6 +100,80 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_path):
+    from lib.contexts.review.contracts import goal_example
+    from test_separated_dialogue_generation import Questioner, Reviewer
+
+    feedback = "上次你漏看了用户要求的准备工作。"
+    reflection = "我会核对卡片中是否写明准备条件。"
+    author_note = "操作卡需按实际执行顺序排列。"
+    questions = ["给检修员写张设备检查卡。", "如何安排办公室的盆栽养护？"]
+    reviews = []
+
+    class Leader(DirectorResponder):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                question = questions[len(self.plans)]
+                self.plans.append(messages)
+                return json.dumps({"tasks": [dict(index=1, question=question, goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 2])]})
+            if request.get("assessment") == "guided_review":
+                reviews.append(messages)
+                return json.dumps(goal_example(grade(True, reason="已按先后顺序列出操作。", checks=[
+                    dict(premise="U1.1", inference="R1.1", claim="A1.1", test="准备条件已写明。")])))
+            assert not request and messages[-1]["role"] == "user"
+            self.answers.append(messages)
+            options["response_details"].update(api_format="chat", reasoning_content="先核对准备条件。")
+            return FIRST_ANSWER if questions[0] in messages[-1]["content"] else "每周检查盆土，干燥时再浇水。"
+
+    writer = Leader()
+    sources = [tmp_path / "equipment.txt", tmp_path / "plants.txt"]
+    sources[0].write_text(writer.source_text, encoding="utf-8")
+    sources[1].write_text("每周检查盆土湿度。\n仅在盆土干燥时浇水。", encoding="utf-8")
+    output = tmp_path / "out"
+    run_id = engine.create_run(output, sources=sources, targets=["sft"], brief="/goal 整理操作卡",
+        goal_coaching={"turns": [dict(source="a" * 64, feedback=feedback, reflection=reflection)],
+                       "author_note": author_note},
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"},
+        production={"goals": {"sft": 2}, "round_size": 1})
+    clients = dict(generator=writer, questioner=Questioner(), jev=Reviewer())
+    runtime = engine.Workflow(output, run_id, tmp_path, **clients)
+    event = runtime.event
+
+    def interrupt(kind, **fields):
+        event(kind, **fields)
+        if kind == "production_round_completed":
+            (runtime.path / "cancel.json").write_text("{}", encoding="utf-8")
+
+    runtime.event = interrupt
+    paused = runtime.execute()
+    assert paused["status"] == "cancelled", paused.get("error")
+    assert len(writer.plans) == len(writer.answers) == len(reviews) == 1
+    resumed = engine.Workflow(output, run_id, tmp_path, **clients)
+    state = resumed.execute(resume_run=True)
+    assert state["status"] == "completed", state.get("error")
+    assert len(writer.plans) == len(writer.answers) == len(reviews) == 2
+    assert not clients["questioner"].calls and not clients["jev"].calls
+    assert state["production_lead"]["goal"]["conversation"]["seen"] == 2
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 2}
+
+    for i, messages in enumerate(reviews):
+        conversation = task_payload(messages)["production_context"]["goal"]["conversation"]
+        assert (conversation["taught"], conversation["retained"], conversation["seen"]) == (1, i, i)
+        history = [m for m in messages[:-1] if m["role"] in {"user", "assistant"}]
+        assert history[:2] == [{"role": "user", "content": feedback}, {"role": "assistant", "content": reflection}]
+        if i:
+            previous, decision = history[2:]
+            assert previous["role"] == "user" and questions[0] in previous["content"]
+            assert decision["role"] == "assistant" and json.loads(decision["content"])["action"] == "release"
+        assert questions[i] in messages[-1]["content"]
+        draft = writer.answers[i]
+        assert questions[i] in draft[-1]["content"] and author_note in str(draft)
+        assert feedback not in str(draft) and reflection not in str(draft)
+    assert questions[0] not in str(writer.answers[1])
+
+
 @pytest.mark.parametrize("production", [False, True])
 def test_director_handles_defect_before_other_author_and_replays_only_committed_work(tmp_path, production):
     writer = Workshop()

@@ -44,7 +44,10 @@ class ReviewGuidedAnswer:
         current = original
         for step in range(self.config["guided_rounds"] + 1):
             seen.add(digest(payload))
-            observed = self.port.review_once(target, current, evidence, "guided_review_v1")
+            goal = (self.recipe.get("production_lead") or {}).get("goal", {})
+            carry = history and goal.get("conversation", {}).get("version") == 2
+            observed = self.port.review_once(target, current, evidence, "guided_review_v1",
+                **({"prior_attempts": history} if carry else {}))
             passed = passes(observed, self.config, payload)
             entry = {"payload": payload, "observation": observed}
             history.append(entry)

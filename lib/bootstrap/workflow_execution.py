@@ -10,7 +10,8 @@ from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLe
 
 def production_lead(runtime):
     if runtime.recipe.get("production_lead"):
-        return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime))
+        from lib.contexts.models.infrastructure.tool_transport import tool_context_input_bytes
+        return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime, tool_context_input_bytes))
 
 
 def workflow_execution(runtime) -> ExecuteWorkflowRun:

@@ -85,6 +85,9 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
         if practice:
             prepared = _practice_messages(_review_system(runtime, system, payload), {**practice, "opening": ""}, name)
             prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
+            if payload.get("submission_contract") == "goal_review_v1" and (lead := getattr(runtime, "production_lead", None)):
+                # Place prior exchanges before the closing tool instruction and current draft.
+                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, [tool])
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
                         {"role": "user", "content": canonical(payload)}]
@@ -186,7 +189,18 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete)
         if (name == "submit_guided_review" and payload.get("submission_contract") == "goal_review_v1"
                 and (runtime.recipe.get("production_lead") or {}).get("goal")):
-            return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"])
+            conversation = runtime.recipe["production_lead"]["goal"].get("conversation", {})
+            recover = conversation.get("version") == 2
+            if recover:
+                from ..domain.goal_review import partition_repair_memory
+                raw, withheld = partition_repair_memory(turn[0])
+                if withheld:
+                    turn = (raw, {**turn[1], "withheld_memory": withheld, "original_submission": turn[0]}, turn[2])
+            if recover and isinstance(turn[0], dict) and not {"reason", "reasoning"}.intersection(turn[0]):
+                return _complete_fields(runtime, call_key, role, messages, tool, turn,
+                    conversation["complete_reason"], reason_only=True)
+            return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"],
+                                      allow_repair=recover)
         if exchange:
             note = runtime.recipe["production_lead"].get("complete_fields")
             if note:
@@ -199,13 +213,13 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     return review_in_context(key, payload, _review_question(runtime, payload), submit, parse)
 
 
-def _complete_evidence(runtime, key, role, messages, turn, turns):
+def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False):
     from ..domain.guided_review import complete_evidence, evidence_completion_schema
     raw, details, assistant = turn
     call_id = assistant["tool_calls"][0].get("id")
     if not isinstance(call_id, str) or not call_id.strip():
         return turn
-    schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"])
+    schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"], allow_repair=allow_repair)
     if not schema:
         return turn
     note = ("原判断、评分和每项 test 已锁定。check_1 指原 checks 第一项，依次类推。"
@@ -233,11 +247,11 @@ def _complete_evidence(runtime, key, role, messages, turn, turns):
         raise invalid from error
 
 
-def _complete_fields(runtime, key, role, messages, tool, turn, note):
-    """Keep the submitted verdict and ask only for omitted scores or a retained quote."""
+def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False):
+    """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
-    schema = missing_review_fields(tool["function"]["parameters"], raw)
+    schema = missing_review_fields(tool["function"]["parameters"], raw, reason_only=reason_only)
     if not schema:
         return turn
     supplement = {"type": "function", "function": {"name": "complete_review_fields",

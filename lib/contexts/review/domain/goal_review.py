@@ -2,7 +2,24 @@
 
 from jsonschema import Draft202012Validator
 
-from .review_evolution import review_evolution_schema
+from .review_evolution import review_evolution_schema, render_review_memory_item
+
+
+def partition_repair_memory(raw):
+    """A bad experience scope must never veto a repair or become a reusable rule."""
+    if not isinstance(raw, dict) or raw.get("action") != "repair" or not isinstance(raw.get("memory_items"), list):
+        return raw, []
+    kept, withheld = [], []
+    for item in raw["memory_items"]:
+        try:
+            render_review_memory_item(item)
+        except ValueError as error:
+            if str(error) == "reasoning_bank_invalid_dialogue_context_assignment":
+                withheld.append(item)
+                continue
+            # Leave other protocol errors to normal submission validation.
+        kept.append(item)
+    return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
 def goal_schema(checks):

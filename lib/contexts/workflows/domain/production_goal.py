@@ -2,7 +2,8 @@
 from lib.domain.source_line_ranges import resolve_source_line_ranges
 from lib.prompts.workflow_goal_author import freeze_goal_author
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V2
-from lib.prompts.workflow_goal_review import GOAL_DELIVERY_V1, GOAL_SUBMIT_V1, REVIEW_GOAL_V1
+from lib.prompts.workflow_goal_review import GOAL_DELIVERY_V1, GOAL_SUBMIT_V1, REVIEW_GOAL_V3
+from .goal_conversation import freeze_conversation
 
 
 def requested_goal(brief):
@@ -15,9 +16,10 @@ def requested_goal(brief):
         return body[0]
 
 
-def freeze_goal(objective):
+def freeze_goal(objective, coaching=None):
     return {"version": 2, "objective": objective, "director": GOAL_DIRECTOR_V2,
-            "author": freeze_goal_author(), "review": REVIEW_GOAL_V1,
+            "author": freeze_goal_author(), "review": REVIEW_GOAL_V3,
+            "conversation": freeze_conversation(coaching),
             "delivery": GOAL_DELIVERY_V1, "submit": GOAL_SUBMIT_V1}
 
 

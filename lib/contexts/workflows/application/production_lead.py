@@ -26,7 +26,14 @@ class LeadProduction:
         goal = self.policy.get("goal") or {}
         return LeadProgress(self.policy["version"],
             objective=goal.get("objective") if goal.get("version") == 2 else None,
+            conversation=goal.get("conversation"),
             goals=(self.recipe.get("production") or {}).get("goals"))
+
+    def review_dialogue(self, client, role, prepared, tools=()):
+        if self.progress.conversation:
+            available = self.port.history_capacity(client, role, prepared, tools)
+            return self.progress.conversation.messages(self.policy["goal"]["conversation"], available=available)
+        return []
 
     def delivery(self, *, final=False):
         # Rebuild final coverage per output format. A projected CoT may share
@@ -63,18 +70,35 @@ class LeadProduction:
         return task
 
     def author_check(self, stage):
+        if stage not in {"sft", "multiturn"}:
+            return
+        conversation = self.policy.get("goal", {}).get("conversation", {})
+        note = conversation.get("coaching", {}).get("author_note")
         trial = self.progress.trial
-        if trial and stage in {"sft", "multiturn"}:
-            return self.policy["checks"][trial["check"]]
+        check = self.policy["checks"][trial["check"]] if trial else None
+        return "\n".join(filter(None, (note, check))) or None
 
     def supervise(self, stage, rows, workers):
         """The director has already deduplicated a bounded group. Finish it before planning more."""
         if not can_review_early(self.recipe, stage, self.active):
             return rows
+        # A coached lead works in order even when planning or writing a larger group.
+        # Other jobs keep their configured parallelism.
+        conversation = self.policy.get("goal", {}).get("conversation", {})
+        if conversation.get("coaching", {}).get("turns"):
+            for i, row in enumerate(rows):
+                if row.get("status") == "eligible" and row.get("qa_contract") and not row.get("review_repair"):
+                    self._review_window(stage, rows, [i], workers)
+                elif row.get("qa_contract") and not row.get("review_repair"):
+                    self.progress.observe(stage, row)
+            return rows
         positions = [i for i, row in enumerate(rows) if row.get("status") == "eligible"
                      and row.get("qa_contract") and not row.get("review_repair")]
-        if not positions:
-            return rows
+        if positions:
+            self._review_window(stage, rows, positions, workers)
+        return rows
+
+    def _review_window(self, stage, rows, positions, workers):
         # Reconciliation may take several calls. Start those cases first, but commit in input order.
         conflicts = {i for i in positions if arithmetic_leads(stage, rows[i])}
         order = sorted(positions, key=lambda i: i not in conflicts)
@@ -92,4 +116,3 @@ class LeadProduction:
         for i in positions:
             self.progress.observe(stage, rows[i])
         self.port.record(stage, len(positions), len(conflicts), trial, self.progress.snapshot())
-        return rows
