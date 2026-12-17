@@ -29,7 +29,7 @@ class OptimizeNativeSft:
                 row = generate_native_turn(self.port, self.recipe, stage="sft", unit=prepared["unit"],
                     messages=prepared["messages"], style=deepcopy(original.get("generation_style")),
                     source_text=prepared["source_text"], source_scope=prepared["source_scope"],
-                    draft=bool(observation.get("guided_instruction")),
+                    draft=bool(observation.get("guided_instruction")), guided_instruction=observation.get("guided_instruction"),
                     identity=identity, instruction=(directed_sft_instruction(self.recipe, original["qa_contract"])
                         + "\n" + review_evolution_system_instruction(observation)))
             except (BudgetExceeded, ModelOutputLimitError, ModelQueueTimeout, ModelRequestError, ModelStreamError) as error:

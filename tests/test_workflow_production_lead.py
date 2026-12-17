@@ -100,6 +100,43 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+def test_question_only_draft_preserves_guidance_on_repair_and_rechecks_the_new_answer(tmp_path):
+    from lib.contexts.review.contracts import goal_example
+
+    class Leader(Workshop):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                return json.dumps({"tasks": [dict(index=1, question=self.source_text, goal="整理操作卡",
+                    route="knowledge", lines=[1, 1])]})
+            response = super().chat(messages, **options)
+            if request.get("assessment") == "guided_review":
+                return json.dumps(goal_example(json.loads(response)))
+            if not request and len(self.drafts) == 2:
+                return response + "总件数为 8 * 7 = 56。"
+            return response
+
+    writer = Leader()
+    writer.source_text = writer.source_quote + "请写操作卡，并算出八箱、每箱七件的总件数。"
+    runtime, *_ = make_run(tmp_path, writer=writer, brief="/goal 整理操作卡",
+        native_answer_examples=False, goal_coaching={"turns": [], "author_input": "question_only"},
+        agent_experience={"answer": {"enabled": False}, "reasoning": {"enabled": False}},
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"},
+        review_repair={"mode": "auto", "guided_rounds": 1})
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    initial, revision = writer.drafts
+    assert initial == [{"role": "user", "content": writer.source_text}]
+    assert revision[1:] == initial and revision[0]["role"] == "system"
+    first, recheck = writer.reviews
+    prior, = recheck["prior_revisions"]
+    assert prior["decision"]["action"] == "repair" and prior["draft"] == first["candidate"]["turns"]
+    assert prior["guidance"]["guidance"][0] in revision[0]["content"]
+    assert "8 * 7 = 56" in str(recheck["candidate"])
+    row, = records(runtime.path)
+    assert row["messages"][:-1] == initial and row["guided_review"]["stop"] == "accepted"
+
+
 def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_path):
     from lib.contexts.review.contracts import goal_example
     from test_separated_dialogue_generation import Questioner, Reviewer
@@ -172,6 +209,23 @@ def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_p
         assert questions[i] in draft[-1]["content"] and author_note in str(draft)
         assert feedback not in str(draft) and reflection not in str(draft)
     assert questions[0] not in str(writer.answers[1])
+
+    from lib.contexts.workflows.api import propose_lead_coaching
+    source = [("sft", row) for row in records(resumed.path)]
+    seen = state["production_lead"]["goal"]["conversation"]
+    dialogue = []
+
+    def reflect(messages):
+        dialogue.extend(messages)
+        return "优先核对次序对操作结果的影响。"
+
+    with pytest.raises(ValueError, match="receipts_mismatch"):
+        propose_lead_coaching(resumed.recipe, reversed(source), seen, reflect)
+    assert not dialogue
+    trial = propose_lead_coaching(resumed.recipe, source, seen, reflect)
+    assert trial["status"] == "trial" and trial["turn"]["source"] == seen["digest"]
+    assert all(q in str(dialogue) and q not in str(trial) for q in questions)
+    assert trial["turn"]["feedback"] == dialogue[-1]["content"]
 
 
 @pytest.mark.parametrize("production", [False, True])

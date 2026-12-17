@@ -25,7 +25,7 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
-    def execute(self, sample, style, *, instruction="", draft=False):
+    def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None):
         messages = sample.get("messages", [])
         context_positions = authenticated_context_positions(messages, self.recipe)
         repair_session = (sample.get("native_tool_feedback") or {}).get("session") or {}
@@ -159,6 +159,8 @@ class GenerateNativeCot:
             if draft and not previous and context_contract is not None:
                 examples = draft_examples(self.recipe, self.stage, context_contract)
             request = {**task, "native_answer_examples": examples} if examples else task
+            if guided_instruction:
+                request = {**request, "guided_instruction": guided_instruction}
             response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
                 "generation", "workflow.cot_native_joint", request, instruction=guidance,
                 capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)

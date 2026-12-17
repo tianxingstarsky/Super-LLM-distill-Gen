@@ -40,7 +40,12 @@ def native_cot_messages(template, task, instruction, *, goal_author=None, questi
             and not task.get("previous_candidate") and not task.get("revision_feedback")
             and len(task["prompt"]) == 1 and task["prompt"][0]["role"] == "user"
             and (task.get("source") or {}).get("text") == task["prompt"][0]["content"]):
-        return deepcopy(task["prompt"])
+        # A same-task rewrite needs only the reviewer's grounded guidance
+        # alongside the unchanged question. Keep it out of learner history.
+        prompt = deepcopy(task["prompt"])
+        if guidance := task.get("guided_instruction"):
+            return [{"role": "system", "content": guidance}, *prompt]
+        return prompt
     if compact:
         system = _goal_guidance(goal_author, task, contract, instruction)
     else:

@@ -1,8 +1,31 @@
 """Give existing reviewers a batch view and route bounded interventions during production."""
 from copy import deepcopy
 
+from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
+
+
+def propose_lead_coaching(recipe, committed_rows, snapshot, reflect):
+    """Distill one optional trial from ordered, authenticated production receipts."""
+    policy = recipe["production_lead"]
+    goal = policy.get("goal") or {}
+    frozen = goal.get("conversation")
+    if not frozen:
+        raise ValueError("missing_goal_conversation")
+    progress = LeadProgress(policy["version"], objective=goal["objective"], conversation=frozen)
+    for target, record in committed_rows:
+        progress.observe(target, record)
+    thread = progress.conversation
+    if not thread.history or thread.snapshot() != snapshot:
+        raise ValueError("goal_conversation_receipts_mismatch")
+    messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1},
+                *thread.messages(frozen), {"role": "user", "content": LEAD_TRANSFER_V1}]
+    response = reflect(messages)
+    if not isinstance(response, str) or not response.strip():
+        raise ValueError("empty_lead_coaching")
+    return {"version": 1, "status": "trial", "parent": frozen["digest"],
+            "turn": {"source": snapshot["digest"], "feedback": LEAD_TRANSFER_V1, "reflection": response}}
 
 
 class LeadProduction:

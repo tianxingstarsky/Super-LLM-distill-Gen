@@ -1,5 +1,7 @@
 # 工作流用例
 
+`production_lead.propose_lead_coaching` 按已核验的轮次重建领导对话，按需生成可供下一任务试用的经验。调用示例见[领导经验](../../../../docs/architecture/agent-scheduling.md#从已提交的任务提炼下一批的领导经验)。
+
 `production_lead.py` 协调普通任务和批量任务的指导员候选、原评审及下一组作者。参见[跨节点生产调度](../README.md#跨节点生产调度)与 `tests/test_workflow_production_lead.py`。
 
 `tutor_production.py` 在教师交付前复用数值题训练投影，在完成一题后计算下一题可用的批内经验。实际调度和回退仍由 `RunTeacherElection` 执行，验证见 `tests/test_tutor_dialogue.py` 的 `live_production` 用例。

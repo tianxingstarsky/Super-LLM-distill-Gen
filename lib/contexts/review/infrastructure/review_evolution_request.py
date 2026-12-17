@@ -290,15 +290,51 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
             raise ValueError("review_evolution_submission_invalid")
         raw = json.loads(calls[0]["function"]["arguments"])
         aside = (assistant.get("content") or "").strip()
-        if aside and not ((getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal")
-                          and _consistent_note(aside, name, raw)):
-            raise ValueError("review_evolution_submission_invalid")
+        goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
+        confirm = None
+        # The confirmation tool carries one boolean, cannot change a decision
+        # and never authorizes release. Keep narration in its raw receipt.
+        if aside and name != "confirm_review_repair" and not (goal and _consistent_note(aside, name, raw)):
+            from jsonschema import Draft202012Validator
+            confirm = goal.get("conversation", {}).get("confirm_repair")
+            if not (confirm and name == "submit_guided_review" and isinstance(raw, dict)
+                    and raw.get("action") == "repair" and calls[0].get("id")
+                    and Draft202012Validator(tool["function"]["parameters"]).is_valid(raw)):
+                raise ValueError("review_evolution_submission_invalid")
     except (KeyError, TypeError, ValueError) as error:
         invalid = ModelJSONError(1)
         if retain_incomplete:
             invalid.response_details = deepcopy(response.get("response_details", {}))
         raise invalid from error
+    if confirm:
+        return _confirm_repair(runtime, key, role, prepared, response, raw, confirm)
     return deepcopy(raw), deepcopy(response.get("response_details", {})), assistant
+
+
+def _confirm_repair(runtime, key, role, prepared, response, raw, note):
+    """A mixed reply can only confirm the original repair. Never authorize release."""
+    assistant = response["assistant"]
+    feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"], "content": note}
+    schema = {"type": "object", "properties": {"confirm": {"type": "boolean"}},
+              "required": ["confirm"], "additionalProperties": False}
+    tool = {"type": "function", "function": {"name": "confirm_review_repair",
+            "description": note, "strict": True, "parameters": schema}}
+    confirmation_key = ["confirm_review_repair", key, candidate_digest([assistant, feedback])]
+    record = {"key": confirmation_key, "feedback": feedback}
+    receipt = {**response.get("response_details", {}), "repair_confirmation": record}
+    try:
+        choice, extra, _ = _tool_turn(runtime, confirmation_key, role,
+                                      [*prepared, assistant, feedback], tool, True)
+    except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
+        record["response_details"] = getattr(error, "response_details", {})
+        error.response_details = receipt
+        raise
+    record.update(choice=choice, response_details=extra)
+    if not isinstance(choice, dict) or set(choice) != {"confirm"} or choice["confirm"] is not True:
+        invalid = ModelJSONError(1)
+        invalid.response_details = receipt
+        raise invalid
+    return deepcopy(raw), receipt, assistant
 
 
 def _consistent_note(text, name, raw):

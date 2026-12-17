@@ -254,6 +254,35 @@ def test_goal_delivery_attached_note_cannot_replace_the_tool(setup_guided, monke
         assert observed["raw_response"] == submitted
 
 
+@pytest.mark.parametrize("choice", [{"confirm": True}, {"confirm": False}, {"confirm": True, "action": "release"}])
+def test_lead_confirms_a_repair_with_accompanying_prose_without_regrading(setup_guided, monkeypatch, choice):
+    from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+    from lib.contexts.review.contracts import goal_example
+    from lib.prompts.workflow_goal_review import REVIEW_GOAL_V3
+    port, first, _, _ = setup_guided
+    port.recipe["review_repair"].update(paired_answers=True, goal_review=1)
+    port.recipe["production_lead"] = {"goal": {"review": REVIEW_GOAL_V3, "conversation": freeze_conversation(None)}}
+    port.recipe["guided_review"].update(version=2, delivery="独立核对", delivery_version="answer-delivery/3")
+    submitted = goal_example(grade(False, checks=grade(True)["checks"]))
+    submitted["checks"][0].pop("turn")
+
+    def reply(name, fields, text):
+        return {"assistant": {"role": "assistant", "content": text, "tool_calls": [{"id": "c1",
+            "type": "function", "function": {"name": name, "arguments": json.dumps(fields)}}]}}
+
+    original = reply("submit_guided_review", submitted, "我核对了先后顺序，建议修订。")
+    submit = Mock(side_effect=[original, reply("confirm_review_repair", choice, "确认按原样返修。")])
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    assert submit.call_count == 2
+    assert submit.call_args.args[2][-2] == original["assistant"]
+    if choice == {"confirm": True}:
+        assert observed["action"] == "repair" and observed["raw_response"] == submitted
+    else:
+        assert observed["status"] == "invalid"
+
+
 @pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",
                                   "repair_reference", "omitted_reason"])
 def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_guided, monkeypatch, case):

@@ -1,5 +1,7 @@
 # 审核持久化
 
+`review_evolution_request.py` 对已冻结确认协议的目标任务，允许领导通过 `confirm_review_repair` 确认带旁白的单个合规返修请求。确认只接收布尔值，原请求、旁白和确认收据均保留。交付放行沿用原校验。见 `tests/test_guided_review.py`。
+
 目标任务的主审指令来自 `lib/prompts/workflow_goal_review.py`。`advisory_review.py` 将既有多轮示范转换成当前工具合同。原始消息仍保存在请求收据中，单一有效工具附带的完成提示不再自动阻断提交，矛盾或无法识别的旁白仍隔离。独立末答复查继续隔离原推理、评分和调度历史。
 
 `review_evolution_request.py` 对同稿分歧沿用原评审请求。严格工具路径追加原助手工具调用和匹配的工具回执，JSON 路径追加结构化首评和系统追问。补交沿用原字段约束，拒绝覆盖已有值。检查点绑定首评与新消息。使用方法见[同稿评审分歧](../../workflows/README.md#同稿评审分歧)。
