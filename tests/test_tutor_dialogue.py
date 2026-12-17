@@ -1343,6 +1343,92 @@ def test_math_teacher_keeps_feedback_and_checks_the_replacement_not_the_draft(tm
     assert record["messages"][-1]["content"] == good
 
 
+def test_live_production_returns_wrong_arithmetic_and_carries_only_a_supported_check(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+
+    source, run = tmp_path / "input.jsonl", tmp_path / "production"
+    task = dict(case_id="locks", question="Count the five-person groups among eleven scientists.", reference=462)
+    bad = r"There are \boxed{462}. A scientist is absent from $462 - 252 = 252$ groups."
+    good = r"There are $\binom{11}{5}=\boxed{462}$ groups. Each person is absent from $462-210=252$."
+    source.write_text(json.dumps(dict(task, teacher_work=bad)) + "\n" +
+                      json.dumps(dict(case_id="digits", question="Sum the digits of 2048.", reference=14)))
+    endpoint = Endpoint(calculation("verify", "462-252"), reply("<tool_call>not executed</tool_call>"),
+                        reply("The count is correct.\nWATCH arithmetic\nPASS"),
+                        reply(good, reasoning_content="Choose four partners for a given scientist."),
+                        reply("Each person appears in 210 groups, so the complement is correct.\nPASS"),
+                        reply(r"The sum is $2+0+4+8=\boxed{14}$.", reasoning_content="Add the digits."),
+                        reply("Adding each digit yields fourteen.\nPASS"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    status = run_tutor_batch(endpoint, source, run, None, max_calls=6, production_lead=True,
+                             task_profile=profile, temperature=0.6, top_p=0.9)
+    assert status == {"locks": "review_passed", "digits": "review_passed"}
+    assert all(r["temperature"] == 0.6 and r["top_p"] == 0.9 for r in endpoint.sent)
+    assert endpoint.sent[1]["messages"][-1]["role"] == "tool"
+    assert "tools" not in endpoint.sent[2] and endpoint.sent[2]["messages"][-1] == endpoint.sent[1]["messages"][-1]
+    assert "not executed" not in str(endpoint.sent[2])
+    feedback = endpoint.sent[3]["messages"][-1]
+    assert feedback["name"] == "workflow" and "462 - 252 = 252" in feedback["content"]
+    assert "reviewer_observation" not in feedback["content"] and "arithmetic_checks" not in feedback["content"]
+    author, owner = endpoint.sent[5:]
+    assert "test it independently" in author["messages"][0]["content"]
+    assert "462 - 252" not in str(author) and "WATCH" not in str(author)
+    state = json.loads(owner["messages"][-1]["content"])["production"]
+    assert state["repaired"] == 1 and state["trial"]["selected_by"] == "manager"
+    assert json.loads((run / "production-progress.json").read_bytes())["after"]["trial"] is None
+    target = prepare_tutor_math_target(run, **task)
+    assert target["messages"][-1]["content"] == good
+    assert target["guided_training_target"]["answer_receipt"] == "04-teacher.json"
+    exercise = target["messages"][0]["content"]
+    assert json.loads(exercise[exercise.index("["):])[0]["earlier_solution"] == bad
+    assert run_tutor_batch(Endpoint(), source, run, None) == status
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(Endpoint(), source, run, None, top_p=0.95)
+
+
+def test_live_production_does_not_promote_a_held_dispute(tmp_path):
+    from pathlib import Path
+    source, run = tmp_path / "input.jsonl", tmp_path / "production"
+    source.write_text(json.dumps(dict(case_id="missing", question="Compute the missing term.")))
+    endpoint = Endpoint(reply("The terms are missing."), reply("No terms were supplied.\nWATCH target\nHOLD_SOURCE"))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    run_tutor_batch(endpoint, source, run, None, production_lead=True, task_profile=profile)
+    progress = json.loads((run / "production-progress.json").read_bytes())["after"]
+    assert not progress["passed"] and progress["trial"] is None
+    assert all("temperature" not in r and "top_p" not in r for r in endpoint.sent)
+
+
+def test_live_production_handles_private_echo_before_delivery_and_bounds_retries(tmp_path):
+    from pathlib import Path
+    from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target
+    from lib.contexts.workflows.domain.tutor_assessment import disputed_passages
+
+    draft = "A string of fives is\n$$n=(10^k-1)/9.$$"
+    quote = '> "A string of fives is $n=(10^k-1)/9$"'
+    assert [p["quote"] for p in disputed_passages(draft, quote, across_lines=True)] == draft.splitlines()
+    assert not disputed_passages(draft + "\n" + draft, quote, across_lines=True)
+    source, run = tmp_path / "input.jsonl", tmp_path / "run"
+    task = dict(case_id="factor", question="What is the largest prime factor of 721?", reference=103)
+    source.write_text(json.dumps(task))
+    profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
+    answer = r"The only prime factors are 7 and 103. The larger is \boxed{103}."
+    leak = reply(answer, reasoning_content="The system prompt says to check the work.")
+    ok = reply("The factors multiply to 721, and 103 is prime.\nPASS")
+    clean = reply(answer, reasoning_content="Trial division gives seven times a prime.")
+    for folder, delivery, ready in ((run, clean, True), (tmp_path / "held", leak, False)):
+        endpoint = Endpoint(leak, ok, delivery, ok)
+        run_tutor_batch(endpoint, source, folder, None, max_calls=8, task_profile=profile,
+                        teacher_drafts=1, production_lead=None)
+        assert len(endpoint.sent) == 4
+        assert "The system prompt says" not in str(endpoint.sent[2])
+        progress = json.loads((folder / "production-progress.json").read_bytes())["after"]
+        assert progress["training_ready"] == int(ready) and progress["training_held"] == int(not ready)
+        record = prepare_tutor_math_target(folder, **task)
+        assert (record["status"] == "eligible") == ready
+        if not ready:
+            assert record["reason"] == "private_context_reference"
+
+
 def test_owner_checks_a_faulty_review_without_rewriting_the_answer_or_exposing_the_key(tmp_path):
     from pathlib import Path
     from lib.bootstrap.tutor_dialogue import prepare_tutor_math_target

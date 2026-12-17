@@ -1,5 +1,7 @@
 # 工作流用例
 
+`tutor_production.py` 在教师交付前复用数值题训练投影，在完成一题后计算下一题可用的批内经验。实际调度和回退仍由 `RunTeacherElection` 执行，验证见 `tests/test_tutor_dialogue.py` 的 `live_production` 用例。
+
 `tutor_supervision.py` 在批次层按需调阅证据、复算或委派，汇总待核线索。验证见 `tests/test_tutor_dialogue.py` 中的批次调查与隔离用例。
 
 `reviewer_session.py` 在 `RunTeacherElection` 内管理单份编号稿。主审可以直接裁决，也可以复算、让独立读者核对指定段及前文，再沿原会话继续。核查共用调用上限。未启用会话的任务沿用原协议。验证见 `tests/test_tutor_dialogue.py`。

@@ -22,12 +22,16 @@ from lib.prompts.workflow_tutor_dialogue import (
 from lib.prompts.workflow_tutor_review import LESSON_VERSION, MODEL_REVIEW_PROTOCOLS, MODEL_REVIEW_VERSION
 from lib.prompts.workflow_tutor_task import GEOMETRY_CONTINUATION, TASK_LESSON_VERSION, TASK_VERSION
 from lib.prompts.workflow_tutor_unit import INITIAL_UNIT_VERSION, UNIT_VERSION
+from lib.prompts.workflow_tutor_production import (
+    DELIVERY_VERSIONS, PILOT as LEAD_PILOT, VERSION as PRODUCTION_LEAD_VERSION,
+)
 from lib.prompts.workflow_tutor_evidence import (
     CALIBRATION_VERSION, FOCUSED_STEPS, REVIEW_SESSION,
     STEP_REVIEW_VERSION, STEP_VERSIONS, VERSION as EVIDENCE_VERSION, VERSIONS as EVIDENCE_VERSIONS,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
 from ..application.teacher_election import RunTeacherElection, validate_teacher_election
+from ..application.tutor_production import check_training_delivery, complete_assignment, initial_progress
 from ..application.tutor_dialogue import DEFAULT_MAX_CALLS, RunTutorDialogue, validate_answer_count
 from ..domain.tutor_material import attach_exercise, unpack
 from .guided_llama import GuidedAdmissionTimeout
@@ -254,8 +258,10 @@ def _prepare(input_path, prefix, task=None, revise_from=None, model=None, enviro
 
 
 class RecordedDialogue:
-    def __init__(self, directory, endpoint, *, replay_only=False, image=None, task=None, effort="high"):
+    def __init__(self, directory, endpoint, *, replay_only=False, image=None, task=None, effort="high", sampling=None):
         self.effort = effort
+        self.sampling = sampling or {}
+        self.latest_teacher = None
         self.teacher_thinking = (task or {}).get("teacher_thinking", True)
         self.image = image
         self.directory, self.endpoint = directory, endpoint
@@ -275,7 +281,7 @@ class RecordedDialogue:
         path = self.directory / f"{index:02}-{role}.json"
         messages = attach_exercise(messages, self.image)
         direct = role == "student" or (role == "teacher" and not self.teacher_thinking)
-        body = dict(model=self.endpoint.model, messages=messages, max_tokens=self.endpoint.cap,
+        body = dict(model=self.endpoint.model, messages=messages, max_tokens=self.endpoint.cap, **self.sampling,
                     stream=False, chat_template_kwargs=(
                         {"enable_thinking": False} if direct else {"reasoning_effort": self.effort}))
         if tools:
@@ -313,6 +319,8 @@ class RecordedDialogue:
         response = receipt["response"]
         if response.get("model") != self.endpoint.model or len(response.get("choices", [])) != 1:
             raise ValueError("Unconfirmed model or ambiguous response")
+        if role == "teacher":
+            self.latest_teacher = receipt
         return response["choices"][0]
 
 
@@ -347,7 +355,7 @@ def _record_checks(port, notebook):
     return check
 
 
-def _teacher_case(port, manifest, case, comparison_version, review_version, notebook):
+def _teacher_case(port, manifest, case, comparison_version, review_version, notebook, *, production=None):
     if manifest.get("work_unit") not in (None, INITIAL_UNIT_VERSION, UNIT_VERSION, *EVIDENCE_VERSIONS):
         raise ValueError("Unknown tutor work unit")
     environment = manifest.get("environment")
@@ -378,7 +386,12 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
             evidence["review_session"] = REVIEW_SESSION
         if "review_memory" in manifest:
             evidence["review_note"] = manifest["review_memory"]["note"]
-    return election.run(case["question"], lessons=manifest["lessons"],
+    def delivery_check(drafts, reviews):
+        return check_training_delivery(case, port.latest_teacher, manifest["task_profile"], drafts, reviews)
+
+    return election.run(case["question"], lessons=manifest["lessons"], production=production,
+                        delivery_check=delivery_check if manifest.get("production_lead") in DELIVERY_VERSIONS else None,
+                        natural_feedback=manifest.get("production_lead") == PRODUCTION_LEAD_VERSION,
                         unit_version=manifest.get("work_unit"),
                         initial_challenge=manifest.get("initial_challenge", False),
                         evidence=evidence,
@@ -389,6 +402,24 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                         revision=case.get("revision"),
                         review_lessons=manifest.get("review_lessons", ()),
                         observed_lessons=manifest.get("observed_lessons", ()))
+
+
+def _lead_input(manifest, directory, position):
+    """Only a previously committed assignment can affect the next one."""
+    if "production_lead" not in manifest:
+        return None, None
+    if manifest["production_lead"] not in (LEAD_PILOT, *DELIVERY_VERSIONS):
+        raise ValueError("Unknown production lead protocol")
+    if not position:
+        return initial_progress(len(manifest["cases"]), manifest["production_lead"]), None
+    previous = manifest["cases"][position - 1]["case_id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", previous):
+        raise ValueError("Invalid parent case ID")
+    outcome = _read(directory / previous / "outcome.json")
+    progress = outcome["production_lead"]["after"]
+    if progress["completed"] != position or progress["total"] != len(manifest["cases"]):
+        raise ValueError("Changed production order")
+    return progress, _digest(outcome)
 
 
 def replay_teacher_case(directory, manifest, case):
@@ -403,11 +434,15 @@ def replay_teacher_case(directory, manifest, case):
     path = directory / key
     saved = _read(path / "outcome.json")
     identity = SimpleNamespace(model=manifest["model"], cap=manifest["max_tokens"])
-    port = RecordedDialogue(path, identity, replay_only=True, image=case.get("image"),
+    port = RecordedDialogue(path, identity, replay_only=True, image=case.get("image"), sampling=manifest.get("sampling"),
                             task=manifest.get("task_profile"), effort=manifest.get("reasoning_effort", "high"))
+    position = manifest["cases"].index(case) if "production_lead" in manifest else 0
+    progress, parent = _lead_input(manifest, directory, position)
     # Only the presence of the notebook matters. _record_checks must find every receipt on disk.
     replay = _teacher_case(port, manifest, case, None if modern else version, version if modern else None,
-                           manifest.get("notebook"))
+                           manifest.get("notebook"), production=progress)
+    if progress:
+        replay["production_lead"] = complete_assignment(progress, key, replay, parent, manifest["production_lead"])
     if dict(replay, receipts=port.chain) != saved:
         raise ValueError(f"Changed lesson outcome: {key}")
     receipts = [_read(file) for file in port.previous]
@@ -416,22 +451,52 @@ def replay_teacher_case(directory, manifest, case):
     return saved, receipts
 
 
+def _sampling(previous, temperature, top_p):
+    sampling = dict(previous.get("sampling", {}))
+    if sampling.keys() - {"temperature", "top_p"}:
+        raise ValueError("Unknown tutor sampling parameter")
+    for key, value in (("temperature", temperature), ("top_p", top_p)):
+        if value is not None:
+            sampling[key] = value
+    for key, value in sampling.items():
+        if type(value) not in (int, float) or not (0 <= value <= 2 if key == "temperature" else 0 < value <= 1):
+            raise ValueError(f"Invalid tutor {key}")
+    return sampling
+
+
+def _new_math_questions(input_path):
+    # Detect the default mode without ever authorizing edits to a blind submission.
+    with Path(input_path).open(encoding="utf-8-sig") as source:
+        return all(not {"teacher_work", "student_answer", "steps", "image"}.intersection(json.loads(line))
+                   for line in source if line.strip())
+
+
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
                     notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False,
                     evidence_review=False, effort=None, verify_prefix=False, focused_steps=False, review_memory=None,
-                    review_session=False):
+                    review_session=False, production_lead=False, temperature=None, top_p=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with FileLock(output / "batch.lock", timeout=0):
         frozen = output / "manifest.json"
         resuming = frozen.exists()
         previous = _read(frozen) if resuming else {}
+        sampling = _sampling(previous, temperature, top_p)
         task = _read(Path(task_profile)) if task_profile is not None else previous.get("task_profile")
         if task_profile is not None or task is not None:
             validate_profile(task)
             if notebook is not None and "check_python" not in task["tools"]:
                 raise ValueError("This task profile does not allow the calculation notebook")
+        if production_lead is None:
+            production_lead = (not resuming and task and task["id"] in ("math-conversation", "math-conversation-en")
+                               and task.get("solution_check") == "literal-math/2"
+                               and (teacher_drafts == 1 or teacher_drafts is None and environment in ("text", "auto"))
+                               and (max_calls is None or max_calls >= 4)
+                               and not any((answers, notebook, self_challenge, evidence_review, review_session,
+                                            verify_prefix, focused_steps, review_memory, repair_existing, revise_from))
+                               and _new_math_questions(input_path))
+        production_lead = production_lead or "production_lead" in previous
         if "work_unit" in previous and previous["work_unit"] not in (INITIAL_UNIT_VERSION, UNIT_VERSION, *EVIDENCE_VERSIONS):
             raise ValueError("Unknown tutor work unit")
         if resuming and evidence_review and previous.get("work_unit") not in EVIDENCE_VERSIONS:
@@ -440,7 +505,7 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         if effort not in ("high", "xhigh"):
             raise ValueError("Choose high or xhigh reasoning effort")
         review_session = review_session or bool(previous.get("review_session"))
-        evidence_review = evidence_review or review_session or previous.get("work_unit") in EVIDENCE_VERSIONS
+        evidence_review = evidence_review or production_lead or review_session or previous.get("work_unit") in EVIDENCE_VERSIONS
         verify_prefix = verify_prefix or previous.get("verify_prefix", False)
         if review_memory is None:
             review_memory = previous.get("review_memory")
@@ -461,6 +526,12 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                                            evidence=evidence_review)
         model_review = protocol in MODEL_REVIEW_PROTOCOLS
         imported = all("teacher_work" in case for case in cases)
+        if production_lead:
+            if (review_session or verify_prefix or focused_steps or revise_from or
+                    any("step_count" in case for case in cases) or not task or not task.get("solution_check")):
+                raise ValueError("Live production requires a math solution profile and editable assignments")
+            if imported:
+                repair_existing = True
         if verify_prefix and (not evidence_review or self_challenge or not all("step_count" in c for c in cases)):
             raise ValueError("Prefix checking requires blind steps with --evidence-review and no initial challenge")
         if focused_steps:
@@ -507,6 +578,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             answers = previous.get("answers", 1)
         manifest = dict(version=ANSWER_VERSION if answer_only else FULL_VERSION, cases=cases, lessons=lessons,
                         model=endpoint.model, max_calls=max_calls, max_tokens=endpoint.cap, endpoint=endpoint.root)
+        if sampling:
+            manifest["sampling"] = sampling
+        if production_lead:
+            manifest["production_lead"] = previous.get("production_lead", PRODUCTION_LEAD_VERSION)
         if effort != "high" or evidence_review:
             manifest["reasoning_effort"] = effort
         election_reviewer = ELECTION_REVIEWER
@@ -545,6 +620,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                                                             for c in cases)):
                 raise ValueError("Self-challenge requires a single author and a text math profile")
             minimum = (3 if repair_existing else 1 if imported else 2) + int(self_challenge)
+            if production_lead:
+                minimum = (3 if imported else 4) + int(self_challenge)
             if max_calls < minimum:
                 raise ValueError("Reserve calls for the author challenge and the manager decision")
             if imported and not repair_existing and not review_session and max_calls > 2:
@@ -580,7 +657,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                                         or evidence_review and not repair_existing)
             if (not task or teacher_drafts != 1 or environment not in ("text", "python")
                     or (environment == "python") != (notebook is not None)
-                    or (not review_only and not repair_existing and any("teacher_work" in c for c in cases))):
+                    or (not review_only and not repair_existing and not production_lead
+                        and any("teacher_work" in c for c in cases))):
                 raise ValueError("Use new exercises or review frozen drafts with one call per case")
             manifest["environment"] = dict(version=previous.get("environment", {}).get("version", ENVIRONMENT_VERSION),
                                            mode=environment)
@@ -611,12 +689,17 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         summary = output / "summary.json"
         if summary.exists() and any(not (output / c["case_id"] / "outcome.json").exists() for c in cases):
             raise ValueError("Missing outcome in a completed batch")
-        for case in cases:
+        for position, case in enumerate(cases):
             key = case["case_id"]
-            port = RecordedDialogue(output / key, endpoint, image=case.get("image"), task=task, effort=effort)
+            progress, parent = _lead_input(manifest, output, position)
+            port = RecordedDialogue(output / key, endpoint, image=case.get("image"), task=task, effort=effort,
+                                    sampling=sampling)
             if teacher_drafts is not None:
                 outcome = _teacher_case(port, manifest, case, comparison_version,
-                                        protocol if model_review else None, notebook)
+                                        protocol if model_review else None, notebook, production=progress)
+                if progress:
+                    outcome["production_lead"] = complete_assignment(progress, key, outcome, parent,
+                                                                     manifest["production_lead"])
             else:
                 dialogue = RunTutorDialogue(port, max_calls=max_calls, answer_only=answer_only, answers=answers,
                                             election_reviewer=election_reviewer,
@@ -631,6 +714,10 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
                     raise ValueError(f"Outcome changed during replay: {key}")
             else:
                 atomic_json(target, outcome)
+            if progress:
+                atomic_json(output / "production-progress.json", dict(
+                    case_id=key, status=outcome["status"], outcome_sha256=_digest(outcome),
+                    **outcome["production_lead"]))
             statuses[key] = outcome["status"]
             print(key, outcome["status"], outcome["calls"], flush=True)
         if summary.exists():

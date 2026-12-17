@@ -100,7 +100,8 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
                    review_mode=None, answers=None, teacher_drafts=None, notebook=False, max_tokens=None,
                    task_profile=None, revise_from=None, agent_environment=None, repair_existing=False,
                    teacher_memory=None, memory_bank=None, self_challenge=False, evidence_review=False, effort=None,
-                   verify_prefix=False, focused_steps=False, review_memory=None, review_session=False):
+                   verify_prefix=False, focused_steps=False, review_memory=None, review_session=False,
+                   production_lead=None, temperature=None, top_p=None):
     if notebook and agent_environment:
         raise ValueError("Use --agent-environment instead of --notebook")
     check = make_notebook() if notebook else None
@@ -118,4 +119,5 @@ def tutor_dialogue(*, input_path, output, prefix, model, local_url, max_calls=No
                            notebook_factory=make_notebook, repair_existing=repair_existing, teacher_memory=memory,
                            self_challenge=self_challenge, evidence_review=evidence_review, effort=effort,
                            verify_prefix=verify_prefix, focused_steps=focused_steps, review_memory=calibration,
-                           review_session=review_session)
+                           review_session=review_session, production_lead=production_lead,
+                           temperature=temperature, top_p=top_p)

@@ -1,5 +1,7 @@
 # 工作流
 
+[数学生产调度](../../../docs/architecture/tutor-batch-supervision.md) 在单教师文本任务中按需复算、返修、检查训练准入并给下一题传递核查方向。
+
 [跨任务质量调查](../../../docs/architecture/tutor-batch-supervision.md) 可按批次或目录核对评审、导出与原稿，保留独立复核的证据。
 
 ## 数值题入库

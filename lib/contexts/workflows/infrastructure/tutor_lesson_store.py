@@ -7,6 +7,7 @@ from lib.io_utils import atomic_json
 from lib.prompts.workflow_tutor_review import MODEL_REVIEW_PROTOCOLS
 from lib.prompts.workflow_tutor_evidence import VERSIONS as EVIDENCE_VERSIONS
 from ..application.tutor_lessons import compose_lessons
+from ..application.tutor_production import revision_history
 from ..domain.guided_answers import number
 from ..domain.guided_training_targets import GuidedTargetHeld
 from ..domain.tutor_comparison_decisions import compare_decisions
@@ -76,7 +77,8 @@ def prepare_tutor_math_target(run, *, case_id, question, reference, parent=None,
 def _prepare_math_target(run, case_id, question, reference, parent, *, require_correction, replacement_review=None):
     manifest, case, outcome, receipts, teacher = _reviewed_source(run, case_id, replacement_review=replacement_review)
     profile = manifest["task_profile"]
-    if (case["question"] != question or case.get("image") or case.get("teacher_work")
+    imported = bool(case.get("teacher_work"))
+    if (case["question"] != question or case.get("image") or (imported and not manifest.get("production_lead"))
             or not profile.get("revision") or (manifest.get("environment") or {}).get("mode") != "text"):
         raise ValueError("Expected the original question of a text-only math task")
     reviews = outcome["reviews"]
@@ -88,11 +90,16 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
     # delivered author message when self-challenges or focused probes intervene.
     if manifest.get("work_unit"):
         previous_call = 0
-        for review in reviews:
+        for index, review in enumerate(reviews):
             draft = review["draft_call"]
             audit = review.get("assessment_audit")
             first = audit["initial_call"] if audit else review["call"]
-            if (not previous_call < draft < first or receipts[draft - 1]["role"] != "teacher"
+            # Call zero is frozen input, never the last receipt or a training answer.
+            if imported and index == 0:
+                bound = draft == 0 and first > 0 and review["decision"] == "REVISE_TEACHER"
+            else:
+                bound = previous_call < draft < first and receipts[draft - 1]["role"] == "teacher"
+            if (not bound
                     or receipts[first - 1]["role"] != "reviewer"
                     or audit and (audit["status"] != "examined" or review["call"] != first + 1
                                   or receipts[first]["role"] != "meta_reviewer")):
@@ -124,9 +131,10 @@ def _prepare_math_target(run, case_id, question, reference, parent, *, require_c
     elif parent is not None:
         raise ValueError("This case has no parent run")
     for review in reviews[:-1]:
-        draft = receipts[review.get("draft_call", review["call"] - 1) - 1]["response"]["choices"][0]["message"]
-        history.append(dict(earlier_solution=draft["content"],
-                            reviewer_observation=review.get("author_feedback", review["feedback"])))
+        draft_call = review.get("draft_call", review["call"] - 1)
+        draft = (case["teacher_work"] if draft_call == 0 else
+                 receipts[draft_call - 1]["response"]["choices"][0]["message"]["content"])
+        history.append(revision_history(draft, review, profile))
     if require_correction and not history:
         raise ValueError("A first draft is not a correction")
     # Only actual task turns after the question. Do not pick up revision demonstrations.

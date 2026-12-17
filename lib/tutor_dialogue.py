@@ -33,6 +33,11 @@ def main():
                           "Input and output share the slot. Resume uses the frozen value.")
     cli.add_argument("--task-profile", type=Path,
                      help="Versioned JSON task instructions, review examples and allowed teacher tools")
+    cli.add_argument("--production-lead", action=argparse.BooleanOptionalAction, default=None,
+                     help="Manage live single-author text math production. Default for new question batches "
+                          "using the conversation math profiles. Use explicitly to repair imported drafts.")
+    cli.add_argument("--temperature", type=float, help="Sampling temperature from 0 to 2. Omit for server defaults.")
+    cli.add_argument("--top-p", type=float, help="Nucleus sampling probability in (0, 1]. Omit for server defaults.")
     cli.add_argument("--evidence-review", action="store_true",
                      help="Text math only. Give the manager optional reference and worked_solution fields, "
                           "check disputed feedback on demand. Combine with --self-challenge for an initial critique.")

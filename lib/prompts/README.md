@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_tutor_production.py` 管理文本数学生产过程的负责人指令、跨题试用的核查方向和交付反馈。
+
 `workflow_tutor_supervision.py` 管理教师批次总审、证据复读、独立解题及报告交接的职责和可用工具。独立解题只接收原题。
 
 `workflow_tutor_evidence.py` 负责 `review-session/1` 的主审指引、`probe_step` 工具协议与独立阅读的角色。复读者只拿到原题、指定段及之前的原稿和主审提出的疑点。

@@ -7,6 +7,7 @@ from ..domain.tutor_assessment import (
     disputed_passages, first_error, possible_reinterpretation, reference_check, statement_checks,
 )
 from ..domain.tutor_math_evidence import cited_contradiction, refuted_review_calculation, review_repeats_other_exercise
+from lib.prompts.workflow_tutor_production import author_observation
 from .tutor_dialogue import _disputed_pass, _review
 
 
@@ -30,10 +31,11 @@ def unsubstantiated_decision(content, candidates):
     return None
 
 
-def bind_revision_focus(question, draft, review):
+def bind_revision_focus(question, draft, review, *, across_lines=False, natural=False):
     """Keep all allegations on the receipt. Only draft anchors and host checks reach the author."""
-    passages = disputed_passages(draft, review.get("model_feedback", review["feedback"]))
-    review["author_feedback"] = revision_focus(question, passages, review.get("arithmetic_conflicts"))
+    passages = disputed_passages(draft, review.get("model_feedback", review["feedback"]), across_lines=across_lines)
+    render = author_observation if natural else revision_focus
+    review["author_feedback"] = render(question, passages, review.get("arithmetic_conflicts"))
 
 
 def _shared_passages(material, review):

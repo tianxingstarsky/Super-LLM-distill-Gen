@@ -10,6 +10,7 @@ from lib.prompts.workflow_tutor_dialogue import (
 )
 from lib.prompts.workflow_tutor_review import DIRECT_DELIVERY_PROTOCOLS, direct_delivery, resume_work, review_messages
 from lib.prompts.workflow_tutor_unit import UNIT_VERSION, challenge_messages, manager_instruction
+from lib.prompts.workflow_tutor_production import author_watch, delivery_request, lead_instruction
 from lib.prompts.workflow_tutor_evidence import (
     ORDERED_STEPS, PILOT as EVIDENCE_PILOT, STEP_REVIEW_VERSION, VERSIONS as EVIDENCE_VERSIONS, review_instruction,
     numbered_review_messages,
@@ -30,6 +31,7 @@ from .tutor_dialogue import (
 )
 from .tutor_geometry_review import geometry_review, local_repair
 from .reviewer_session import ReviewerSession
+from .tutor_production import take_watch
 from .tutor_evidence import (
     bind_revision_focus, check_earlier_steps, examine_assessment, prepare_evidence, unsubstantiated_decision,
 )
@@ -88,7 +90,7 @@ class RunTeacherElection:
 
     def run(self, question, *, lessons=(), teacher_work="", review_lessons=(), observed_lessons=(), revision=None,
             teach_draft=False, teacher_memory=None, recover_missing_draft=False, unit_version=None,
-            evidence=None, initial_challenge=False):
+            evidence=None, initial_challenge=False, production=None, delivery_check=None, natural_feedback=False):
         evidence_mode = unit_version in EVIDENCE_VERSIONS
         evidence = evidence or {}
         indexed = evidence_mode and "step_count" in evidence
@@ -104,6 +106,8 @@ class RunTeacherElection:
         author_start = 0
         offered_tools = []
         author = author_instruction(self.task, teacher_memory) if self.task else TEACHER
+        if production:
+            author += author_watch(question, production["trial"])
         coaching = (self.task or {}).get("revision")
         context_policy = (self.task or {}).get("context_policy")
         initial = [{"role": "system", "content": author}, *lessons,
@@ -133,6 +137,9 @@ class RunTeacherElection:
                 tools = []
                 if session and role == "reviewer":
                     tools = session.start(messages, CALCULATOR, remaining)
+                if production and role == "reviewer" and remaining >= 4:
+                    # Leave enough room for a returned draft and a decision on its replacement.
+                    tools = [CALCULATOR]
                 if role == "teacher" and remaining > required:
                     tools = [CALCULATOR, NOTEBOOK] if self.notebook else [CALCULATOR]
                     if self.task:
@@ -149,19 +156,25 @@ class RunTeacherElection:
                 if role == "teacher" and NOTEBOOK not in tools and observed_lessons:
                     messages = list(messages)
                     messages[1:1 + len(lessons)] = lesson_view(lessons, observed_lessons)
-                if role == "teacher" and coaching and (revision or revisions):
+                # Retry a contaminated delivery without re-injecting the auto-selected
+                # examples it copied. The task, original lessons and work stay intact.
+                copied_example = delivery_check and reviews and reviews[-1].get("training_check") in (
+                    "copied_private_instruction", "private_context_reference", "workflow_marker")
+                if role == "teacher" and coaching and (revision or revisions) and not copied_example:
                     feedback = (reviews[-1].get("author_feedback", reviews[-1]["feedback"]) if reviews
                                 else revision.get("feedback", ""))
                     messages = with_author_examples(messages, self.task, question, feedback=feedback)
-                elif role == "teacher" and coaching and teach_draft:
+                elif role == "teacher" and coaching and teach_draft and not copied_example:
                     messages = with_author_examples(messages, self.task, question)
                 if closing and not tools:
                     messages = direct_delivery(messages, NO_MORE_TOOLS)
                 calls, message, failure = submit_turn(
                     self.port, role, messages, tools, observations, calls=calls, max_calls=self.max_calls,
-                    required=required, notebook=self.notebook, tool_retry="default" if self.environment else "off",
+                    required=required, reserve=2 if production and role == "reviewer" else 0,
+                    notebook=self.notebook, tool_retry="default" if self.environment else "off",
                     preserve_history=True,
-                    recover_tags=role == "teacher", delivery_note=NO_MORE_TOOLS if closing else "",
+                    recover_tags=role == "teacher" or (delivery_check is not None and role == "reviewer"),
+                    delivery_note=NO_MORE_TOOLS if closing else "",
                     declared_only=bool(self.task), review_session=session if role == "reviewer" else None,
                     recover_missing_draft=(recover_missing_draft and role == "teacher"
                                            and not revision and not revisions and not reviews))
@@ -239,6 +252,8 @@ class RunTeacherElection:
                         return finish(failure)
                     unit.record_challenge(calls, attack["content"])
                 material["work_unit"] = unit.situation(self.max_calls - calls - 1)
+                if production:
+                    material["production"] = production
                 if evidence_mode:
                     prepare_evidence(material, evidence, work)
             if context_policy and prior_drafts and len(anonymous) == 1:
@@ -306,6 +321,8 @@ class RunTeacherElection:
                     messages[0]["content"] = review_instruction(question, self.task, indexed=indexed,
                                                                  version=unit_version,
                                                                  step_review=evidence.get("step_review"))
+                    if production:
+                        messages[0]["content"] += "\n" + lead_instruction(question)
                 elif unit and not evidence_mode:
                     messages[0]["content"] += "\n\n" + manager_instruction(question)
             else:
@@ -315,7 +332,7 @@ class RunTeacherElection:
             message, failure = turn("reviewer", messages, 1)
             if failure:
                 return finish(failure)
-            if session:
+            if session or production:
                 material["work_unit"]["calls_after_decision"] = self.max_calls - calls
             wrapped_label = bool(self.environment and self.environment["version"] != INITIAL_VERSION) or bool(conflicts)
             sole_author = self.drafts == 1 or (context_policy is not None and len(anonymous) == 1)
@@ -327,6 +344,8 @@ class RunTeacherElection:
                              source_review="source_review" in (self.task or {}),
                              managed=bool(unit),
                              accept_labeled_revise=(coaching or {}).get("accept_labeled_revise", False))
+            if production:
+                take_watch(review)
             if not review and evidence_mode and unit_version != EVIDENCE_PILOT:
                 review = unsubstantiated_decision(message["content"], anonymous)
             if (review and (self.task or {}).get("source_review") == "question/2"
@@ -402,7 +421,17 @@ class RunTeacherElection:
                     return finish("invalid_review")
             accepted = review["decision"] == "PASS"
             if not accepted and evidence_mode and unit_version != EVIDENCE_PILOT and not indexed:
-                bind_revision_focus(question, work, review)
+                bind_revision_focus(question, work, review, across_lines=delivery_check is not None,
+                                    natural=natural_feedback)
+            if accepted and delivery_check:
+                issue = review["training_check"] = delivery_check(prior_drafts, reviews)
+                # A delivery problem is not a mathematical objection. Keep the original
+                # vote, request one clean delivery if possible, then hold repeated failures.
+                if (issue not in ("ready", "no_author_receipt", "no_numeric_reference")
+                        and self.max_calls - calls >= 2 and not any("training_check" in r for r in reviews)):
+                    review.update(model_decision="PASS", decision="REVISE_TEACHER",
+                                  author_feedback=delivery_request(question))
+                    accepted = False
             if self.compare and accepted:
                 review["evidence"] = check_comparison(review["feedback"], question, work,
                                                       locate_math=self.source_delivery, inline_math=self.inline_math,
@@ -472,7 +501,11 @@ class RunTeacherElection:
                     author_start = len(observations)
                 if coaching or (self.environment or {}).get("version") == ENVIRONMENT_VERSION:
                     focus = review.get("author_feedback", review["feedback"])
-                    revisions.extend(revision_request(work, focus, None, coaching=coaching))
+                    if natural_feedback:
+                        revisions.extend([draft, {"role": "user", "name": "workflow",
+                                                  "content": coaching["author"] + "\n" + focus}])
+                    else:
+                        revisions.extend(revision_request(work, focus, None, coaching=coaching))
                 else:
                     revisions.extend(resume_work(work, review["feedback"]))
                 repair = [*initial, *revisions]

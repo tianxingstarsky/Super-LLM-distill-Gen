@@ -1,4 +1,6 @@
 """Checks on one attributed statement. A critic's error is never attributed to the author."""
+from bisect import bisect_right
+from itertools import accumulate
 import re
 
 from .guided_answers import number
@@ -31,13 +33,16 @@ def reference_observation(question, draft, reference):
     return {"status": "matched" if result == expected else "mismatched", "extracted": str(result)}
 
 
-def disputed_passages(draft, observation):
+def disputed_passages(draft, observation, *, across_lines=False):
     """Only point back to source text. Never turn a critic's paraphrase into a quotation."""
     def plain(text):
         return re.sub(r"\s+|\*\*|\\[()]|\$", "", text)
 
     lines = draft.splitlines()
     visible = [plain(line) for line in lines]
+    if across_lines:
+        joined = "".join(visible)
+        ends = list(accumulate(map(len, visible)))
     excerpts = re.finditer(r'“([^”\n]+)”|"([^"\n]+)"|`([^`\n]+)`|(?m:^[ \t]*>[ \t]*([^\n]+))',
                            observation)
     matched = {}
@@ -52,6 +57,15 @@ def disputed_passages(draft, observation):
         if len(hits) == 1:
             n = hits[0]
             matched[n] = {"line": n + 1, "quote": lines[n]}
+        elif across_lines and not hits:
+            # A reviewer may quote a sentence and display math as one line.
+            # Return the actual lines only for one exact, unambiguous match.
+            start = joined.find(fragment)
+            if start >= 0 and joined.find(fragment, start + 1) < 0:
+                first = bisect_right(ends, start)
+                last = bisect_right(ends, start + len(fragment) - 1)
+                for n in range(first, last + 1):
+                    matched[n] = {"line": n + 1, "quote": lines[n]}
     return [matched[key] for key in sorted(matched)]
 
 

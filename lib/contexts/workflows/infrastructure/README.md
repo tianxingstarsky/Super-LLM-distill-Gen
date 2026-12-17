@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`tutor_dialogue_records.py` 保存显式采样参数、批内调度版本和前一题收据摘要，落盘后再更新生产进度。`tutor_lesson_store.py` 绑定导入底稿与真正获准的教师回执。
+
 `tutor_supervision.py` 逐题重放认证记录，按需读取原文，关联参考表与导出摘要。总审回执保存在独立目录，不重跑历史工具。
 
 `tutor_dialogue_records.py` 冻结 `review-session/1` 版本和总调用上限。复读和续审都使用原收据链。`tutor_calibration.py` 可将两组已核实的评语错误按题合并，绑定父笔记和核查表摘要，输出供下一批选择的候选。
