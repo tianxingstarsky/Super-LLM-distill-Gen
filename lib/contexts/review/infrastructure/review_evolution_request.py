@@ -200,7 +200,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 return _complete_fields(runtime, call_key, role, messages, tool, turn,
                     conversation["complete_reason"], reason_only=True)
             return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"],
-                                      allow_repair=recover)
+                                      allow_repair=recover, quote_note=conversation.get("repair_quotes"))
         if exchange:
             note = runtime.recipe["production_lead"].get("complete_fields")
             if note:
@@ -213,18 +213,21 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     return review_in_context(key, payload, _review_question(runtime, payload), submit, parse)
 
 
-def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False):
+def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False, quote_note=None):
     from ..domain.guided_review import complete_evidence, evidence_completion_schema
     raw, details, assistant = turn
     call_id = assistant["tool_calls"][0].get("id")
     if not isinstance(call_id, str) or not call_id.strip():
         return turn
-    schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"], allow_repair=allow_repair)
+    schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"],
+                                        allow_repair=allow_repair, repair_quotes=bool(quote_note))
     if not schema:
         return turn
     note = ("原判断、评分和每项 test 已锁定。check_1 指原 checks 第一项，依次类推。"
             "按各项 test 从原文选对应证据，每格只填一个现有 U、R 或 A 编号，不附解释。"
             "若找不到支持，该格填空字符串，保留未核实状态。")
+    if any(key.startswith("correction_") for key in schema["required"]):
+        note = (note + "\n" if any(key.startswith("check_") for key in schema["required"]) else "") + quote_note
     tool = {"type": "function", "function": {"name": "complete_review_evidence", "description": note,
             "strict": True, "parameters": schema}}
     feedback = {"role": "tool", "tool_call_id": call_id,

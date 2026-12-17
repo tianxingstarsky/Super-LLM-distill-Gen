@@ -283,6 +283,27 @@ def test_lead_confirms_a_repair_with_accompanying_prose_without_regrading(setup_
         assert observed["status"] == "invalid"
 
 
+def test_repair_quote_recovery_reads_the_same_turn_without_rewriting_the_judgment():
+    from lib.contexts.review.contracts import goal_example, review_document
+    from lib.contexts.review.domain.guided_review import complete_evidence, evidence_completion_schema
+    turns = review_document([
+        {"role": "user", "content": "核对乙的支出。"},
+        {"role": "assistant", "content": "−650+70+355=225。乙实际支付650−425=225。", "reasoning_content": "核算净额。"},
+        {"role": "user", "content": "再看看甲。"},
+        {"role": "assistant", "content": "甲付160。", "reasoning_content": "考虑垫付。"}])
+    checks = [dict(premise=f"U{i}.1", inference=f"R{i}.1", claim=f"A{i}.1", test="核对支出符号。")
+              for i in (1, 2)]
+    raw = goal_example(grade(False, anchor="核对乙的支出", defect="−650+70+355=225",
+                             retain="乙实际支付650−70−425=225", checks=checks))
+    schema = evidence_completion_schema(raw, turns, {}, allow_repair=True, repair_quotes=True)
+    assert schema["required"] == ["correction_retain"]
+    for wrong in ("A2.1", "U1.1", ""):
+        with pytest.raises(ValueError):
+            complete_evidence(raw, turns, schema, {"correction_retain": wrong})
+    fixed = complete_evidence(raw, turns, schema, {"correction_retain": "A1.2"})
+    assert fixed == {**raw, "correction": [{**raw["correction"][0], "retain": "乙实际支付650−425=225。"}]}
+
+
 @pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",
                                   "repair_reference", "omitted_reason"])
 def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_guided, monkeypatch, case):

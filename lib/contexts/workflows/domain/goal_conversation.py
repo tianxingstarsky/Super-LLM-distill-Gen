@@ -6,7 +6,7 @@ import json
 import re
 
 from lib.contexts.review.contracts import review_document
-from lib.prompts.workflow_goal_review import COMPLETE_REASON_V1, CONFIRM_REPAIR_V1
+from lib.prompts.workflow_goal_review import COMPLETE_REASON_V1, CONFIRM_REPAIR_V1, REPAIR_QUOTES_V1
 
 
 def _encode(value):
@@ -35,7 +35,8 @@ def freeze_conversation(coaching):
             raise ValueError("invalid_goal_coaching_turn")
         sources.add(turn["source"])
     return {"version": 2, "coaching": deepcopy(coaching), "digest": _digest(coaching),
-            "complete_reason": COMPLETE_REASON_V1, "confirm_repair": CONFIRM_REPAIR_V1}
+            "complete_reason": COMPLETE_REASON_V1, "confirm_repair": CONFIRM_REPAIR_V1,
+            "repair_quotes": REPAIR_QUOTES_V1}
 
 
 def _pair(question, reply):

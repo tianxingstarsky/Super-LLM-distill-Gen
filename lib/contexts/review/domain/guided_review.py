@@ -155,7 +155,16 @@ def _grounded_in_turns(document, checks):
     return True
 
 
-def evidence_completion_schema(raw, turns, config, *, allow_repair=False):
+def _repair_fragments(raw, turns):
+    correction, = raw["correction"]
+    turn = next((t for t in turns if t["turn"] == correction["turn"]), None)
+    if not turn:
+        return {}
+    return {ref: text.strip() for channel in ("answer", "reasoning")
+            for ref, text in turn[channel].items() if text.strip()}
+
+
+def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False):
     """Ask for unresolved references only. A missing decision or test is not a citation error."""
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
         return None
@@ -186,6 +195,18 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False):
                 if len(ids) <= 150:
                     # A forced tool must allow abstention. Empty IDs fail the unchanged grounding check.
                     fields[f"check_{index}_{field}"]["enum"] = [*ids, ""]
+    if repair and repair_quotes:
+        correction, = raw["correction"]
+        turn = next((t for t in turns if t["turn"] == correction["turn"]), None)
+        if turn:
+            originals = ["".join(turn[k].values()) for k in ("answer", "reasoning")]
+            for field in ("defect", "retain"):
+                quote = correction[field]
+                if quote.strip() and not any(quote in text for text in originals):
+                    ids = list(_repair_fragments(raw, turns))
+                    fields["correction_" + field] = {"type": "string"}
+                    if len(ids) <= 150:
+                        fields["correction_" + field]["enum"] = [*ids, ""]
     if fields:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
@@ -196,6 +217,12 @@ def complete_evidence(raw, turns, schema, patch):
         raise ValueError("invalid_evidence_completion")
     completed = deepcopy(raw)
     for key, value in patch.items():
+        if key in ("correction_retain", "correction_defect"):
+            quote = _repair_fragments(raw, turns).get(value)
+            if not quote:
+                raise ValueError("ungrounded_repair_quote")
+            completed["correction"][0][key.removeprefix("correction_")] = quote
+            continue
         _, index, field = key.split("_")
         completed["checks"][int(index) - 1][field] = value
     parsed = parse_guided_submission(completed, goal=True)
