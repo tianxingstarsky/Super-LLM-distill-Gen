@@ -13,6 +13,7 @@ from lib.domain.workflow_node_prompts import validate_node_prompts
 from lib.domain.workflow_package_review import validate_package_review
 from lib.domain.workflow_qa_director import validate_qa_director
 from lib.contexts.workflows.domain.production import validate_production
+from lib.contexts.workflows.domain.production_goal import requested_goal
 from lib.domain.cpt_processing import validate_cpt_processing
 from lib.domain.agent_experience import validate_agent_experience
 
@@ -32,6 +33,11 @@ class WorkflowRunApplication:
             "cpt_processing", "review_repair", "repair_inputs", "agent_experience", "reasoning_required", "preference_design") if key in recipe}
         targets, node_models = validate_creation(**fields)
         validate_generation_review(targets, recipe.get("review_repair"), recipe.get("repair_inputs"))
+        # Preserve omission for goal creation. A deliberately disabled director
+        # must stay distinguishable from the CLI's absent configuration file.
+        director = recipe.get("qa_director")
+        if director is not None or not requested_goal(recipe.get("brief")):
+            director = validate_qa_director(director)
         research = validate_web_research(recipe.get("web_research"), brief=recipe.get("brief", ""),
                                          sources=recipe.get("sources", ()), targets=targets)
         return self._driver.create(**{**recipe, "targets": targets, "node_models": node_models,
@@ -41,7 +47,7 @@ class WorkflowRunApplication:
                                           agent_trajectory_optimization=recipe.get("agent_trajectory_optimization", False)),
                                       "agent_experience": validate_agent_experience(recipe.get("agent_experience")),
                                       "package_review": validate_package_review(recipe.get("package_review")),
-                                      "qa_director": validate_qa_director(recipe.get("qa_director")),
+                                      "qa_director": director,
                                       "production": validate_production(recipe.get("production"), targets),
                                       "reasoning_trim": validate_reasoning_trim(recipe.get("reasoning_trim")),
                                       **({"cpt_processing": validate_cpt_processing(recipe["cpt_processing"])}

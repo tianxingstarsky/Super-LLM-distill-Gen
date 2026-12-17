@@ -1,5 +1,9 @@
 # 工作流
 
+## 目标驱动的问答生产
+
+新建 SFT 或多轮任务时在生成要求中输入 `/goal`、空格和目标。指导员安排学生可见的条件，领导根据完整稿决定是否另查末答、返修、暂存或交付。使用和恢复见[生产调度](../../../docs/architecture/agent-scheduling.md)。调用路径覆盖 `tests/test_production_goal_creation.py`、`tests/test_workflow_production_lead.py`、`tests/test_guided_review.py`。
+
 ## 跨节点生产调度
 
 新建普通或批量任务时，选自动评审（`review_repair.mode=auto`）会冻结 `workflow-production-lead/2`。手工审核、未开评审、指定旧稿再返修以及历史任务保持原流程。无需另配负责人模型。

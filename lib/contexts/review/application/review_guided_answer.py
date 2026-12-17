@@ -49,7 +49,8 @@ class ReviewGuidedAnswer:
             entry = {"payload": payload, "observation": observed}
             history.append(entry)
             feedback = observed
-            if paired and passed:
+            action = observed.get("action") if self.config.get("goal_review") else None
+            if paired and passed and action != "release":
                 delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1")
                 entry["delivery"] = delivery
                 passed = delivery.get("status") == "observed" and delivery.get("passed") is True
@@ -67,6 +68,9 @@ class ReviewGuidedAnswer:
             entry["experience"] = self.port.record_advisory_observation(target, subject)
             if observed.get("status") != "observed":
                 stop = "review_" + observed["status"]
+                break
+            if action == "hold":
+                stop = "goal_held"
                 break
             if passed or not observed["verdict"]["keep"]:
                 # Unsupported approval is an audit event, not a positive example.

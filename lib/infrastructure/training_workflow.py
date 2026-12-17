@@ -230,8 +230,6 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     reanswer_parent = None
     from lib.contexts.workflows.contracts import validate_open_dialogue_question_mode
     open_dialogue_question_mode = validate_open_dialogue_question_mode(open_dialogue_question_mode)
-    if open_dialogue_question_mode == "separated" and (qa_director is None or isinstance(qa_director, dict)):
-        qa_director = {**(qa_director or {}), "question_separation": True}
     if type(reuse_initial_native_response) is not bool:
         raise ValueError("invalid_reuse_initial_native_response")
     from lib.contexts.workflows.contracts import validate_conversation_reasoning
@@ -251,6 +249,16 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         cpt_processing=None if arithmetic_only else cpt_processing,
         review_repair=review_repair, repair_inputs=repair_inputs, agent_experience=agent_experience,
         reasoning_required=reasoning_required, preference_design=preference_design)
+    from lib.contexts.workflows.domain.production_goal import prepare_goal_options, requested_goal, validate_goal_route
+    objective = requested_goal(brief)
+    if objective:
+        brief = objective
+        node_generation, qa_director, review_repair = prepare_goal_options(
+            targets, node_generation, qa_director, review_repair)
+    if open_dialogue_question_mode == "separated":
+        qa_director = {**(qa_director or {}), "question_separation": True}
+    if isinstance(review_repair, dict) and "goal_review" in review_repair:
+        raise ValueError("production_goal_internal_setting")
     review_repair = validate_review_repair(review_repair)
     repair_inputs = validate_repair_inputs(repair_inputs, review_repair)
     if reanswer_sft:
@@ -385,6 +393,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         and node_generation.get("sft", {}).get("enabled") is True
         and node_generation["sft"].get("answer_mode") == "native_joint"
         and review_repair and review_repair["mode"] == "auto" else None)
+    if objective:
+        validate_goal_route(targets, node_generation, qa_director, guided_quality,
+                            native_sft_review_evolution_version)
     dialogue_style_context_version = (1 if dialogue_style_contexts
         and (native_generation or node_generation.get("cot", {}).get("answer_mode") == "native_joint")
         and (not repair_inputs or reanswer_sft) else None)
@@ -867,7 +878,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
     from lib.bootstrap.workflow_execution import freeze_run_options
-    freeze_run_options(recipe)
+    freeze_run_options(recipe, objective=objective)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,

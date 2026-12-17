@@ -38,7 +38,9 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
         source_text = ""
         source_scope = sample["answer_context_scope"]["source_scope"]
     contract = sample.get("qa_contract", {})
-    if recipe.get("guided_review") and stage in {"sft", "multiturn"}:
+    goal = (recipe.get("production_lead") or {}).get("goal") or {}
+    compact = goal.get("version") == 2 and stage in {"sft", "multiturn"}
+    if not compact and recipe.get("guided_review") and stage in {"sft", "multiturn"}:
         instruction += "\n" + recipe["guided_review"]["draft"]
     controls = {key: contract[key] for key in ("qa_type", "guidance", "learning_goal", "user_language", "answer_policy") if key in contract}
     if bound_reading_task(recipe, unit.get("qa_contract")):
@@ -53,7 +55,14 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
             controls.pop(key, None)
     if response_policy:
         controls["answer_policy"] = response_policy
-    if controls:
+    if compact:
+        # The signed plan stays on the candidate. Send relevant guidance
+        # without replaying planner field names or the full policy catalog.
+        if controls.get("guidance"):
+            instruction += "\n" + controls["guidance"]
+        if policy := goal["author"]["policies"].get(controls.get("answer_policy")):
+            instruction += "\n" + policy
+    elif controls:
         instruction += ("\n当前回答条件（不复述这些制作字段）：\n" + json.dumps(controls, ensure_ascii=False)
             + "\n仅凭实际证据回答；clarify 要针对缺失信息澄清，insufficient 要说明不能断言的边界，"
               "conditional 要保留必要条件，"

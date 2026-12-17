@@ -22,7 +22,7 @@ from filelock import FileLock, Timeout
 
 from lib.domain.workflow_qa_director import (
     allocate_qa_types, validate_director_task, validate_qa_director,
-    validate_director_skip, validate_dialogue_step,
+    DIRECTOR_SKIP_REASONS, validate_director_skip, validate_dialogue_step,
     validate_question_brief, learning_goal_types, scheduled_user_language, ANSWER_POLICIES,
     QuestionBriefValidationError, validate_question_brief_protocol_version,
 )
@@ -1044,12 +1044,26 @@ class WorkflowQADirector:
                                     if "learning_goal" in config and not any(candidate.get("preserve_human_input")
                                         for candidate in data["candidates"]) else list(config["type_weights"])),
                     type_weights_are_not_quotas=True)
+            lead = getattr(self, "production_lead", None)
+            if lead and lead.policy.get("goal"):
+                if not runtime and (goal := lead.plan_context(data)):
+                    data["goal_plan"] = goal
+                    if lead.policy["goal"]["version"] == 2:
+                        data.pop("natural_expression_guidance", None)
+                        if adaptive:
+                            goal["optional_skip"] = {"fields": ["index", "skip_reason"],
+                                                     "skip_reason": list(DIRECTOR_SKIP_REASONS)}
+                else:
+                    data["production_context"] = lead.goal_context()
             binding = self.recipe.get("node_models", {}).get("director", {}).get("generation", {})
             context_limit = binding.get("context_window_tokens", DEFAULT_CONTEXT_WINDOW_TOKENS)
             output_limit = binding.get("max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
             from lib.infrastructure.workflow_agent_experience import experience_system
-            experience = experience_system(self.recipe, "workflow.qa_director")
+            experience = experience_system(self.recipe, "workflow.qa_director",
+                goal_plan=bool(data.get("goal_plan") and lead.policy["goal"]["version"] == 2))
             system = self.recipe["node_prompt_system"] + "\n" + self.prompt_text("workflow.qa_director") + experience
+            if data.get("goal_plan"):
+                system = lead.policy["goal"]["director"] + experience
             available = context_limit - output_limit - len(system.encode("utf-8")) - 512
             if self.recipe.get("source_context_pack_version") == 1 and any(
                     candidate.get("source_context_pack") for candidate in data["candidates"]):
@@ -1067,6 +1081,8 @@ class WorkflowQADirector:
                     # consume context; a JSON-pack estimate omits those bytes.
                     memory_system = (self.recipe["node_prompt_system"] + NODE_RULE_HEADER
                                      + "\n" + self.prompt_text("workflow.qa_director") + experience)
+                    if data.get("goal_plan"):
+                        memory_system = NODE_RULE_HEADER + "\n" + system
                     available = context_limit - output_limit - 2048 - 512
                     def request_size():
                         messages = source_memory_messages(memory_system,
@@ -1133,7 +1149,8 @@ class WorkflowQADirector:
             return data
         inputs = None
         def plan():
-            production = adaptive or (self.recipe.get("version", 0) >= 12 and self.recipe.get("production") is not None)
+            production = adaptive or bool(inputs.get("goal_plan")) or (
+                self.recipe.get("version", 0) >= 12 and self.recipe.get("production") is not None)
             repair_feedback = None
             for attempt in range(3 if production else 1):
                 call_key = [*key, "plan"] if attempt == 0 else [*key, "plan", attempt]
@@ -1153,9 +1170,21 @@ class WorkflowQADirector:
                 evidence_context = None
                 try:
                     tasks = response.get("tasks") if isinstance(response, dict) else None
-                    if (not isinstance(tasks, list) or len(tasks) != len(guided)
-                            or any(not isinstance(task, dict) for task in tasks)):
+                    if not isinstance(tasks, list) or any(not isinstance(task, dict) for task in tasks):
                         raise ValueError("invalid_qa_director_batch")
+                    if (inputs.get("goal_plan") and len(guided) == 1 and len(tasks) > 1
+                            and inputs.get("targets") == ["multiturn"]):
+                        from lib.contexts.workflows.domain.production_goal import plan_goal_dialogue
+                        candidate, = inputs["candidates"]
+                        tasks = [plan_goal_dialogue(tasks, candidate, self._director_evidence_materials(candidate),
+                                                    self.recipe["conversation_turns"])]
+                    elif len(tasks) != len(guided):
+                        raise ValueError("invalid_qa_director_batch")
+                    elif inputs.get("goal_plan"):
+                        from lib.contexts.workflows.domain.production_goal import assign_goal_task
+                        tasks = [assign_goal_task(task, i, candidate, self._director_evidence_materials(candidate),
+                                                  allow_skip=adaptive)
+                                 for i, (task, candidate) in enumerate(zip(tasks, inputs["candidates"]), 1)]
                     # A malformed (unhashable) id is output invalidity too.
                     if any(not isinstance(task.get("id"), str) for task in tasks):
                         raise ValueError("qa_director_batch_id_mismatch")
@@ -1286,6 +1315,8 @@ class WorkflowQADirector:
                             "逐候选遵守assigned_type、learning_goal和user_language；knowledge_application只能closed_book且visible_context为空，"
                             "可直接应用私有教师知识回答，不把无线索等同于证据不足；document_reading保留用户可见原文且不能closed_book。"
                             "同一对话保持指定用户语言，不自动翻译或改写preserve_human_input=true的人工问题与上下文。")
+                    if inputs.get("goal_plan"):
+                        repair_feedback = {"validation_code": _plan_validation_code(error), "attempt": attempt + 1}
                     self.event("director_plan_repair", attempt=attempt + 1,
                         **({"validation_code": repair_feedback["validation_code"]}
                            if "validation_code" in repair_feedback else {}),

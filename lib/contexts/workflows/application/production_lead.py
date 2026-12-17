@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
+from ..domain.production_goal import supports_goal_plan
 
 
 class LeadProduction:
@@ -19,20 +20,37 @@ class LeadProduction:
         self.pending = None
 
     def reset_committed(self):
-        self.committed = LeadProgress(self.policy["version"])
+        self.committed = self._new_progress()
+
+    def _new_progress(self):
+        goal = self.policy.get("goal") or {}
+        return LeadProgress(self.policy["version"],
+            objective=goal.get("objective") if goal.get("version") == 2 else None,
+            goals=(self.recipe.get("production") or {}).get("goals"))
 
     def delivery(self, *, final=False):
         # Rebuild final coverage per output format. A projected CoT may share
         # one review with SFT, so these counts must not be summed as calls.
-        pending = LeadProgress(self.policy["version"]) if final else deepcopy(self.committed)
+        pending = self._new_progress() if final else deepcopy(self.committed)
         pending.trial = None
         return pending
 
     def review_context(self, target, candidate):
         return {"role": "production_reviewer",
                 "active": list(self.active), **self.progress.snapshot(),
+                **({"goal": self.goal_context()} if self.policy.get("goal", {}).get("version") == 1 else {}),
                 **({"pending": self.pending} if self.pending else {}),
                 "arithmetic": arithmetic_leads(target, candidate)}
+
+    def goal_context(self):
+        if self.progress.objective:
+            return self.progress.snapshot()
+        return {"objective": self.policy["goal"]["objective"],
+                "progress": self.progress.snapshot()}
+
+    def plan_context(self, inputs):
+        if self.policy.get("goal") and supports_goal_plan(self.recipe, inputs):
+            return self.goal_context()
 
     @staticmethod
     def bind_visibility(candidate, task):

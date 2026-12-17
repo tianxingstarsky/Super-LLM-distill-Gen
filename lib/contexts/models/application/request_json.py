@@ -61,14 +61,14 @@ class RequestJSONResponse:
             except (ValueError, ModelRequestError) as error:
                 if error is callback_error:
                     raise
-                missing_visible = (type(error) is ValueError and str(error) == "model_visible_output_missing")
+                invalid_output = (type(error) is ValueError and str(error) == "model_visible_output_missing")
                 if isinstance(error, ModelRequestError):
-                    missing_visible = error.code == "model_visible_output_missing" and error.kind == "invalid"
-                if not missing_visible:
+                    invalid_output = error.kind == "invalid" and error.code in {
+                        "model_visible_output_missing", "model_structured_output_invalid"}
+                if not invalid_output:
                     raise
-                # A completed reasoning-only answer cannot fulfill the JSON task.
-                # Retry only this safe code; never retry auth/network/cancellation
-                # here or copy the hidden reasoning into the visible JSON body.
+                # A provider may reject the generated JSON within a successful
+                # HTTP stream. Only this structured call owns the retry budget.
                 return RetryDirective(ModelJSONError(attempt + 1))
             try:
                 result = self.port.parse_json(out)

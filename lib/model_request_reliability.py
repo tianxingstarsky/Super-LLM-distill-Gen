@@ -90,6 +90,7 @@ _PROVIDER_CODE_FAILURES = {
     **{code: ("fatal", "service_permission_denied") for code in (
         "permission_error", "permission_denied")},
     "model_not_found": ("fatal", "service_model_or_endpoint_missing"),
+    "structured_output_failed": ("invalid", "model_structured_output_invalid"),
     **{code: ("fatal", "service_request_rejected") for code in (
         "invalid_request_error", "invalid_request", "invalid_parameter", "invalid_parameter_error",
         "unsupported_parameter", "context_length_exceeded", "max_tokens_exceeded", "max_output_tokens_exceeded")},

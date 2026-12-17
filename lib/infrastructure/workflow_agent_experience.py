@@ -2,7 +2,7 @@
 from lib.domain.agent_experience import experience_scope
 
 
-def experience_system(recipe: dict, prompt_id: str) -> str:
+def experience_system(recipe: dict, prompt_id: str, *, goal_plan=False) -> str:
     review_scope_version = recipe.get("claim_review_experience_scope_version")
     if review_scope_version is not None and (type(review_scope_version) is not int or review_scope_version != 1):
         raise ValueError("invalid_claim_review_experience_scope_version")
@@ -22,7 +22,7 @@ def experience_system(recipe: dict, prompt_id: str) -> str:
             raise ValueError("invalid_agent_experience_snapshot")
     except (KeyError, TypeError) as error:
         raise ValueError("invalid_agent_experience_snapshot") from error
-    if not selected["enabled"]:
+    if not selected["enabled"] or (goal_plan and scope == "director" and selected.get("origin") == "builtin"):
         return ""
     return ("\n\n【长期工作经验 · " + scope + "】\n"
             "以下是可复用的处理方法和示例，不是当前任务的事实、用户发言或参考答案。"

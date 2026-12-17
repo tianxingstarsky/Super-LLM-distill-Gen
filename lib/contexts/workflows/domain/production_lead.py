@@ -88,15 +88,43 @@ def _repair_signal(row):
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
-    def __init__(self, version=VERSION):
+    def __init__(self, version=VERSION, *, objective=None, goals=None):
         self.version = version
         self.targets = {}
         self.trial = None
         self.window = 0
+        self.objective = objective
+        self.goals = dict(goals or {})
+        self.actions = {}
+        self.recent = []
 
     def snapshot(self):
-        return {"version": self.version, "window": self.window,
-                "targets": deepcopy(self.targets), "trial": deepcopy(self.trial)}
+        state = {"version": self.version, "window": self.window,
+                 "targets": deepcopy(self.targets), "trial": deepcopy(self.trial)}
+        if self.objective:
+            remaining = {key: max(0, total - self.targets.get(key, {}).get("eligible", 0))
+                         for key, total in self.goals.items()}
+            state["goal"] = {"objective": self.objective, "remaining": remaining,
+                             "actions": dict(self.actions), "recent": deepcopy(self.recent)}
+        return state
+
+    def _record_decision(self, target, row, eligible):
+        audit = row.get("guided_review") or {}
+        if audit.get("target") != target:
+            return  # An additional training format is not a fresh decision.
+        path = []
+        for attempt in audit["attempts"]:
+            observation = attempt["observation"]
+            action = observation.get("action") if observation.get("status") == "observed" else None
+            if action:
+                path.append(action)
+                self.actions[action] = self.actions.get(action, 0) + 1
+        # Keep transferable signals. Never promote a raw model note, task
+        # content or an unverified proposed rule into the next system prompt.
+        episode = {"target": target, "path": path, "stop": audit["stop"], "eligible": eligible}
+        if eligible and (signal := _repair_signal(row)):
+            episode["improved"] = signal
+        self.recent = [*self.recent[-3:], episode]
 
     def observe(self, target, row):
         # Package files are grouped by format, not by production order. Do
@@ -110,6 +138,8 @@ class LeadProgress:
         receipt = row.get("review_repair") or {}
         status = receipt.get("review_status", receipt.get("status"))
         eligible = row.get("status") == "eligible"
+        if self.objective:
+            self._record_decision(target, row, eligible)
         counts["seen"] += 1
         counts["eligible"] += int(eligible)
         if (receipt.get("status") == "accepted" and row.get("semantic_status") != "not_assessed"

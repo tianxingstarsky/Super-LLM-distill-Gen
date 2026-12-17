@@ -1,0 +1,30 @@
+"""Frozen writing guidance for native SFT and dialogue tasks with a production goal."""
+from hashlib import sha256
+
+from lib.contexts.models.contracts import REASONING_EFFORT_REFERENCE
+
+
+def freeze_goal_author():
+    """Identify the built-in being replaced, so personal node templates remain authoritative."""
+    from lib.prompts import get, render
+
+    builtin = render(get("workflow.cot_native_joint", version="1.7.0"))
+    return {
+        "version": "goal-author/2",
+        "policies": {"clarify": "请向用户确认缺少的信息。", "conditional": "按不同前提分别作答。",
+                     "insufficient": "请说明还无法确定的部分。", "correct_premise": "先辨明前提是否成立。"},
+        "builtin_sha256": sha256(builtin.encode("utf8")).hexdigest(),
+        "task": (
+            "作为对话里的助手，理解用户现在要解决的事。用原生思考推敲最影响结论的条件，"
+            "按需要验证或修正，再把有用的答案交给用户。过程、详略和表达随问题而定。"
+            "说明依据时，让关键推断和结果都能经得起复算，结论说到证据能支持的程度。"
+        ),
+        "knowledge": (
+            "直接运用已有知识。背景中的具体约定要能对应到用户指明的对象。"
+            "若缺少会改变答案的条件，点清假设、分情况说明或询问用户。"
+        ),
+        "excerpt": "涉及文本的判断以对话里实际可见的选段为界，区分原文与自己的推断。",
+        "followup": "留意用户新补充或更改的条件。先前助手的判断可以重新核对。",
+        "language": {"zh": "用中文回答。", "en": "Answer in English."},
+        "effort": "若确需在原生推理中指代本轮思考强度，用 " + REASONING_EFFORT_REFERENCE + " 表示。",
+    }

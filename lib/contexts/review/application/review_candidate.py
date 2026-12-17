@@ -48,8 +48,9 @@ class ReviewCandidate:
         contract_output_terminal = (type(self.recipe.get("multiturn_failure_audit_version")) is int
             and self.recipe["multiturn_failure_audit_version"] == 1
             and original.get("reason") == "multiturn_contract_output_invalid" and missing_dialogue)
+        no_draft = missing_dialogue and (self.recipe.get("production_lead") or {}).get("goal")
         if (target == "multiturn" and original.get("status") == "quarantined"
-                and (historical_terminal or contract_output_terminal)):
+                and (historical_terminal or contract_output_terminal or no_draft)):
             # A terminal single turn or failed generation without a dialogue
             # cannot become a multi-turn item by editing assistant text.
             # Preserve the actual cause and any partial-turn diagnostics;

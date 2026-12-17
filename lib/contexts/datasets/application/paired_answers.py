@@ -17,7 +17,7 @@ def publish_paired_answers(target, records, recipe, write):
             raise ValueError("unverified_paired_answer")
         full, direct = paired_training_records(payload)
         count += 1
-        turns += len(row["guided_review"]["attempts"][-1]["delivery"]["raw_response"]["checks"])
+        turns += sum(m["role"] == "assistant" and not m.get("tool_calls") for m in full["messages"])
         write("with-reasoning", full)
         write("answer-only", direct)
     return {"version": 1, "dialogs": count, "turns": turns}

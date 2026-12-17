@@ -159,7 +159,8 @@ class CheckpointedModelRequest:
         if lead and messages and messages[0]["role"] == "system":
             guidance = None
             if (request.prompt_id in {"workflow.review_score", "workflow.preference_design_check"}
-                    and isinstance(request.data, dict) and "production_context" in request.data):
+                    and isinstance(request.data, dict) and "production_context" in request.data
+                    and request.data.get("submission_contract") != "goal_review_v1"):
                 guidance = lead.policy["review"]
             elif (request.role == "generation" and request.prompt_id in
                   (_READING_AUTHOR_PROMPTS | {"workflow.cot_native_joint"}) and not request.reasoning_prefix):
@@ -201,6 +202,7 @@ class CheckpointedModelRequest:
     def _base_messages(self, client, request):
         runtime = self.runtime
         data, instruction = request.data, request.instruction
+        goal = (runtime.recipe.get("production_lead") or {}).get("goal") or {}
         # Guided checks carry their own output schema. The generic scoring prompt
         # would add a conflicting verdict and demonstrations to a blind review.
         if (request.prompt_id == "workflow.review_score" and instruction
@@ -210,7 +212,12 @@ class CheckpointedModelRequest:
             guided = runtime.recipe["guided_review"]
             practice = guided.get("delivery_practice")
             prefix = [{"role": "system", "content": instruction}]
-            if practice:
+            if data.get("submission_contract") == "goal_review_v1":
+                from lib.contexts.review.contracts import goal_example
+                for question, submission in guided["pairs"]:
+                    prefix.extend([{"role": "user", "content": question},
+                                   {"role": "assistant", "content": canonical(goal_example(submission))}])
+            elif practice:
                 # Use the snapshot, never a later prompt or a previous grade.
                 pairs = practice["pairs"] if data["assessment"] == "answer_delivery" else guided["pairs"]
                 for question, submission in pairs:
@@ -233,7 +240,10 @@ class CheckpointedModelRequest:
             return reading_request_messages(request.prompt_id, runtime.prompt_text(request.prompt_id, stage=request.prompt_stage), data, instruction)
         if request.prompt_id == "workflow.cot_native_joint":
             from .native_cot_messages import native_cot_messages
-            return native_cot_messages(runtime.prompt_text(request.prompt_id, stage=request.prompt_stage), data, instruction)
+            stage = request.prompt_stage or runtime.stage
+            author = goal.get("author") if stage in {"sft", "multiturn"} else None
+            return native_cot_messages(runtime.prompt_text(request.prompt_id, stage=request.prompt_stage),
+                                       data, instruction, goal_author=author)
         from ..domain.authored_task_contract import (
             task_contract_enabled, compile_task_contract, project_task_context, task_contract_instruction,
         )
@@ -272,6 +282,12 @@ class CheckpointedModelRequest:
                        else render(runtime.historical_prompt("workflow.system")))
         pinned_prompt = (runtime.prompt_text(prompt_id, stage=prompt_stage)
             if prompt_stage is not None else runtime.prompt_text(prompt_id))
+        goal_plan = (prompt_id == "workflow.qa_director" and goal.get("director")
+                     and isinstance(data, dict) and data.get("goal_plan"))
+        if goal_plan:
+            # The planner opts in only for its own default batch template. All
+            # other phases, including next-user simulation, retain their pins.
+            base_system, pinned_prompt = "", goal["director"]
         advisory = (prompt_id == "workflow.review_score" and isinstance(data, dict)
                     and data.get("assessment") == "single_pass_advisory" and data.get("target") != "sft")
         examples = (runtime.recipe.get("dialogue_review_examples")
@@ -289,7 +305,7 @@ class CheckpointedModelRequest:
                 and runtime.recipe.get("dialogue_followup_examples")):
             from ..domain.native_answer_examples import dialogue_followup_examples
             examples = dialogue_followup_examples(runtime.recipe, prompt_id, request.data)
-        if (prompt_id == "workflow.qa_director" and isinstance(data, dict)
+        if (not goal_plan and prompt_id == "workflow.qa_director" and isinstance(data, dict)
                 and data.get("request_phase") == "batch_design" and data.get("learning_goal") == "document_reading"
                 and data.get("source_line_protocol_version") == 1 and not data.get("feedback")):
             examples = runtime.recipe.get("reading_design_practice")
@@ -304,8 +320,14 @@ class CheckpointedModelRequest:
             if CLAIM_REVIEW_DYNAMIC_WIRE_HEADER in instruction:
                 stable_instruction, dynamic_review_instruction = instruction.split(CLAIM_REVIEW_DYNAMIC_WIRE_HEADER, 1)
         from lib.infrastructure.workflow_node_messages import split_node_rules
+        # The goal planner designs a question. The answerer's voice and legacy
+        # closed-book script would contradict the planner's visibility choice.
+        lean_plan = goal_plan and goal.get("version") == 2
+        director = runtime.recipe.get("qa_director") or {}
+        if lean_plan:
+            director = {k: director[k] for k in ("question_rules", "answer_rules") if k in director}
         rule_system, request_data = split_node_rules(
-            data, instruction=stable_instruction, qa_director=runtime.recipe.get("qa_director"),
+            data, instruction=stable_instruction, qa_director=director,
             knowledge_application_voice_version=runtime.recipe.get("knowledge_application_voice_version"),
             recipe=runtime.recipe)
         from lib.infrastructure.document_reading_context import project_reading_context
@@ -350,7 +372,7 @@ class CheckpointedModelRequest:
         # Procedural experience belongs to the fixed system prefix,
         # never to source facts, a user turn, or a generated answer.
         from lib.infrastructure.workflow_agent_experience import experience_system
-        system += experience_system(runtime.recipe, prompt_id) + rule_system
+        system += experience_system(runtime.recipe, prompt_id, goal_plan=bool(lean_plan)) + rule_system
         request_messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": request_text if image is None else [

@@ -1,11 +1,14 @@
 """Submit one review and both guidance scopes through existing strict tools."""
 from copy import deepcopy
 import json
+import re
 
 from lib.contexts.review.contracts import (
     review_evolution_submission_schema, parse_review_evolution_submission,
 )
-from lib.contexts.models.contracts import ModelJSONError
+from lib.contexts.models.contracts import (
+    BudgetExceeded, ModelJSONError, ModelQueueTimeout, ModelRequestError, ModelStreamError,
+)
 from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
@@ -21,7 +24,7 @@ SUBMISSION_INSTRUCTION = (
 
 
 def _review_system(runtime, system, payload):
-    if "production_context" in payload:
+    if "production_context" in payload and payload.get("submission_contract") != "goal_review_v1":
         return system + "\n" + runtime.recipe["production_lead"]["review"]
     return system
 
@@ -63,11 +66,13 @@ def request_answer_delivery(runtime, key, role, payload, practice):
 
 
 def request_guided_review(runtime, key, role, payload, practice):
-    from ..domain.guided_review import guided_schema, parse_guided_submission
+    from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
+    goal = payload.get("submission_contract") == "goal_review_v1"
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
-        schema=guided_schema(payload["candidate"]["turns"]), parse=parse_guided_submission)
+        schema=(goal_review_schema if goal else guided_schema)(payload["candidate"]["turns"]),
+        parse=lambda raw: parse_guided_submission(raw, goal=goal))
 
 
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
@@ -179,6 +184,9 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     def submit(call_key, exchange):
         messages = [*prepared, *exchange]
         turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete)
+        if (name == "submit_guided_review" and payload.get("submission_contract") == "goal_review_v1"
+                and (runtime.recipe.get("production_lead") or {}).get("goal")):
+            return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"])
         if exchange:
             note = runtime.recipe["production_lead"].get("complete_fields")
             if note:
@@ -189,6 +197,40 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         raw, details, _ = submit(key, ())
         return raw, details
     return review_in_context(key, payload, _review_question(runtime, payload), submit, parse)
+
+
+def _complete_evidence(runtime, key, role, messages, turn, turns):
+    from ..domain.guided_review import complete_evidence, evidence_completion_schema
+    raw, details, assistant = turn
+    call_id = assistant["tool_calls"][0].get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        return turn
+    schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"])
+    if not schema:
+        return turn
+    note = ("原判断、评分和每项 test 已锁定。check_1 指原 checks 第一项，依次类推。"
+            "按各项 test 从原文选对应证据，每格只填一个现有 U、R 或 A 编号，不附解释。"
+            "若找不到支持，该格填空字符串，保留未核实状态。")
+    tool = {"type": "function", "function": {"name": "complete_review_evidence", "description": note,
+            "strict": True, "parameters": schema}}
+    feedback = {"role": "tool", "tool_call_id": call_id,
+                "content": canonical({"instruction": note, "unresolved": schema["required"]})}
+    completion_key = ["review_evidence", key, candidate_digest([assistant, feedback])]
+    record = {"submitted": raw, "feedback": feedback, "key": completion_key}
+    receipt = {**details, "evidence_completion": record}
+    try:
+        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], tool, True)
+    except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
+        record["response_details"] = getattr(error, "response_details", {})
+        error.response_details = receipt
+        raise
+    record.update(fields=patch, response_details=extra)
+    try:
+        return complete_evidence(raw, turns, schema, patch), receipt, assistant
+    except ValueError as error:
+        invalid = ModelJSONError(1)
+        invalid.response_details = receipt
+        raise invalid from error
 
 
 def _complete_fields(runtime, key, role, messages, tool, turn, note):
@@ -230,13 +272,35 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
     try:
         assistant = response["assistant"]
         calls = assistant.get("tool_calls", [])
-        if (len(calls) != 1 or calls[0].get("function", {}).get("name") != name
-                or assistant.get("content", "").strip()):
+        if len(calls) != 1 or calls[0].get("function", {}).get("name") != name:
             raise ValueError("review_evolution_submission_invalid")
         raw = json.loads(calls[0]["function"]["arguments"])
+        aside = (assistant.get("content") or "").strip()
+        if aside and not ((getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal")
+                          and _consistent_note(aside, name, raw)):
+            raise ValueError("review_evolution_submission_invalid")
     except (KeyError, TypeError, ValueError) as error:
         invalid = ModelJSONError(1)
         if retain_incomplete:
             invalid.response_details = deepcopy(response.get("response_details", {}))
         raise invalid from error
     return deepcopy(raw), deepcopy(response.get("response_details", {})), assistant
+
+
+def _consistent_note(text, name, raw):
+    """Accept redundant commentary only when the tool remains the sole decision."""
+    if not isinstance(raw, dict) or name not in {"submit_guided_review", "submit_answer_delivery"}:
+        return False
+    if re.fullmatch(r"(?:已提交|(?:核对|审查|校验)完成|done|submitted)[。.!！]?", text, re.I):
+        return True
+    checks = raw.get("checks")
+    approved = (raw.get("action") in ("release", "check") if name == "submit_guided_review" else
+                isinstance(checks, list) and checks and all(
+                    isinstance(item, dict) and item.get("ok") is True for item in checks))
+    if not approved:
+        return False
+    # Disputed, ambiguous and structured side channels stay in the failed receipt.
+    if re.fullmatch(r"(?:通过|无误|approved|passed)[。.!！]?", text, re.I):
+        return True
+    return bool(re.fullmatch(r"(?:核对|审查|校验)完成[：:][^不未无否拒错撤驳但{}。！？\n，,]+一致"
+                             r"[，,]无需(?:纠错|修改|返修)[。.!！]?", text))

@@ -22,6 +22,40 @@ def create(tmp_path, stage, **options):
         node_generation={stage: {"enabled": True, "answer_mode": "native_joint"}}, **options)
 
 
+def test_goal_author_projects_only_the_current_task_without_losing_practice_or_history(tmp_path):
+    from lib.bootstrap.workflow_requests import workflow_request_adapter
+    from lib.contexts.workflows.domain.model_request import NodeModelRequest
+    from lib.prompts.workflow_goal_author import freeze_goal_author
+
+    runtime = engine.Workflow(tmp_path, create(tmp_path, "multiturn"), tmp_path)
+    adapter = workflow_request_adapter(runtime, vars(engine))
+    practice = [{"role": "user", "content": "例题"}, {"role": "assistant", "content": "示例答复"}]
+    prompt = [{"role": "system", "content": "用表格对照。"},
+              {"role": "user", "content": "买两件怎么算？"},
+              {"role": "assistant", "content": "需要知道单价。"},
+              {"role": "user", "content": "每件十元，改买三件。"}]
+    task = {"prompt": prompt, "source": {"text": "会员可打八折。"},
+            "native_answer_examples": {"opening": "先前练习", "turns": practice}}
+    request = NodeModelRequest([], "generation", "workflow.cot_native_joint", task,
+                               prompt_stage="multiturn", instruction="附上普通价。")
+    legacy = adapter.messages(None, request)
+    guidance = freeze_goal_author()
+    runtime.recipe["production_lead"] = {"goal": {"author": guidance}}
+    current = adapter.messages(None, request)
+    assert current[1:] == legacy[1:] == [*practice, *prompt]
+    system = current[0]["content"]
+    assert len(system) < len(legacy[0]["content"])
+    assert all(t in system for t in ("会员可打八折。", "附上普通价。", guidance["followup"]))
+    personal = "我的回答模板。"
+    assert native_cot_messages(personal, task, "", goal_author=guidance) == native_cot_messages(personal, task, "")
+    reading = {"prompt": [{"role": "user", "content": "Source material:\nExcerpt.\n\nUser message:\nExplain using only this passage."}],
+               "source": {"text": "PRIVATE PAPER"}}
+    scoped = adapter.messages(None, NodeModelRequest([], "generation", "workflow.cot_native_joint",
+                                                   reading, prompt_stage="multiturn"))
+    assert "PRIVATE PAPER" not in str(scoped)
+    assert guidance["excerpt"] in scoped[0]["content"] and guidance["followup"] not in scoped[0]["content"]
+
+
 def test_opt_in_rejects_nonboolean_and_skips_custom_author_templates(tmp_path):
     with pytest.raises(ValueError, match="invalid_native_answer_examples"):
         create(tmp_path, "sft", native_answer_examples=1)

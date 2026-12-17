@@ -1,0 +1,76 @@
+"""Map a lead's task decision to the original scored, evidence-bound review."""
+
+from jsonschema import Draft202012Validator
+
+from .review_evolution import review_evolution_schema
+
+
+def goal_schema(checks):
+    quality = review_evolution_schema()["properties"]
+    verdict = quality["verdict"]["properties"]
+    correction = {
+        "turn": {"type": "integer", "minimum": 1},
+        "anchor": {"type": "string", "description": "逐字引用用户原话或已知依据。"},
+        "defect": {"type": "string", "description": "逐字引用本轮出错的答案或推断。"},
+        "retain": {"type": "string", "description": "逐字引用正确片段，无则留空。"},
+        "guidance": {"type": "string", "description": "用依据或反例引导作者修正。"},
+    }
+    fields = {
+        "action": {"type": "string", "enum": ["release", "check", "repair", "hold"]},
+        "reason": verdict["reason"],
+        "grounded": verdict["grounded"],
+        "reasoning_valid": verdict["reasoning_valid"],
+        "scores": verdict["scores"],
+        "checks": checks,
+        "correction": {"type": "array", "items": {"type": "object", "properties": correction,
+                       "required": list(correction), "additionalProperties": False}},
+        "memory_items": quality["memory_proposal"]["properties"]["memory_items"],
+    }
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+def goal_example(example):
+    """Keep the frozen practice dialogue in the active tool's vocabulary."""
+    patch = []
+    if example["turn"]:
+        patch.append({**{k: example[k] for k in ("turn", "anchor", "defect", "retain")},
+                      "guidance": " ".join(example["task_notes"])})
+    return {"action": "repair" if patch else ("release" if example["keep"] else "hold"),
+            "scores": {k: example[k] for k in ("correctness", "reasoning", "grounding", "instruction", "safety")},
+            **{k: example[k] for k in ("reason", "grounded", "reasoning_valid", "checks", "memory_items")},
+            "correction": patch}
+
+
+def expand_goal_decision(raw, checks):
+    """Only structural fields are derived. Never guess a score, action, or factual judgment."""
+    # Some compatible servers use "reasoning" for the tool's rationale.
+    # Keep the signed submission intact. Dual keys fail the closed schema.
+    if isinstance(raw, dict) and "reasoning" in raw and "reason" not in raw:
+        raw = raw.copy()
+        raw["reason"] = raw.pop("reasoning")
+    # A provider may emit an empty reasoning placeholder on nested tool
+    # records too. A non-empty second rationale still needs disambiguation.
+    if isinstance(raw, dict) and isinstance(raw.get("correction"), list) and len(raw["correction"]) == 1:
+        correction = raw["correction"][0]
+        if isinstance(correction, dict):
+            if correction.get("reasoning") == "":
+                correction = {k: v for k, v in correction.items() if k != "reasoning"}
+                raw = {**raw, "correction": [correction]}
+            # For a correction the original explanation can serve both uses.
+            # Never infer approval, create a new explanation or waive grounding.
+            if raw.get("action") == "repair" and "reason" not in raw:
+                raw = {**raw, "reason": correction.get("guidance")}
+    if not Draft202012Validator(goal_schema(checks)).is_valid(raw):
+        raise ValueError("invalid_goal_decision")
+    repair = raw["action"] == "repair"
+    if len(raw["correction"]) != int(repair):
+        raise ValueError("invalid_goal_correction")
+    focus = {"turn": 0, "anchor": "", "defect": "", "retain": ""}
+    notes = []
+    if repair:
+        patch, = raw["correction"]
+        focus = {k: patch[k] for k in focus}
+        notes = [patch["guidance"]]
+    return {"keep": raw["action"] in {"release", "check"}, **raw["scores"], **focus,
+            **{k: raw[k] for k in ("reason", "grounded", "reasoning_valid", "checks", "memory_items")},
+            "task_notes": notes, "memory_status": "proposed" if raw["memory_items"] else "no_update"}

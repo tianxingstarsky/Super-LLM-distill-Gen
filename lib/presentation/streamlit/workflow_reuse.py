@@ -150,8 +150,10 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
             theme = _file_sources(recipe)[0].get("name", "")
         values[f"workflow-math-theme:{workspace}"] = theme
     if not independent_math:
+        goal = (recipe.get("production_lead") or {}).get("goal")
+        brief = "/goal " + goal["objective"] if goal else recipe.get("brief", "")
         values[f"workflow-open-brief:{workspace}" if mode == "开放需求" else
-               f"workflow-source-brief:{workspace}:{mode}"] = recipe.get("brief", "")
+               f"workflow-source-brief:{workspace}:{mode}"] = brief
     values[f"workflow-open-facts:{workspace}"] = (recipe.get("open_qa") or {}).get("facts", "")
     style = recipe.get("sft_output_style")
     if style is None:

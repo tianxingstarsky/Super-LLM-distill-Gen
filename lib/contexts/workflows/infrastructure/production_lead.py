@@ -3,11 +3,15 @@ from concurrent.futures import wait
 import os
 
 from ..domain.production_lead import freeze_production_lead
+from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
 
 
-def freeze_run_options(recipe):
+def freeze_run_options(recipe, *, objective=None):
     policy = freeze_production_lead(recipe)
+    if objective:
+        policy["goal"] = freeze_goal(objective)
+        recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy
     sampling = workflow_sampling()

@@ -111,6 +111,7 @@ def test_exhausted_disconnect_is_safe_retryable_request_error(api, monkeypatch):
     ("context_length_exceeded", "fatal", "service_request_rejected", 1),
     ("invalid_api_key", "fatal", "service_authentication_failed", 1),
     ("overloaded_error", "transient", "service_unavailable", 3),
+    ("structured_output_failed", "invalid", "model_structured_output_invalid", 1),
     ("PRIVATE-UNKNOWN-CODE", "fatal", "service_stream_error", 1),
 ])
 def test_http_200_provider_sse_error_uses_structured_code_not_socket_retry(
@@ -138,6 +139,26 @@ def test_http_200_provider_sse_error_uses_structured_code_not_socket_retry(
             assert error.diagnostics["provider_error_code"] == provider_code
         assert "PRIVATE" not in json.dumps(error.diagnostics)
         assert not any(row["type"] == "response_completed" for row in events)
+    finally:
+        client.client.close()
+
+
+def test_invalid_structured_stream_recovers_within_json_attempts_only():
+    from lib.llm_client import chat_json
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return _helpers.sse_response(
+                b'data: {"error":{"type":"structured_output_failed","code":"structured_output_failed"}}\n\n')
+        return _helpers.sse_response(_helpers.fixture("chat"))
+
+    client = _helpers.sdk_client("chat", handle)
+    try:
+        assert chat_json(client, [{"role": "user", "content": "Return JSON"}],
+                         retries=2, on_stream=lambda event: None) == {"answer": "ok"}
+        assert len(calls) == 2
     finally:
         client.client.close()
 
@@ -202,6 +223,9 @@ def test_real_sdk_disconnect_pauses_workflow_without_bad_sample_or_extra_item_re
         bodies.append(body)
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
     client = _helpers.sdk_client("chat", handle)
+    # Exercise an actual text stream. Persistent planning now uses a
+    # non-streaming source_search tool if the capability is left unknown.
+    client.model_info = {"tools": False}
     class NoReviewer:
         model = "offline-reviewer"
         usage = {}

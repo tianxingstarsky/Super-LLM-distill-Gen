@@ -52,6 +52,54 @@ class Workshop(DirectorResponder):
         return super().chat(messages, **options)
 
 
+@pytest.mark.parametrize("action", ["release", "check"])
+def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tmp_path, action):
+    from lib.contexts.review.contracts import goal_example
+
+    class Leader(Workshop):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                assert "整理操作卡" == request["goal_plan"]["goal"]["objective"]
+                return json.dumps({"tasks": [dict(index=1, question="操作卡怎么写？", goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 1])]})
+            if request.get("assessment") == "guided_review":
+                assert "整理操作卡" == request["production_context"]["goal"]["objective"]
+                assert any("action" in json.loads(m["content"]) for m in messages if m["role"] == "assistant")
+                response = goal_example(json.loads(super().chat(messages, **options)))
+                if response["action"] == "release":
+                    response["action"] = action
+                return json.dumps(response)
+            return super().chat(messages, **options)
+
+    runtime, writer, questioner, jev = make_run(tmp_path, writer=Leader(), brief="/goal 整理操作卡",
+        native_answer_examples=True,
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"},
+        production={"goals": {"sft": 1}, "round_size": 1})
+    event = runtime.event
+
+    def interrupt(kind, **fields):
+        event(kind, **fields)
+        if kind == "production_round_completed":
+            (runtime.path / "cancel.json").write_text("{}", encoding="utf-8")
+
+    runtime.event = interrupt
+    paused = runtime.execute()
+    assert paused["status"] == "cancelled", paused.get("error")
+    resumed = engine.Workflow(tmp_path / "out", paused["id"], tmp_path,
+        generator=writer, questioner=questioner, jev=jev)
+    state = resumed.execute(resume_run=True)
+    assert state["status"] == "completed", state.get("error")
+    goal = state["production_lead"]["goal"]
+    assert goal["actions"] == {"repair": 1, action: 1}
+    assert goal["remaining"] == {"sft": 0}
+    assert goal["recent"][0]["improved"] == "arithmetic"
+    assert len(writer.reviews) == (3 if action == "check" else 2)
+    assert len(writer.drafts) == 2
+    assert writer.source_text.splitlines()[0] in writer.drafts[0][-1]["content"]
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
 @pytest.mark.parametrize("production", [False, True])
 def test_director_handles_defect_before_other_author_and_replays_only_committed_work(tmp_path, production):
     writer = Workshop()
@@ -91,6 +139,42 @@ def test_director_handles_defect_before_other_author_and_replays_only_committed_
         assert check not in str(row["messages"])
         assert state["production_lead"]["targets"][target]["approved"] == 1
     assert engine.verify_artifacts(path)["counts"] == {t: 1 for t in targets}
+
+
+def test_future_questions_stay_in_private_design_and_use_verified_lines():
+    from lib.contexts.workflows.domain.production_goal import assign_goal_task, plan_goal_dialogue
+    from lib.domain.source_line_ranges import number_source_material
+
+    materials = [number_source_material({"id": "doc", "text": "每卷五米。\n整卷采购。\n允许加订。"})]
+    source = {"id": "a", "source_line_material_id": "doc", "assigned_type": "closed_book"}
+    assert assign_goal_task({"index": 1, "skip_reason": "source_exhausted"}, 1, source, materials,
+                            allow_skip=True) == {"id": "a", "skip_reason": "source_exhausted"}
+    plan = [dict(index=1, goal="估算用量", route="situation", question="四个够吗？",
+                 lines=[1, 2], situation={"visible": [1, 2]}),
+            dict(index=2, goal="临时加订", route="situation", question="再来一个呢？",
+                 lines=[2, 3], visible=[3, 3])]
+    task = plan_goal_dialogue(plan, source, materials, 2)
+    assert "每卷五米" in task["question"] and "允许加订" not in task["question"]
+    assert task["dialogue_design"]["turn_guidance"] == ["允许加订。\n\n再来一个呢？"]
+    assert task["source_line_ranges"][0]["end_line"] == 3
+    with pytest.raises(ValueError, match="invalid_qa_director_batch"):
+        plan_goal_dialogue(plan, source, materials, 1)
+
+
+def test_no_model_grade_or_missing_messages_crash_after_failed_goal_plan(tmp_path):
+    class InvalidPlan(Workshop):
+        def chat(self, messages, **options):
+            assert (task_payload(messages) or {}).get("goal_plan")
+            return '{"tasks":[]}'
+
+    runtime, writer, *_ = make_run(tmp_path, writer=InvalidPlan(), targets=["multiturn"],
+        brief="/goal 制作设备使用对话", conversation_turns=2,
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
+    state = runtime.execute()
+    assert state["status"] == "needs_attention", state.get("error")
+    row, = records(runtime.path, "multiturn")
+    assert row["reason"] == "qa_director_plan_invalid_after_repair"
+    assert row["status"] == "quarantined" and not writer.reviews
 
 
 def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):

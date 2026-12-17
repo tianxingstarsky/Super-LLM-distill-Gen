@@ -1,5 +1,7 @@
 # 审核规则
 
+目标任务通过 `goal_review.py` 将主审的 `release`、`check`、`repair`、`hold` 和实际评分接入逐轮核查。没有明确决定或缺失分数时不推测结论。`guided_review.py` 复核原始提交和逐轮证据，只有明确请求 `check` 的合格稿需要额外的独立末答凭据。旧配方沿用原先的双审合同。对应验证见 `tests/test_guided_review.py`。
+
 `review_dialogue.py` 在本次可用的证据里定位可能被评语忽略的片段，位置匹配只用于追问。仅在已有明确决定、其余字段符合原结构时才允许单独补交缺失的分数或保留引文。
 
 `preference_comparison.py` 按样本身份固定 A/B 顺序，校验一次提交的双份评分和偏好方向。合成对照沿用原有的引文、偏差类型和推理约束。经认证的同题失败稿保留完整推理与原始依据，仍要核对本轮评分和分差。收据绑定两侧正文、分数、比较依据及来源，拒绝时不交换标签或调整分数。验证见 `tests/test_contrastive_preference_pipeline.py`、`tests/test_preference_revision_v3.py`。

@@ -1,5 +1,8 @@
 """Evidence-bound hints and final-body approval for opt-in native generation."""
+from copy import deepcopy
 import re
+
+from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
@@ -7,6 +10,7 @@ from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
 from .answer_delivery import inspect_delivery, review_document
+from .goal_review import expand_goal_decision, goal_schema
 from lib.prompts.workflow_guided_review import (
     GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
@@ -82,7 +86,15 @@ def guided_schema(turns=()):
     return schema
 
 
-def parse_guided_submission(raw):
+def goal_review_schema(turns=()):
+    return goal_schema(guided_schema(turns)["properties"]["checks"])
+
+
+def parse_guided_submission(raw, *, goal=False):
+    if goal:
+        # Per-turn fields are parsed below and resolved against the authenticated payload by passes().
+        submission = expand_goal_decision(raw, {"type": "array"})
+        return {"action": raw["action"], **parse_guided_submission(submission)}
     if not isinstance(raw, dict) or set(raw) != set(guided_schema()["required"]):
         raise ValueError("invalid_guided_submission")
     focus = {field: raw[field] for field in _FIELDS}
@@ -122,7 +134,11 @@ def passes(observation, config, payload):
 
 
 def checks_grounded(messages, checks):
-    turns = {turn["turn"]: turn for turn in review_document(messages)}
+    return _grounded_in_turns(review_document(messages), checks)
+
+
+def _grounded_in_turns(document, checks):
+    turns = {turn["turn"]: turn for turn in document}
     if not turns or set(turns) != {check["turn"] for check in checks}:
         return False
     for check in checks:
@@ -137,6 +153,54 @@ def checks_grounded(messages, checks):
                 or not turn["answer"].get(check["claim"], "").strip()):
             return False
     return True
+
+
+def evidence_completion_schema(raw, turns, config):
+    """Ask for unresolved references only. A missing decision or test is not a citation error."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
+        return None
+    try:
+        decision = parse_guided_submission({**raw, "checks": []}, goal=True)["verdict"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (not accepted(decision) or min(decision["scores"].values()) / 5 < config["score_threshold"]
+            or len(raw["checks"]) < len(turns)):
+        return None
+    channels = {"premise": "user", "inference": "reasoning", "claim": "answer", "request": "user"}
+    refs = {name: [k for t in turns for k, text in t[channel].items() if text.strip()]
+            for name, channel in channels.items()}
+    fields = {}
+    for index, check in enumerate(raw["checks"], 1):
+        if (not isinstance(check, dict) or text_issue(check.get("test"))
+                or set(check) - {"test"} - channels.keys()):
+            return None
+        for field, ids in refs.items():
+            if not ids:
+                return None
+            if field == "request" and field not in check:
+                # The established contract allows the premise itself to identify the current turn.
+                continue
+            if check.get(field) not in ids:
+                fields[f"check_{index}_{field}"] = {"type": "string"}
+                if len(ids) <= 150:
+                    # A forced tool must allow abstention. Empty IDs fail the unchanged grounding check.
+                    fields[f"check_{index}_{field}"]["enum"] = [*ids, ""]
+    if fields:
+        return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+def complete_evidence(raw, turns, schema, patch):
+    """Never extract an apparent ID from free text or replace an existing judgment."""
+    if not Draft202012Validator(schema).is_valid(patch):
+        raise ValueError("invalid_evidence_completion")
+    completed = deepcopy(raw)
+    for key, value in patch.items():
+        _, index, field = key.split("_")
+        completed["checks"][int(index) - 1][field] = value
+    parsed = parse_guided_submission(completed, goal=True)
+    if not _grounded_in_turns(turns, parsed["checks"]):
+        raise ValueError("ungrounded_evidence_completion")
+    return completed
 
 
 def answer_positions(messages):
@@ -238,11 +302,19 @@ def guided_release_valid(row, payload, config):
             return False
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
+            goal = config.get("goal_review") == 1
+            parsed = parse_guided_submission(obs["raw_response"], goal=goal)
             if (obs["status"] != "observed" or obs["checkpoint"]["response_sha256"] != digest(obs["raw_response"])
                     or obs["checkpoint"]["candidate_sha256"] != digest(attempt["payload"])
-                    or any(obs[k] != v for k, v in parse_guided_submission(obs["raw_response"]).items())):
+                    or any(obs[k] != v for k, v in parsed.items())):
                 return False
-            if paired and passes(obs, config, attempt["payload"]):
+            accepted_draft = passes(obs, config, attempt["payload"])
+            if goal and not paired:
+                return False
+            if goal and parsed["action"] == "release":
+                if not accepted_draft or "delivery" in attempt or i != len(history)-1:
+                    return False
+            elif paired and accepted_draft:
                 delivery = attempt["delivery"]
                 visible = formal_answer_record(attempt["payload"])
                 checked = inspect_delivery(delivery["raw_response"], visible)
@@ -252,6 +324,8 @@ def guided_release_valid(row, payload, config):
                         or checkpoint["candidate_sha256"] != checked["candidate_sha256"]
                         or checked["passed"] != (i == len(history)-1)):
                     return False
+            elif goal and (parsed["action"] != "repair" or "delivery" in attempt):
+                return False
             if i:
                 earlier = history[i-1]
                 position = earlier["hint"]["index"]

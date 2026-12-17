@@ -169,6 +169,146 @@ def test_guidance_bounds_are_explicit():
         validate_review_repair({"guided_rounds": 2, "max_rounds": 1})
 
 
+def test_goal_rationale_alias_preserves_submission_and_rejects_conflicts():
+    from lib.contexts.review.domain.goal_review import goal_example
+    from lib.contexts.review.domain.guided_review import parse_guided_submission
+
+    decision = goal_example(grade(True))
+    approved = parse_guided_submission(decision, goal=True)
+    decision["reasoning"] = decision.pop("reason")
+    assert parse_guided_submission(decision, goal=True) == approved
+    assert "reason" not in decision
+    with pytest.raises(ValueError):
+        parse_guided_submission({**decision, "reason": "另一个判断"}, goal=True)
+    patch = goal_example(grade(False))
+    del patch["reason"]
+    patch["correction"][0]["reasoning"] = ""
+    parsed = parse_guided_submission(patch, goal=True)
+    assert not parsed["verdict"]["keep"]
+    assert parsed["verdict"]["reason"] == patch["correction"][0]["guidance"]
+    patch["correction"][0]["reasoning"] = "另有未确认的判断"
+    with pytest.raises(ValueError):
+        parse_guided_submission(patch, goal=True)
+
+
+@pytest.mark.parametrize("action", ["check", "release", "missing"])
+def test_goal_lead_requests_only_needed_delivery_and_binds_decision(setup_guided, tmp_path, action):
+    from lib.bootstrap.datasets import write_paired_answer_files
+    from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
+
+    port, first, grades, _ = setup_guided
+    cfg = port.recipe["review_repair"]
+    cfg.update(paired_answers=True, goal_review=1)
+    port.recipe["production_lead"] = {"goal": {"review": REVIEW_GOAL_V1}}
+    port.recipe["guided_review"].update(version=2, delivery="独立看末答", delivery_version="answer-delivery/3")
+    scores = dict(correctness=5, reasoning=5, grounding=5, instruction=5, safety=5)
+    reject = dict(action="repair", grounded=False, reasoning_valid=False, scores={**scores, "correctness": 1},
+        checks=[], reason="先检查会漏掉断电前提。", memory_items=[],
+        correction=[dict(turn=1, anchor="维护前必须断电", defect="直接检查", retain="", guidance="核实先决条件。")])
+    approval = dict(scores=scores, grounded=True, reasoning_valid=True, reason="已先断电。", correction=[],
+        checks=[dict(premise="U1.1", inference="R1.1", claim="A1.1", test="先断电再检查。")], memory_items=[])
+    if action != "missing":
+        approval["action"] = action
+    grades.extend([reject, approval])
+    if action == "check":
+        grades.append(dict(checks=[dict(turn=1, ok=True, quote="A1.1", test="先断电再检查。")],
+                           anchor="", retain="", guidance=""))
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not grades
+    if action == "missing":
+        assert final["status"] == "quarantined"
+        return
+    assert final["messages"][-1]["reasoning_content"] == REASONING
+    assert len(port.submissions) == (3 if action == "check" else 2)
+    assert guided_release_valid(final, port.payload("sft", final), cfg)
+    assert write_paired_answer_files(tmp_path, "sft", [final], port.recipe)["turns"] == 1
+    final["review_observation"]["action"] = "check" if action == "release" else "release"
+    final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
+    final["review_repair"]["observation_sha256"] = dialogue_digest(final["review_observation"])
+    assert not guided_release_valid(final, port.payload("sft", final), cfg)
+
+
+@pytest.mark.parametrize(("note", "accepted"), [
+    ("核对完成：本轮计费口径和算式均与已确认资料一致，无需纠错。", True),
+    ("不通过。", False),
+    ("未通过。", False),
+    ("无法通过。", False),
+    ("这份稿件有其他问题。核对完成，无需纠错。", False),
+])
+def test_goal_delivery_attached_note_cannot_replace_the_tool(setup_guided, monkeypatch, note, accepted):
+    from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
+
+    port, first, _, _ = setup_guided
+    port.recipe["review_repair"].update(paired_answers=True, goal_review=1)
+    port.recipe["production_lead"] = {"goal": {"review": REVIEW_GOAL_V1}}
+    port.recipe["guided_review"].update(version=2, delivery="独立核对", delivery_version="answer-delivery/3")
+    submitted = dict(checks=[dict(turn=1, ok=True, quote="A1.1", test="核对原答。")],
+                     anchor="", guidance="", retain="")
+    response = {"assistant": {"content": note, "tool_calls": [{"function": {
+        "name": "submit_answer_delivery", "arguments": json.dumps(submitted)}}]}}
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=Mock(return_value=response)))
+    observed = port.review_once("sft", first, port.evidence(first), "answer_delivery_v1")
+    assert observed["status"] == ("observed" if accepted else "invalid")
+    if accepted:
+        assert observed["raw_response"] == submitted
+
+
+@pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score"])
+def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_guided, monkeypatch, case):
+    from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
+
+    port, first, _, _ = setup_guided
+    port.recipe["review_repair"].update(paired_answers=True, goal_review=1)
+    port.recipe["production_lead"] = {"goal": {"review": REVIEW_GOAL_V1}}
+    port.recipe["guided_review"].update(version=2, delivery="独立核对", delivery_version="answer-delivery/3")
+    check = dict(premise="U1.1 原始条件", inference="R1.1", claim="A1.20 / A1.21", test="已有判断")
+    submitted = dict(action="release", grounded=True, reasoning_valid=True, reason="核查完成", correction=[],
+                     scores=dict(correctness=5, reasoning=5, grounding=5, instruction=5, safety=5),
+                     checks=[check], memory_items=[])
+    if case == "no_test":
+        del check["test"]
+    if case == "no_action":
+        del submitted["action"]
+    if case == "low_score":
+        submitted["scores"]["grounding"] = 2
+    patch = {"check_1_premise": "U1.1", "check_1_claim": "A1.1"}
+    submitted["checks"][0]["request"] = "U1.1 核对断电要求"
+    patch["check_1_request"] = "U1.1"
+    if case == "overwrite":
+        patch["action"] = "check"
+    if case == "unresolved":
+        patch["check_1_claim"] = "A1.999"
+    if case == "abstain":
+        patch["check_1_claim"] = ""
+
+    def response(name, args):
+        return {"assistant": {"role": "assistant", "content": "", "reasoning_content": "原生记录",
+                "tool_calls": [{"type": "function", "id": "turn-1", "function": {
+                    "name": name, "arguments": json.dumps(args)}}]}}
+
+    initial = response("submit_guided_review", submitted)
+    submit = Mock(side_effect=[initial, response("complete_review_evidence", patch)])
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    if case in ("no_test", "no_action", "low_score"):
+        assert submit.call_count == 1 and observed["status"] == "invalid"
+        return
+    assert submit.call_count == 2
+    original, follow = [call.args for call in submit.call_args_list]
+    assert follow[2][:-1] == [*original[2], initial["assistant"]]
+    assert follow[2][-1]["role"] == "tool" and follow[2][-1]["tool_call_id"] == "turn-1"
+    schema = follow[3][0]["function"]["parameters"]
+    assert set(schema["properties"]) == {"check_1_premise", "check_1_claim", "check_1_request"}
+    assert observed["response_details"]["evidence_completion"]["submitted"] == submitted
+    if case == "complete":
+        assert observed["raw_response"] == {**submitted, "checks": [
+            {**check, "premise": "U1.1", "claim": "A1.1", "request": "U1.1"}]}
+    else:
+        assert observed["status"] == "invalid"
+
+
 def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):
     from lib.contexts.review.contracts import freeze_guided_review
     from lib.prompts import get, render

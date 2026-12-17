@@ -1,12 +1,26 @@
 """Project native generation onto real chat roles, with scoped system memory."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 
 from ..domain.authored_task_contract import compile_task_contract, project_task_context, task_contract_instruction
 from ..domain.native_cot import NATIVE_EXECUTION_STATE, NATIVE_CONTEXT_CONTRACT
 
 
-def native_cot_messages(template, task, instruction):
+def _goal_guidance(author, task, contract, instruction):
+    """Render only the relevant branches. Source content and conversation keep their own roles."""
+    parts = [author["task"]]
+    if contract["source_scope"] == "learner_excerpt_only":
+        parts.append(author["excerpt"])
+    elif task.get("source"):
+        parts.append(author["knowledge"])
+    if any(m.get("role") == "assistant" for m in task["prompt"]):
+        parts.append(author["followup"])
+    parts.extend([author["language"].get(contract["answer_language"]), author["effort"], instruction])
+    return "\n".join(part for part in parts if part)
+
+
+def native_cot_messages(template, task, instruction, *, goal_author=None):
     contract = compile_task_contract(task)
     mode = task.get(NATIVE_CONTEXT_CONTRACT) or {}
     learner_visible_source = (mode.get("learning_goal") == "document_reading"
@@ -18,8 +32,12 @@ def native_cot_messages(template, task, instruction):
         contract = {**contract, "source_scope": "learner_excerpt_only",
             "visible_excerpts": [task["source"]["text"]]}
     task = project_task_context(task, contract)
-    system = template + "\n" + (instruction or "") + "\n" + task_contract_instruction(contract, version=2)
-    if task.get(NATIVE_CONTEXT_CONTRACT) is not None:
+    compact = bool(goal_author and goal_author["builtin_sha256"] == sha256(template.encode("utf8")).hexdigest())
+    if compact:
+        system = _goal_guidance(goal_author, task, contract, instruction)
+    else:
+        system = template + "\n" + (instruction or "") + "\n" + task_contract_instruction(contract, version=2)
+    if not compact and task.get(NATIVE_CONTEXT_CONTRACT) is not None:
         system += ("\n<" + NATIVE_CONTEXT_CONTRACT + ">\n"
             + json.dumps(task[NATIVE_CONTEXT_CONTRACT], ensure_ascii=False, separators=(",", ":"))
             + "\n</" + NATIVE_CONTEXT_CONTRACT + ">")
@@ -33,7 +51,7 @@ def native_cot_messages(template, task, instruction):
                    "同时修正推理和答案，不保全旧结论、不把疑点当事实。\n" + json.dumps({
                        k: task[k] for k in ("previous_candidate", "revision_feedback") if k in task},
                        ensure_ascii=False) + "\n</revision_context>")
-    if NATIVE_EXECUTION_STATE in task:
+    if not compact and NATIVE_EXECUTION_STATE in task:
         system += ("\n<" + NATIVE_EXECUTION_STATE + ">\n"
                    + json.dumps(task[NATIVE_EXECUTION_STATE], ensure_ascii=False, separators=(",", ":"))
                    + "\n</" + NATIVE_EXECUTION_STATE + ">")

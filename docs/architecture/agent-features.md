@@ -2,6 +2,8 @@
 
 [查看生产调度图和决策边界](agent-scheduling.md)
 
+目标模式的规划、写作、审核模板分别归 `workflow_goal_director.py`、`workflow_goal_author.py`、`workflow_goal_review.py`。目标解析与材料分配归工作流域 `domain/production_goal.py`，批次状态由 `LeadProduction` 管理。完整稿决策的工具合同归审核域 `domain/goal_review.py`，执行与交付核对见 `ReviewGuidedAnswer` 和 `guided_release_valid`。
+
 同稿评语有证据冲突时，审核域的 `domain/review_dialogue.py` 定位原文，`application/review_dialogue.py` 沿原会话追问，`infrastructure/review_evolution_request.py` 配对工具和收据。追问与补项提示归 `workflow_production_lead.py`。数学教师的同题追问归 `workflow_tutor_evidence.py` 和工作流域的 `application/tutor_evidence.py`，保留独立盲检边界。验证见 `tests/test_workflow_production_lead.py` 与 `tests/test_tutor_dialogue.py`。
 
 [工作流生产调度](../../lib/contexts/workflows/README.md#跨节点生产调度) 由 `lib/bootstrap/workflow_execution.py` 装配。提示和可跨题使用的核查方向在 `lib/prompts/workflow_production_lead.py`，提前处理条件和覆盖统计在工作流域的 `domain/production_lead.py`，批内调度在 `application/production_lead.py`，运行快照与断点在 `infrastructure/production_lead.py`。最终决定、返修轮限、评审证据仍归审核域。用 `tests/test_workflow_production_lead.py` 核对提前返修、断点重放和实际请求参数。

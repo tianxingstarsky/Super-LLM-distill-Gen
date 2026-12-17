@@ -33,6 +33,7 @@ def review_once(runtime, target, row, evidence, instruction):
               and target in {"sft", "multiturn"} and runtime.recipe.get("guided_review"))
     pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
     lead = getattr(runtime, "production_lead", None)
+    goal = (runtime.recipe.get("production_lead") or {}).get("goal") if guided else None
     if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
         if excerpt is not None:
@@ -80,12 +81,21 @@ def review_once(runtime, target, row, evidence, instruction):
                     "open_qa": runtime.recipe.get("open_qa")}
         if guided.get("delivery_practice"):
             examples["practice"] = guided["delivery_practice"]
+        if goal:
+            from lib.prompts.workflow_goal_review import GOAL_DELIVERY_V1
+            examples["system"] += "\n" + goal.get("delivery", GOAL_DELIVERY_V1)
         payload = {"assessment": "answer_delivery", "target": target, "candidate": candidate,
                    "source_evidence": (evidence or {}).get("teacher_evidence") or ""}
     elif guided:
         from ..domain.guided_review import review_document
         examples = guided
         payload.update(assessment="guided_review", submission_contract="guided_v1", instruction="")
+        if goal:
+            from lib.prompts.workflow_goal_review import GOAL_SUBMIT_V1
+            from ..domain.goal_review import goal_example
+            examples = {**guided, "system": goal["review"], "closing": goal.get("submit", GOAL_SUBMIT_V1),
+                        "pairs": [[case, goal_example(example)] for case, example in guided["pairs"]]}
+            payload["submission_contract"] = "goal_review_v1"
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]
