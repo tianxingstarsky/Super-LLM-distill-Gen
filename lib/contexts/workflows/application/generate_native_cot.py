@@ -25,7 +25,7 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
-    def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None):
+    def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None, authored_edit=None):
         messages = sample.get("messages", [])
         context_positions = authenticated_context_positions(messages, self.recipe)
         repair_session = (sample.get("native_tool_feedback") or {}).get("session") or {}
@@ -136,7 +136,11 @@ class GenerateNativeCot:
         feedback_receipt = None
         review_guidance = None
         examples = None
-        if revision_context_version == 2 and (previous is not None or "native_tool_feedback" in sample):
+        if authored_edit is not None:
+            # Re-run the ordinary scope, leakage and delivery checks over the
+            # assembled proposal. A patch receipt is never a release decision.
+            response, details = authored_edit, authored_edit["details"]
+        elif revision_context_version == 2 and (previous is not None or "native_tool_feedback" in sample):
             repair = sample.get("native_tool_feedback") or {}
             session = repair.get("session")
             if not previous or not isinstance(session, dict) or session.get("stage") != self.stage:
@@ -187,7 +191,7 @@ class GenerateNativeCot:
         # Only the proposed training text is edited. The author's untouched
         # response stays bound to its own request and is never used as a verdict.
         edit = None
-        if (not issues and self.recipe.get("knowledge_edit_version") == 1
+        if (not issues and authored_edit is None and self.recipe.get("knowledge_edit_version") == 1
                 and self.stage in {"sft", "multiturn"} and context_contract
                 and context_contract.get("knowledge_application_voice")
                 and not previous and feedback_receipt is None):
@@ -285,6 +289,16 @@ class GenerateNativeCot:
                 **({"execution_state": deepcopy(execution_state)} if execution_state is not None else {}),
                 "history_status": "unchanged_not_assessed" if any(m.get("role") == "assistant" for m in prompt) else "no_assistant_history"},
             **qa_metadata(sample)}
+        if authored_edit is not None:
+            row["native_generation"]["passage_edit"] = deepcopy(authored_edit["passage_edit"])
+            if details.get("answer_examples"):
+                row["native_generation"]["answer_examples"] = deepcopy(details["answer_examples"])
+            if details.get("reasoning_origin"):
+                row["reasoning_origin"] = details["reasoning_origin"]
+            if (authored_edit["passage_edit"]["field"] == "reasoning_content"
+                    or row["reasoning_origin"] == "author_passage_edit"):
+                row["reasoning_origin"] = "author_passage_edit"
+                row["native_generation"]["raw_reasoning_preserved"] = False
         if edit is not None:
             row["native_generation"]["knowledge_edit"] = edit
             if edit["status"] == "edited":

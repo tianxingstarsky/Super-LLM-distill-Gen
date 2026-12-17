@@ -1,5 +1,7 @@
 # 工作流规则
 
+`passage_revision.py` 负责从当前回答选择局部编辑范围，复用 `knowledge_reasoning_editor.py` 的原子替换校验。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。
+
 `goal_conversation.py` 冻结带教轮次，从领导的逐题决定和异常事件重建任务对话。它只负责角色顺序、整题保留与状态摘要。发包、收据持久化和长期经验采用各自沿用原入口。参见[连续带教](../../../../docs/architecture/agent-scheduling.md#在同一个目标里连续带教)。
 
 `production_goal.py` 解析可选目标，冻结任务配置，将指导员选中的条件绑定到原文行号。未来的对话规划只提供追问意图。目标动作和近期结果由 `production_lead.LeadProgress` 从各批收据重建。

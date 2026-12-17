@@ -55,7 +55,7 @@ def _unique(pairs):
     return value
 
 
-def _submission(assistant, tool_name, schema):
+def read_edit_tool(assistant, tool_name, schema):
     if not isinstance(assistant, dict) or assistant.get("role") != "assistant":
         raise ValueError("knowledge_reasoning_editor_invalid_submission")
     content = assistant.get("content")
@@ -72,6 +72,11 @@ def _submission(assistant, tool_name, schema):
         raise ValueError("knowledge_reasoning_editor_invalid_json") from None
     if not Draft202012Validator(schema).is_valid(patch):
         raise ValueError("knowledge_reasoning_editor_invalid_schema")
+    return patch
+
+
+def _submission(assistant, tool_name, schema):
+    patch = read_edit_tool(assistant, tool_name, schema)
     status, edits, issues = patch["status"], patch["edits"], patch["issues"]
     if status == "unchanged" and edits or status == "edited" and not edits:
         raise ValueError("knowledge_reasoning_editor_status_mismatch")
@@ -139,6 +144,13 @@ def apply_local_edits(original, assistant, *, final_answer=None):
     """Preserve original content outside validated local patches; reject full coverage."""
     derived, receipt = apply_edits(original, assistant, final_answer=final_answer)
     return _local_receipt(original, derived, receipt, "atomic_local_replacements")
+
+
+def replace_local_passage(original, quote, replacement):
+    """An author-selected replacement confined to the leader's exact, unique selection."""
+    edit = {"old_text": _text(quote, nonblank=True), "new_text": _text(replacement, nonblank=True)}
+    derived, receipt = _apply_patch(original, dict(status="edited", edits=[edit], issues=[]), None)
+    return _local_receipt(original, derived, receipt, "guided_passage_replacement")
 
 
 def omit_local_quotes(original, fragments, *, final_answer):

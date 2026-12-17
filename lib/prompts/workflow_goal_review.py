@@ -16,6 +16,11 @@ REVIEW_GOAL_V3 = REVIEW_GOAL_V2 + """
 学生会一起读到本题的推导与正式答案。推导里引用的具体提示、其他练习或后台过程，学生能找到出处吗？正常的自我检查和表达取舍可以保留。若有 prior_revisions，对照原先的疑点和新稿，留意修正时引入的变化。"""
 
 COMPLETE_REASON_V1 = "沿用刚才的决定和证据，补交漏填的判断依据 reason。无法说明时留空。"
+REVIEW_GOAL_V4 = REVIEW_GOAL_V3 + """
+要保住已经做对的部分，可以委托原作者局部修订。repair 时用 retain 指出一处独立成立的成果，用 defect 圈出能单独换掉、唯一可定位的连续原文。两处不重叠。若前提变动牵连全篇，retain 留空并解释需要重算的范围。"""
+
+PASSAGE_EDIT_V2 = """回到本题。你是原作者，修订对象是下方 target，left 和 right 是原位置两侧的文字。用 replace_passage 提交可直接嵌入的替换文字，前后文会由程序接回。若判断原句正确、需要连带改动或依据不足，选择 defer 并说明原因。"""
+CONFIRM_PASSAGE_V1 = """当前返稿的提交同时包含旁白和放行决定，尚未生效。旁白和工具提交对完整稿的判断一致、没有待解决的实质问题时才确认原决定。若有矛盾、需要改动或有疑问，请选 false。只用 confirm_passage_submission 返回布尔值。"""
 REPAIR_QUOTES_V1 = "返修申请中的逐字引文未能定位。仅用本轮原稿的 A 或 R 编号重新选择对应原句，程序将逐字取回。correction_retain 对应原先想保留的正确内容，correction_defect 对应指出的错误。找不到或存在歧义时留空。"
 CONFIRM_REPAIR_V1 = "刚才的工具请求与随附说明一同到达，尚未执行。若确认以原工具里的 correction 原样返修，调用 confirm_review_repair 提交 confirm=true。若有冲突、要改内容或无法确认，提交 false。此处不能放行。"
 

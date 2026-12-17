@@ -51,7 +51,7 @@ class NativeFeedbackAdapter:
                 "tools_preserved": session.get("tools") == [],
                 "transport": "deepseek_chat_beta"}}
 
-    def turn(self, key, session, messages, tools, *, final=False, strict=False):
+    def turn(self, key, session, messages, tools, *, final=False, strict=False, passage=False):
         """Transport one bounded turn; the application owns tool calls and findings."""
         if (not isinstance(session, dict) or type(session.get("version")) is not int
                 or session["version"] != 1 or session.get("role") != "generation"
@@ -78,7 +78,9 @@ class NativeFeedbackAdapter:
                 or tools and capabilities.get("tools") is False
                 or capabilities.get("reasoning") is False):
             raise ValueError("native_feedback_native_tools_unsupported")
-        if (getattr(client, "reasoning", None) or {}).get("mode") != "enabled":
+        # A passage edit consumes a tool argument only. It never splices the new
+        # call's private channel into the training record or continues a prefill.
+        if not passage and (getattr(client, "reasoning", None) or {}).get("mode") != "enabled":
             raise ValueError("native_feedback_thinking_not_enabled")
 
         response = CheckpointedReasoningAgent(runtime).prepared_tool_turn(

@@ -1,16 +1,30 @@
 """Coordinate a bounded director window with the usual review checkpoints and model pool."""
 from concurrent.futures import wait
+from importlib.resources import files
+import json
 import os
 
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
+from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V2, REVIEW_GOAL_V4
+
+
+def freeze_preservation_skill():
+    """Bind the repair lesson to the new run. Resumes never reopen the skill directory."""
+    package = files("lib.prompts").joinpath("preserve-correct-work")
+    content = package.joinpath("SKILL.md").read_text(encoding="utf-8")
+    pairs = json.loads(package.joinpath("dialogue.json").read_text(encoding="utf-8"))
+    body = content.split("---", 2)[2].strip()
+    skill = {"version": "preserve-correct-work/2", "body": body, "pairs": pairs, "author": PASSAGE_EDIT_V2}
+    return {**skill, "sha256": digest(skill)}
 
 
 def freeze_run_options(recipe, *, objective=None, goal_coaching=None):
     policy = freeze_production_lead(recipe)
     if objective:
-        policy["goal"] = freeze_goal(objective, goal_coaching)
+        policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V4,
+                          "preservation": freeze_preservation_skill()}
         recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy

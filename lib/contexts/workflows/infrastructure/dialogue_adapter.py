@@ -85,6 +85,36 @@ class CheckpointedDialogueAdapter:
         from .native_feedback_adapter import NativeFeedbackAdapter
         return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True)
 
+    def edit_passage(self, key, session, messages, tool):
+        from .native_feedback_adapter import NativeFeedbackAdapter
+        if session.get("stage") != self._model_stage:
+            raise ValueError("passage_author_stage_changed")
+        return NativeFeedbackAdapter(self._runtime).turn(
+            key, session, messages, [tool], strict=True, passage=True)
+
+    def recover_edit_session(self, call, expected):
+        """Resolve a redacted dialogue prefix only from its original, verified model checkpoint."""
+        from re import fullmatch
+        from lib.infrastructure.workflow_store import digest, read_json
+        stage, key = call.get("stage"), call.get("sha256")
+        if stage not in ("multiturn", "review") or not fullmatch("[0-9a-f]{64}", key or ""):
+            return None
+        runtime = self._runtime
+        if runtime._production_checkpoints is not None:
+            _, value = runtime._production_checkpoints.get(stage, key)
+        else:
+            path = runtime.path / "checkpoints" / stage / f"{key}.json"
+            if not path.is_file():
+                return None
+            saved = read_json(path)
+            value = saved["data"]
+            if digest(value) != saved["sha256"]:
+                raise ValueError("checkpoint_integrity_error")
+        details = (value or {}).get("response_details", {})
+        session = details.get("author_session")
+        if session and details.get("checkpoint") == call and digest(session) == expected:
+            return session
+
     def authorize_native_sft_optimization(self, original):
         from .authored_edit_adapter import author_identity
         session = (original.get("native_generation") or {}).get("author_session")

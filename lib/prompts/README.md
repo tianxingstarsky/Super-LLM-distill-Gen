@@ -1,5 +1,7 @@
 # 版本化提示词
 
+[`preserve-correct-work`](preserve-correct-work/SKILL.md) 是目标任务的内置返修技能。通用方法和多轮示范分别在技能目录的 Markdown 和 JSON 中维护，模型请求及适用条件见[保留正确成果](../../docs/architecture/agent-scheduling.md#在返修中保留正确成果)。
+
 `workflow_goal_director.py` 负责问题与条件分配，`workflow_goal_review.py` 负责交付选择，`workflow_goal_author.py` 冻结 `goal-author/2`。只有匹配内置模板摘要的 SFT 和多轮原生作者才按本轮条件选择知识应用、选段阅读或追问提示。个人模板与旧任务保持原样。适配与回归见 `native_cot_messages.py` 和 `tests/test_native_answer_examples.py`。
 
 `workflow_production_lead.py` 保存工作流评审的调度说明和下一组作者可用的通用核查方向。更新时递增版本号。新任务冻结正文，历史任务按原快照执行。

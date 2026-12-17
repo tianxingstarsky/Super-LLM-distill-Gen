@@ -15,7 +15,7 @@ from ..domain.dialogue_style_context import authenticated_context_positions
 def generate_native_turn(port, recipe, *, stage, unit, messages, style,
                          source_text, source_scope, instruction="", identity=None, response_policy=None, draft=False,
                          previous_candidate=None, revision_feedback=None, revision_session=None, revision_findings=None,
-                         guided_instruction=None):
+                         guided_instruction=None, authored_edit=None):
     """Generate one answer, retaining canonical history and provided-source evidence.
 
     The source receipt certifies which authenticated context was provided. It
@@ -70,7 +70,7 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
               "correct_premise 要纠正错误前提。后续问题以用户实际新增信息为准。")
     coaching = goal.get("conversation", {}).get("coaching", {})
     row, = GenerateNativeCot(port, recipe, stage=stage).execute(
-        sample, style or {}, instruction=instruction, draft=draft,
+        sample, style or {}, instruction=instruction, draft=draft, authored_edit=authored_edit,
         guided_instruction=guided_instruction if coaching.get("author_input") == "question_only" else None)
     prompt = row.get("question", without_source_reasoning(messages))
     notes_receipt = row.get("native_generation", {}).get("review_guidance")

@@ -286,6 +286,21 @@ def unchanged_task(original, updated, index):
             and not text_issue(after[index].get("reasoning_content")))
 
 
+def _matches_passage_receipt(attempt, before, after):
+    edit = attempt["revision"]["passage_edit"]
+    field = edit["field"]
+    focus = attempt["observation"]["focus"]
+    old, new = edit["change"]["old_text"], edit["change"]["new_text"]
+    if (field not in ("content", "reasoning_content") or not old.strip() or not new.strip()
+            or old != focus["defect"] or old != attempt["hint"]["passage"]
+            or edit["before"] != digest(before) or edit["after"] != digest(after)):
+        return False
+    retain = focus["retain"]
+    return (old != new and before[field].count(old) == 1 and retain.strip()
+            and any(retain in before[k] and retain in after[k] for k in ("content", "reasoning_content"))
+            and after == {**before, field: before[field].replace(old, new, 1)})
+
+
 def guided_release_valid(row, payload, config):
     """An export must agree with the final inspected body and the full correction history."""
     try:
@@ -362,6 +377,9 @@ def guided_release_valid(row, payload, config):
                         or not 0 <= position < len(previous)
                         or previous[position]["role"] != "assistant" or current[position]["role"] != "assistant"
                         or previous[:position] != current[:position] or previous[position+1:] != current[position+1:]):
+                    return False
+                if ("passage" in earlier["hint"] or "passage_edit" in earlier.get("revision", {})) and (
+                        not _matches_passage_receipt(earlier, previous[position], current[position])):
                     return False
         return True
     except (AttributeError, KeyError, IndexError, TypeError, ValueError, UnicodeError):

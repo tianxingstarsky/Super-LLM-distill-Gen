@@ -600,6 +600,7 @@ class CheckpointedModelRequest:
                     if (prompt_id == "workflow.cot_native_joint"
                             and runtime.recipe.get("native_author_session_version") == 1
                             and (runtime.recipe.get("knowledge_edit_version") == 1
+                                 or (runtime.recipe.get("production_lead") or {}).get("goal", {}).get("preservation")
                                  or all(message.get("role") != "assistant" or "reasoning_content" in message
                                         for message in request_messages))):
                         from .authored_edit_adapter import author_session

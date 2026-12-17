@@ -277,6 +277,13 @@ def test_multiturn_examples_are_private_to_each_answer_and_restore_from_checkpoi
     assert first["reasoning_content"] == "Check what is available first."
     assert requests[0][1:8] == requests[1][1:8]
     assert row["turn_reviews"][0]["native_generation"]["author_session_sha256"]
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+    adapter = CheckpointedDialogueAdapter(engine.Workflow(tmp_path, rid, tmp_path, generator=Author()),
+                                          model_stage="multiturn")
+    turn = row["turn_reviews"][0]
+    session = adapter.recover_edit_session(turn["reasoning_call"], turn["native_generation"]["author_session_sha256"])
+    assert session["messages"] == requests[0]
+    assert adapter.recover_edit_session(turn["reasoning_call"], "0" * 64) is None
     for message in requests[0][1:7]:
         assert message["content"] not in str((row, assessments, followups))
     assert run() == row and len(requests) == 2

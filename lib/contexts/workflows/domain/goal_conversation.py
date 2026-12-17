@@ -6,7 +6,9 @@ import json
 import re
 
 from lib.contexts.review.contracts import review_document
-from lib.prompts.workflow_goal_review import COMPLETE_REASON_V1, CONFIRM_REPAIR_V1, REPAIR_QUOTES_V1
+from lib.prompts.workflow_goal_review import (
+    COMPLETE_REASON_V1, CONFIRM_PASSAGE_V1, CONFIRM_REPAIR_V1, REPAIR_QUOTES_V1,
+)
 
 
 def _encode(value):
@@ -36,7 +38,7 @@ def freeze_conversation(coaching):
         sources.add(turn["source"])
     return {"version": 2, "coaching": deepcopy(coaching), "digest": _digest(coaching),
             "complete_reason": COMPLETE_REASON_V1, "confirm_repair": CONFIRM_REPAIR_V1,
-            "repair_quotes": REPAIR_QUOTES_V1}
+            "repair_quotes": REPAIR_QUOTES_V1, "confirm_passage": CONFIRM_PASSAGE_V1}
 
 
 def _pair(question, reply):
@@ -77,6 +79,9 @@ class GoalConversation:
                 prior["previous_candidate"] = review_document(dialogue)
                 if index + 1 < len(audit["attempts"]):
                     prior["case_outcome"] = "returned_for_revision"
+                    if edit := attempt.get("revision", {}).get("passage_edit"):
+                        prior["applied_edit"] = edit
+                        prior["subsequent_outcome"] = audit["stop"]
                 if delivery := attempt.get("delivery"):
                     prior["delivery"] = {key: delivery[key] for key in ("status", "passed", "raw_response")
                                          if key in delivery}

@@ -10,12 +10,40 @@ from lib.contexts.models.contracts import (
 from ..domain.dialogue import dialogue_digest
 from ..domain.generation import directed_sft_instruction
 from ..domain.native_sft_optimization import native_sft_optimization_input
+from ..domain.passage_revision import apply_passage, passage_tool, prepare_passage
 from .native_generation import generate_native_turn
 
 
 class OptimizeNativeSft:
     def __init__(self, port, recipe, run_id):
         self.port, self.recipe, self.run_id = port, recipe, run_id
+
+    def _edit_passage(self, identity, author, current, hint):
+        """Continue the authenticated author, keeping tool deliberation out of both training channels."""
+        native = author.get("native_generation", {})
+        session = native.get("author_session")
+        if not session and native.get("author_session_sha256"):
+            session = self.port.recover_edit_session(author.get("reasoning_call") or {}, native["author_session_sha256"])
+        if not session:
+            return {"issue": "passage_author_session_missing"}
+        skill = self.recipe["production_lead"]["goal"]["preservation"]
+        try:
+            channel, messages = prepare_passage(skill, session, current, hint)
+            turn = self.port.edit_passage([identity, skill["sha256"]], session, messages, passage_tool())
+            edit = apply_passage(current, hint, channel, turn)
+        except ValueError as error:
+            return {"issue": "passage_revision_unavailable", "reason": str(error)}
+        if edit.get("issue"):
+            return edit
+        if aside := turn["assistant"].get("content"):
+            edit["author_note"] = aside
+        edit["passage_edit"]["skill"] = skill["sha256"]
+        edit["details"] = {"author_session": session, "api_format": author.get("reasoning_api_format"),
+                           "checkpoint": author.get("reasoning_call"),
+                           "generation_control": author.get("generation_control"),
+                           "answer_examples": native.get("answer_examples"),
+                           "reasoning_origin": author.get("reasoning_origin")}
+        return edit
 
     def execute(self, original, evidence, observation, memory_receipt):
         self.port.authorize_native_sft_optimization(original)
@@ -26,11 +54,17 @@ class OptimizeNativeSft:
 
         def generate_once():
             try:
+                edit = None
+                if hint := observation.get("passage_hint"):
+                    edit = self._edit_passage(identity, original, observation["current_message"], hint)
+                    if edit.get("issue"):
+                        return edit
+                    edit["details"]["reasoning_origin"] = observation.get("reasoning_origin")
                 row = generate_native_turn(self.port, self.recipe, stage="sft", unit=prepared["unit"],
                     messages=prepared["messages"], style=deepcopy(original.get("generation_style")),
                     source_text=prepared["source_text"], source_scope=prepared["source_scope"],
                     draft=bool(observation.get("guided_instruction")), guided_instruction=observation.get("guided_instruction"),
-                    identity=identity, instruction=(directed_sft_instruction(self.recipe, original["qa_contract"])
+                    identity=identity, authored_edit=edit, instruction=(directed_sft_instruction(self.recipe, original["qa_contract"])
                         + "\n" + review_evolution_system_instruction(observation)))
             except (BudgetExceeded, ModelOutputLimitError, ModelQueueTimeout, ModelRequestError, ModelStreamError) as error:
                 return {"record": None, "derived_snapshot": snapshot,
@@ -40,8 +74,13 @@ class OptimizeNativeSft:
                 "source_location", "control_text_config", "control_text_node") if key in original})
             if observation.get("guided_instruction") and "tools" in original and "tools" not in row:
                 row["tools"] = deepcopy(original["tools"])
+            if edit:
+                row["parent_id"] = observation["current_id"]
+                if row.get("status") != "eligible":
+                    return {"issue": row.get("reason"), "failed_revision": row, "passage_edit": edit["passage_edit"]}
             current = native_sft_optimization_input(row, self.recipe, evidence)
-            return {"record": row, "task_identity": {"original": prepared["task_sha256"],
+            return {"record": row, **(_edit_receipt(edit) if edit else {}),
+                "task_identity": {"original": prepared["task_sha256"],
                 "current": current["task_sha256"]}, "derived_snapshot": snapshot}
 
         return self.port.checkpoint(["native_sft_optimization_attempt_v1", identity], generate_once)
@@ -75,9 +114,14 @@ class OptimizeNativeSft:
         def generate_once():
             try:
                 recipe = dialogue_revision_recipe(self.recipe, hint)
+                edit = None
+                if "passage" in hint:
+                    edit = self._edit_passage(identity, original, current["messages"][index], hint)
+                    if edit.get("issue"):
+                        return edit
                 native = generate_native_turn(self.port, recipe, stage="multiturn", unit=unit,
                     messages=prefix, style=style, source_text=source, identity=identity, draft=True,
-                    source_scope=original["provided_source_context"]["scope"], response_policy=policy,
+                    source_scope=original["provided_source_context"]["scope"], response_policy=policy, authored_edit=edit,
                     instruction="\n".join([self.recipe.get("qa_director", {}).get("answer_rules", ""),
                         human_generation_instruction(contract), instruction]))
             except (BudgetExceeded, ModelOutputLimitError, ModelQueueTimeout, ModelRequestError, ModelStreamError) as error:
@@ -100,6 +144,11 @@ class OptimizeNativeSft:
             row.pop("generation_controls", None)
             row.update(generation_controls_metadata((t["end_message_index"], t) for t in row["turn_reviews"]))
             return {"record": row, "turn": turn, "source": native["provided_source_context"],
+                    **(_edit_receipt(edit) if edit else {}),
                     "author": audit["native_generation"], "prefix_sha256": dialogue_digest(prefix)}
 
         return self.port.checkpoint(["guided_dialogue_turn_v1", identity], generate_once)
+
+
+def _edit_receipt(edit):
+    return {key: edit[key] for key in ("passage_edit", "author_note") if key in edit}

@@ -95,6 +95,9 @@ class ReviewGuidedAnswer:
             if not hint:
                 stop = "unsubstantiated_guidance"
                 break
+            if (goal.get("preservation") and action == "repair" and isinstance(hint["preserve"], str)
+                    and hint["preserve"].strip()):
+                hint["passage"] = feedback["focus"]["defect"]
             if hint in hints:
                 stop = "repeated_guidance"
                 break
@@ -106,6 +109,11 @@ class ReviewGuidedAnswer:
             try:
                 if target == "sft":
                     signal = {"guided_instruction": instruction, "review_sha256": digest(entry.get("delivery", observed))}
+                    if "passage" in hint:
+                        signal["passage_hint"] = hint
+                        signal["current_message"] = current["messages"][hint["index"]]
+                        signal["current_id"] = current["id"]
+                        signal["reasoning_origin"] = current.get("reasoning_origin")
                     replacement = self.port.optimize_native_sft(original, evidence, signal, entry.get("memory"))
                 else:
                     replacement = self.port.optimize_native_dialogue(current, hint, instruction)

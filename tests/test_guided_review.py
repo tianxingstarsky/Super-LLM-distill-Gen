@@ -54,7 +54,7 @@ def setup_guided(monkeypatch):
     port.payload = port._review_payload
     port.client = Mock(return_value=SimpleNamespace(api_format="chat", model_info={"tools": True}, tool_turn=Mock()))
     port.evidence = Mock(return_value={"teacher_evidence": TEXT})
-    port.review_once = lambda *args: review_once(port, *args)
+    port.review_once = lambda *args, **kwargs: review_once(port, *args, **kwargs)
     port.record_advisory_observation = Mock(return_value={"status": "recorded"})
     port.record_review_memory = Mock(return_value={"status": "no_update"})
     optimizer = OptimizeNativeSft(author, port.recipe, "guided")
@@ -73,6 +73,51 @@ def setup_guided(monkeypatch):
     first, = GenerateDirectedSft(author, port.recipe).execute(directed_source())
     first["tools"] = []
     return port, first, grades, author
+
+
+def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guided):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, grades, author = setup_guided
+    cfg = port.recipe["review_repair"]
+    cfg.update(paired_answers=True, goal_review=1)
+    freeze_run_options(port.recipe, objective="检查维修说明")
+    skill = port.recipe["production_lead"]["goal"]["preservation"]
+    port.recipe["guided_review"].update(version=2)
+    first["native_generation"]["author_session"] = dict(messages=first["messages"][:-1])
+    first["messages"][-1].update(content="直接检查线路。使用绝缘工具。", reasoning_content="直接检查。工具要绝缘。")
+    first["native_generation"]["content_sha256"] = dialogue_digest([
+        first["messages"][-1]["reasoning_content"], first["messages"][-1]["content"]])
+    grades.extend([goal_example(grade(False, defect="直接检查线路。", retain="使用绝缘工具。")),
+                   goal_example(grade(False, defect="直接检查。", retain="先断电再检查线路。")),
+                   goal_example(grade(True))])
+    calls = []
+
+    def edit(key, session, messages, tool):
+        calls.append(deepcopy(messages))
+        change = "先断电再检查线路。" if len(calls) == 1 else "先断电再检查。"
+        return {"assistant": {"role": "assistant", "content": "这是工作区内的修改说明。", "tool_calls": [{"function": {
+            "name": tool["function"]["name"], "arguments": json.dumps(
+                dict(action="replace", replacement=change, reason=""))}}]}}
+
+    author.edit_passage = edit
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    index = len(first["messages"]) - 1
+    assert len(calls) == 2 and calls[0][index] == first["messages"][-1]
+    assert calls[0][index+2]["content"] == skill["pairs"][0][0]
+    assert calls[1][index]["content"] == "先断电再检查线路。使用绝缘工具。"
+    assert final["messages"][-1] == {**calls[1][index], "reasoning_content": "先断电再检查。工具要绝缘。"}
+    assert final["guided_review"]["attempts"][0]["revision"]["author_note"] == "这是工作区内的修改说明。"
+    assert "这是工作区内的修改说明" not in str(port.submissions[1])
+    assert len(author.calls) == 1 and not grades
+    assert skill["body"] not in port.submissions[0][1][0]["content"]
+    assert skill["body"] in port.submissions[1][1][0]["content"]
+    assert port.submissions[1][1][2]["content"] == skill["pairs"][0][1]
+    assert guided_release_valid(final, port.payload("sft", final), cfg)
+    final["guided_review"]["attempts"][0]["revision"]["passage_edit"]["field"] = "reasoning_content"
+    final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
+    assert not guided_release_valid(final, port.payload("sft", final), cfg)
 
 
 def test_replacement_needs_own_approval_and_authenticates_preference_source(setup_guided):
@@ -251,6 +296,33 @@ def test_goal_delivery_attached_note_cannot_replace_the_tool(setup_guided, monke
     observed = port.review_once("sft", first, port.evidence(first), "answer_delivery_v1")
     assert observed["status"] == ("observed" if accepted else "invalid")
     if accepted:
+        assert observed["raw_response"] == submitted
+
+
+@pytest.mark.parametrize("choice", [True, False])
+def test_only_an_explicit_confirmation_can_resolve_a_mixed_patch_submission(setup_guided, monkeypatch, choice):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, _, _ = setup_guided
+    freeze_run_options(port.recipe, objective="交付修订稿")
+    port.recipe["review_repair"].update(paired_answers=True, goal_review=1)
+    submitted = goal_example(grade(True))
+    submitted["checks"][0].pop("turn", None)
+    def reply(name, fields, text):
+        return {"assistant": {"role": "assistant", "content": text, "tool_calls": [{"id": "c1",
+            "type": "function", "function": {"name": name, "arguments": json.dumps(fields)}}]}}
+
+    initial = reply("submit_guided_review", submitted, "前后两稿我都对照过了。")
+    submit = Mock(side_effect=[initial, reply("confirm_passage_submission", {"confirm": choice}, "核对意见已提交。")])
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    prior = {"payload": port.payload("sft", first), "observation": {"raw_response": goal_example(grade(False))},
+             "hint": {"preserve": "线路"}, "revision": {"passage_edit": {"field": "content"}}}
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1", prior_attempts=[prior])
+    assert submit.call_count == 2
+    assert observed["status"] == ("observed" if choice else "invalid")
+    if choice:
         assert observed["raw_response"] == submitted
 
 

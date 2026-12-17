@@ -165,6 +165,9 @@ def _practice_messages(system, examples, name):
     prepared = [{"role": "system", "content": system}]
     if examples:
         prepared[0]["content"] += "\n" + examples["opening"]
+        for question, reply in examples.get("preservation_pairs", ()):
+            prepared.extend([{"role": "user", "content": question},
+                             {"role": "assistant", "content": reply, "reasoning_content": ""}])
         for index, (question, judgment) in enumerate(examples["pairs"]):
             prepared.append({"role": "user", "content": question})
             if examples["version"] == 1 and isinstance(judgment, str):
@@ -186,7 +189,9 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
 
     def submit(call_key, exchange):
         messages = [*prepared, *exchange]
-        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete)
+        revisions = (payload or {}).get("prior_revisions")
+        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete,
+                          edited=bool(revisions and revisions[-1].get("applied_edit")))
         if (name == "submit_guided_review" and payload.get("submission_contract") == "goal_review_v1"
                 and (runtime.recipe.get("production_lead") or {}).get("goal")):
             conversation = runtime.recipe["production_lead"]["goal"].get("conversation", {})
@@ -272,7 +277,7 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     return {**raw, **patch}, receipt, assistant
 
 
-def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
+def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
     try:
@@ -295,13 +300,17 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
         aside = (assistant.get("content") or "").strip()
         goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
         confirm = None
-        # The confirmation tool carries one boolean, cannot change a decision
-        # and never authorizes release. Keep narration in its raw receipt.
-        if aside and name != "confirm_review_repair" and not (goal and _consistent_note(aside, name, raw)):
+        # Confirmation cannot supply a missing decision, a score or a check.
+        # Legacy tasks only support confirming requests to repair.
+        if (aside and name not in {"confirm_review_repair", "confirm_passage_submission"}
+                and not (goal and _consistent_note(aside, name, raw))):
             from jsonschema import Draft202012Validator
-            confirm = goal.get("conversation", {}).get("confirm_repair")
+            if edited and isinstance(raw, dict) and raw.get("action") == "release":
+                confirm = goal.get("conversation", {}).get("confirm_passage")
+            elif isinstance(raw, dict) and raw.get("action") == "repair":
+                confirm = goal.get("conversation", {}).get("confirm_repair")
             if not (confirm and name == "submit_guided_review" and isinstance(raw, dict)
-                    and raw.get("action") == "repair" and calls[0].get("id")
+                    and calls[0].get("id")
                     and Draft202012Validator(tool["function"]["parameters"]).is_valid(raw)):
                 raise ValueError("review_evolution_submission_invalid")
     except (KeyError, TypeError, ValueError) as error:
@@ -310,21 +319,24 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
             invalid.response_details = deepcopy(response.get("response_details", {}))
         raise invalid from error
     if confirm:
-        return _confirm_repair(runtime, key, role, prepared, response, raw, confirm)
+        return _confirm_submission(runtime, key, role, prepared, response, raw, confirm)
     return deepcopy(raw), deepcopy(response.get("response_details", {})), assistant
 
 
-def _confirm_repair(runtime, key, role, prepared, response, raw, note):
-    """A mixed reply can only confirm the original repair. Never authorize release."""
+def _confirm_submission(runtime, key, role, prepared, response, raw, note):
+    """Ask the same lead to resolve a mixed submission, then apply the unchanged review checks."""
     assistant = response["assistant"]
     feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"], "content": note}
     schema = {"type": "object", "properties": {"confirm": {"type": "boolean"}},
               "required": ["confirm"], "additionalProperties": False}
-    tool = {"type": "function", "function": {"name": "confirm_review_repair",
+    repair = raw["action"] == "repair"
+    name = "confirm_review_repair" if repair else "confirm_passage_submission"
+    tool = {"type": "function", "function": {"name": name,
             "description": note, "strict": True, "parameters": schema}}
-    confirmation_key = ["confirm_review_repair", key, candidate_digest([assistant, feedback])]
+    confirmation_key = [name, key, candidate_digest([assistant, feedback])]
     record = {"key": confirmation_key, "feedback": feedback}
-    receipt = {**response.get("response_details", {}), "repair_confirmation": record}
+    receipt = {**response.get("response_details", {}),
+               ("repair_confirmation" if repair else "passage_confirmation"): record}
     try:
         choice, extra, _ = _tool_turn(runtime, confirmation_key, role,
                                       [*prepared, assistant, feedback], tool, True)

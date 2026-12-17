@@ -97,6 +97,10 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         "pairs": [[case, goal_example(example)] for case, example in guided["pairs"]]}
             payload["submission_contract"] = "goal_review_v1"
             if prior_attempts:
+                skill = goal.get("preservation")
+                if skill and any(entry.get("hint", {}).get("preserve") for entry in prior_attempts):
+                    examples["system"] += "\n" + skill["body"]
+                    examples["preservation_pairs"] = skill["pairs"]
                 # Only the same case's grounded work follows a revision. Never
                 # forward a previous review to the independent delivery reader.
                 payload["prior_revisions"] = [{
@@ -104,6 +108,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     "decision": entry["observation"]["raw_response"],
                     "delivery": entry.get("delivery", {}).get("raw_response"),
                     "guidance": entry["hint"],
+                    **({"applied_edit": entry["revision"]["passage_edit"]}
+                       if entry.get("revision", {}).get("passage_edit") else {}),
                 } for entry in prior_attempts]
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
         if candidate.get("tools"):
