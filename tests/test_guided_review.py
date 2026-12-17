@@ -299,6 +299,73 @@ def test_goal_delivery_attached_note_cannot_replace_the_tool(setup_guided, monke
         assert observed["raw_response"] == submitted
 
 
+@pytest.mark.parametrize("first_reply", ["plain", "low_score"])
+def test_lead_reconsiders_own_submission_in_original_roles(setup_guided, monkeypatch, first_reply):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, _, _ = setup_guided
+    freeze_run_options(port.recipe, objective="核对检修建议")
+    proposed = goal_example(grade(True, reasoning=3))
+    proposed["checks"][0].pop("turn")
+    def call(identifier, submission):
+        return {"role": "assistant", "content": "", "reasoning_content": "要核实先后关系。",
+                "tool_calls": [{"id": identifier, "type": "function", "function": {
+                    "name": "submit_guided_review", "arguments": json.dumps(submission)}}]}
+
+    original = call("first", proposed) if first_reply == "low_score" else {
+        "role": "assistant", "content": json.dumps(proposed)}
+    correction = call("second", goal_example(grade(False)))
+    transport = Mock(side_effect=[{"assistant": original}, {"assistant": correction}])
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=transport))
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    initial, followup = [request.args[2] for request in transport.call_args_list]
+    assert followup[:-1] == [*initial, original]
+    assert followup[-1]["role"] == ("tool" if first_reply == "low_score" else "system")
+    if first_reply == "low_score":
+        conflict = json.loads(followup[-1]["content"])["unresolved"]
+        assert conflict["below_minimum"] == {"reasoning": 3}
+        assert conflict["minimum_per_dimension"] == 4
+    assert observed["action"] == "repair" and observed["verdict"]["keep"] is False
+    assert observed["response_details"]["leader_turns"] == [original, followup[-1], correction]
+
+
+def test_lead_follows_confirmation_with_only_the_unresolved_anchor(setup_guided, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+    from lib.model_protocols import _paired_tools
+
+    port, first, _, _ = setup_guided
+    freeze_run_options(port.recipe, objective="交付可操作的检修说明")
+    task = goal_example(grade(False, anchor="直接检查线路。", checks=grade(True)["checks"]))
+    task["checks"][0].pop("turn")
+    responses = iter([("submit_guided_review", task, "请作者处理。"),
+                      ("confirm_review_repair", {"confirm": True}, ""),
+                      ("complete_review_evidence", {"correction_anchor": "U1.1"}, "")])
+
+    def respond(key, role, messages, tools, **options):
+        name, arguments, note = next(responses)
+        assert tools[0]["function"]["name"] == name
+        _paired_tools(messages)
+        if name == "complete_review_evidence":
+            assert tools[0]["function"]["parameters"]["required"] == ["correction_anchor"]
+            assert [m["role"] for m in messages[-4:]] == ["assistant", "tool", "assistant", "tool"]
+            assert messages[-2]["tool_calls"][0]["function"]["name"] == "confirm_review_repair"
+        # Local servers may restart their id counter for every response.
+        return {"assistant": {"role": "assistant", "content": note, "tool_calls": [{"id": "c1",
+                "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}}
+
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=respond))
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    assert observed["status"] == "observed" and observed["action"] == "repair"
+    assert observed["focus"]["anchor"] in first["messages"][0]["content"]
+    assert observed["raw_response"]["checks"] == task["checks"]
+    turns = observed["response_details"]["leader_turns"]
+    assert len(turns) == 5 and [t["tool_calls"][0]["id"] for t in turns[::2]] == ["c1"] * 3
+
+
 @pytest.mark.parametrize("choice", [True, False])
 def test_only_an_explicit_confirmation_can_resolve_a_mixed_patch_submission(setup_guided, monkeypatch, choice):
     from lib.contexts.review.contracts import goal_example

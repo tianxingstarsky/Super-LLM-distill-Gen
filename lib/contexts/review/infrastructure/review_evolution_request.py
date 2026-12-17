@@ -12,7 +12,7 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
-from ..domain.review_dialogue import missing_review_fields
+from ..domain.review_dialogue import missing_review_fields, project_tool_ids
 from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
@@ -87,7 +87,12 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
             prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
             if payload.get("submission_contract") == "goal_review_v1" and (lead := getattr(runtime, "production_lead", None)):
                 # Place prior exchanges before the closing tool instruction and current draft.
-                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, [tool])
+                previous = practice.get("leader_attempts")
+                if previous:
+                    current = {k: v for k, v in payload.items() if k != "prior_revisions"}
+                    prepared[-1]["content"] = json.dumps(current, ensure_ascii=False, separators=(",", ":"))
+                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, [tool],
+                    **({"prior_attempts": previous} if previous else {}))
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
                         {"role": "user", "content": canonical(payload)}]
@@ -186,53 +191,70 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     from lib.contexts.workflows.contracts import apply_open_qa
     name = tool["function"]["name"]
     prepared = apply_open_qa(getattr(runtime, "recipe", {}).get("open_qa"), "reviewer", prepared, submission=name)
+    goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
+    guided_goal = name == "submit_guided_review" and goal and payload.get("submission_contract") == "goal_review_v1"
+    conversation = goal.get("conversation", {})
 
-    def submit(call_key, exchange):
+    def submit(call_key, exchange, capture=None):
         messages = [*prepared, *exchange]
         revisions = (payload or {}).get("prior_revisions")
-        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete,
+        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete, capture=capture,
                           edited=bool(revisions and revisions[-1].get("applied_edit")))
-        if (name == "submit_guided_review" and payload.get("submission_contract") == "goal_review_v1"
-                and (runtime.recipe.get("production_lead") or {}).get("goal")):
-            conversation = runtime.recipe["production_lead"]["goal"].get("conversation", {})
+        if guided_goal:
+            # Confirmation is a real turn. A subsequent quote request answers the
+            # confirmation, not the original tool call a second time.
+            if capture:
+                messages = [*prepared, *exchange[:-1]]
+                turn = (turn[0], turn[1], exchange[-1])
             recover = conversation.get("version") == 2
             if recover:
                 from ..domain.goal_review import partition_repair_memory
-                raw, withheld = partition_repair_memory(turn[0])
+                raw, withheld = partition_repair_memory(turn[0], all_actions=bool(capture))
                 if withheld:
                     turn = (raw, {**turn[1], "withheld_memory": withheld, "original_submission": turn[0]}, turn[2])
             if recover and isinstance(turn[0], dict) and not {"reason", "reasoning"}.intersection(turn[0]):
                 return _complete_fields(runtime, call_key, role, messages, tool, turn,
-                    conversation["complete_reason"], reason_only=True)
+                    conversation["complete_reason"], reason_only=True, capture=capture)
             return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"],
-                                      allow_repair=recover, quote_note=conversation.get("repair_quotes"))
+                allow_repair=recover, quote_note=conversation.get("repair_quotes"), capture=capture,
+                evidence=payload.get("source_evidence"))
         if exchange:
             note = runtime.recipe["production_lead"].get("complete_fields")
             if note:
                 return _complete_fields(runtime, call_key, role, messages, tool, turn, note)
         return turn
 
+    if guided_goal and goal.get("verify_decision") and conversation.get("tool_history"):
+        from ..application.review_dialogue import decide_in_conversation
+        return decide_in_conversation(key, payload, prepared, submit, parse, goal["verify_decision"],
+                                      runtime.recipe["review_repair"])
     if parse is None:
         raw, details, _ = submit(key, ())
         return raw, details
     return review_in_context(key, payload, _review_question(runtime, payload), submit, parse)
 
 
-def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False, quote_note=None):
+def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False, quote_note=None,
+                       capture=None, evidence=None):
     from ..domain.guided_review import complete_evidence, evidence_completion_schema
     raw, details, assistant = turn
     call_id = assistant["tool_calls"][0].get("id")
     if not isinstance(call_id, str) or not call_id.strip():
         return turn
     schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"],
-                                        allow_repair=allow_repair, repair_quotes=bool(quote_note))
+        allow_repair=allow_repair, repair_quotes=bool(quote_note), resolve_anchor=bool(capture),
+        evidence=evidence, facts=(runtime.recipe.get("open_qa") or {}).get("facts", ""))
     if not schema:
         return turn
     note = ("原判断、评分和每项 test 已锁定。check_1 指原 checks 第一项，依次类推。"
             "按各项 test 从原文选对应证据，每格只填一个现有 U、R 或 A 编号，不附解释。"
             "若找不到支持，该格填空字符串，保留未核实状态。")
-    if any(key.startswith("correction_") for key in schema["required"]):
-        note = (note + "\n" if any(key.startswith("check_") for key in schema["required"]) else "") + quote_note
+    if not any(key.startswith("check_") for key in schema["required"]):
+        note = ""
+    if set(schema["required"]) & {"correction_retain", "correction_defect"}:
+        note += ("\n" if note else "") + quote_note
+    if "correction_anchor" in schema["required"]:
+        note += ("\n" if note else "") + "返修依据没有在用户原话或已知事实中定位。请核实原评语，选择支持该修改的用户原句 U 编号，找不到就留空。"
     tool = {"type": "function", "function": {"name": "complete_review_evidence", "description": note,
             "strict": True, "parameters": schema}}
     feedback = {"role": "tool", "tool_call_id": call_id,
@@ -241,7 +263,8 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
     record = {"submitted": raw, "feedback": feedback, "key": completion_key}
     receipt = {**details, "evidence_completion": record}
     try:
-        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], tool, True)
+        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], tool, True,
+                                     capture=capture)
     except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt
@@ -255,7 +278,7 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
         raise invalid from error
 
 
-def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False):
+def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None):
     """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
@@ -267,9 +290,16 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"],
                 "content": canonical({"instruction": note, "missing": schema["required"]})}
     completion_key = ["review_fields", key, candidate_digest([assistant, feedback])]
-    patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True)
-    receipt = {**details, "field_completion": {"submitted": raw, "feedback": feedback, "key": completion_key,
-                                               "fields": patch, "response_details": extra}}
+    record = {"submitted": raw, "feedback": feedback, "key": completion_key}
+    receipt = {**details, "field_completion": record}
+    try:
+        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True,
+                                     capture=capture)
+    except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
+        record["response_details"] = getattr(error, "response_details", {})
+        error.response_details = receipt
+        raise
+    record.update(fields=patch, response_details=extra)
     if not Draft202012Validator(schema).is_valid(patch):
         invalid = ModelJSONError(1)
         invalid.response_details = receipt
@@ -277,11 +307,12 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     return {**raw, **patch}, receipt, assistant
 
 
-def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False):
+def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
     try:
-        response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, prepared, [tool],
+        wire = project_tool_ids(prepared) if capture else prepared
+        response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, [tool],
             model_stage="review", strict=True, capture_details=True,
             **({"checkpoint_incomplete": True} if retain_incomplete else {}))
     except ValueError as error:
@@ -293,6 +324,8 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         raise invalid from error
     try:
         assistant = response["assistant"]
+        if capture:
+            capture(prepared, assistant)
         calls = assistant.get("tool_calls", [])
         if len(calls) != 1 or calls[0].get("function", {}).get("name") != name:
             raise ValueError("review_evolution_submission_invalid")
@@ -319,11 +352,11 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
             invalid.response_details = deepcopy(response.get("response_details", {}))
         raise invalid from error
     if confirm:
-        return _confirm_submission(runtime, key, role, prepared, response, raw, confirm)
+        return _confirm_submission(runtime, key, role, prepared, response, raw, confirm, capture=capture)
     return deepcopy(raw), deepcopy(response.get("response_details", {})), assistant
 
 
-def _confirm_submission(runtime, key, role, prepared, response, raw, note):
+def _confirm_submission(runtime, key, role, prepared, response, raw, note, *, capture=None):
     """Ask the same lead to resolve a mixed submission, then apply the unchanged review checks."""
     assistant = response["assistant"]
     feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"], "content": note}
@@ -339,7 +372,7 @@ def _confirm_submission(runtime, key, role, prepared, response, raw, note):
                ("repair_confirmation" if repair else "passage_confirmation"): record}
     try:
         choice, extra, _ = _tool_turn(runtime, confirmation_key, role,
-                                      [*prepared, assistant, feedback], tool, True)
+                                      [*prepared, assistant, feedback], tool, True, capture=capture)
     except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt

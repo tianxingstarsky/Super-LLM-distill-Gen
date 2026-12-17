@@ -3,6 +3,29 @@ import re
 
 from jsonschema import Draft202012Validator
 
+
+def project_tool_ids(messages):
+    """Namescope only ids reused by separate chat replies. Keep receipts unchanged."""
+    seen, pending, projected = set(), {}, []
+    for index, message in enumerate(messages):
+        if message.get("tool_calls"):
+            calls = []
+            for call in message["tool_calls"]:
+                original = call.get("id")
+                if original in seen and original not in pending:
+                    alias = f"replay_{index}_{len(calls)}"
+                    while alias in seen:
+                        alias += "_"
+                    call = {**call, "id": alias}
+                pending[original] = call.get("id")
+                seen.add(pending[original])
+                calls.append(call)
+            message = {**message, "tool_calls": calls}
+        elif message.get("role") == "tool" and message.get("tool_call_id") in pending:
+            message = {**message, "tool_call_id": pending.pop(message["tool_call_id"])}
+        projected.append(message)
+    return projected
+
 _ABSENCE = re.compile(
     r"未(?:提供|交代|提及|给出|出现|说明|包含|确认)|无(?:依据|出处)|没有(?:依据|提供|给出|出现|提到|出处)|"
     r"缺(?:少|乏).{0,12}(?:依据|出处|证据)|不可见|看不到|"

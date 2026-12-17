@@ -140,7 +140,7 @@ def native_dialogue_progress_blocker(record, *, version=1, diagnostic=False):
     if (record.get("status") != "quarantined"
             or record.get("reason") != "native_generation_instruction_leakage"
             or issues != ["native_generation_instruction_leakage"]
-            or native.get("instruction_scope_version") != 1
+            or native.get("instruction_scope_version") not in (1, 2)
             or native.get("raw_reasoning_preserved") is not True
             or not isinstance(reasoning, list) or len(reasoning) != 1
             or text_issue(reasoning[0]) or text_issue(answer)

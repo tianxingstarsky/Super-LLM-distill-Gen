@@ -764,7 +764,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                   or node_generation.get("cot", {}).get("answer_mode") == "native_joint" or native_generation) else {}),
               **({"native_environment_version": 1}
                  if node_generation.get("cot", {}).get("answer_mode") == "native_joint" or native_generation else {}),
-              **({"native_instruction_scope_version": 1}
+              **({"native_instruction_scope_version": 2}
                  if node_generation.get("cot", {}).get("answer_mode") == "native_joint" or native_generation else {}),
               **({"reading_actor_protocol_version": 2} if node_generation.get("multiturn", {}).get("reading_session") else {}),
               "node_prompts": node_prompts,

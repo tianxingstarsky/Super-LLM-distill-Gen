@@ -9,6 +9,64 @@ from ..domain.candidate_content import candidate_digest
 from ..domain.review_dialogue import source_dispute
 
 
+def decide_in_conversation(key, payload, prepared, submit, parse, question, config):
+    """Return a conflict to the author of the decision, with the original call and receipt."""
+    from ..domain.guided_review import decision_conflict
+
+    turns = []
+    receipt = {}
+
+    def capture(messages, assistant):
+        # The prefix already lives in the goal. Save only this draft's own exchange.
+        turns[:] = deepcopy([*messages[len(prepared):], assistant])
+
+    def recorded(details):
+        return {**details, "leader_request": deepcopy(prepared[-1]), "leader_turns": deepcopy(turns),
+                **({"review_dialogue": deepcopy(receipt)} if receipt else {})}
+
+    call_key = key
+    while True:
+        raw, details, location = None, {}, None
+        try:
+            raw, details, _ = submit(call_key, turns, capture)
+            try:
+                assessment = parse(raw)
+            except (KeyError, TypeError, ValueError) as error:
+                raise ModelJSONError(1) from error
+            conflict = decision_conflict(assessment, config, payload)
+            location = source_dispute(payload, assessment)
+            if location and (not receipt or (location == receipt.get("location")
+                    and assessment["verdict"]["reason"] == receipt.get("reason"))):
+                conflict = conflict or location
+            if not conflict or receipt:
+                if receipt:
+                    receipt["outcome"] = "unresolved" if conflict else "reconsidered"
+                return assessment, raw, recorded(details)
+        except ModelJSONError as error:
+            details = getattr(error, "response_details", None) or details
+            if receipt or not turns or details.keys() & {"incomplete_response", "repair_confirmation",
+                                                        "passage_confirmation", "evidence_completion", "field_completion"}:
+                error.response_details = recorded(details)
+                raise
+            conflict = {"submission": str(error.__cause__ or "invalid_submission")}
+        except (ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
+            error.response_details = recorded(getattr(error, "response_details", {}))
+            raise
+
+        # A prose-only reply has no tool id. Never invent a call or a user message.
+        note = canonical({"question": question, "unresolved": conflict})
+        calls = turns[-1].get("tool_calls") or []
+        feedback = [{"role": "tool", "tool_call_id": call["id"], "content": note} for call in calls]
+        if not feedback:
+            feedback = [{"role": "system", "content": note}]
+        turns.extend(feedback)
+        call_key = ["review_dialogue", key, candidate_digest(turns)]
+        receipt = {"version": 2, "first_key": key, "first_response": raw, "first_details": details,
+                   "feedback": feedback, "continuation_key": call_key, "outcome": "incomplete"}
+        if location:
+            receipt.update(location=location, reason=assessment["verdict"]["reason"])
+
+
 def review_in_context(key, payload, question, submit, parse):
     """Reuse the exact prior reviewer turn, including its native tool call, if any."""
     def read(call_key, exchange):

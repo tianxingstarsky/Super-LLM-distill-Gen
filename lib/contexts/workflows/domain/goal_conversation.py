@@ -36,7 +36,7 @@ def freeze_conversation(coaching):
                 or not re.fullmatch("[0-9a-f]{64}", turn["source"]) or turn["source"] in sources):
             raise ValueError("invalid_goal_coaching_turn")
         sources.add(turn["source"])
-    return {"version": 2, "coaching": deepcopy(coaching), "digest": _digest(coaching),
+    return {"version": 2, "tool_history": 1, "coaching": deepcopy(coaching), "digest": _digest(coaching),
             "complete_reason": COMPLETE_REASON_V1, "confirm_repair": CONFIRM_REPAIR_V1,
             "repair_quotes": REPAIR_QUOTES_V1, "confirm_passage": CONFIRM_PASSAGE_V1}
 
@@ -45,11 +45,62 @@ def _pair(question, reply):
     return ({"role": "user", "content": question}, {"role": "assistant", "content": reply})
 
 
+def _outcome(attempt, revised, stop):
+    result = {"case_outcome": "returned_for_revision" if revised else stop}
+    if revised and (edit := attempt.get("revision", {}).get("passage_edit")):
+        result["applied_edit"] = edit
+    if delivery := attempt.get("delivery"):
+        # This observation came from a separate blind check, not a call by the lead.
+        result["delivery"] = {key: delivery[key] for key in ("status", "passed", "raw_response")
+                              if key in delivery}
+    return result
+
+
+def review_history_messages(attempts, *, stop=None, version=2, tool_history=True):
+    """Replay the lead's own turns. Without a stop the next revision is awaiting review."""
+    messages = []
+    for index, attempt in enumerate(attempts):
+        observation = attempt["observation"]
+        details = observation.get("response_details") or {}
+        native = tool_history and "leader_turns" in details
+        # A dispute can have both real submissions but no adopted action. Keep the
+        # exchange and its unresolved outcome, never turn it into an approval.
+        submitted = observation.get("status") == "observed" and observation.get("action")
+        disputed = native and observation.get("status") == "disputed" and stop is not None
+        if not (submitted or disputed):
+            continue
+        revised = stop is None or index + 1 < len(attempts)
+        outcome = _outcome(attempt, revised, stop)
+        if not native:
+            # Keep frozen dialogue snapshots byte-compatible. JSON-only reviewers also
+            # answered in text and have no tool ids to replay.
+            dialogue = [m for m in attempt["payload"]["messages"] if m["role"] in {"user", "assistant"}]
+            if version < 2:
+                prior = {"previous_candidate": dialogue, "case_outcome": stop}
+            else:
+                prior = {"previous_candidate": review_document(dialogue), **outcome}
+                if "applied_edit" in prior and stop is not None:
+                    prior["subsequent_outcome"] = stop
+            messages.extend(_pair(_encode(prior), _encode(observation["raw_response"])))
+            continue
+        turns = details["leader_turns"]
+        calls = turns[-1].get("tool_calls") if turns else None
+        if not calls or len(calls) != 1 or not calls[0].get("id"):
+            continue
+        # Intermediate tool receipts are already paired. Only the last submission awaited
+        # the workflow outcome when this request was checkpointed.
+        messages.append(deepcopy(details["leader_request"]))
+        messages.extend(deepcopy(turns))
+        messages.append({"role": "tool", "tool_call_id": calls[0]["id"], "content": _encode(outcome)})
+    return messages
+
+
 class GoalConversation:
     """One lead thread per goal, rebuilt from ordered receipts. Never nest production_context."""
 
     def __init__(self, frozen):
         self.version = frozen["version"]
+        self.tool_history = frozen.get("tool_history") == 1
         self.seed = frozen["digest"]
         self.taught = len(frozen["coaching"]["turns"])
         self.seen = self.size = 0
@@ -66,31 +117,17 @@ class GoalConversation:
         self.failures.append(event)
 
     def remember(self, audit):
-        # A submitted check can still fail delivery. Keep the observed outcome alongside the
-        # decision. An unresolved or malformed submission isn't an assistant demonstration.
-        pairs = []
-        for index, attempt in enumerate(audit["attempts"]):
-            observation = attempt["observation"]
-            if observation.get("status") != "observed" or not observation.get("action"):
-                continue
-            dialogue = [m for m in attempt["payload"]["messages"] if m["role"] in {"user", "assistant"}]
-            prior = {"previous_candidate": dialogue, "case_outcome": audit["stop"]}
-            if self.version >= 2:
-                prior["previous_candidate"] = review_document(dialogue)
-                if index + 1 < len(audit["attempts"]):
-                    prior["case_outcome"] = "returned_for_revision"
-                    if edit := attempt.get("revision", {}).get("passage_edit"):
-                        prior["applied_edit"] = edit
-                        prior["subsequent_outcome"] = audit["stop"]
-                if delivery := attempt.get("delivery"):
-                    prior["delivery"] = {key: delivery[key] for key in ("status", "passed", "raw_response")
-                                         if key in delivery}
-            pairs.extend(_pair(_encode(prior), _encode(observation["raw_response"])))
-        if not pairs:
+        exchange = review_history_messages(audit["attempts"], stop=audit["stop"],
+                                           version=self.version, tool_history=self.tool_history)
+        if not exchange:
             return
+        if self.tool_history:
+            # Include native reasoning, provider state and function arguments in the window.
+            size = len(json.dumps(exchange, ensure_ascii=False).encode())
+        else:
+            size = sum(len(message["content"].encode()) for message in exchange)
         self.seen += 1
-        size = sum(len(message["content"].encode()) for message in pairs)
-        self.history.append((size, _digest(pairs), pairs))
+        self.history.append((size, _digest(exchange), exchange))
         self.size += size
         # Bound working memory in long runs. Evict only entire cases, including all revisions.
         # Original messages and decisions remain in the authenticated review receipts.
@@ -109,8 +146,12 @@ class GoalConversation:
         if available is not None:
             available -= sum(len(m["content"].encode()) for m in messages)
         retained = []
+        accounted_tools = False
         for size, _, exchange in reversed(self.history):
             if available is not None:
+                if self.tool_history and not accounted_tools and any(m["role"] == "tool" for m in exchange):
+                    available -= 1024
+                    accounted_tools = True
                 # Account for the continuity object of each tool message too.
                 available -= size + 3 * len(exchange)
                 if available < 0:

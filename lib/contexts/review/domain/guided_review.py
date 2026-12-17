@@ -1,11 +1,13 @@
 """Evidence-bound hints and final-body approval for opt-in native generation."""
 from copy import deepcopy
+from math import ceil
 import re
 
 from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
+from lib.contexts.workflows.contracts import apply_selected_passage
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
@@ -137,6 +139,22 @@ def checks_grounded(messages, checks):
     return _grounded_in_turns(review_document(messages), checks)
 
 
+def decision_conflict(assessment, config, payload):
+    """Explain a blocked decision without changing the assessment or inventing evidence."""
+    verdict = assessment["verdict"]
+    if not verdict["keep"]:
+        return None
+    if not accepted(verdict) or min(verdict["scores"].values()) / 5 < config["score_threshold"]:
+        # Report the actual conflict rather than echoing the whole assessment.
+        minimum = max(4, ceil(5 * config["score_threshold"]))
+        return {"action": assessment["action"], "minimum_per_dimension": minimum,
+                "below_minimum": {k: v for k, v in verdict["scores"].items() if v < minimum},
+                "unconfirmed": [k for k in ("grounded", "reasoning_valid") if not verdict[k]]}
+    if not _grounded_in_turns(payload["candidate"]["turns"], assessment["checks"]):
+        return {"action": assessment["action"], "unresolved_references": assessment["checks"]}
+    return None
+
+
 def _grounded_in_turns(document, checks):
     turns = {turn["turn"]: turn for turn in document}
     if not turns or set(turns) != {check["turn"] for check in checks}:
@@ -164,7 +182,8 @@ def _repair_fragments(raw, turns):
             for ref, text in turn[channel].items() if text.strip()}
 
 
-def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False):
+def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False,
+                               resolve_anchor=False, evidence=None, facts=""):
     """Ask for unresolved references only. A missing decision or test is not a citation error."""
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
         return None
@@ -199,6 +218,11 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair
         correction, = raw["correction"]
         turn = next((t for t in turns if t["turn"] == correction["turn"]), None)
         if turn:
+            if resolve_anchor:
+                prior = [t["user"] for t in turns if t["turn"] <= turn["turn"]]
+                if not _anchor_source(correction["anchor"], ("".join(u.values()) for u in prior), evidence, facts):
+                    fields["correction_anchor"] = {"type": "string", "enum": [
+                        *(key for user in prior for key, text in user.items() if text.strip()), ""]}
             originals = ["".join(turn[k].values()) for k in ("answer", "reasoning")]
             for field in ("defect", "retain"):
                 quote = correction[field]
@@ -217,6 +241,14 @@ def complete_evidence(raw, turns, schema, patch):
         raise ValueError("invalid_evidence_completion")
     completed = deepcopy(raw)
     for key, value in patch.items():
+        if key == "correction_anchor":
+            correction, = completed["correction"]
+            quote = next((t["user"][value] for t in turns
+                          if t["turn"] <= correction["turn"] and value in t["user"]), None)
+            if not quote:
+                raise ValueError("ungrounded_repair_anchor")
+            correction["anchor"] = quote
+            continue
         if key in ("correction_retain", "correction_defect"):
             quote = _repair_fragments(raw, turns).get(value)
             if not quote:
@@ -233,6 +265,17 @@ def complete_evidence(raw, turns, schema, patch):
 
 def answer_positions(messages):
     return [i for i, m in enumerate(messages) if m["role"] == "assistant" and not m.get("tool_calls")]
+
+
+def _anchor_source(anchor, users, evidence, facts):
+    if not anchor.strip():
+        return None
+    if facts and anchor in facts:
+        return "confirmed_facts"
+    if any(anchor in message for message in users):
+        return "user"
+    if anchor in ((evidence or {}).get("teacher_evidence") or ""):
+        return "evidence"
 
 
 def next_hint(target, row, observation, evidence, *, facts=""):
@@ -254,15 +297,8 @@ def next_hint(target, row, observation, evidence, *, facts=""):
         return None
     anchor = focus["anchor"]
     users = [m["content"] for m in messages[:index] if m["role"] == "user"]
-    if not anchor.strip():
-        return None
-    if facts and anchor in facts:
-        origin = "confirmed_facts"
-    elif any(anchor in message for message in users):
-        origin = "user"
-    elif anchor in ((evidence or {}).get("teacher_evidence") or ""):
-        origin = "evidence"
-    else:
+    origin = _anchor_source(anchor, users, evidence, facts)
+    if not origin:
         return None
     hint = {"turn": focus["turn"], "index": index, "origin": origin, "anchor": anchor,
             "preserve": focus["retain"]}
@@ -291,14 +327,19 @@ def _matches_passage_receipt(attempt, before, after):
     field = edit["field"]
     focus = attempt["observation"]["focus"]
     old, new = edit["change"]["old_text"], edit["change"]["new_text"]
-    if (field not in ("content", "reasoning_content") or not old.strip() or not new.strip()
-            or old != focus["defect"] or old != attempt["hint"]["passage"]
+    hint = attempt["hint"]
+    if (field not in ("content", "reasoning_content") or not old.strip()
+            or hint["passage"] != focus["defect"] or hint["preserve"] != focus["retain"]
             or edit["before"] != digest(before) or edit["after"] != digest(after)):
         return False
-    retain = focus["retain"]
-    return (old != new and before[field].count(old) == 1 and retain.strip()
-            and any(retain in before[k] and retain in after[k] for k in ("content", "reasoning_content"))
-            and after == {**before, field: before[field].replace(old, new, 1)})
+    if "expanded_from" in edit:
+        if edit["expanded_from"] != focus["defect"] or old == focus["defect"]:
+            return False
+    elif old != focus["defect"]:
+        return False
+    replay, _ = apply_selected_passage(before, hint, field, old, new,
+                                        omit_duplicate=edit.get("omit_duplicate") is True)
+    return bool(focus["retain"].strip()) and replay == after
 
 
 def guided_release_valid(row, payload, config):

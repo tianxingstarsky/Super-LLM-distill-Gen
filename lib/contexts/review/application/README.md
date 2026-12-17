@@ -1,6 +1,6 @@
 # 审核用例
 
-`review_dialogue.py` 在将反馈交给作者之前处理同稿证据分歧。保留完整首评、追问、最终提交和失败状态。只有最终有效判断进入已有评审流程。提交不全、分歧未解均不能作为成功经验。
+`review_dialogue.py` 在将反馈交给作者之前处理同稿证据分歧。新目标的 `decide_in_conversation` 在原对话中核对提交与评分的冲突，保留每次助手调用和实际工具回执。原来的 `review_in_context` 继续服务旧任务和普通 JSON 通道。只有最终有效判断进入已有评审流程。提交不全、分歧未解均不能作为成功经验。见[实际调度和记录](../../../../docs/architecture/agent-scheduling.md#遇到分歧时保留什么)。
 
 `ReviewGuidedAnswer` 负责可选的逐稿引导。它通过已有审核端口保存每一稿、定位有依据的修正点，并在重答后重新检查所有轮次。接入点为 `ReviewCandidate`。批量收尾由 `ReviewGeneratedCollections` 验证收据，不再次调用评审。领域规则见 `../domain/guided_review.py`，回归见 `tests/test_guided_review.py`。
 

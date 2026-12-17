@@ -26,11 +26,14 @@ class OptimizeNativeSft:
             session = self.port.recover_edit_session(author.get("reasoning_call") or {}, native["author_session_sha256"])
         if not session:
             return {"issue": "passage_author_session_missing"}
-        skill = self.recipe["production_lead"]["goal"]["preservation"]
+        goal = self.recipe["production_lead"]["goal"]
+        skill = goal["preservation"]
+        allow_expansion = goal.get("conversation", {}).get("tool_history") == 1
         try:
             channel, messages = prepare_passage(skill, session, current, hint)
-            turn = self.port.edit_passage([identity, skill["sha256"]], session, messages, passage_tool())
-            edit = apply_passage(current, hint, channel, turn)
+            tool = passage_tool(allow_expansion=allow_expansion)
+            turn = self.port.edit_passage([identity, skill["sha256"]], session, messages, tool)
+            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion)
         except ValueError as error:
             return {"issue": "passage_revision_unavailable", "reason": str(error)}
         if edit.get("issue"):

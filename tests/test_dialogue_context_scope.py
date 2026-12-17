@@ -2,7 +2,6 @@
 from copy import deepcopy
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +9,7 @@ from lib.bootstrap.workflow_execution import workflow_execution
 from lib.contexts.workflows.application.native_generation import generate_native_turn
 from lib.contexts.workflows.contracts import training_record
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
+from lib.contexts.workflows.domain.model_request import NodeModelRequest
 from lib.contexts.workflows.infrastructure.generation_adapter import CheckpointedGenerationAdapter
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
@@ -87,8 +87,9 @@ def test_new_guided_facts_workflow_isolates_answer_check_without_tools(tmp_path)
     worker = make_worker(tmp_path, RecordedNativeAuthor({}), facts=facts, guided=True)
     assert worker.recipe["review_repair"]["paired_answers"]
     system = worker.recipe["guided_review"]["delivery"]
-    request = SimpleNamespace(prompt_id="workflow.review_score", instruction=system,
-                              data={"assessment": "answer_delivery", "candidate": {"turns": []}})
+    request = NodeModelRequest(key="delivery", role="generation", model_stage="review",
+                               prompt_id="workflow.review_score", instruction=system,
+                               data={"assessment": "answer_delivery", "candidate": {"turns": []}})
     sent = CheckpointedModelRequest(worker, {}).messages(None, request)
     assert [m["role"] for m in sent] == ["system", "user"]
     assert sent[0]["content"].startswith(system) and sent[0]["content"].count(facts) == 1

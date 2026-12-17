@@ -78,6 +78,42 @@ def _public_rule_source(after_reference, visible_messages):
     return None
 
 
+_COUNT_NOUNS = {
+    "cup": "杯子", "box": "箱", "item": "件", "order": "订单", "ticket": "票",
+    "package": "包裹", "bottle": "瓶", "seat": "座位", "book": "本书",
+}
+
+
+def _user_system_observation(before, after, visible_messages):
+    """Resolve a business count only from the user's actual statement.
+
+    The count and object belong to the same system report. Neither a matching
+    number elsewhere nor an earlier assistant's guess establishes ownership.
+    """
+    if not re.fullmatch(r"\s*(?:the\s+)?(?:(?:inventory|warehouse|booking|order)\s+)?", before, re.I):
+        return None
+    count = re.fullmatch(r"\s*(?:that\s+)?([0-9]+)\s+([a-z]+)\s*", after, re.I)
+    if not count:
+        return None
+    value, noun = count[1], count[2].casefold()
+    unit = _COUNT_NOUNS.get(noun.removesuffix("es") if noun == "boxes" else noun.removesuffix("s"))
+    if not unit:
+        return None
+    for index in reversed(range(len(visible_messages))):
+        message = visible_messages[index]
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            return None
+        report = re.search(
+            rf"\bsystem\s+(?:shows|lists|records|reports|says|has)\s+{value}\s+{noun}\b"
+            rf"|系统(?:里|中)?(?:显示|记录|登记|有)(?:共有|有)?\s*{value}\s*[个张份]?\s*{unit}",
+            content, re.I)
+        return (index, report) if report else None
+    return None
+
+
 def _visible_style_setting(value, visible_messages):
     # A quoted example or an assistant's earlier guess does not establish a
     # current instruction. Only explicit positive user/system instructions do.
@@ -97,7 +133,7 @@ def _visible_style_setting(value, visible_messages):
 
 def native_instruction_scope_evidence(text, visible_messages, *, public_task_rules=False,
                                       environment_version=None, field="reasoning",
-                                      public_system_positions=()):
+                                      public_system_positions=(), scope_version=1):
     """Classify bounded references; uncertain ownership is unresolved, never passed.
 
     This is an observable scope check, not general semantic quality assessment.
@@ -120,6 +156,7 @@ def native_instruction_scope_evidence(text, visible_messages, *, public_task_rul
             clause = text[clause_start:clause_end]
             classification, basis, disposition = "private_execution_field", "private_execution_marker", "block"
             source_index = None
+            observation = None
             if pattern is _STYLE_SETTING:
                 source_index = _visible_style_setting(match["value"], visible_messages)
                 if source_index is not None:
@@ -135,6 +172,10 @@ def native_instruction_scope_evidence(text, visible_messages, *, public_task_rul
                 source_index = _public_rule_source(claimed_rule, visible_messages)
                 if source_index is not None:
                     classification, basis, disposition = "public_task_rule", "quoted_visible_system_rule", "observe"
+                elif (scope_version == 2 and match[0].lower().endswith("says")
+                      and (observation := _user_system_observation(before, after, visible_messages))):
+                    source_index, report = observation
+                    classification, basis, disposition = "task_observation", "user_reported_system_count", "observe"
                 elif public_notes and not re.search(
                         r"\b(?:hidden|private|internal|developer)\b|隐藏|私有|内部|开发者", clause, re.I):
                     # The application authenticated and exports these actual
@@ -172,6 +213,8 @@ def native_instruction_scope_evidence(text, visible_messages, *, public_task_rul
                 "scope_quote": clause}
             if source_index is not None:
                 finding["visible_message_index"] = source_index
+            if observation:
+                finding.update(visible_start=report.start(), visible_end=report.end(), visible_quote=report[0])
             findings.append(finding)
     return sorted(findings, key=lambda finding: finding["reference_start"])
 
@@ -197,11 +240,11 @@ def native_instruction_leakage(reasoning, visible_messages, *, public_task_rules
                                public_system_positions=()):
     """Do not ban technical discussion explicitly present in the real dialogue."""
     if scope_version is not None or public_system_positions:
-        if scope_version is not None and (type(scope_version) is not int or scope_version != 1):
+        if scope_version is not None and (type(scope_version) is not int or scope_version not in (1, 2)):
             raise ValueError("invalid_native_instruction_scope_version")
         return [finding for finding in native_instruction_scope_evidence(reasoning, visible_messages,
             public_task_rules=public_task_rules, environment_version=environment_version, field=field,
-            public_system_positions=public_system_positions)
+            public_system_positions=public_system_positions, scope_version=scope_version)
             if finding["disposition"] == "block"]
     if not isinstance(reasoning, str):
         return []

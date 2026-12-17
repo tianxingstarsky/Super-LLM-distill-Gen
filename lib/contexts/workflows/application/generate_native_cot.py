@@ -125,7 +125,7 @@ class GenerateNativeCot:
             task[NATIVE_EXECUTION_STATE] = execution_state
         instruction_scope_version = self.recipe.get("native_instruction_scope_version")
         if instruction_scope_version is not None and (
-                type(instruction_scope_version) is not int or instruction_scope_version != 1):
+                type(instruction_scope_version) is not int or instruction_scope_version not in (1, 2)):
             raise ValueError("invalid_native_instruction_scope_version")
         config = self.recipe["node_generation"][self.stage]
         guidance = style.get("instruction", "")
@@ -218,12 +218,14 @@ class GenerateNativeCot:
             issues.append(surface)
         environment_version = execution_state["version"] if execution_state is not None else None
         scope_evidence = []
-        if instruction_scope_version == 1:
+        if instruction_scope_version is not None:
             scope_evidence = native_instruction_scope_evidence(reasoning, prompt,
+                scope_version=instruction_scope_version,
                 public_system_positions=public_note_positions,
                 environment_version=environment_version)
             if execution_state is not None:
                 scope_evidence.extend(native_instruction_scope_evidence(answer, prompt,
+                    scope_version=instruction_scope_version,
                     public_system_positions=public_note_positions,
                     environment_version=environment_version, field="answer"))
             leakage = [finding for finding in scope_evidence if finding["disposition"] == "block"]

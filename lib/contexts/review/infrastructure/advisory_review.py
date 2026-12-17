@@ -121,6 +121,12 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     identity = {"payload": payload}
     if examples:
         identity["review_examples"] = examples
+    if goal and not delivery and goal.get("verify_decision"):
+        identity["verify_decision"] = goal["verify_decision"]
+        if prior_attempts:
+            identity["revision_trace"] = digest([a["observation"].get("response_details", {}).get("leader_turns")
+                                                 for a in prior_attempts])
+            examples = {**examples, "leader_attempts": prior_attempts}
     if pair:
         identity.update(preference_review_version=1, candidate_id=row["id"],
                         template=runtime.recipe["node_prompt_templates"]["preference"]["workflow.preference_design_check"])

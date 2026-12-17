@@ -16,6 +16,65 @@ def mock_llm_server():
     yield  # The director, authors and reviewers are injected.
 
 
+def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching():
+    from lib.contexts.workflows.api import propose_lead_coaching
+    from lib.contexts.workflows.domain.goal_conversation import (
+        GoalConversation, freeze_conversation, review_history_messages,
+    )
+    from lib.model_protocols import _paired_tools
+
+    def submit(identifier, name, arguments):
+        return {"role": "assistant", "content": "", "reasoning_content": "核对计算。" * 80,
+                "tool_calls": [{"type": "function", "id": identifier,
+                                "function": {"name": name, "arguments": arguments}}]}
+
+    first = {"role": "user", "content": "检查 8 × 7 = 54。"}
+    turns = [
+        {"role": "assistant", "content": "乘积有误。"},
+        {"role": "system", "content": "请提交核查结果。"},
+        submit("a", "submit_guided_review", '{"action": "repair"}'),
+        {"role": "tool", "tool_call_id": "a", "content": "请补充证据。"},
+        submit("b", "complete_review_evidence", '{"check_1": "A1.1"}'),
+    ]
+    edit = {"old": "54", "new": "56"}
+    initial = {"revision": {"passage_edit": edit}, "observation": {"status": "observed", "action": "repair",
+        "response_details": {"leader_request": first, "leader_turns": turns}}}
+    before = review_history_messages([initial])
+    assert before[:-1] == [first, *turns]
+    assert before[-1]["tool_call_id"] == "b"
+    assert json.loads(before[-1]["content"]) == {"case_outcome": "returned_for_revision", "applied_edit": edit}
+
+    revised = {"role": "user", "content": "检查 8 × 7 = 56。"}
+    check = submit("c", "submit_guided_review", '{"action": "check"}')
+    final = {"observation": {"status": "observed", "action": "check",
+                            "response_details": {"leader_request": revised, "leader_turns": [check]}},
+             "delivery": {"status": "observed", "passed": True,
+                          "response_details": {"leader_turns": [submit("blind", "submit_answer_delivery", "{}")]}}}
+    audit = {"target": "sft", "attempts": [initial, final], "stop": "accepted"}
+    frozen = freeze_conversation(None)
+    thread = GoalConversation(frozen)
+    thread.remember(audit)
+    replay = thread.messages(frozen)
+    _paired_tools(replay)
+    assert replay[:-1] == [*before, revised, check]
+    assert replay[-1]["tool_call_id"] == "c"
+    assert json.loads(replay[-1]["content"]) == {
+        "case_outcome": "accepted", "delivery": {"status": "observed", "passed": True}}
+    assert not thread.messages(frozen, available=2048)
+    recipe = {"production_lead": {"version": 2, "goal": {"objective": "核对计算", "conversation": frozen}}}
+    transcript = []
+    propose_lead_coaching(recipe, [("sft", {"guided_review": audit, "status": "eligible"})],
+                          thread.snapshot(), lambda messages: transcript.extend(messages) or "复算后判断。")
+    assert transcript[1:-1] == replay
+
+    dispute = {"observation": {"status": "disputed", "response_details": {
+        "leader_request": first, "leader_turns": turns}}}
+    unresolved = review_history_messages([dispute], stop="review_disputed")
+    assert unresolved[:-1] == [first, *turns]
+    assert json.loads(unresolved[-1]["content"]) == {"case_outcome": "review_disputed"}
+    assert not review_history_messages([dispute], stop="review_disputed", tool_history=False)
+
+
 class Workshop(DirectorResponder):
     def __init__(self):
         super().__init__()

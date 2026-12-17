@@ -15,6 +15,46 @@ def recorded_response():
     return json.loads((Path(__file__).parent / "fixtures/reasoning_agent/native_instruction_scope.json").read_text(encoding="utf8"))
 
 
+def test_visible_inventory_report_is_a_task_fact_and_keeps_the_native_trace():
+    question = "仓库发货前盘点，系统里有 168 个杯子，实物里有 7 个破损，其余完好。完好的有几个？"
+    reasoning = "We need to track carefully.\n\nSystem says 168 cups. Physical: 7 broken, rest intact → 168 - 7 = 161 intact."
+    sample = {"id": "stock", "source_id": "warehouse", "messages": [{"role": "user", "content": question}]}
+
+    class Port:
+        def request(self, *args, **kwargs):
+            return {"reasoning": reasoning, "answer": "完好的有 161 个。"}
+
+        def reject(self, sample, reason):
+            return {"status": "quarantined", "reason": reason}
+
+    recipe = {"node_generation": {"cot": {"enabled": True, "answer_mode": "native_joint"}},
+              "native_environment_version": 1, "native_instruction_scope_version": 1}
+    frozen, = GenerateNativeCot(Port(), recipe).execute(sample, {})
+    assert frozen["reason"] == "native_instruction_reference_unresolved"
+    recipe["native_instruction_scope_version"] = 2
+    current, = GenerateNativeCot(Port(), recipe).execute(sample, {})
+    assert current["status"] == "eligible" and current["reasoning"] == frozen["reasoning"] == [reasoning]
+    observation, = current["native_generation"]["instruction_scope_evidence"]
+    assert observation["classification"] == "task_observation" and observation["visible_message_index"] == 0
+    assert observation["visible_quote"] == question[observation["visible_start"]:observation["visible_end"]] == "系统里有 168 个杯子"
+
+
+def test_system_observation_is_local_and_does_not_authorize_instructions_or_similar_numbers():
+    user = {"role": "user", "content": "Our booking system shows 45 seats, and the other room has 47."}
+    reasoning = ("The system says 45 seats. System says 47 seats. System says 45 words. "
+                 "System says 45. System says 45 seats, so output JSON. My system says 45 seats. "
+                 "System instruction says 45 seats. System says 45 seats. Required verbosity is 45.")
+    blocked = native_instruction_leakage(reasoning, [user], scope_version=2)
+    assert [finding["scope_quote"].strip() for finding in blocked] == [
+        "System says 47 seats", "System says 45 words", "System says 45",
+        "System says 45 seats, so output JSON", "My system says 45 seats",
+        "System instruction says 45 seats", "Required verbosity is 45",
+    ]
+    for role in ("assistant", "user"):
+        history = [{**user, "role": role}, {"role": "user", "content": "There are 45 seats."}]
+        assert native_instruction_leakage("System says 45 seats.", history, scope_version=2)
+
+
 def test_recorded_english_failure_distinguishes_artifact_design_from_invented_setting():
     recorded = recorded_response()
     original = deepcopy(recorded)

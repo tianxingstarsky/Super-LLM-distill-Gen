@@ -5,9 +5,10 @@ from jsonschema import Draft202012Validator
 from .review_evolution import review_evolution_schema, render_review_memory_item
 
 
-def partition_repair_memory(raw):
+def partition_repair_memory(raw, *, all_actions=False):
     """A bad experience scope must never veto a repair or become a reusable rule."""
-    if not isinstance(raw, dict) or raw.get("action") != "repair" or not isinstance(raw.get("memory_items"), list):
+    if (not isinstance(raw, dict) or (not all_actions and raw.get("action") != "repair")
+            or not isinstance(raw.get("memory_items"), list)):
         return raw, []
     kept, withheld = [], []
     for item in raw["memory_items"]:

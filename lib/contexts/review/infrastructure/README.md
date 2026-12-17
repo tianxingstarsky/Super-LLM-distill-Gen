@@ -1,5 +1,7 @@
 # 审核持久化
 
+新目标由 `advisory_review.py` 绑定当前稿、对话摘要和返修记录，`review_evolution_request.py` 只发送一份历史。领导上一次真实请求和后续往来分别保存在 `response_details.leader_request` 与 `leader_turns`，不把历史工具参数写进助手正文。补交引文、确认、原位核实都使用已有请求检查点。验收见 `tests/test_guided_review.py` 与 `tests/test_workflow_production_lead.py`。
+
 新目标的局部返稿会在同一领导会话加载保留成果的技能和示范。若放行提交含额外说明，`confirm_passage_submission` 只对已经完整提交的决定做一次布尔确认，仍需满足原有评分和证据条件。普通首评、旧任务和独立末答检查不走此确认。
 
 新目标任务若返修引文无法逐字定位，可与原有证据补交合并为一次请求。领导从同一助手轮的原生推导或正式答案选择片段编号，程序按原稿取回内容。空编号、跨轮编号或找不到的片段不能通过。决定、评分、用户原话和有效引文保持原样。

@@ -1,5 +1,6 @@
 """Give existing reviewers a batch view and route bounded interventions during production."""
 from copy import deepcopy
+from lib.contexts.review.contracts import project_tool_ids
 
 from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
@@ -21,7 +22,7 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect):
         raise ValueError("goal_conversation_receipts_mismatch")
     messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1},
                 *thread.messages(frozen), {"role": "user", "content": LEAD_TRANSFER_V1}]
-    response = reflect(messages)
+    response = reflect(project_tool_ids(messages))
     if not isinstance(response, str) or not response.strip():
         raise ValueError("empty_lead_coaching")
     return {"version": 1, "status": "trial", "parent": frozen["digest"],
@@ -52,10 +53,13 @@ class LeadProduction:
             conversation=goal.get("conversation"),
             goals=(self.recipe.get("production") or {}).get("goals"))
 
-    def review_dialogue(self, client, role, prepared, tools=()):
+    def review_dialogue(self, client, role, prepared, tools=(), *, prior_attempts=()):
         if self.progress.conversation:
-            available = self.port.history_capacity(client, role, prepared, tools)
-            return self.progress.conversation.messages(self.policy["goal"]["conversation"], available=available)
+            from ..domain.goal_conversation import review_history_messages
+            current = review_history_messages(prior_attempts)
+            available = self.port.history_capacity(client, role, [*prepared, *current], tools)
+            history = self.progress.conversation.messages(self.policy["goal"]["conversation"], available=available)
+            return [*history, *current]
         return []
 
     def delivery(self, *, final=False):

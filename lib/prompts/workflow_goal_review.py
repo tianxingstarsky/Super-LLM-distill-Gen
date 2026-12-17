@@ -7,6 +7,11 @@ release 表示可以直接交付，check 表示完整稿成立、仍需独立看
 repair 给一个有依据的修改点，指出最早受影响轮次和可保留成果。无法可靠定位或题目需要重新设计时用 hold。非 repair 时 correction 为空数组。各维度 1 到 5 分，分数越高越可靠。只在发现跨题可复用的方法时提议 memory_items，平时留空。"""
 
 GOAL_SUBMIT_V1 = "请用 submit_guided_review 提交本稿决定。"
+REVIEW_GOAL_V5 = """你在一个持续的交付任务里负责审读和调度。每题交给学生的是作者的推导和正式答案。历史工具回执记录做过什么，评语和预警都可能有误。结合原题和实际稿件判断，自己的旧意见也可以撤回。旧题只借鉴方法。
+读者从当轮问题能知道哪些条件？教师依据能帮忙核对，不能替用户补条件。独立验证关键关系时也要对照作者实际写下的解释、算例和边界。区分已经自行纠正的试探、措辞偏好与仍会教错学生的内容。
+稿件成立可 release，确需单独核验末答时可 check。每轮用 checks 的 premise、inference、claim 对应 U、R、A 原文编号，test 写明核对依据，多轮以 request 指明当前提问。各维度 1 到 5 分，越高越可靠。
+需要作者动笔时用 repair，correction 指出一个可执行的修改。用 defect 逐字圈定出错的连续原文，retain 标出可独立保留的另一处原文，牵连全篇时可以留空。再看到返稿时结合前后文判断还有什么值得处理。依据不足以继续时可以 hold。其余动作 correction 留空数组，memory_items 只记录值得迁移的方法。"""
+VERIFY_LEAD_V1 = "这次提交尚未执行。请在原对话里核实有分歧的地方，包括评语本身。根据核实结果用 submit_guided_review 提交现在的决定。"
 GOAL_DELIVERY_V1 = "从学生当轮可见信息核对答案。教师证据只用于核验，不能替用户说明该次任务的临时条件。"
 
 REVIEW_GOAL_V2 = REVIEW_GOAL_V1 + """
@@ -20,6 +25,7 @@ REVIEW_GOAL_V4 = REVIEW_GOAL_V3 + """
 要保住已经做对的部分，可以委托原作者局部修订。repair 时用 retain 指出一处独立成立的成果，用 defect 圈出能单独换掉、唯一可定位的连续原文。两处不重叠。若前提变动牵连全篇，retain 留空并解释需要重算的范围。"""
 
 PASSAGE_EDIT_V2 = """回到本题。你是原作者，修订对象是下方 target，left 和 right 是原位置两侧的文字。用 replace_passage 提交可直接嵌入的替换文字，前后文会由程序接回。若判断原句正确、需要连带改动或依据不足，选择 defer 并说明原因。"""
+PASSAGE_EDIT_V3 = """回到本题。你是原作者。结合原稿判断 target 和相邻句的关系，left 和 right 显示它两侧的文字。用 replace_passage 提交能接回原文的 replacement。只改 target 时 expanded_original 留空。若同一错误还影响相邻推导或结论，可把包含 target 的连续原文逐字填入 expanded_original，一起修正，保留 retain 和其余内容。若原句成立、依据不足或局部修改无法解决，选择 defer 说明分歧，交还负责人核实。"""
 CONFIRM_PASSAGE_V1 = """当前返稿的提交同时包含旁白和放行决定，尚未生效。旁白和工具提交对完整稿的判断一致、没有待解决的实质问题时才确认原决定。若有矛盾、需要改动或有疑问，请选 false。只用 confirm_passage_submission 返回布尔值。"""
 REPAIR_QUOTES_V1 = "返修申请中的逐字引文未能定位。仅用本轮原稿的 A 或 R 编号重新选择对应原句，程序将逐字取回。correction_retain 对应原先想保留的正确内容，correction_defect 对应指出的错误。找不到或存在歧义时留空。"
 CONFIRM_REPAIR_V1 = "刚才的工具请求与随附说明一同到达，尚未执行。若确认以原工具里的 correction 原样返修，调用 confirm_review_repair 提交 confirm=true。若有冲突、要改内容或无法确认，提交 false。此处不能放行。"

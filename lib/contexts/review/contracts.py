@@ -7,6 +7,7 @@ from .domain.guided_review import freeze_guided_review, guided_review_summary, g
 from .domain.guided_review import next_hint as grounded_revision_hint
 from .domain.answer_delivery import delivery_document, delivery_schema, inspect_delivery, delivery_feedback, review_document
 from .domain.goal_review import goal_example
+from .domain.review_dialogue import project_tool_ids
 from .domain.generation_control_history import retire_generation_controls
 from .domain.claim_windows import validate_windowed_claim_audit, project_review_window_hints
 from .domain.consolidated_claim_review import (

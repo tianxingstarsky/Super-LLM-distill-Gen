@@ -7,7 +7,7 @@ import os
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
-from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V2, REVIEW_GOAL_V4
+from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V5, VERIFY_LEAD_V1
 
 
 def freeze_preservation_skill():
@@ -16,14 +16,15 @@ def freeze_preservation_skill():
     content = package.joinpath("SKILL.md").read_text(encoding="utf-8")
     pairs = json.loads(package.joinpath("dialogue.json").read_text(encoding="utf-8"))
     body = content.split("---", 2)[2].strip()
-    skill = {"version": "preserve-correct-work/2", "body": body, "pairs": pairs, "author": PASSAGE_EDIT_V2}
+    skill = {"version": "preserve-correct-work/2", "body": body, "pairs": pairs, "author": PASSAGE_EDIT_V3}
     return {**skill, "sha256": digest(skill)}
 
 
 def freeze_run_options(recipe, *, objective=None, goal_coaching=None):
     policy = freeze_production_lead(recipe)
     if objective:
-        policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V4,
+        policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V5,
+                          "verify_decision": VERIFY_LEAD_V1,
                           "preservation": freeze_preservation_skill()}
         recipe["review_repair"]["goal_review"] = 1
     if policy:

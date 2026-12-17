@@ -2,7 +2,7 @@
 
 `passage_revision.py` 负责从当前回答选择局部编辑范围，复用 `knowledge_reasoning_editor.py` 的原子替换校验。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。
 
-`goal_conversation.py` 冻结带教轮次，从领导的逐题决定和异常事件重建任务对话。它只负责角色顺序、整题保留与状态摘要。发包、收据持久化和长期经验采用各自沿用原入口。参见[连续带教](../../../../docs/architecture/agent-scheduling.md#在同一个目标里连续带教)。
+`goal_conversation.py` 冻结带教轮次，从领导的逐题决定和异常事件重建任务对话。新目标用 `tool_history=1` 启用 `review_history_messages`，同题返修与跨题恢复共用原始的领导请求、工具调用和回执。独立盲检只向领导提供核验结果。容量不足时按整题移出上下文，原收据仍可回查。已冻结的旧目标沿用原有历史与摘要。参见[连续带教](../../../../docs/architecture/agent-scheduling.md#在同一个目标里连续带教)。
 
 `production_goal.py` 解析可选目标，冻结任务配置，将指导员选中的条件绑定到原文行号。未来的对话规划只提供追问意图。目标动作和近期结果由 `production_lead.LeadProgress` 从各批收据重建。
 
@@ -139,6 +139,8 @@
 `dialogue_constraints.py` 在冻结 `dialogue_constraint_provenance_version=1` 的续轮请求中提供实际 user 消息索引。指导员同次选择 `user_constraint_refs`，程序将对应完整用户原话投影为 `active_constraints`，保存位置、内容摘要与历史摘要。助手来源、未知/重复索引和模型自行填写约束均拒绝；计划中的下一句尚未发生，不能提前成为来源。完整原话保留引用、否定与条件，但来源收据不证明用户认可引语或整份状态的语义正确。旧版本继续原合同；不增加模型调用。验证见 `tests/test_dialogue_constraint_sources.py`。
 
 `native_cot.py` 的 `native_instruction_scope_version=1` 对原生输出中的执行引用逐次记录作用对象：明确构造或传送的外部提示词为 `task_artifact`；公开规则引文需能定位实际 system 来源，数值篇幅要求需有真实用户／system 指令。明确自称遵守内部规则、私有执行字段与无依据数值元叙述仍阻断；来源未决单列 `native_instruction_reference_unresolved`，不冒充已确认泄露。只判断局部可观察引用，不认证整条语义质量，不因出现 API 或技术词豁免整段。无标记的冻结任务完全沿用旧校验；完整原生推理及逐字符证据均保留。验证：`test_native_instruction_scope.py`。
+
+新任务冻结 `native_instruction_scope_version=2`。用户原话中有业务系统的数量记录时，逐处核对 `System says` 后的数量和对象，记录 `task_observation` 及用户原文位置。判定只说明该句有可见来源，正确性仍由后续评审判断。系统命令、孤立数字和其他角色的猜测不能凭数字相同获得豁免。版本 1 及无标记的冻结记录保持原判。
 
 `dialogue_context.py` 在显式冻结 `dialogue_context_scope_version=1` 的任务中投影回答者上下文。仅 `kind=brief`、`synthetic=True` 且非人工资料的私有场景不进入回答知识；实际用户消息、公开资料片段和用户配置规则保留。创作简报、场景条件与指导员草稿仍供指导和审计使用，不替用户确认个人资源。文档、人工作品资料、导入对话及无版本标记的旧任务不变。投影是纯规则，由原生回答用例及普通回答请求适配器共用，不请求额外模型。
 
