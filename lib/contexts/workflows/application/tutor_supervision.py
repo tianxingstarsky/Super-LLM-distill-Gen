@@ -72,6 +72,7 @@ class SuperviseTutorBatch:
     compact = staticmethod(ReviewerSession.compact)
 
     def __init__(self, rows, read, question):
+        self.keep_history = True
         self.index = _index(rows)
         self.rows = rows
         self.total = len(rows)

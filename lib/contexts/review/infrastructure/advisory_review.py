@@ -1,4 +1,4 @@
-"""One durable advisory observation; never retry, repair, or grant eligibility."""
+"""One durable observation, including any clarification of a disputed source."""
 from copy import deepcopy
 import re
 
@@ -103,12 +103,17 @@ def review_once(runtime, target, row, evidence, instruction):
             identity["review_examples"] = runtime.recipe["preference_review_examples"]
     elif target != "sft" and runtime.recipe.get("non_sft_advisory_prompt"):
         identity["advisory_prompt"] = runtime.recipe["non_sft_advisory_prompt"]
+    dialogue = (runtime.recipe.get("production_lead") or {}).get("review_question") if (
+        lead and not delivery and not pair and target in {"sft", "multiturn"} and not control_context) else None
+    if dialogue:
+        identity["review_question"] = dialogue
     request_hash = digest(identity if len(identity) > 1 else payload)
     key = ["single_pass_advisory_review", target, request_hash]
     observation_key = ["single_pass_advisory_observation", target, request_hash]
 
     def observe():
         runtime.check_cancel()
+        details = {}
         try:
             if delivery:
                 from .review_evolution_request import request_answer_delivery
@@ -126,6 +131,10 @@ def review_once(runtime, target, row, evidence, instruction):
             elif evolving or dialogue_tool:
                 from .review_evolution_request import request_review_evolution
                 parsed, raw, details = request_review_evolution(runtime, key, role, payload, examples=examples)
+            elif dialogue:
+                from .review_evolution_request import request_json_review
+                parsed, raw, details = request_json_review(runtime, key, role, payload,
+                    lambda value: {"verdict": verdict(value)})
             else:
                 raw = request_with_control_suggestions(runtime, key, role, "workflow.review_score", payload,
                     control_context=control_context, model_stage="review", prompt_stage="review",
@@ -134,14 +143,23 @@ def review_once(runtime, target, row, evidence, instruction):
             return {"status": "invalid", "error": _safe_error(error, "advisory_response_invalid"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **({"response_details": deepcopy(error.response_details)}
-                       if (guided or evolving or dialogue_tool or pair_tool) and getattr(error, "response_details", None) else {})}
+                       if (guided or evolving or dialogue_tool or pair_tool or dialogue) and getattr(error, "response_details", None) else {})}
         except (ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
             return {"status": "unavailable", "error": _safe_error(error, "advisory_request_unavailable"),
-                    "request_sha256": request_hash, "request_key": deepcopy(key)}
+                    "request_sha256": request_hash, "request_key": deepcopy(key),
+                    **({"response_details": deepcopy(error.response_details)}
+                       if dialogue and getattr(error, "response_details", None) else {})}
         runtime.check_cancel()
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
+        conversation = details.get("review_dialogue")
+        if conversation:
+            checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
+                              checkpoint_sha256=digest(observation_key))
+            if conversation["outcome"] == "unresolved":
+                return {"status": "disputed", "checkpoint": checkpoint, "raw_response": raw,
+                        "response_details": details}
         if guided:
             checkpoint["candidate_sha256"] = digest(candidate)
             return {"status": "observed", "checkpoint": checkpoint, "raw_response": raw,
@@ -158,7 +176,7 @@ def review_once(runtime, target, row, evidence, instruction):
                     **({"submission_contract": payload["submission_contract"], "response_details": details}
                        if pair_tool else {})}
         try:
-            check = parsed["verdict"] if evolving or dialogue_tool else verdict(raw)
+            check = parsed["verdict"] if evolving or dialogue_tool or dialogue else verdict(raw)
         except ValueError as error:
             return {"status": "invalid", "error": _safe_error(error, "advisory_grade_invalid"),
                     "checkpoint": checkpoint, "raw_response": deepcopy(raw)}
@@ -166,7 +184,7 @@ def review_once(runtime, target, row, evidence, instruction):
                 "checkpoint": checkpoint, "raw_response": deepcopy(raw),
                 **({"task_notes": deepcopy(parsed["task_notes"]),
                     "memory_proposal": deepcopy(parsed["memory_proposal"])} if evolving else {}),
-                **({"response_details": details} if evolving or dialogue_tool else {})}
+                **({"response_details": details} if evolving or dialogue_tool or conversation else {})}
 
     result = runtime.checkpoint(observation_key, observe)
     if "production_context" in payload:

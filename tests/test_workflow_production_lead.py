@@ -127,6 +127,68 @@ def test_incomplete_grade_stays_quarantined_without_buying_another_at_packaging(
     assert coverage["unassessed"] == 1 and not coverage["approved"]
 
 
+@pytest.mark.parametrize("transport", ["tool", "json", "changed_score"])
+def test_source_dispute_keeps_reviewer_context_and_only_requests_missing_fields(tmp_path, transport):
+    from lib.bootstrap.workflow_execution import production_lead
+    from lib.contexts.review.infrastructure.advisory_review import review_once
+
+    seen, replies = [], []
+    first = grade(False, reason="8包、7件均未提供。", defect="每箱8包，每包7件。", anchor="多少件")
+    second = grade(True, reason="规格来自仓库约定，用户只问件数。", checks=[
+        dict(premise="U1.1", inference="R1.1", claim="A1.1", test="8×7=56")])
+    if transport != "json":
+        second.pop("retain")
+
+    class Reviewer(DirectorResponder):
+        api_format = "chat"
+        model_info = {"tools": transport != "json"}
+
+        def chat(self, messages, **options):
+            seen.append(messages)
+            return json.dumps(first if len(seen) == 1 else second)
+
+        def tool_turn(self, messages, tools, **options):
+            seen.append(messages)
+            tool, = tools
+            if len(seen) == 3:
+                assert tool["function"]["name"] == "complete_review_fields"
+                assert tool["function"]["parameters"]["required"] == ["retain"]
+                fields = {"retain": ""}
+                if transport == "changed_score":
+                    fields.update(correctness=1)
+            else:
+                fields = first if len(seen) == 1 else second
+            replies.append({"role": "assistant", "content": "", "reasoning_content": "核对报价来源。",
+                            "tool_calls": [{"id": f"call-{len(seen)}", "type": "function",
+                                "function": {"name": tool["function"]["name"], "arguments": json.dumps(fields)}}]})
+            return replies[-1]
+
+    runtime, *_ = make_run(tmp_path, writer=Reviewer(), review_repair={"mode": "auto", "guided_rounds": 1},
+                           node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}})
+    runtime.stage = "review"
+    runtime.production_lead = production_lead(runtime)
+    row = {"messages": [{"role": "user", "content": "整箱多少件？"},
+                         {"role": "assistant", "content": "56件。", "reasoning_content": "每箱8包，每包7件。"}]}
+    evidence = {"teacher_evidence": "每箱装 8 包，每包装 7 件。"}
+    for _ in range(2):
+        result = review_once(runtime, "sft", row, evidence, "guided_review_v1")
+    assert len(seen) == (2 if transport == "json" else 3)
+    assert seen[1][:-2] == seen[0] and seen[1][-2]["role"] == "assistant"
+    if transport == "json":
+        assert json.loads(seen[1][-2]["content"]) == first and seen[1][-1]["role"] == "system"
+    else:
+        for i in (1, 2):
+            assert seen[i][:-2] == seen[i-1] and seen[i][-2] == replies[i-1]
+            assert seen[i][-1]["tool_call_id"] == f"call-{i}"
+    conversation = result["response_details"]["review_dialogue"]
+    assert conversation["first_response"] == first
+    if transport == "changed_score":
+        assert result["status"] == "invalid" and "verdict" not in result
+    else:
+        assert conversation["outcome"] == "withdrawn"
+        assert result["verdict"]["keep"] and result["raw_response"] == {**second, "retain": ""}
+
+
 def test_sampling_frozen_before_ordinary_and_strict_tool_requests(tmp_path, monkeypatch):
     from model_streaming_fixtures import fixture, sdk_client, sse_response
     from test_strict_authored_submission import submission, stream_bytes, authored_submission_tool

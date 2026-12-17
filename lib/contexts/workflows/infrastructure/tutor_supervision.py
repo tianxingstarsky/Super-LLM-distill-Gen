@@ -194,11 +194,16 @@ def supervise_tutor_archive(run, directory, endpoint, *, control=None, collectio
     with FileLock(directory / "batch.lock", timeout=0):
         frozen, path = directory / "manifest.json", directory / "outcome.json"
         if frozen.exists():
-            if _read(frozen) != plan:
+            previous = _read(frozen)
+            session.keep_history = "keep_history" in previous
+            if session.keep_history:
+                plan["keep_history"] = True
+            if previous != plan:
                 raise ValueError("Use a new directory for a different investigation")
         elif any(p.name != "batch.lock" for p in directory.iterdir()):
             raise ValueError("Select an unused investigation directory")
         else:
+            plan["keep_history"] = True
             atomic_json(frozen, plan)
         index_path = directory / "inventory.json"
         if not index_path.exists():

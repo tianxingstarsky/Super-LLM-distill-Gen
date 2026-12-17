@@ -1,7 +1,7 @@
 """Run-local, bounded production evidence. Only predefined checks cross question boundaries."""
 from copy import deepcopy
 
-from lib.prompts.workflow_production_lead import VERSION, REVIEW, AUTHOR_CHECKS
+from lib.prompts.workflow_production_lead import VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION
 from .tutor_assessment import statement_checks
 from .native_generation import native_generation_enabled
 from .targets import PREFERENCE_TARGETS
@@ -10,7 +10,8 @@ from .targets import PREFERENCE_TARGETS
 def freeze_production_lead(recipe):
     """Only move an existing review. Never opt a task into model calls."""
     if (recipe.get("review_repair") or {}).get("mode") == "auto" and not recipe.get("repair_inputs"):
-        return {"version": VERSION, "review": REVIEW, "checks": dict(AUTHOR_CHECKS)}
+        return {"version": VERSION, "review": REVIEW, "checks": dict(AUTHOR_CHECKS),
+                "review_question": REVIEW_QUESTION, "complete_fields": REVIEW_COMPLETION}
 
 
 def can_review_early(recipe, target, active):
@@ -87,13 +88,14 @@ def _repair_signal(row):
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
-    def __init__(self):
+    def __init__(self, version=VERSION):
+        self.version = version
         self.targets = {}
         self.trial = None
         self.window = 0
 
     def snapshot(self):
-        return {"version": VERSION, "window": self.window,
+        return {"version": self.version, "window": self.window,
                 "targets": deepcopy(self.targets), "trial": deepcopy(self.trial)}
 
     def observe(self, target, row):

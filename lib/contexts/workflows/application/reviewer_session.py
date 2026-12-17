@@ -6,10 +6,11 @@ from ..domain.tutor_calculation import calculate
 
 
 class ReviewerSession:
-    def __init__(self, question, draft, step_count):
+    def __init__(self, question, draft, step_count, *, keep_history=True):
         self.question = question
         self.draft = draft
         self.step_count = step_count
+        self.keep_history = keep_history
         self.checks = {}
 
     def start(self, messages, calculator, remaining):
@@ -82,7 +83,7 @@ class ReviewerSession:
 
     @staticmethod
     def compact(messages):
-        """Retain the task, current exchange and all public evidence. Full responses stay on disk."""
+        """Reproduce the historical projection only when resuming an old manifest."""
         history = [i for i, m in enumerate(messages) if m.get("tool_calls")]
         if len(history) < 2 or sum(len(m.get("reasoning_content") or "") for m in messages) < 48_000:
             return

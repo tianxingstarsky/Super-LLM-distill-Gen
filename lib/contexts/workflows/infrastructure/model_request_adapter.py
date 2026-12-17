@@ -511,6 +511,8 @@ class CheckpointedModelRequest:
                         journal(event)
                     streaming["on_stream"] = received
                 request_messages = self.messages(client, request)
+                if request.review_exchange:
+                    request_messages = [*request_messages, *request.review_exchange]
                 visible_only = (capture or not allow_reasoning_fallback or prompt_id in {
                     "workflow.sft_styled", "workflow.cot_generate", "workflow.style_check",
                     "workflow.cot_rationale", "workflow.cot_native_answer", "workflow.cot_prefix_check",

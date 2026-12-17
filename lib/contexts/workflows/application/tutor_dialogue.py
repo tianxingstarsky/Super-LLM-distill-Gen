@@ -267,7 +267,8 @@ def submit_turn(port, role, messages, tools, observations, *, calls, max_calls, 
         if review_session:
             tools = review_session.available(tools, max_calls - calls - reserve)
             retry = bool(tools) and not all(r.get("reused") for r in results)
-            review_session.compact(messages)
+            if not review_session.keep_history:
+                review_session.compact(messages)
         for item, observation in zip(requests, results):
             observations.append(dict(call=tool_call, role=role, **observation))
             notice = {}

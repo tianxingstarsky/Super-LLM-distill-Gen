@@ -7,6 +7,9 @@ from lib.contexts.review.contracts import (
 )
 from lib.contexts.models.contracts import ModelJSONError
 from lib.domain.workflow_quality import canonical
+from ..application.review_dialogue import review_in_context
+from ..domain.candidate_content import candidate_digest
+from ..domain.review_dialogue import missing_review_fields
 from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
@@ -80,18 +83,32 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
                         {"role": "user", "content": canonical(payload)}]
-        raw, details = _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True)
-    else:
-        raw = runtime.ask(key, role, "workflow.review_score", payload, model_stage="review",
-            prompt_stage="review", instruction=system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema),
-            allow_reasoning_fallback=False, structured_response_attempts=1)
-        details = {}
-    try:
-        return parse(raw), raw, details
-    except (KeyError, TypeError, ValueError) as error:
-        invalid = ModelJSONError(1)
-        invalid.response_details = details
-        raise invalid from error
+        return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True,
+                                   payload=payload, parse=parse)
+    instruction = system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema)
+    return request_json_review(runtime, key, role, payload, parse, instruction=instruction)
+
+
+def _review_question(runtime, payload):
+    if "production_context" in payload:
+        return (runtime.recipe.get("production_lead") or {}).get("review_question")
+
+
+def request_json_review(runtime, key, role, payload, parse, *, instruction=None):
+    question = _review_question(runtime, payload)
+
+    def submit(call_key, exchange):
+        raw = runtime.ask(call_key, role, "workflow.review_score", payload, model_stage="review",
+            prompt_stage="review", instruction=instruction, allow_reasoning_fallback=False,
+            structured_response_attempts=1, **({"capture_response_details": True} if question else {}),
+            **({"review_exchange": exchange} if exchange else {}))
+        details = getattr(raw, "response_details", {})
+        assistant = {"role": "assistant", "content": canonical(raw)}
+        if "reasoning_content" in details:
+            assistant["reasoning_content"] = details["reasoning_content"]
+        return raw, details, assistant
+
+    return review_in_context(key, payload, question, submit, parse)
 
 
 def request_review_evolution(runtime, key, role, payload, *, examples=None):
@@ -125,7 +142,15 @@ def request_review_evolution(runtime, key, role, payload, *, examples=None):
         document["candidate"] = candidate
         content = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
     prepared.append({"role": "user", "content": content})
-    return _review_submission(runtime, key, role, prepared, tool, dialogue, schema)
+    def parse(raw):
+        if not dialogue:
+            return parse_review_evolution_submission(raw)
+        if not isinstance(raw, dict) or set(raw) != set(schema["required"]):
+            raise ValueError("invalid_dialogue_review_submission")
+        from lib.domain.workflow_quality import verdict
+        return {"verdict": verdict(raw)}
+
+    return _request_submission(runtime, key, role, prepared, tool, payload=payload, parse=parse)
 
 
 def _practice_messages(system, examples, name):
@@ -146,26 +171,51 @@ def _practice_messages(system, examples, name):
     return prepared
 
 
-def _review_submission(runtime, key, role, prepared, tool, dialogue, schema):
-    raw, details = _request_submission(runtime, key, role, prepared, tool)
-    try:
-        if dialogue:
-            if not isinstance(raw, dict) or set(raw) != set(schema["required"]):
-                raise ValueError("invalid_dialogue_review_submission")
-            from lib.domain.workflow_quality import verdict
-            parsed = {"verdict": verdict(raw)}
-        else:
-            parsed = parse_review_evolution_submission(raw)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ModelJSONError(1) from error
-    return parsed, raw, details
-
-
-def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False):
-    from lib.bootstrap.review_evolution import review_evolution_tool_transport
+def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None):
     from lib.contexts.workflows.contracts import apply_open_qa
     name = tool["function"]["name"]
     prepared = apply_open_qa(getattr(runtime, "recipe", {}).get("open_qa"), "reviewer", prepared, submission=name)
+
+    def submit(call_key, exchange):
+        messages = [*prepared, *exchange]
+        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete)
+        if exchange:
+            note = runtime.recipe["production_lead"].get("complete_fields")
+            if note:
+                return _complete_fields(runtime, call_key, role, messages, tool, turn, note)
+        return turn
+
+    if parse is None:
+        raw, details, _ = submit(key, ())
+        return raw, details
+    return review_in_context(key, payload, _review_question(runtime, payload), submit, parse)
+
+
+def _complete_fields(runtime, key, role, messages, tool, turn, note):
+    """Keep the submitted verdict and ask only for omitted scores or a retained quote."""
+    from jsonschema import Draft202012Validator
+    raw, details, assistant = turn
+    schema = missing_review_fields(tool["function"]["parameters"], raw)
+    if not schema:
+        return turn
+    supplement = {"type": "function", "function": {"name": "complete_review_fields",
+        "description": note, "strict": True, "parameters": schema}}
+    feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"],
+                "content": canonical({"instruction": note, "missing": schema["required"]})}
+    completion_key = ["review_fields", key, candidate_digest([assistant, feedback])]
+    patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True)
+    receipt = {**details, "field_completion": {"submitted": raw, "feedback": feedback, "key": completion_key,
+                                               "fields": patch, "response_details": extra}}
+    if not Draft202012Validator(schema).is_valid(patch):
+        invalid = ModelJSONError(1)
+        invalid.response_details = receipt
+        raise invalid
+    return {**raw, **patch}, receipt, assistant
+
+
+def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete):
+    from lib.bootstrap.review_evolution import review_evolution_tool_transport
+    name = tool["function"]["name"]
     try:
         response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, prepared, [tool],
             model_stage="review", strict=True, capture_details=True,
@@ -189,4 +239,4 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         if retain_incomplete:
             invalid.response_details = deepcopy(response.get("response_details", {}))
         raise invalid from error
-    return deepcopy(raw), deepcopy(response.get("response_details", {}))
+    return deepcopy(raw), deepcopy(response.get("response_details", {})), assistant

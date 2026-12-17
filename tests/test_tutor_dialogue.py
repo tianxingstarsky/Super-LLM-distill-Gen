@@ -1438,8 +1438,8 @@ def test_owner_checks_a_faulty_review_without_rewriting_the_answer_or_exposing_t
     source.write_text(json.dumps(dict(case, reference=103, worked_solution="Independent factor table.")))
     answer = r"The only prime factors are 7 and 103. The larger is \boxed{103}."
     trace = "Trial divide by primes through ten."
-    endpoint = Endpoint(reply(answer, reasoning_content=trace),
-                        reply(r"The bound is $10.1^2>103$." + "\nREVISE_TEACHER"),
+    objection = reply(r"The bound is $10.1^2>103$." + "\nREVISE_TEACHER", reasoning_content="Check the bound.")
+    endpoint = Endpoint(reply(answer, reasoning_content=trace), objection,
                         reply("7 times 103 equals 721, and 2,3,5,7 do not divide 103.\nPASS"))
     profile = Path(__file__).parents[1] / "configs/tutor-math-en.json"
     status = run_tutor_batch(endpoint, source, run, None, max_calls=3, task_profile=profile,
@@ -1449,6 +1449,7 @@ def test_owner_checks_a_faulty_review_without_rewriting_the_answer_or_exposing_t
     assert all(r["chat_template_kwargs"]["reasoning_effort"] == "xhigh" for r in endpoint.sent)
     assert "Independent factor table." not in str(author)
     assert json.loads(owner["messages"][-1]["content"])["reference_check"] == "matched"
+    assert auditor["messages"][:-1] == [*owner["messages"], objection["message"]]
     check = json.loads(auditor["messages"][-1]["content"])
     assert check["assessment_checks"][0]["values"] == ["10201/100", "103"]
     assert "arithmetic_conflicts" not in check
@@ -1610,7 +1611,7 @@ def test_review_session_follows_a_doubt_and_resumes_without_reissuing_tools_or_e
     assert status == {"sum": "review_rejected"} and len(endpoint.sent) == 4
     assert "A later assertion" not in str(endpoint.sent[2])
     final = endpoint.sent[-1]["messages"]
-    assert "reasoning_content" not in final[2] and "A later assertion" in final[1]["content"]
+    assert final[2] == first["message"] and "A later assertion" in final[1]["content"]
     assert json.loads(final[3]["content"])["value"] == "56"
     assert json.loads(final[-1]["content"])["independent_reading"] == "It equals 56."
     assert json.loads((run / "sum/01-reviewer.json").read_bytes())["response"]["choices"][0] == first

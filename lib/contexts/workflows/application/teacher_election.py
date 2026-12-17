@@ -94,7 +94,8 @@ class RunTeacherElection:
         evidence_mode = unit_version in EVIDENCE_VERSIONS
         evidence = evidence or {}
         indexed = evidence_mode and "step_count" in evidence
-        session = (ReviewerSession(question, teacher_work, evidence["step_count"])
+        continue_review = bool(evidence.get("review_dialogue"))
+        session = (ReviewerSession(question, teacher_work, evidence["step_count"], keep_history=continue_review)
                    if indexed and evidence.get("review_session") else None)
         challenge_first = initial_challenge if evidence_mode else bool(unit_version)
         candidates, reviews, observations = [], [], []
@@ -363,7 +364,8 @@ class RunTeacherElection:
                     review, failure = examine_assessment(self.task, material, review, calls, turn,
                                                          indexed=indexed, version=unit_version,
                                                          step_review=evidence.get("step_review"),
-                                                         step_count=evidence.get("step_count"))
+                                                         step_count=evidence.get("step_count"),
+                                                         history=[*messages, message] if continue_review else None)
                     if failure:
                         return finish(failure)
                     if evidence.get("verify_prefix") and "assessment_audit" not in review:

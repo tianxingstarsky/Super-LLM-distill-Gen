@@ -19,12 +19,16 @@ class NodeModelRequest:
     reasoning_prefix: Any = None
     native_request_attempts: int | None = None
     structured_response_attempts: int | None = None
+    review_exchange: tuple = ()
 
     @property
     def image_values(self):
         return ([self.image] if isinstance(self.image, str) else self.image) if self.image is not None else []
 
     def validate(self):
+        if self.review_exchange and (self.prompt_id != "workflow.review_score" or self.model_stage != "review"
+                or [m["role"] for m in self.review_exchange] != ["assistant", "system"]):
+            raise ValueError("invalid_review_continuation")
         images = self.image_values
         if (not isinstance(images, list) or len(images) > 8
                 or any(not isinstance(value, str) or not value for value in images)):

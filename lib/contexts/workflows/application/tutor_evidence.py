@@ -67,7 +67,7 @@ def check_earlier_steps(material, review, call, turn, step_count):
 
 
 def examine_assessment(task, material, review, call, turn, *, indexed, version=VERSION, step_review=None,
-                       step_count=None):
+                       step_count=None, history=None):
     """Spend at most one remaining call on a contested or unsupported assessment."""
     question = material["question"]
     candidates = material["candidate_answers"]
@@ -106,7 +106,9 @@ def examine_assessment(task, material, review, call, turn, *, indexed, version=V
         review = dict(review, decision="DEFER", assessment_audit=dict(audit, status="pending"))
         return review, None
     messages = audit_messages(question, task, material, review, errors, indexed=indexed,
-                              version=version, step_review=step_review, independent_focus=shared)
+                              version=version, step_review=step_review, independent_focus=shared, history=history)
+    if history and not shared:
+        audit["continued_from"] = call
     reply, failure = turn("meta_reviewer", messages, 1)
     if failure:
         return None, failure

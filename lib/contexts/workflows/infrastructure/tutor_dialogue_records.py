@@ -26,7 +26,7 @@ from lib.prompts.workflow_tutor_production import (
     DELIVERY_VERSIONS, PILOT as LEAD_PILOT, VERSION as PRODUCTION_LEAD_VERSION,
 )
 from lib.prompts.workflow_tutor_evidence import (
-    CALIBRATION_VERSION, FOCUSED_STEPS, REVIEW_SESSION,
+    CALIBRATION_VERSION, FOCUSED_STEPS, REVIEW_SESSION, REVIEW_DIALOGUE,
     STEP_REVIEW_VERSION, STEP_VERSIONS, VERSION as EVIDENCE_VERSION, VERSIONS as EVIDENCE_VERSIONS,
 )
 from lib.prompts.workflow_tutor_environment import INITIAL_VERSION, WRAPPED_VERSION, VERSION as ENVIRONMENT_VERSION
@@ -371,6 +371,10 @@ def _teacher_case(port, manifest, case, comparison_version, review_version, note
                                   environment=environment)
     recheck = case.get("revision", {}).get("recheck", {})
     evidence = {k: case[k] for k in ("step_count", "reference") if k in case}
+    if "review_dialogue" in manifest:
+        if manifest["review_dialogue"] != REVIEW_DIALOGUE:
+            raise ValueError("Unknown reviewer dialogue protocol")
+        evidence["review_dialogue"] = REVIEW_DIALOGUE
     if "step_review" in manifest:
         if manifest["step_review"] not in STEP_VERSIONS or "step_count" not in case:
             raise ValueError("Unknown step review protocol")
@@ -628,6 +632,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             if imported and not repair_existing and not review_session and max_calls > 2:
                 raise ValueError("Use at most two calls for blind review or enable --repair-existing")
             if evidence_review:
+                if not resuming or "review_dialogue" in previous:
+                    manifest["review_dialogue"] = previous.get("review_dialogue", REVIEW_DIALOGUE)
                 if any("step_count" in case for case in cases):
                     if repair_existing or revise_from or not all("step_count" in case for case in cases):
                         raise ValueError("Indexed evaluation only accepts frozen drafts")

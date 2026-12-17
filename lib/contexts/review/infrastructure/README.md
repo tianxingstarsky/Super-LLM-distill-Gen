@@ -1,5 +1,7 @@
 # 审核持久化
 
+`review_evolution_request.py` 对同稿分歧沿用原评审请求。严格工具路径追加原助手工具调用和匹配的工具回执，JSON 路径追加结构化首评和系统追问。补交沿用原字段约束，拒绝覆盖已有值。检查点绑定首评与新消息。使用方法见[同稿评审分歧](../../workflows/README.md#同稿评审分歧)。
+
 偏好比较通过 `advisory_review.py` 复用已冻结的审核模型和单次观察检查点。`preference_review_transport_version=1` 在支持工具的 Chat 接口上使用 `review_evolution_request.py` 的 `submit_preference_review` 一次提交两份评分和关系证据，其他接口使用同一业务合同的 JSON。只有推理、缺项或重复提交都不能充当有效评分。无效结果保留原始收据，不切换通道补购。评审工具示范仅在已冻结时使用。
 
 原生 SFT 使用 `submit_review_evolution`。启用整段审查示范后，支持严格工具的模型使用 `submit_dialogue_review` 一次提交整段判断、五项分数和理由，其他模型使用同字段的扁平 JSON。整段审查不提交 SFT 的临时指令或长期经验。缺项或不可用的回执记录为未验证，不能贡献已评审的经验。

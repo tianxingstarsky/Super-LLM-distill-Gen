@@ -1,6 +1,18 @@
 """Frozen, role-specific instructions for ordinary production windows."""
 
-VERSION = "workflow-production-lead/1"
+VERSION = "workflow-production-lead/2"
+
+REVIEW_COMPLETION = (
+    "这份决定里还缺少列出的字段。其余字段已经收到，只用 complete_review_fields 补充缺项。"
+    "按前文的评分与引文要求填写，已有决定不适用的引文按原协议填空字符串。"
+)
+
+REVIEW_QUESTION = (
+    "刚才的判断里有一处值得再看。你在审查同一份稿件，下面是原请求中的核对位置，没有新增事实。"
+    "能否结合上下文说明，这里究竟缺少依据，还是事实有依据、说话人却被写错了？"
+    "片段相同也可能指向不同条件。若质疑仍成立，保留能证实的部分。若误读了依据，修正对应判断。"
+    "这轮决定会独立保存。请完整填写 required_fields 中的每一项，包括维持原判的分数。"
+)
 
 REVIEW = (
     "你负责这批任务的生产调度，此刻审查当前候选。批次统计只供分配注意力，不能证明本题有错。"

@@ -992,14 +992,14 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
     def ask(self, key, role, prompt_id, data, *, image=None, instruction=None,
             allow_reasoning_fallback=True, model_stage=None, prompt_stage=None,
             capture_response_details=False, reasoning_prefix=None, native_request_attempts=None,
-            structured_response_attempts=None):
+            structured_response_attempts=None, review_exchange=()):
         from lib.bootstrap.workflow_requests import workflow_model_request
         return workflow_model_request(self, globals()).execute(key, role, prompt_id, data,
             image=image, instruction=instruction, allow_reasoning_fallback=allow_reasoning_fallback,
             model_stage=model_stage, prompt_stage=prompt_stage,
             capture_response_details=capture_response_details, reasoning_prefix=reasoning_prefix,
             native_request_attempts=native_request_attempts,
-            structured_response_attempts=structured_response_attempts)
+            structured_response_attempts=structured_response_attempts, review_exchange=review_exchange)
 
     def stage_items(self, stage, items, action, *, stream_sources=False, finalize=True):
         from lib.infrastructure.workflow_stage_order import StageResultOrder

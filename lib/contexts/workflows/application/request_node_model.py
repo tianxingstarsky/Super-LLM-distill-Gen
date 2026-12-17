@@ -10,13 +10,13 @@ class RequestNodeModel:
     def execute(self, key, role, prompt_id, data, *, image=None, instruction=None,
                 allow_reasoning_fallback=True, model_stage=None, prompt_stage=None,
                 capture_response_details=False, reasoning_prefix=None, native_request_attempts=None,
-                structured_response_attempts=None):
+                structured_response_attempts=None, review_exchange=()):
         recipe = self.port.recipe
         request = NodeModelRequest(
             key, request_role(recipe, model_stage or self.port.stage, role), prompt_id, data,
             image, instruction, allow_reasoning_fallback, model_stage, prompt_stage,
             capture_response_details and recipe.get("provider_reasoning_capture_version") == 1,
-            reasoning_prefix, native_request_attempts, structured_response_attempts)
+            reasoning_prefix, native_request_attempts, structured_response_attempts, review_exchange)
         request.validate()
         try:
             value = self.port.checkpoint(["call", key], lambda: self.port.invoke(request))

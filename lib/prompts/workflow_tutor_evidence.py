@@ -15,6 +15,7 @@ STEP_VERSIONS = ("first-error/2", ORDERED_STEPS, STEP_REVIEW_VERSION)
 CALIBRATION_VERSION = "review-calibration/1"
 FOCUSED_STEPS = "numbered-reading/1"
 REVIEW_SESSION = "review-session/1"
+REVIEW_DIALOGUE = "tutor-review-dialogue/1"
 SESSION_GUIDANCE = (
     "You own this review until the evidence supports a decision. A decisive check may be enough. "
     "If an open question could change your decision, use the available tools to investigate it. "
@@ -170,7 +171,7 @@ def review_instruction(question, task, *, checking=False, indexed=False, version
 
 
 def audit_messages(question, task, material, assessment, conflicts, *, indexed=False, version=VERSION,
-                   step_review=None, independent_focus=None):
+                   step_review=None, independent_focus=None, history=None):
     if independent_focus:
         # A contested acceptance needs an independent reading without either side's proposed fix.
         instruction = review_instruction(question, task, version=version)
@@ -184,6 +185,14 @@ def audit_messages(question, task, material, assessment, conflicts, *, indexed=F
                         available_actions=["PASS", "REVISE_TEACHER", "HOLD_SOURCE", "DEFER"])
         return [{"role": "system", "content": instruction},
                 {"role": "user", "content": json.dumps(exercise, ensure_ascii=False)}]
+    if history:
+        # The whole draft, demonstrations and tool exchanges are already in the
+        # conversation. Only the new observation and remaining choices belong here.
+        note = dict(origin="production_lead", question_for_reviewer=_META_ZH if chinese(question) else _META,
+                    assessment_checks=conflicts, available_actions=["PASS", "REVISE_TEACHER", "HOLD_SOURCE", "DEFER"],
+                    calls_after_decision=material["work_unit"]["calls_after_decision"] - 1)
+        return [*history, {"role": "user", "name": "production_lead",
+                           "content": json.dumps(note, ensure_ascii=False)}]
     evidence = dict(material, assessment=assessment, assessment_checks=conflicts)
     evidence["work_unit"] = dict(material["work_unit"], available_actions=[
         "PASS", "REVISE_TEACHER", "HOLD_SOURCE", "DEFER"

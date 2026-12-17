@@ -9,7 +9,7 @@ class LeadProduction:
         self.recipe = recipe
         self.policy = recipe["production_lead"]
         self.port = port
-        self.committed = LeadProgress()
+        self.reset_committed()
         self.begin_window(recipe["targets"])
 
     def begin_window(self, active):
@@ -19,12 +19,12 @@ class LeadProduction:
         self.pending = None
 
     def reset_committed(self):
-        self.committed = LeadProgress()
+        self.committed = LeadProgress(self.policy["version"])
 
     def delivery(self, *, final=False):
         # Rebuild final coverage per output format. A projected CoT may share
         # one review with SFT, so these counts must not be summed as calls.
-        pending = LeadProgress() if final else deepcopy(self.committed)
+        pending = LeadProgress(self.policy["version"]) if final else deepcopy(self.committed)
         pending.trial = None
         return pending
 
