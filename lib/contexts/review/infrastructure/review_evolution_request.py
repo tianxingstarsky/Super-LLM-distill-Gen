@@ -68,11 +68,19 @@ def request_answer_delivery(runtime, key, role, payload, practice):
 def request_guided_review(runtime, key, role, payload, practice):
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
+    tracking = goal and practice.get("issue_tracking") == 1
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
+
+    def parse(raw):
+        if goal and not tracking and isinstance(raw, dict) and "watch" in raw:
+            raise ValueError("invalid_goal_decision")
+        return parse_guided_submission(raw, goal=goal)
+
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
-        schema=(goal_review_schema if goal else guided_schema)(payload["candidate"]["turns"]),
-        parse=lambda raw: parse_guided_submission(raw, goal=goal))
+        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking)
+                if goal else guided_schema(payload["candidate"]["turns"])),
+        parse=parse)
 
 
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
@@ -278,11 +286,20 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
         raise invalid from error
 
 
+def _decision_fields(tool):
+    # Strict tools declare all properties. Optional notes are never evidence for
+    # a decision, and their absence alone must not require a second submission.
+    schema = tool["function"]["parameters"]
+    if "watch" in schema["properties"]:
+        return {**schema, "required": [name for name in schema["required"] if name != "watch"]}
+    return schema
+
+
 def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None):
     """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
-    schema = missing_review_fields(tool["function"]["parameters"], raw, reason_only=reason_only)
+    schema = missing_review_fields(_decision_fields(tool), raw, reason_only=reason_only)
     if not schema:
         return turn
     supplement = {"type": "function", "function": {"name": "complete_review_fields",
@@ -344,7 +361,7 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
                 confirm = goal.get("conversation", {}).get("confirm_repair")
             if not (confirm and name == "submit_guided_review" and isinstance(raw, dict)
                     and calls[0].get("id")
-                    and Draft202012Validator(tool["function"]["parameters"]).is_valid(raw)):
+                    and Draft202012Validator(_decision_fields(tool)).is_valid(raw)):
                 raise ValueError("review_evolution_submission_invalid")
     except (KeyError, TypeError, ValueError) as error:
         invalid = ModelJSONError(1)

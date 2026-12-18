@@ -93,8 +93,10 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if goal:
             from lib.prompts.workflow_goal_review import GOAL_SUBMIT_V1
             from ..domain.goal_review import goal_example
+            tracking = goal.get("issue_tracking") == 1
             examples = {**guided, "system": goal["review"], "closing": goal.get("submit", GOAL_SUBMIT_V1),
-                        "pairs": [[case, goal_example(example)] for case, example in guided["pairs"]]}
+                        "pairs": [[case, goal_example(example, track_issues=tracking)]
+                                  for case, example in guided["pairs"]]}
             payload["submission_contract"] = "goal_review_v1"
             if prior_attempts:
                 skill = goal.get("preservation")
@@ -112,6 +114,11 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                        if entry.get("revision", {}).get("passage_edit") else {}),
                 } for entry in prior_attempts]
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
+        if goal and tracking:
+            from ..domain.revision_issues import revisit_issues
+            examples["issue_tracking"] = 1
+            if prior_attempts:
+                payload["revisit"] = revisit_issues(payload["prior_revisions"], payload["candidate"]["turns"])
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):

@@ -215,8 +215,9 @@ class CheckpointedModelRequest:
             if data.get("submission_contract") == "goal_review_v1":
                 from lib.contexts.review.contracts import goal_example
                 for question, submission in guided["pairs"]:
+                    example = goal_example(submission, track_issues=goal.get("issue_tracking") == 1)
                     prefix.extend([{"role": "user", "content": question},
-                                   {"role": "assistant", "content": canonical(goal_example(submission))}])
+                                   {"role": "assistant", "content": canonical(example)}])
                 if goal.get("conversation") and (lead := getattr(runtime, "production_lead", None)):
                     current = {"role": "user", "content": canonical(data)}
                     prefix.extend(lead.review_dialogue(client, request.role, [*prefix, current]))

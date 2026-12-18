@@ -88,8 +88,8 @@ def guided_schema(turns=()):
     return schema
 
 
-def goal_review_schema(turns=()):
-    return goal_schema(guided_schema(turns)["properties"]["checks"])
+def goal_review_schema(turns=(), *, track_issues=False):
+    return goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues)
 
 
 def parse_guided_submission(raw, *, goal=False):
@@ -237,6 +237,13 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair
 
 def complete_evidence(raw, turns, schema, patch):
     """Never extract an apparent ID from free text or replace an existing judgment."""
+    if isinstance(patch, dict):
+        # Some providers repeat an already supplied ID beside the missing IDs.
+        # Ignore only exact echoes. The unmodified reply remains in the tool receipt.
+        locked = {f"check_{i}_{field}": check[field] for i, check in enumerate(raw["checks"], 1)
+                  for field in ("request", "premise", "inference", "claim") if field in check}
+        patch = {k: v for k, v in patch.items()
+                 if k in schema["properties"] or k not in locked or v != locked[k]}
     if not Draft202012Validator(schema).is_valid(patch):
         raise ValueError("invalid_evidence_completion")
     completed = deepcopy(raw)

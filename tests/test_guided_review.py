@@ -89,7 +89,9 @@ def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guid
     first["messages"][-1].update(content="直接检查线路。使用绝缘工具。", reasoning_content="直接检查。工具要绝缘。")
     first["native_generation"]["content_sha256"] = dialogue_digest([
         first["messages"][-1]["reasoning_content"], first["messages"][-1]["content"]])
-    grades.extend([goal_example(grade(False, defect="直接检查线路。", retain="使用绝缘工具。")),
+    watch = [{"concern": "漏掉断电的前提", "references": ["R1.1", "A1.1"]},
+             {"concern": "绝缘要求是否仍然保留", "references": ["A1.2"]}]
+    grades.extend([dict(goal_example(grade(False, defect="直接检查线路。", retain="使用绝缘工具。")), watch=watch),
                    goal_example(grade(False, defect="直接检查。", retain="先断电再检查线路。")),
                    goal_example(grade(True))])
     calls = []
@@ -114,6 +116,14 @@ def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guid
     assert skill["body"] not in port.submissions[0][1][0]["content"]
     assert skill["body"] in port.submissions[1][1][0]["content"]
     assert port.submissions[1][1][2]["content"] == skill["pairs"][0][1]
+    second, third = (json.loads(messages[-1]["content"])["revisit"] for _, messages in port.submissions[1:])
+    assert second[0]["questions"][:2] == watch
+    assert second[0]["changed_in_next"] == [{"turn": 1, "field": "answer"}]
+    assert second[0]["evidence"]["R1.1"] == {"quote": "直接检查。", "current_matches": ["R1.1"]}
+    assert not second[0]["evidence"]["A1.1"]["current_matches"]
+    assert len(third) == 2 and not third[0]["evidence"]["R1.1"]["current_matches"]
+    assert third[0]["evidence"]["A1.2"]["current_matches"] == ["A1.2"]
+    assert third[1]["changed_in_next"] == [{"turn": 1, "field": "reasoning"}]
     assert guided_release_valid(final, port.payload("sft", final), cfg)
     final["guided_review"]["attempts"][0]["revision"]["passage_edit"]["field"] = "reasoning_content"
     final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
@@ -338,7 +348,7 @@ def test_lead_follows_confirmation_with_only_the_unresolved_anchor(setup_guided,
 
     port, first, _, _ = setup_guided
     freeze_run_options(port.recipe, objective="交付可操作的检修说明")
-    task = goal_example(grade(False, anchor="直接检查线路。", checks=grade(True)["checks"]))
+    task = goal_example(grade(False, anchor="直接检查线路。", checks=grade(True)["checks"]), track_issues=True)
     task["checks"][0].pop("turn")
     responses = iter([("submit_guided_review", task, "请作者处理。"),
                       ("confirm_review_repair", {"confirm": True}, ""),
@@ -443,7 +453,7 @@ def test_repair_quote_recovery_reads_the_same_turn_without_rewriting_the_judgmen
     assert fixed == {**raw, "correction": [{**raw["correction"][0], "retain": "乙实际支付650−425=225。"}]}
 
 
-@pytest.mark.parametrize("case", ["complete", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",
+@pytest.mark.parametrize("case", ["complete", "echo", "changed_id", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",
                                   "repair_reference", "omitted_reason"])
 def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_guided, monkeypatch, case):
     from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
@@ -479,6 +489,8 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
             patch = {"reason": submitted.pop("reason")}
     if case == "overwrite":
         patch["action"] = "check"
+    if case in ("echo", "changed_id"):
+        patch["check_1_inference"] = "R1.1" if case == "echo" else "R1.2"
     if case == "unresolved":
         patch["check_1_claim"] = "A1.999"
     if case == "abstain":
@@ -516,7 +528,7 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
         assert observed["raw_response"]["correction"] == submitted["correction"]
         return
     assert observed["response_details"]["evidence_completion"]["submitted"] == submitted
-    if case == "complete":
+    if case in ("complete", "echo"):
         assert observed["raw_response"] == {**submitted, "checks": [
             {**check, "premise": "U1.1", "claim": "A1.1", "request": "U1.1"}]}
     else:

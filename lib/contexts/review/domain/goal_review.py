@@ -23,7 +23,7 @@ def partition_repair_memory(raw, *, all_actions=False):
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
-def goal_schema(checks):
+def goal_schema(checks, *, track_issues=False):
     quality = review_evolution_schema()["properties"]
     verdict = quality["verdict"]["properties"]
     correction = {
@@ -44,19 +44,26 @@ def goal_schema(checks):
                        "required": list(correction), "additionalProperties": False}},
         "memory_items": quality["memory_proposal"]["properties"]["memory_items"],
     }
+    if track_issues:
+        fields["watch"] = {"type": "array", "description": "本稿发现的疑点，无则留空数组。", "items": {
+            "type": "object", "additionalProperties": False, "required": ["concern", "references"],
+            "properties": {"concern": {"type": "string"},
+                           "references": {"type": "array", "items": {"type": "string"},
+                                          "description": "相关原句编号，如 R1.3、A1.5。"}}}}
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
-def goal_example(example):
+def goal_example(example, *, track_issues=False):
     """Keep the frozen practice dialogue in the active tool's vocabulary."""
     patch = []
     if example["turn"]:
         patch.append({**{k: example[k] for k in ("turn", "anchor", "defect", "retain")},
                       "guidance": " ".join(example["task_notes"])})
+    watch = [{"concern": example["reason"], "references": []}] if patch else []
     return {"action": "repair" if patch else ("release" if example["keep"] else "hold"),
             "scores": {k: example[k] for k in ("correctness", "reasoning", "grounding", "instruction", "safety")},
             **{k: example[k] for k in ("reason", "grounded", "reasoning_valid", "checks", "memory_items")},
-            "correction": patch}
+            "correction": patch, **({"watch": watch} if track_issues else {})}
 
 
 def expand_goal_decision(raw, checks):
@@ -78,7 +85,8 @@ def expand_goal_decision(raw, checks):
             # Never infer approval, create a new explanation or waive grounding.
             if raw.get("action") == "repair" and "reason" not in raw:
                 raw = {**raw, "reason": correction.get("guidance")}
-    if not Draft202012Validator(goal_schema(checks)).is_valid(raw):
+    tracked = isinstance(raw, dict) and "watch" in raw
+    if not Draft202012Validator(goal_schema(checks, track_issues=tracked)).is_valid(raw):
         raise ValueError("invalid_goal_decision")
     repair = raw["action"] == "repair"
     if len(raw["correction"]) != int(repair):
