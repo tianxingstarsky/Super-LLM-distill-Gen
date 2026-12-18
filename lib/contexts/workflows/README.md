@@ -2,6 +2,8 @@
 
 ## 目标驱动的问答生产
 
+对可计算或可枚举的问题，可以输入 `/goal +python`、空格和目标。原作者会在送审前自行编写验算代码。[安装、运行与验算记录](application/README.md#送审前由教师写-python-验算)
+
 新建 SFT 或多轮任务时在生成要求中输入 `/goal`、空格和目标。指导员安排学生可见的条件，领导根据完整稿决定是否另查末答、返修、暂存或交付。使用和恢复见[生产调度](../../../docs/architecture/agent-scheduling.md)。调用路径覆盖 `tests/test_production_goal_creation.py`、`tests/test_workflow_production_lead.py`、`tests/test_guided_review.py`。
 
 ## 跨节点生产调度

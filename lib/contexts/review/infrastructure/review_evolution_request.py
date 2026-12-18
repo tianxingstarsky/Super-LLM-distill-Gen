@@ -252,6 +252,7 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
         return turn
     schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"],
         allow_repair=allow_repair, repair_quotes=bool(quote_note), resolve_anchor=bool(capture),
+        label_sources=bool((runtime.recipe.get("production_lead") or {}).get("goal", {}).get("teacher_python")),
         evidence=evidence, facts=(runtime.recipe.get("open_qa") or {}).get("facts", ""))
     if not schema:
         return turn

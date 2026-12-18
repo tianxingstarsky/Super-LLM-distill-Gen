@@ -45,7 +45,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         "task_design_metadata": learner_contract(row.get("qa_contract")),
         "instruction": instruction or ""}
     if lead and not delivery:
-        payload["production_context"] = lead.review_context(target, candidate)
+        initial = goal and goal.get("teacher_python") and not prior_attempts
+        payload["production_context"] = lead.review_context(
+            target, candidate, **({"initial_draft": row} if initial else {}))
     if pair:
         from ..domain.preference_comparison import comparison_labels
         labels = comparison_labels(row["id"])
@@ -109,6 +111,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     "draft": review_document(entry["payload"]["messages"]),
                     "decision": entry["observation"]["raw_response"],
                     "delivery": entry.get("delivery", {}).get("raw_response"),
+                    **({"teacher_python": receipt}
+                       if (receipt := entry["observation"].get("production_lead", {}).get("teacher_python")) else {}),
                     "guidance": entry["hint"],
                     **({"applied_edit": entry["revision"]["passage_edit"]}
                        if entry.get("revision", {}).get("passage_edit") else {}),

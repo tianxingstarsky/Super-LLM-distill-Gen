@@ -31,8 +31,9 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect):
 
 
 class LeadProduction:
-    def __init__(self, recipe, port):
+    def __init__(self, recipe, port, *, teacher_check=None):
         self.recipe = recipe
+        self.teacher_check = teacher_check
         self.policy = recipe["production_lead"]
         self.port = port
         self.reset_committed()
@@ -70,7 +71,7 @@ class LeadProduction:
         pending.trial = None
         return pending
 
-    def review_context(self, target, candidate):
+    def review_context(self, target, candidate, *, initial_draft=None):
         goal = self.policy.get("goal", {})
         context = {"role": "production_reviewer",
                    "active": list(self.active), **self.progress.snapshot(),
@@ -83,6 +84,8 @@ class LeadProduction:
             observation = calculator_context(review_document(candidate["messages"]))
             if observation:
                 context["calculator"] = observation
+        if initial_draft is not None and self.teacher_check:
+            context["teacher_python"] = self.teacher_check(target, initial_draft)
         return context
 
     def goal_context(self):

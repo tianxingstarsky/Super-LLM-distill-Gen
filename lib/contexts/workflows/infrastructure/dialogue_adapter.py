@@ -86,6 +86,9 @@ class CheckpointedDialogueAdapter:
         return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True)
 
     def edit_passage(self, key, session, messages, tool):
+        return self.author_tool_turn(key, session, messages, tool)
+
+    def author_tool_turn(self, key, session, messages, tool):
         from .native_feedback_adapter import NativeFeedbackAdapter
         if session.get("stage") != self._model_stage:
             raise ValueError("passage_author_stage_changed")

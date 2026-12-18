@@ -163,6 +163,70 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+def test_teacher_checks_parallel_cells_and_continues_only_failed_batch():
+    from copy import deepcopy
+    from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft
+
+    prefix = [{"role": "user", "content": "按原条件排程。"}]
+    row = {"messages": [*prefix, {"role": "assistant", "content": "33 分钟。", "reasoning_content": "检查时间表。"}],
+           "native_generation": {"author_session": {"messages": prefix}}}
+    original = deepcopy(row)
+    seen = []
+
+    class Author:
+        def checkpoint(self, key, action):
+            return action()
+
+        def author_tool_turn(self, key, session, messages, tool):
+            assert messages[:2] == row["messages"]
+            seen.append(deepcopy(messages))
+            codes = ["bad", "unsupported"] if len(seen) == 1 else ["bad", "print(19+9)"]
+            calls = [{"id": f"c{i}", "type": "function", "function": {
+                "name": "check_python", "arguments": json.dumps({"code": code})}} for i, code in enumerate(codes)]
+            return {"assistant": {"role": "assistant", "content": "准备核对。", "tool_calls": calls}}
+
+    def notebook(code):
+        if code != "print(19+9)":
+            raise ValueError("cell failed")
+        return "28"
+
+    check = check_teacher_draft(Author(), row, {"version": 1, "instruction": "验算"}, lambda: notebook)
+    assert row == original and len(seen) == 2
+    assert [m["tool_call_id"] for m in seen[1] if m["role"] == "tool"] == ["c0", "c1"]
+    assert check["status"] == "partial"
+    assert [c.get("output") for c in check["attempts"]] == [None, None, None, "28"]
+
+
+def test_optional_teacher_check_checkpoints_unavailability_but_not_integrity_failures():
+    from lib.contexts.models.contracts import ModelQueueTimeout
+    from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft
+
+    class Author:
+        def __init__(self):
+            self.saved = {}
+            self.problem = ModelQueueTimeout()
+
+        def checkpoint(self, key, action):
+            if tuple(key) not in self.saved:
+                self.saved[tuple(key)] = action()
+            return self.saved[tuple(key)]
+
+        def author_tool_turn(self, *args):
+            raise self.problem
+
+    author = Author()
+    row = {"messages": [{"role": "assistant", "content": "正文"}],
+           "native_generation": {"author_session": {"messages": []}}}
+    policy = {"version": 1, "instruction": "核算"}
+    receipt = check_teacher_draft(author, row, policy, object)
+    assert receipt["status"] == "unavailable" and receipt["reason"] == ModelQueueTimeout.code
+    assert check_teacher_draft(author, row, policy, lambda: pytest.fail("reused")) == receipt
+    row["messages"][0]["content"] = "另一稿"
+    author.problem = ValueError("native_feedback_original_model_changed")
+    with pytest.raises(ValueError, match="native_feedback_original_model_changed"):
+        check_teacher_draft(author, row, policy, object)
+
+
 def test_goal_calculator_checks_both_channels_and_the_written_schedule_direction():
     from lib.contexts.review.contracts import review_document
     from lib.contexts.workflows.domain.draft_calculations import calculator_context, draft_calculations

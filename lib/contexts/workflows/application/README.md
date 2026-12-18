@@ -4,6 +4,14 @@
 
 `production_lead.py` 协调普通任务和批量任务的指导员候选、原评审及下一组作者。参见[跨节点生产调度](../README.md#跨节点生产调度)与 `tests/test_workflow_production_lead.py`。
 
+### 送审前由教师写 Python 验算
+
+安装 `requirements-tutor.txt` 并给生成节点选择支持工具调用的原生对话模型。在自动工作流需求中输入 `/goal +python 核对每份解答的推导和结论`。可将后半句换成自己的任务。批处理也能在创建任务前设 `DATAFORGE_GOAL_PYTHON=1`，使新建的 `/goal` 任务都启用验算。开关和提示词随配方保存，续跑沿用原配方。普通目标默认不会增加教师调用。
+
+`check_teacher_draft.py` 复用 SFT 原作者或多轮末轮作者的身份和消息前缀。教师自选可检验的主张，在同一回复中可提交多个独立单元。每个单元使用已有的 Monty 隔离笔记本。全部单元执行失败时，在原对话中按工具编号送回报错，允许一次修正。没有工具支持或找不到作者会话时记录不可用。原答和训练消息不追加验算对话。
+
+领导从首次评审收据的 `production_lead.teacher_python` 查阅稿件摘要、代码、输出和错误。返修沿原评审对话核对，独立末答检查不接收这些内容。`executed` 仅表示本轮代码执行成功，`partial` 表示部分成功。代码可能漏掉条件或转写错误，须结合原稿判断。复用消息前缀无法保证引擎命中缓存，实际以服务端回执为准。
+
 `tutor_production.py` 在教师交付前复用数值题训练投影，在完成一题后计算下一题可用的批内经验。实际调度和回退仍由 `RunTeacherElection` 执行，验证见 `tests/test_tutor_dialogue.py` 的 `live_production` 用例。
 
 `tutor_supervision.py` 在批次层按需调阅证据、复算或委派，汇总待核线索。验证见 `tests/test_tutor_dialogue.py` 中的批次调查与隔离用例。

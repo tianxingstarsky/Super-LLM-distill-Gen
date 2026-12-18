@@ -2195,7 +2195,7 @@ def test_tutor_release_replays_and_separates_final_delivery_from_inspection(tmp_
     row = json.loads((output / "evaluation.jsonl").read_bytes())
     assert row["messages"] == [dict(role="user", content="color?"), dict(role="assistant", content="White")]
     assert (output / row["images"][0]).read_bytes() == diagram.read_bytes()
-    assert "unreviewed scratch" in (batch / "one/01-teacher.json").read_text()
+    assert "unreviewed scratch" in (batch / "one/01-teacher.json").read_text(encoding="utf-8")
     assert not list(iter_tutor_batches(output, None))  # Never fall back to evaluation on an empty split.
     training = tmp_path / "unpacked"
     picture = training / row["images"][0]

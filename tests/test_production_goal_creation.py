@@ -55,6 +55,17 @@ def test_cli_goal_freezes_native_review_and_restores_command(tmp_path, monkeypat
     assert read_json(path / "state.json")["recipe_hash"] == digest(recipe)
 
 
+def test_notebook_is_a_goal_option_not_part_of_the_task(tmp_path, monkeypatch):
+    monkeypatch.delenv("DATAFORGE_GOAL_PYTHON", raising=False)
+    brief = "/goal +python 核对每条论证"
+    run_id = engine.create_run(tmp_path, targets=["sft"], brief=brief)
+    recipe = read_json(run_path(tmp_path, run_id) / "recipe.json")
+    goal = recipe["production_lead"]["goal"]
+    assert goal["teacher_python"]["version"] == 1
+    assert goal["objective"] == recipe["brief"] == "核对每条论证"
+    assert recipe_to_draft(recipe, "copy", "w", [])["values"]["workflow-open-brief:w"] == brief
+
+
 def test_goal_preserves_explicit_settings_and_only_fills_missing_nodes(tmp_path):
     options = dict(targets=["sft", "multiturn"], brief="goal/ 独立解答并处理追问",
                    qa_director={"enabled": True, "batch_size": 3, "question_separation": True,

@@ -476,6 +476,20 @@ def test_lead_confirms_a_repair_with_accompanying_prose_without_regrading(setup_
         assert observed["status"] == "invalid"
 
 
+def test_long_draft_citation_recovery_keeps_reasoning_channel():
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.review.domain.guided_review import complete_evidence, evidence_completion_schema
+    turns = [{"turn": 1, "user": {"U1.1": "核对排程。"}, "answer": {"A1.1": "33 分钟。"},
+              "reasoning": {f"R1.{i}": f"区间 {i}" for i in range(1, 157)}}]
+    check = dict(premise="U1.1", inference="R1.75-R1.78 排程", claim="A1.1", test="核对区间。")
+    raw = goal_example(grade(True, checks=[check]))
+    schema = evidence_completion_schema(raw, turns, {"score_threshold": .8}, label_sources=True)
+    assert "R1." in schema["properties"]["check_1_inference"]["description"]
+    with pytest.raises(ValueError, match="ungrounded_evidence_completion"):
+        complete_evidence(raw, turns, schema, {"check_1_inference": "U1.1"})
+    assert complete_evidence(raw, turns, schema, {"check_1_inference": "R1.75"})["checks"][0]["test"] == check["test"]
+
+
 def test_repair_quote_recovery_reads_the_same_turn_without_rewriting_the_judgment():
     from lib.contexts.review.contracts import goal_example, review_document
     from lib.contexts.review.domain.guided_review import complete_evidence, evidence_completion_schema

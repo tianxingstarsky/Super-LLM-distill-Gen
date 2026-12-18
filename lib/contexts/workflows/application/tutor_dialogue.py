@@ -32,6 +32,18 @@ CALCULATOR = {"type": "function", "function": {
 }}
 
 
+NOTEBOOK = {"type": "function", "function": {
+    "name": "check_python",
+    "description": (
+        "独立的 Python 数学笔记本，可枚举、列方程或核对计数。提供完整代码，末行用表达式返回所求值及关键分项。"
+        "可用 for、range、列表、函数、math 和 itertools.combinations 等，不支持 numpy、sympy、fractions。"
+        "每次从空环境开始。限时 0.5 秒，代码 4096 字节，输出 2048 字节。只执行真实工具请求。"
+    ),
+    "parameters": {"type": "object", "properties": {"code": {"type": "string"}},
+                   "required": ["code"], "additionalProperties": False},
+}}
+
+
 def lesson_view(lessons, observations):
     if not observations:
         return lessons

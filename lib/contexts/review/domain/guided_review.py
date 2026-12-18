@@ -183,7 +183,7 @@ def _repair_fragments(raw, turns):
 
 
 def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False,
-                               resolve_anchor=False, evidence=None, facts=""):
+                               resolve_anchor=False, evidence=None, facts="", label_sources=False):
     """Ask for unresolved references only. A missing decision or test is not a citation error."""
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
         return None
@@ -214,6 +214,12 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair
                 if len(ids) <= 150:
                     # A forced tool must allow abstention. Empty IDs fail the unchanged grounding check.
                     fields[f"check_{index}_{field}"]["enum"] = [*ids, ""]
+                elif label_sources:
+                    # Long drafts omit the enum. Keep the channel visible without
+                    # copying every reference for every check into the prompt.
+                    fields[f"check_{index}_{field}"]["description"] = (
+                        f"Single {channels[field]} ID ({ids[0]} … {ids[-1]}) or empty if unsupported."
+                    )
     if repair and repair_quotes:
         correction, = raw["correction"]
         turn = next((t for t in turns if t["turn"] == correction["turn"]), None)

@@ -7,13 +7,23 @@ from .goal_conversation import freeze_conversation
 
 
 def requested_goal(brief):
+    return goal_command(brief)[0]
+
+
+def goal_command(brief):
+    """Read the optional per-goal notebook switch without sending it as task text."""
     if not isinstance(brief, str) or not brief.strip():
-        return None
+        return None, False
     command, *body = brief.strip().split(maxsplit=1)
     if command.casefold() in {"/goal", "goal/"}:
+        python = False
+        if body and body[0].split(maxsplit=1)[0].casefold() == "+python":
+            python = True
+            body = body[0].split(maxsplit=1)[1:]
         if not body:
             raise ValueError("production_goal_required")
-        return body[0]
+        return body[0], python
+    return None, False
 
 
 def freeze_goal(objective, coaching=None):

@@ -249,8 +249,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         cpt_processing=None if arithmetic_only else cpt_processing,
         review_repair=review_repair, repair_inputs=repair_inputs, agent_experience=agent_experience,
         reasoning_required=reasoning_required, preference_design=preference_design)
-    from lib.contexts.workflows.domain.production_goal import prepare_goal_options, requested_goal, validate_goal_route
-    objective = requested_goal(brief)
+    from lib.contexts.workflows.domain.production_goal import goal_command, prepare_goal_options, validate_goal_route
+    objective, teacher_python = goal_command(brief)
     if goal_coaching is not None and not objective:
         raise ValueError("goal_coaching_requires_objective")
     if objective:
@@ -880,7 +880,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
     from lib.bootstrap.workflow_execution import freeze_run_options
-    freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching)
+    freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching, teacher_python=teacher_python)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,

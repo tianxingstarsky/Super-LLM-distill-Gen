@@ -11,7 +11,19 @@ from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLe
 def production_lead(runtime):
     if runtime.recipe.get("production_lead"):
         from lib.contexts.models.infrastructure.tool_transport import tool_context_input_bytes
-        return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime, tool_context_input_bytes))
+        teacher_check = None
+        policy = runtime.recipe["production_lead"].get("goal", {}).get("teacher_python")
+        if policy:
+            from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft
+            from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+            from lib.contexts.workflows.infrastructure.tutor_notebook import make_notebook
+
+            def teacher_check(target, row):
+                port = CheckpointedDialogueAdapter(runtime, model_stage=target)
+                return check_teacher_draft(port, row, policy, make_notebook)
+
+        return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime, tool_context_input_bytes),
+                              teacher_check=teacher_check)
 
 
 def workflow_execution(runtime) -> ExecuteWorkflowRun:
