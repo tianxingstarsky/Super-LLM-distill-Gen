@@ -3,6 +3,7 @@ from copy import deepcopy
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
+from .edit_source_draft import EditSourceDraft
 from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
@@ -68,6 +69,16 @@ class LeadProduction:
         self.active = tuple(active)
         self.progress = deepcopy(self.committed)
         self.pending = None
+
+    def edit_source_draft(self, identity, messages, *, learning_goal, evidence):
+        """Keep this candidate's receipts in one conversation, separate from delivery reviews."""
+        policy = self.policy["goal"]["source_editor"]
+
+        def turn(thread, tools):
+            return self.port.source_edit_turn(identity, project_tool_ids(thread), tools)
+
+        return EditSourceDraft(turn, instruction=policy["instruction"], max_calls=policy["max_calls"]).execute(
+            messages, learning_goal=learning_goal, evidence=evidence)
 
     def reset_committed(self):
         self.committed = self._new_progress()

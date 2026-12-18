@@ -11,7 +11,7 @@ from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import PYTHON_CHECK_V2
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3
 from lib.prompts.workflow_goal_review import (
-    PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_REVIEW_V1, VERIFY_LEAD_V2,
+    PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V1, SOURCE_REVIEW_V1, VERIFY_LEAD_V2,
 )
 
 
@@ -25,7 +25,7 @@ def freeze_preservation_skill():
     return {**skill, "sha256": digest(skill)}
 
 
-def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_python=False):
+def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_python=False, source_editor=False):
     policy = freeze_production_lead(recipe)
     if objective:
         policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V7,
@@ -42,6 +42,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             policy["goal"].update(source_learning=1, director=GOAL_DIRECTOR_V3)
             policy["goal"]["review"] += SOURCE_REVIEW_V1
             use_source_practice(recipe)
+        if source_editor:
+            if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
+                raise ValueError("source_editor_requires_source_sft")
+            policy["goal"]["source_editor"] = {"version": 1, "instruction": SOURCE_EDITOR_V1, "max_calls": 6}
         scope = policy["goal"]["conversation"]["coaching"].get("source_route")
         if scope and (not policy["goal"].get("source_learning")
                       or scope != recipe["qa_director"]["learning_goal"]):
@@ -73,6 +77,19 @@ class CheckpointedLeadReviews:
     def __init__(self, runtime, input_size):
         self.runtime = runtime
         self.input_size = input_size
+
+    def source_edit_turn(self, identity, messages, tools):
+        from .reasoning_agent_adapter import CheckpointedReasoningAgent
+        recipe = self.runtime.recipe
+        role = "jev" if recipe.get("package_review", {}).get("enabled") else "generation"
+        binding = recipe.get("node_models", {}).get("review", {}).get(role, {})
+        options = {"max_tokens": binding.get("max_output_tokens") or 32768,
+                   "temperature": recipe.get("workflow_sampling", {}).get("temperature", 1.)}
+        response = CheckpointedReasoningAgent(self.runtime).prepared_tool_turn(
+            ["production_lead", "source_edit_v1", identity], role, messages, tools,
+            model_stage="review", strict=True, capture_details=True, checkpoint_incomplete=True,
+            request_options=options)
+        return response["assistant"]
 
     def history_capacity(self, client, role, prepared, tools):
         window = getattr(client, "context_window_tokens", None)

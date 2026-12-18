@@ -188,6 +188,19 @@ class GenerateNativeCot:
             issues.append("native_reasoning_missing_or_invalid")
         if text_issue(answer):
             issues.append("native_answer_missing_or_invalid")
+        source_edit = None
+        goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
+        if (goal.get("source_editor") and self.stage == "sft" and draft and not issues
+                and not previous and feedback_receipt is None and authored_edit is None
+                and qa_contract.get("learning_goal") in {"document_reading", "knowledge_application"}):
+            from .edit_source_draft import edit_native_pair
+            reasoning, answer, source_edit = edit_native_pair(
+                self.port, sample["id"], prompt, reasoning, answer, qa_contract["learning_goal"],
+                (task.get("source") or {}).get("text", ""))
+            if source_edit["status"] != "accept":
+                issues.append("source_edit_" + source_edit["status"])
+            elif text_issue(reasoning) or text_issue(answer):
+                issues.append("source_edit_invalid_response")
         # Only the proposed training text is edited. The author's untouched
         # response stays bound to its own request and is never used as a verdict.
         edit = None
@@ -203,7 +216,7 @@ class GenerateNativeCot:
                                       "author_session": details.get("author_session")}}
             edit = EditKnowledgeReasoning(self.port).execute(original,
                 learning_goal=context_contract["learning_goal"], stage=self.stage,
-                public_system_positions=public_note_positions, check_only=teacher_edit)
+                public_system_positions=public_note_positions, check_only=teacher_edit or source_edit is not None)
             if edit is not None:
                 if edit["status"] == "edited":
                     edit["original_reasoning"] = reasoning
@@ -215,7 +228,7 @@ class GenerateNativeCot:
             contract=sample.get("qa_contract"), protocol_version=self.recipe.get("training_surface_protocol_version", 2),
             public_system_positions=public_note_positions,
             **knowledge_voice_options(self.recipe, sample.get("qa_contract")))
-        if surface:
+        if surface and (source_edit is None or surface not in issues):
             issues.append(surface)
         environment_version = execution_state["version"] if execution_state is not None else None
         scope_evidence = []
@@ -292,6 +305,11 @@ class GenerateNativeCot:
                 **({"execution_state": deepcopy(execution_state)} if execution_state is not None else {}),
                 "history_status": "unchanged_not_assessed" if any(m.get("role") == "assistant" for m in prompt) else "no_assistant_history"},
             **qa_metadata(sample)}
+        if source_edit is not None:
+            row["native_generation"]["source_edit"] = source_edit
+            if reasoning != source_edit["original"]["reasoning_content"]:
+                row["reasoning_origin"] = "lead_passage_edit"
+                row["native_generation"]["raw_reasoning_preserved"] = False
         if authored_edit is not None:
             row["native_generation"]["passage_edit"] = deepcopy(authored_edit["passage_edit"])
             if details.get("answer_examples"):

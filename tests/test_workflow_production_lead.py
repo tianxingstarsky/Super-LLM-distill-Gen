@@ -219,6 +219,50 @@ def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(t
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_path, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
+    from lib.presentation.streamlit.workflow_reuse import recipe_to_draft
+
+    class Leader(Workshop):
+        def chat(self, messages, **options):
+            body = task_payload(messages) or {}
+            if body.get("goal_plan"):
+                return json.dumps({"tasks": [dict(index=1, question="操作卡怎么写？", goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 1])]})
+            if body.get("assessment") == "guided_review":
+                self.reviews.append(body)
+                return json.dumps(goal_example(grade(True)))
+            return super().chat(messages, **options)
+
+    def turn(self, key, role, messages, tools, **options):
+        assert options["model_stage"] == "review" and key[1] == "source_edit_v1"
+        assert "teacher_evidence" in messages[1]["content"]
+        edits = [] if messages[-1]["role"] == "tool" else [
+            dict(field="reasoning", old_text="检查前", new_text="检查包数前"),
+            dict(field="answer", old_text="54", new_text="56")]
+        args = dict(action="edit" if edits else "accept", reason="核算乘积", edits=edits)
+        call = {"id": "patch", "type": "function", "function": {
+            "name": tools[0]["function"]["name"], "arguments": json.dumps(args)}}
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", turn)
+    brief = "/goal +edit 整理操作卡"
+    runtime, writer, *_ = make_run(tmp_path, writer=Leader(), brief=brief,
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
+    assert runtime.recipe["brief"] == "整理操作卡"
+    assert recipe_to_draft(runtime.recipe, "copy", "w", [])["values"]["workflow-source-brief:w:文档资料"] == brief
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    review, = writer.reviews
+    assert "8 * 7 = 54" not in str(review["candidate"])
+    row, = records(runtime.path)
+    assert row["native_generation"]["source_edit"]["original"]["content"].endswith("8 * 7 = 54.")
+    assert row["messages"][-1]["content"].endswith("8 * 7 = 56.")
+    assert "检查包数前" in row["messages"][-1]["reasoning_content"]
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
 def test_last_python_receipt_reaches_the_author_even_if_every_turn_ran_code():
     from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft
 

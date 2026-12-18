@@ -146,11 +146,11 @@ def apply_local_edits(original, assistant, *, final_answer=None):
     return _local_receipt(original, derived, receipt, "atomic_local_replacements")
 
 
-def replace_local_passages(original, edits):
+def replace_local_passages(original, edits, *, allow_omissions=False):
     """Apply one channel's disjoint changes against the same immutable draft."""
     for edit in edits:
         _text(edit["old_text"], nonblank=True)
-        _text(edit["new_text"], nonblank=True)
+        _text(edit["new_text"], nonblank=not allow_omissions)
     derived, receipt = _apply_patch(original, dict(status="edited", edits=edits, issues=[]), None)
     return _local_receipt(original, derived, receipt, "guided_passage_replacement")
 

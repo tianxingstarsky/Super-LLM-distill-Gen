@@ -11,19 +11,22 @@ def requested_goal(brief):
 
 
 def goal_command(brief):
-    """Read the optional per-goal notebook switch without sending it as task text."""
+    """Separate opt-in lead capabilities from the actual assignment."""
     if not isinstance(brief, str) or not brief.strip():
-        return None, False
+        return None, False, False
     command, *body = brief.strip().split(maxsplit=1)
     if command.casefold() in {"/goal", "goal/"}:
-        python = False
-        if body and body[0].split(maxsplit=1)[0].casefold() == "+python":
-            python = True
-            body = body[0].split(maxsplit=1)[1:]
+        options = set()
+        while body:
+            option, *rest = body[0].split(maxsplit=1)
+            if option.casefold() not in {"+python", "+edit"}:
+                break
+            options.add(option.casefold())
+            body = rest
         if not body:
             raise ValueError("production_goal_required")
-        return body[0], python
-    return None, False
+        return body[0], "+python" in options, "+edit" in options
+    return None, False, False
 
 
 def freeze_goal(objective, coaching=None):
