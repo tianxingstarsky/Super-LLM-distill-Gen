@@ -38,6 +38,14 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
             if location and (not receipt or (location == receipt.get("location")
                     and assessment["verdict"]["reason"] == receipt.get("reason"))):
                 conflict = conflict or location
+            # Ask once about all remaining published discrepancies. A scratch
+            # calculation or a quoted counterexample need not invalidate the draft.
+            if not receipt and not conflict and assessment["verdict"]["keep"]:
+                calculator = payload.get("production_context", {}).get("calculator", {})
+                differences = [d for d in calculator.get("differences", ())
+                               if any(ref.startswith("A") for ref in d["references"])]
+                if differences:
+                    conflict = {"calculator": differences}
             if not conflict or receipt:
                 if receipt:
                     receipt["outcome"] = "unresolved" if conflict else "reconsidered"

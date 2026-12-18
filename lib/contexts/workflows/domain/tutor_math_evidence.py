@@ -14,7 +14,7 @@ _FORMULA = re.compile(
     r"|\\\((?P<inline>.*?)\\\)|\\\[(?P<display>.*?)\\\]"
 )
 _RELATION = re.compile(r"(<=|>=|[=<>≤≥≠]|\\(?:geq?|leq?|neq?)(?![A-Za-z]))")
-_COMPARE = {"=": operator.eq, "<": operator.lt, ">": operator.gt,
+RELATIONS = {"=": operator.eq, "<": operator.lt, ">": operator.gt,
             **dict.fromkeys(("≠", r"\ne", r"\neq"), operator.ne),
             **dict.fromkeys(("<=", "≤", r"\le", r"\leq"), operator.le),
             **dict.fromkeys((">=", "≥", r"\ge", r"\geq"), operator.ge)}
@@ -63,7 +63,7 @@ def _integer_pair(match):
     return f"({op(int(match[3]), int(match[4]))})"
 
 
-def _operand(source):
+def exact_operand(source):
     """Translate a whole operand into the existing bounded rational calculator, or abstain."""
     if len(source) > 384:
         return None
@@ -124,11 +124,11 @@ def _closed_conflicts(expression, start):
     parts = _RELATION.split(expression)
     if len(parts) < 3:
         return
-    values = [_operand(part) for part in parts[::2]]
+    values = [exact_operand(part) for part in parts[::2]]
     for i, sign in enumerate(parts[1::2]):
         left, right = values[i:i + 2]
         literal = "".join(parts[2 * i:2 * i + 3])
-        if left is not None and right is not None and not _COMPARE[sign](left, right):
+        if left is not None and right is not None and not RELATIONS[sign](left, right):
             at = start + len(literal) - len(literal.lstrip())
             yield dict(equation=literal.strip(), span=[at, at + len(literal.strip())],
                        values=[str(left), str(right)])
@@ -205,7 +205,7 @@ def refuted_review_calculation(error, feedback, draft):
     lhs, _, rhs = restatement.partition("=")
     lhs = re.sub(r"\\frac(\d)(\d)(?!\d)", r"\\frac{\1}{\2}", lhs)
     return ("".join(lhs.split()) == "".join(error["equation"].partition("=")[0].split())
-            and _operand(rhs) == Fraction(error["values"][0]))
+            and exact_operand(rhs) == Fraction(error["values"][0]))
 
 
 def cited_contradiction(error, feedback, draft):

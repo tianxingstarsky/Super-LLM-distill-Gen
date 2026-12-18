@@ -1,8 +1,9 @@
 """Give existing reviewers a batch view and route bounded interventions during production."""
 from copy import deepcopy
-from lib.contexts.review.contracts import project_tool_ids
+from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
+from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
 
@@ -70,11 +71,19 @@ class LeadProduction:
         return pending
 
     def review_context(self, target, candidate):
-        return {"role": "production_reviewer",
-                "active": list(self.active), **self.progress.snapshot(),
-                **({"goal": self.goal_context()} if self.policy.get("goal", {}).get("version") == 1 else {}),
-                **({"pending": self.pending} if self.pending else {}),
-                "arithmetic": arithmetic_leads(target, candidate)}
+        goal = self.policy.get("goal", {})
+        context = {"role": "production_reviewer",
+                   "active": list(self.active), **self.progress.snapshot(),
+                   **({"goal": self.goal_context()} if goal.get("version") == 1 else {}),
+                   **({"pending": self.pending} if self.pending else {}),
+                   "arithmetic": arithmetic_leads(target, candidate)}
+        # Only the full-draft reader sees R/A evidence. The independent delivery
+        # check and the author's session never inherit this context.
+        if goal.get("calculator") == 1 and target in {"sft", "multiturn"}:
+            observation = calculator_context(review_document(candidate["messages"]))
+            if observation:
+                context["calculator"] = observation
+        return context
 
     def goal_context(self):
         if self.progress.objective:

@@ -7,7 +7,7 @@ import os
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
-from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V6, VERIFY_LEAD_V1
+from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V7, VERIFY_LEAD_V2
 
 
 def freeze_preservation_skill():
@@ -23,9 +23,9 @@ def freeze_preservation_skill():
 def freeze_run_options(recipe, *, objective=None, goal_coaching=None):
     policy = freeze_production_lead(recipe)
     if objective:
-        policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V6,
-                          "issue_tracking": 1,
-                          "verify_decision": VERIFY_LEAD_V1,
+        policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V7,
+                          "issue_tracking": 1, "calculator": 1,
+                          "verify_decision": VERIFY_LEAD_V2,
                           "preservation": freeze_preservation_skill()}
         recipe["review_repair"]["goal_review"] = 1
     if policy:

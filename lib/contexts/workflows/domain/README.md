@@ -8,6 +8,10 @@
 
 `production_lead.py` 判断当前正文是否可以提前审核，整理公开算式差异和可试用的核查方向。覆盖统计与复用规则见[跨节点生产调度](../README.md#跨节点生产调度)。
 
+新建 `/goal` 的 `calculator=1` 在首稿与每次返稿调用 `draft_calculations.py`。输入为 `review_document` 的逐轮原文。用 `draft_calculations(turns)` 取得每项原文位置、R/A 编号、计算值和状态。普通算式和 TeX 共用教学计算器的有界有理数运算，`clock_calculations.py` 另核对时刻加减和表格中相邻两行的显式分钟变化。不会执行稿件中的代码。
+
+`calculator_context` 把统计与差异发给本次完整稿的领导，独立末答核验和训练消息不带这些内容。相等、不等、舍入、近似、仅求值、歧义、未解析分开计数。算式中的反例和试算仍需回看上下文。符号推导、跨单位换算、没有写成算式的口头断言不能据此判定。旧任务继续使用原有正文预警。回归见 `tests/test_tutor_calculation.py` 和 `tests/test_workflow_production_lead.py`。
+
 `tutor_calibration.review_feedback_scores` 单独统计评语自身的错误，区分已证实、影响返修、存在歧义和未核查。会话式评审按原句和调用序号定位发言角色。每题合并已确认的证据，供后续调教选择。
 
 `tutor_calibration.paired_review_scores` 按题号和原标签比较两次首错判断，分列新增命中、损失命中和正确稿保留变化。未决不计命中。

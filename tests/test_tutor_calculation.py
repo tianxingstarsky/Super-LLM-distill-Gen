@@ -4,6 +4,18 @@ from lib.contexts.workflows.domain.tutor_calculation import calculate, inconsist
 from lib.contexts.workflows.domain.tutor_math_evidence import math_delivery_conflicts
 
 
+def test_draft_calculator_distinguishes_comparisons_running_totals_and_partial_evidence():
+    from lib.contexts.workflows.domain.draft_calculations import draft_calculations
+
+    text = (r"8+10=18+14=32+16=48。\(36 \times 4096=\boxed{147456}\)。"
+            r"163/271=60.148%。1/3≈0.33。6÷0=8。x+3=5。$2^4+1=**16**$。"
+            r"2+3=5=6。4/7。")
+    checks = list(draft_calculations([{"turn": 1, "answer": {"A1.1": text}, "reasoning": {}}]))
+    assert [c["equation"] for c in checks if c["status"] == "mismatch"] == ["2^4+1=**16**", "5=6"]
+    assert [c["status"] for c in checks[:7]] == ["match"] * 4 + ["rounded", "approximate", "unresolved"]
+    assert checks[-1]["status"] == "computed" and checks[-1]["values"] == ["4/7"]
+
+
 def test_teacher_checks_numeric_relations_inside_the_full_delivery():
     text = (r"$\gcd(144,35)=9$ ✓. Check the boundary: if $n = -1$, then $5n+3 = -2 < -10$. "
             r"$$\sum a_k\;\approx\; 0.2500+0.2727+0.0303+0.0030+0.0056+0.000002 = \boxed{1}$$")

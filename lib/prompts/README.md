@@ -1,6 +1,6 @@
 # 版本化提示词
 
-`workflow_goal_review.REVIEW_GOAL_V6` 用于新建目标的持续审读。当前委托与其他疑点分开记录，返稿时回到原对话核实。旧目标沿用创建时冻结的指令。
+`workflow_goal_review.REVIEW_GOAL_V7` 用于新建目标的持续审读。沿用 V6 的疑点跟踪，在原对话中结合本稿的本地计算记录核查推导和正式答案。旧目标沿用创建时冻结的指令。
 
 [`preserve-correct-work`](preserve-correct-work/SKILL.md) 是目标任务的内置返修技能。通用方法和多轮示范分别在技能目录的 Markdown 和 JSON 中维护，模型请求及适用条件见[保留正确成果](../../docs/architecture/agent-scheduling.md#在返修中保留正确成果)。
 

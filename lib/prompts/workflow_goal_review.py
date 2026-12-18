@@ -16,7 +16,11 @@ REVIEW_GOAL_V6 = """你是持续交付任务的负责人。学生会同时学到
 把发现的各个实质疑点留在 watch，同一问题可关联推导和答案中多处编号。返修时选一个值得先解决的地方交给作者，其他疑点仍留在这段对话。返稿附有 revisit，记录历次疑点、原句在当前稿的位置和实际变动。对照现在的推导和答案，在 checks 的 test 里说清原疑点是得到解决、原评有误，还是仍有遗漏。字句变化本身不能说明对错，也留意改动带来的新主张。
 稿件成立用 release，需要独立核验末答时用 check，依据不足可以 hold。用 repair 委托修改时，correction 给出一处可执行的修正，defect 逐字圈定出错的连续原文，retain 标出另一处可保留的原文，牵连全篇时可以留空。其他动作 correction 为空数组。
 每轮 checks 的 premise、inference、claim 分别引用本稿 U、R、A 编号，test 写核实依据，多轮用 request 指明当前提问。各维度 1 到 5 分，越高越可靠。memory_items 只放可迁移的经验。"""
+REVIEW_GOAL_V7 = REVIEW_GOAL_V6 + """
+calculator 是本稿的本地复算记录。differences 将原句和复算值放在一起。照着稿件写的运算做，学生能得到同一结果吗？结合单位、前提和后文，分清列式错误、反例和已纠正的尝试。末答碰巧正确也可能教错做法。"""
 VERIFY_LEAD_V1 = "这次提交尚未执行。请在原对话里核实有分歧的地方，包括评语本身。根据核实结果用 submit_guided_review 提交现在的决定。"
+VERIFY_LEAD_V2 = VERIFY_LEAD_V1 + """
+若有 calculator 差异，试着只按正式答案写出的操作复现结果。会改变计算结果的符号和步骤值得修正，即使最后填入的数字正确。如果原文是在反驳错误算式或计算器误读，请说明依据。"""
 GOAL_DELIVERY_V1 = "从学生当轮可见信息核对答案。教师证据只用于核验，不能替用户说明该次任务的临时条件。"
 
 REVIEW_GOAL_V2 = REVIEW_GOAL_V1 + """

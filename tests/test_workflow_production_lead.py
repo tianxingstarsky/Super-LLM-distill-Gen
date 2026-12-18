@@ -154,9 +154,37 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert goal["remaining"] == {"sft": 0}
     assert goal["recent"][0]["improved"] == "arithmetic"
     assert len(writer.reviews) == (3 if action == "check" else 2)
+    conflict, = writer.reviews[0]["production_context"]["calculator"]["differences"]
+    assert conflict["references"][0].startswith("A1.")
+    assert (conflict["left_value"], conflict["right_value"]) == ("56", "54")
+    assert not writer.reviews[1]["production_context"].get("calculator", {}).get("differences")
     assert len(writer.drafts) == 2
     assert writer.source_text.splitlines()[0] in writer.drafts[0][-1]["content"]
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
+def test_goal_calculator_checks_both_channels_and_the_written_schedule_direction():
+    from lib.contexts.review.contracts import review_document
+    from lib.contexts.workflows.domain.draft_calculations import calculator_context, draft_calculations
+
+    turns = review_document([
+        {"role": "user", "content": "是否 8+8=14？"},
+        {"role": "tool", "content": "8+8=15"},
+        {"role": "assistant", "content": "8+8=16。", "reasoning_content": "536 − 472 = 4。"},
+        {"role": "user", "content": "接下来倒推时刻。"},
+        {"role": "assistant", "reasoning_content": "8:08+12×5=9:08。",
+         "content": "|二线实际可选班次（≤9:39）|**9:35**|\n|加 4 分钟换乘步行|9:31|\n|减 23 分钟|9:08|"},
+    ])
+    evidence = calculator_context(turns)
+    first, clock = evidence["differences"]
+    assert first["references"] == ["R1.1"] and first["left_value"] == "64"
+    assert clock["references"] == ["A2.1", "A2.2"]
+    assert clock["calculation"] == "9:35 + 4 min = 9:39"
+    assert clock["printed_time"] == "9:31" and clock["same_day_delta_minutes"] == -4
+    assert evidence["counts"] == {"match": 3, "mismatch": 2}
+    for record in draft_calculations(turns):
+        text = "".join(turns[record["turn"] - 1][record["channel"]].values())
+        assert text[slice(*record["span"])] == record["equation"]
 
 
 def test_question_only_draft_preserves_guidance_on_repair_and_rechecks_the_new_answer(tmp_path):

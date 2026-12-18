@@ -75,6 +75,33 @@ def setup_guided(monkeypatch):
     return port, first, grades, author
 
 
+def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample():
+    from lib.contexts.review.application.review_dialogue import decide_in_conversation
+    from lib.contexts.review.domain.guided_review import parse_guided_submission, review_document
+    from lib.contexts.workflows.domain.draft_calculations import calculator_context
+
+    turns = review_document([{"role": "user", "content": "给出错例。"},
+        {"role": "assistant", "reasoning_content": "试算 2+3=4。", "content": "错例有 3+4=8 和 4+5=8。"}])
+    payload = {"candidate": {"turns": turns}, "production_context": {"calculator": calculator_context(turns)}}
+    request = [{"role": "user", "content": json.dumps(payload)}]
+    submitted = []
+
+    def submit(key, exchange, capture):
+        submitted.append(deepcopy(exchange))
+        assert len(submitted) <= 2
+        assistant = {"role": "assistant", "tool_calls": [{"id": str(len(submitted))}]}
+        capture(request + exchange, assistant)
+        return grade(True, reason="用户要的是错例。"), {}, assistant
+
+    assessment, _, details = decide_in_conversation(["grade"], payload, request, submit,
+        parse_guided_submission, "核对差异", {"score_threshold": .8})
+    assert assessment["verdict"]["keep"] and details["review_dialogue"]["outcome"] == "reconsidered"
+    previous, feedback = submitted[1]
+    assert feedback["role"] == "tool" and feedback["tool_call_id"] == previous["tool_calls"][0]["id"]
+    differences = json.loads(feedback["content"])["unresolved"]["calculator"]
+    assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
+
+
 def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guided):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
