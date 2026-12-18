@@ -3,7 +3,11 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
-from lib.domain.workflow_quality import canonical
+from lib.domain.workflow_quality import canonical, text_issue
+
+
+def dialogue_answer_issue(answer):
+    return text_issue(answer) or ("dialogue_answer_too_long" if len(answer) > 12000 else None)
 
 
 def dialogue_digest(value):

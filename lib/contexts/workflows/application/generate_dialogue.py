@@ -7,7 +7,7 @@ are assessed literally and never rewritten by this use case.
 from __future__ import annotations
 from copy import deepcopy
 from .dialogue_ports import DialoguePort
-from ..domain.dialogue import (DialogueProgress, DialoguePlanError, controlled_training_messages,
+from ..domain.dialogue import (DialogueProgress, DialoguePlanError, controlled_training_messages, dialogue_answer_issue,
     without_source_reasoning, document_evidence_level, dialogue_digest as digest)
 from lib.domain.multiturn import completed_turn_ends
 from lib.domain.workflow_quality import accepted, conversation_issue, same_answer, text_issue, tool_error_flag
@@ -487,7 +487,7 @@ class GenerateMultiturnDialogue:
                         "messages_before_answer": deepcopy([*dialogue.messages, user_message]),
                         "status": "unaccepted_generation", "attempt": attempt,
                         "turn": turn_index + 1, "training_eligible": False}
-                if text_issue(answer) or len(answer) > 12000 or not isinstance(quotes, list):
+                if dialogue_answer_issue(answer) or not isinstance(quotes, list):
                     feedback = "回答或逐字证据结构不合格"
                     continue
                 response_policy = ((planned_step or {}).get("response_policy") if turn_index else

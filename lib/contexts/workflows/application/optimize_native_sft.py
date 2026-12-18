@@ -7,16 +7,61 @@ from lib.contexts.review.contracts import (
 from lib.contexts.models.contracts import (
     BudgetExceeded, ModelOutputLimitError, ModelQueueTimeout, ModelRequestError, ModelStreamError,
 )
-from ..domain.dialogue import dialogue_digest
+from ..domain.dialogue import dialogue_answer_issue, dialogue_digest
 from ..domain.generation import directed_sft_instruction
+from ..domain.generation_control import generation_controls_metadata
+from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
 from ..domain.native_sft_optimization import native_sft_optimization_input
 from ..domain.passage_revision import apply_passage, passage_tool, prepare_passage
+from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from .native_generation import generate_native_turn
 
 
 class OptimizeNativeSft:
     def __init__(self, port, recipe, run_id):
         self.port, self.recipe, self.run_id = port, recipe, run_id
+
+    def apply_teacher_edit(self, target, original, evidence, edit):
+        """Recheck the author's last turn locally, before any review or repair is counted."""
+        prefix, current = original["messages"][:-1], original["messages"][-1]
+        if edit["passage_edit"]["before"] != dialogue_digest(current):
+            return {"issue": "teacher_edit_draft_changed"}
+        if target == "multiturn":
+            if issue := dialogue_answer_issue(edit["answer"]):
+                return {"issue": issue}
+            reviews = original["turn_reviews"]
+            turn = len(reviews)
+            if (not turn or reviews[-1]["turn"] != turn or reviews[-1]["end_message_index"] != len(prefix)):
+                return {"issue": "guided_dialogue_turn_unbound"}
+            provided = reviews[-1]["provided_source_context"]
+            unit, source, policy = self._dialogue_turn_inputs(original, turn)
+        elif target == "sft":
+            unit = original["source_context"]
+            provided = original["provided_source_context"]
+            policy = None
+            if provided["scope"] == "learner_dialogue_only":
+                source = ""
+            elif provided["scope"] == "prepared_source" and not unit.get("source_context_pack"):
+                source = unit.get("text", "")
+            else:
+                source = authenticated_teacher_text(original, evidence, recipe=self.recipe)
+        else:
+            return {"issue": "teacher_edit_target_unsupported"}
+        native = generate_native_turn(self.port, self.recipe, stage=target, unit=unit,
+            messages=prefix, style=original.get("generation_style"), source_text=source,
+            source_scope=provided["scope"], response_policy=policy, authored_edit=edit, draft=True)
+        if native.get("status") != "eligible":
+            return {"issue": native["reason"]}
+        if (native["messages"][:-1] != prefix or native["provided_source_context"] != provided
+                or dialogue_digest(native["messages"][-1]) != edit["passage_edit"]["after"]):
+            return {"issue": "teacher_edit_context_changed"}
+        row = deepcopy(original)
+        if target == "multiturn":
+            _replace_dialogue_turn(row, turn, native)
+        else:
+            for key in ("messages", "reasoning", "answer", "reasoning_origin", "native_generation", "task_delivery"):
+                row[key] = native[key]
+        return {"record": row}
 
     def _edit_passage(self, identity, author, current, hint):
         """Continue the authenticated author, keeping tool deliberation out of both training channels."""
@@ -88,18 +133,7 @@ class OptimizeNativeSft:
 
         return self.port.checkpoint(["native_sft_optimization_attempt_v1", identity], generate_once)
 
-    def revise_turn(self, current, hint, instruction):
-        """Regenerate one answer from the original node, with no later dialogue in the request."""
-        from lib.domain.human_augmentation import human_generation_instruction
-        from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
-        from ..domain.generation_control import generation_controls_metadata
-
-        turn, index = hint["turn"], hint["index"]
-        reviews = current["turn_reviews"]
-        if (not 1 <= turn <= len(reviews) or reviews[turn-1].get("turn") != turn
-                or reviews[turn-1].get("end_message_index") != index):
-            return {"issue": "guided_dialogue_turn_unbound"}
-        original = reviews[turn-1]
+    def _dialogue_turn_inputs(self, current, turn):
         unit = deepcopy(current["source_context"])
         style = current.get("generation_style")
         prepared = self.port.prepare_source(unit, style)
@@ -109,8 +143,23 @@ class OptimizeNativeSft:
         if turn > 1 and self.recipe.get("dialogue_style_context_version") == 1:
             unit.update({"dialogue_step": step, "dialogue_state": step.get("dialogue_state")}
                         if step else {"dialogue_contexts": []})
-        prefix = current["messages"][:index]
         policy = (step or {}).get("response_policy") if turn > 1 else contract.get("answer_policy")
+        return unit, source, policy
+
+    def revise_turn(self, current, hint, instruction):
+        """Regenerate one answer from the original node, with no later dialogue in the request."""
+        from lib.domain.human_augmentation import human_generation_instruction
+
+        turn, index = hint["turn"], hint["index"]
+        reviews = current["turn_reviews"]
+        if (not 1 <= turn <= len(reviews) or reviews[turn-1].get("turn") != turn
+                or reviews[turn-1].get("end_message_index") != index):
+            return {"issue": "guided_dialogue_turn_unbound"}
+        original = reviews[turn-1]
+        unit, source, policy = self._dialogue_turn_inputs(current, turn)
+        style = current.get("generation_style")
+        contract = unit.get("qa_contract") or {}
+        prefix = current["messages"][:index]
         identity = dialogue_digest([self.run_id, "guided_dialogue_turn_v1", current["id"],
                                     current["messages"], turn, instruction])
 
@@ -135,22 +184,33 @@ class OptimizeNativeSft:
                         "failed_revision": native}
             row = deepcopy(current)
             row.update(id=identity, parent_id=current["id"])
-            row["messages"][index] = native["messages"][-1]
-            audit = row["turn_reviews"][turn-1]
-            for k in ("reasoning_origin", "reasoning_summary", "reasoning_call", "reasoning_api_format",
-                      "generation_control", "style_check", "qa_contract_check"):
-                audit.pop(k, None)
-                if k in native:
-                    audit[k] = deepcopy(native[k])
-            audit.update(native_generation=dialogue_turn_audit(native["native_generation"]),
-                         repair_attempts=audit.get("repair_attempts", 0)+1)
-            row.pop("generation_controls", None)
-            row.update(generation_controls_metadata((t["end_message_index"], t) for t in row["turn_reviews"]))
+            audit = _replace_dialogue_turn(row, turn, native)
+            audit["repair_attempts"] = audit.get("repair_attempts", 0) + 1
             return {"record": row, "turn": turn, "source": native["provided_source_context"],
                     **(_edit_receipt(edit) if edit else {}),
                     "author": audit["native_generation"], "prefix_sha256": dialogue_digest(prefix)}
 
         return self.port.checkpoint(["guided_dialogue_turn_v1", identity], generate_once)
+
+
+def _replace_dialogue_turn(row, turn, native):
+    audit = row["turn_reviews"][turn-1]
+    row["messages"][audit["end_message_index"]] = native["messages"][-1]
+    if turn == len(row["turn_reviews"]) and "reasoning_origin" in row and "reasoning_origin" in native:
+        row["reasoning_origin"] = native["reasoning_origin"]
+    for key in ("reasoning_origin", "reasoning_summary", "reasoning_call", "reasoning_api_format",
+                "generation_control", "style_check", "qa_contract_check"):
+        if key in ("style_check", "qa_contract_check") and key not in native:
+            check = audit.get(key) or {}
+            if check.get("status") == "deferred" and check.get("model_called") is False:
+                continue
+        audit.pop(key, None)
+        if key in native:
+            audit[key] = deepcopy(native[key])
+    audit["native_generation"] = dialogue_turn_audit(native["native_generation"])
+    row.pop("generation_controls", None)
+    row.update(generation_controls_metadata((t["end_message_index"], t) for t in row["turn_reviews"]))
+    return audit
 
 
 def _edit_receipt(edit):

@@ -93,7 +93,7 @@ class CheckpointedDialogueAdapter:
         if session.get("stage") != self._model_stage:
             raise ValueError("passage_author_stage_changed")
         return NativeFeedbackAdapter(self._runtime).turn(
-            key, session, messages, [tool], strict=True, passage=True)
+            key, session, messages, tool if isinstance(tool, list) else [tool], strict=True, passage=True)
 
     def recover_edit_session(self, call, expected):
         """Resolve a redacted dialogue prefix only from its original, verified model checkpoint."""

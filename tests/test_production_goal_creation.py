@@ -61,7 +61,7 @@ def test_notebook_is_a_goal_option_not_part_of_the_task(tmp_path, monkeypatch):
     run_id = engine.create_run(tmp_path, targets=["sft"], brief=brief)
     recipe = read_json(run_path(tmp_path, run_id) / "recipe.json")
     goal = recipe["production_lead"]["goal"]
-    assert goal["teacher_python"]["version"] == 1
+    assert goal["teacher_python"]["version"] == 2
     assert goal["objective"] == recipe["brief"] == "核对每条论证"
     assert recipe_to_draft(recipe, "copy", "w", [])["values"]["workflow-open-brief:w"] == brief
 

@@ -104,6 +104,34 @@ def test_local_edit_cannot_change_conditions_or_trigger_for_legitimate_subject()
     assert receipt["reason"] == "knowledge_edit_claim_changed"
 
 
+def test_teacher_edits_recheck_closed_book_attribution_without_another_model_call():
+    from types import SimpleNamespace
+    from lib.contexts.workflows.application.generate_native_cot import GenerateNativeCot
+
+    recipe = dict(node_generation={"sft": {}}, native_context_contract_version=1, knowledge_edit_version=1,
+                  qa_director={"learning_goal": "knowledge_application"})
+    prompt = [{"role": "user", "content": "这单要加收多少？"}]
+    sample = dict(id="n", source_id="fees", messages=prompt, qa_contract={"qa_type": "closed_book"})
+    port = SimpleNamespace(reject=lambda _, reason: {"status": "quarantined", "reason": reason})
+    node = GenerateNativeCot(port, recipe, stage="sft")
+
+    def revise(field, replacement):
+        response = dict(reasoning="未满 30 元要加收。此单是 29 元。", answer="要加收。")
+        old = "未满" if field == "reasoning" else "要加收"
+        response[field] = response[field].replace(old, replacement)
+        patch = dict(field="reasoning_content" if field == "reasoning" else "content",
+                     changes=[dict(field=field, old_text=old, new_text=replacement)])
+        details = dict(reasoning_origin="knowledge_local_edit", author_session=dict(stage="sft", messages=prompt))
+        row, = node.execute(sample, {}, authored_edit=dict(**response, passage_edit=patch, details=details))
+        return row
+
+    assert revise("answer", "根据你给的资料，要加收")["reason"] == "knowledge_answer_false_attribution"
+    assert revise("reasoning", "资料显示，未满")["reason"] == "knowledge_source_attribution"
+    revised = revise("answer", "需要加收费用")
+    assert revised["status"] == "eligible" and revised["reasoning_origin"] == "knowledge_local_edit"
+    assert revised["native_generation"]["raw_reasoning_preserved"] is False
+
+
 def segment_submission(status, edits=(), issues=()):
     assistant = submission(status, edits, issues)
     assistant["tool_calls"][0]["function"]["name"] = EDIT_KNOWLEDGE_REASONING_SEGMENTS

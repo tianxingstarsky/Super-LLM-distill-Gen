@@ -7,8 +7,8 @@ import os
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from lib.infrastructure.workflow_store import digest
-from lib.prompts.workflow_goal_author import PYTHON_CHECK_V1
-from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V8, VERIFY_LEAD_V2
+from lib.prompts.workflow_goal_author import PYTHON_CHECK_V2
+from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, VERIFY_LEAD_V2
 
 
 def freeze_preservation_skill():
@@ -29,8 +29,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                           "verify_decision": VERIFY_LEAD_V2,
                           "preservation": freeze_preservation_skill()}
         if teacher_python or os.getenv("DATAFORGE_GOAL_PYTHON") == "1":
-            policy["goal"].update(teacher_python={"version": 1, "instruction": PYTHON_CHECK_V1},
-                                  review=REVIEW_GOAL_V8)
+            policy["goal"].update(teacher_python={"version": 2, "instruction": PYTHON_CHECK_V2},
+                                  review=REVIEW_GOAL_V9)
         recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy

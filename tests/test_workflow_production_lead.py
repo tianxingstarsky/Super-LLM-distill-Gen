@@ -163,6 +163,89 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure import tutor_notebook
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+
+    turns = []
+
+    def author_turn(self, key, session, messages, tools):
+        assert messages[:len(session["messages"])] == session["messages"]
+        if turns:
+            prefix, declarations = turns[-1]
+            assert tools == declarations and messages[:len(prefix)] == prefix
+            assert messages[-2]["tool_calls"][0]["id"] == messages[-1]["tool_call_id"]
+        turns.append(deepcopy((messages, tools)))
+        if len(turns) == 1:
+            name, args = "check_python", {"code": "print(8*7)"}
+        else:
+            if len(turns) == 2:
+                assert json.loads(messages[-1]["content"]) == {"output": "56"}
+            else:
+                assert "没有写入" in messages[-1]["content"]
+            name, args = "submit_teacher_edits", {"notes": "乘积为 56。", "edits": [
+                dict(field="reasoning", old_text="检查前", new_text="清点 56 件前"),
+                dict(field="answer", old_text="54" if len(turns) == 3 else "打错位置", new_text="56")]}
+        call = {"id": f"turn{len(turns)}", "type": "function", "function": {
+            "name": name, "arguments": json.dumps(args)}}
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    class Leader(Workshop):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                return json.dumps({"tasks": [dict(index=1, question="操作卡怎么写？", goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 1])]})
+            if request.get("assessment") == "guided_review":
+                self.reviews.append(request)
+                return json.dumps(goal_example(grade(True)))
+            return super().chat(messages, **options)
+
+    monkeypatch.setattr(CheckpointedDialogueAdapter, "author_tool_turn", author_turn)
+    monkeypatch.setattr(tutor_notebook, "make_notebook", lambda: lambda code: "56")
+    runtime, writer, *_ = make_run(tmp_path, writer=Leader(), brief="/goal +python 整理操作卡",
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert len(writer.drafts) == 1 and len(turns) == 3
+    review, = writer.reviews
+    assert review["production_context"]["teacher_python"]["readback"]["status"] == "applied"
+    assert "清点 56 件前" in str(review["candidate"]) and "8 * 7 = 56" in str(review["candidate"])
+    row, = records(runtime.path)
+    assert "54" in row["reviewed_first_draft"]["before_python"]["messages"][-1]["content"]
+    assert row["messages"][-1]["content"].endswith("8 * 7 = 56.")
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
+def test_last_python_receipt_reaches_the_author_even_if_every_turn_ran_code():
+    from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft
+
+    prefix = [{"role": "user", "content": "抽签条件概率？"}]
+    row = {"messages": [*prefix, {"role": "assistant", "content": "2/3", "reasoning_content": "枚举。"}],
+           "native_generation": {"author_session": {"messages": prefix}}}
+
+    class Author:
+        def checkpoint(self, key, action):
+            return action()
+
+        def author_tool_turn(self, key, session, messages, tools):
+            n = sum(m["role"] == "tool" for m in messages)
+            if n < 4:
+                name, args = "check_python", {"code": f"print({n})"}
+            else:
+                assert [t["function"]["name"] for t in tools] == ["submit_teacher_edits"]
+                assert json.loads(messages[-1]["content"]) == {"output": "print(3)"}
+                name, args = "submit_teacher_edits", {"notes": "枚举结果一致。", "edits": []}
+            call = {"id": str(n), "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)}}
+            return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    receipt = check_teacher_draft(Author(), row, {"version": 2, "instruction": "验算"}, lambda: str)
+    assert receipt["readback"]["status"] == "unchanged" and "record" not in receipt
+
+
 def test_teacher_checks_parallel_cells_and_continues_only_failed_batch():
     from copy import deepcopy
     from lib.contexts.workflows.application.check_teacher_draft import check_teacher_draft

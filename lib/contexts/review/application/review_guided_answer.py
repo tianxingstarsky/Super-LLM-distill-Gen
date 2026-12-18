@@ -35,6 +35,22 @@ class ReviewGuidedAnswer:
                          "reason": "guided_review_receipt_missing_or_changed"}]
             return [{**original, "_review_target": target}]
         evidence = self.port.evidence(original)
+        goal = (self.recipe.get("production_lead") or {}).get("goal", {})
+        teacher_receipt = before_python = None
+        if goal.get("teacher_python", {}).get("version") == 2:
+            checked = self.port.teacher_readback(target, original, evidence)
+            teacher_receipt = {k: v for k, v in checked.items() if k != "record"}
+            readback = teacher_receipt.get("readback") or {}
+            if readback.get("status") == "not_applied":
+                # Failed proposals stay in the teacher checkpoint, out of the review request.
+                teacher_receipt["readback"] = {k: readback[k] for k in ("status", "reason", "before", "after")}
+            elif readback.get("notes") and text_issue(readback["notes"]):
+                teacher_receipt["readback"] = {k: v for k, v in readback.items() if k != "notes"}
+            if "record" in checked:
+                if not unchanged_task(original, checked["record"], indices[-1]):
+                    raise ValueError("teacher_check_task_changed")
+                before_python, original = original, checked["record"]
+                payload = self.port.payload(target, original)
         allowed = evidence
         if self.recipe.get("reading_excerpt_policy_version") == 1:
             excerpt = routed_reading_excerpt(self.recipe, original.get("qa_contract"), learner_messages(target, payload))
@@ -44,9 +60,9 @@ class ReviewGuidedAnswer:
         current = original
         for step in range(self.config["guided_rounds"] + 1):
             seen.add(digest(payload))
-            goal = (self.recipe.get("production_lead") or {}).get("goal", {})
             carry = history and goal.get("conversation", {}).get("version") == 2
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
+                **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
                 **({"prior_attempts": history} if carry else {}))
             passed = passes(observed, self.config, payload)
             entry = {"payload": payload, "observation": observed}
@@ -139,6 +155,8 @@ class ReviewGuidedAnswer:
         archive = {"record": deepcopy(original), "payload": history[0]["payload"],
                    "observation": history[0]["observation"], "memory_receipt": history[0].get("memory"),
                    "derived_snapshot": history[0].get("revision", {}).get("derived_snapshot")}
+        if before_python is not None:
+            archive["before_python"] = before_python
         audit = {"version": 2 if paired else 1, "attempts": history, "stop": stop, "target": target,
                  "archive_sha256": digest(archive)}
         row = {**subject, "_review_target": target, "guided_review": audit, "reviewed_first_draft": archive,

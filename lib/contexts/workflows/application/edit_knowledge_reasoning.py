@@ -14,7 +14,7 @@ class EditKnowledgeReasoning:
     def __init__(self, port: NativeAnswerPort):
         self.port = port
 
-    def execute(self, row, *, learning_goal, stage, public_system_positions=()):
+    def execute(self, row, *, learning_goal, stage, public_system_positions=(), check_only=False):
         if stage not in {"sft", "multiturn"} or learning_goal != "knowledge_application":
             return None
         contract = row.get("qa_contract") or {}
@@ -28,13 +28,16 @@ class EditKnowledgeReasoning:
         if not trigger:
             return None
         identity = dialogue_digest([original, answer])
-        native = row["native_generation"]
-        session = native.get("author_session")
         audit = {"version": 1, "stage": stage, "trigger": trigger, "content_sha256": identity,
                  "semantic_status": "not_assessed", "status": "needs_review"}
+        if check_only:
+            # A submitted teacher edit must stand on its own without a second author request.
+            return {**audit, "reason": trigger}
         if not spans:
             return {**audit, "reason": trigger if trigger == "knowledge_answer_false_attribution"
                     else "knowledge_edit_no_safe_span"}
+        native = row["native_generation"]
+        session = native.get("author_session")
         if (identity != native.get("content_sha256") or not session or session.get("stage") != stage
                 or not session.get("messages") or session["messages"][-1] != question[-1]):
             return {**audit, "reason": "knowledge_edit_unbound_author_session"}

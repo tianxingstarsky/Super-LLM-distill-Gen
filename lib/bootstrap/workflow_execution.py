@@ -18,9 +18,15 @@ def production_lead(runtime):
             from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
             from lib.contexts.workflows.infrastructure.tutor_notebook import make_notebook
 
-            def teacher_check(target, row):
+            def teacher_check(target, row, evidence=None):
                 port = CheckpointedDialogueAdapter(runtime, model_stage=target)
-                return check_teacher_draft(port, row, policy, make_notebook)
+
+                def apply_edit(edit):
+                    from lib.bootstrap.node_generation import native_sft_optimizer
+                    optimizer = native_sft_optimizer(runtime, stage=target)
+                    return optimizer.apply_teacher_edit(target, row, evidence, edit)
+
+                return check_teacher_draft(port, row, policy, make_notebook, apply_edit=apply_edit)
 
         return LeadProduction(runtime.recipe, CheckpointedLeadReviews(runtime, tool_context_input_bytes),
                               teacher_check=teacher_check)

@@ -19,7 +19,7 @@ def _safe_error(error, fallback):
     return code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", code) else fallback
 
 
-def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=()):
+def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(), teacher_receipt=None):
     """Read an unchanged candidate once and checkpoint even an unavailable review.
 
     Original provider output remains in the ordinary request checkpoint. The
@@ -45,9 +45,11 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         "task_design_metadata": learner_contract(row.get("qa_contract")),
         "instruction": instruction or ""}
     if lead and not delivery:
-        initial = goal and goal.get("teacher_python") and not prior_attempts
+        initial = goal and goal.get("teacher_python", {}).get("version") == 1 and not prior_attempts
         payload["production_context"] = lead.review_context(
             target, candidate, **({"initial_draft": row} if initial else {}))
+        if teacher_receipt:
+            payload["production_context"]["teacher_python"] = teacher_receipt
     if pair:
         from ..domain.preference_comparison import comparison_labels
         labels = comparison_labels(row["id"])

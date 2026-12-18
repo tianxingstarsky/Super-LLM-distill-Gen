@@ -49,6 +49,12 @@ class CheckpointedReviewAdapter:
     def score(self, *args, **kwargs):
         return self._runtime._review_score(*args, **kwargs)
 
+    def teacher_readback(self, target, original, evidence):
+        lead = self._runtime.production_lead
+        if not lead or not lead.teacher_check:
+            return {"status": "unavailable", "reason": "teacher_check_unavailable"}
+        return lead.teacher_check(target, original, evidence)
+
     def review_once(self, *args, **kwargs):
         from .advisory_review import review_once
         return review_once(self._runtime, *args, **kwargs)

@@ -191,7 +191,8 @@ class GenerateNativeCot:
         # Only the proposed training text is edited. The author's untouched
         # response stays bound to its own request and is never used as a verdict.
         edit = None
-        if (not issues and authored_edit is None and self.recipe.get("knowledge_edit_version") == 1
+        teacher_edit = authored_edit is not None and "changes" in authored_edit["passage_edit"]
+        if (not issues and (authored_edit is None or teacher_edit) and self.recipe.get("knowledge_edit_version") == 1
                 and self.stage in {"sft", "multiturn"} and context_contract
                 and context_contract.get("knowledge_application_voice")
                 and not previous and feedback_receipt is None):
@@ -202,7 +203,7 @@ class GenerateNativeCot:
                                       "author_session": details.get("author_session")}}
             edit = EditKnowledgeReasoning(self.port).execute(original,
                 learning_goal=context_contract["learning_goal"], stage=self.stage,
-                public_system_positions=public_note_positions)
+                public_system_positions=public_note_positions, check_only=teacher_edit)
             if edit is not None:
                 if edit["status"] == "edited":
                     edit["original_reasoning"] = reasoning
@@ -297,9 +298,10 @@ class GenerateNativeCot:
                 row["native_generation"]["answer_examples"] = deepcopy(details["answer_examples"])
             if details.get("reasoning_origin"):
                 row["reasoning_origin"] = details["reasoning_origin"]
-            if (authored_edit["passage_edit"]["field"] == "reasoning_content"
-                    or row["reasoning_origin"] == "author_passage_edit"):
+            if authored_edit["passage_edit"]["field"] == "reasoning_content":
                 row["reasoning_origin"] = "author_passage_edit"
+            if (row["reasoning_origin"] == "author_passage_edit"
+                    or teacher_edit and row["reasoning_origin"] == "knowledge_local_edit"):
                 row["native_generation"]["raw_reasoning_preserved"] = False
         if edit is not None:
             row["native_generation"]["knowledge_edit"] = edit
@@ -324,6 +326,10 @@ class GenerateNativeCot:
                 else "provider_reasoning_review_guided_regeneration" if
                 review_guidance is not None else "provider_reasoning_tool_continuation")
             row.update(self.port.reject(sample, "native_feedback_rewrite_not_assessed"))
+        # The teacher's pre-review edit belongs to the pending full-draft review.
+        # A conflicting frozen policy cannot silently add a sampled judge here.
+        if plan["selected"] and teacher_edit:
+            issues.append("teacher_edit_requires_deferred_review")
         if issues:
             row.update(self.port.reject(sample, issues[0]))
             plan["semantic_status"] = "not_assessed"
