@@ -8,7 +8,7 @@ from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_
 from ..domain.production_goal import supports_goal_plan
 
 
-def propose_lead_coaching(recipe, committed_rows, snapshot, reflect):
+def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_feedback=None):
     """Distill one optional trial from ordered, authenticated production receipts."""
     policy = recipe["production_lead"]
     goal = policy.get("goal") or {}
@@ -21,13 +21,37 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect):
     thread = progress.conversation
     if not thread.history or thread.snapshot() != snapshot:
         raise ValueError("goal_conversation_receipts_mismatch")
-    messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1},
-                *thread.messages(frozen), {"role": "user", "content": LEAD_TRANSFER_V1}]
+    messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *thread.messages(frozen)]
+    if audit_feedback:
+        # Batch-specific evidence stays in the retrospective, never in future user turns.
+        messages.append({"role": "user", "content": "交付后的核查意见，结合原记录重新判断。\n" + audit_feedback})
+    messages.append({"role": "user", "content": LEAD_TRANSFER_V1})
     response = reflect(project_tool_ids(messages))
     if not isinstance(response, str) or not response.strip():
         raise ValueError("empty_lead_coaching")
-    return {"version": 1, "status": "trial", "parent": frozen["digest"],
-            "turn": {"source": snapshot["digest"], "feedback": LEAD_TRANSFER_V1, "reflection": response}}
+    trial = {"version": 1, "status": "trial", "parent": frozen["digest"],
+             "turn": {"source": snapshot["digest"], "feedback": LEAD_TRANSFER_V1, "reflection": response}}
+    if goal.get("source_learning") == 1:
+        trial["source_route"] = recipe["qa_director"]["learning_goal"]
+    return trial
+
+
+def source_goal_coaching(recipe, trial, excerpt, *, author_note=""):
+    """Select a transferable passage. A full retrospective can include old questions and answers."""
+    goal = recipe["production_lead"]["goal"]
+    frozen = goal["conversation"]
+    route = recipe["qa_director"]["learning_goal"]
+    if (goal.get("source_learning") != 1 or trial.get("source_route") != route
+            or trial.get("status") != "trial" or trial.get("parent") != frozen["digest"]):
+        raise ValueError("goal_coaching_source_mismatch")
+    turn = trial["turn"]
+    if not isinstance(excerpt, str) or not excerpt.strip() or excerpt not in turn["reflection"]:
+        raise ValueError("goal_coaching_excerpt_mismatch")
+    # The original evidence and review remain with the parent. Author instructions
+    # are independently selected and never inferred from a reviewer's private notes.
+    return {"source_route": route, "turns": [*deepcopy(frozen["coaching"]["turns"]),
+                                            {**turn, "reflection": excerpt}],
+            **({"author_note": author_note} if author_note else {})}
 
 
 class LeadProduction:
@@ -53,6 +77,7 @@ class LeadProduction:
         return LeadProgress(self.policy["version"],
             objective=goal.get("objective") if goal.get("version") == 2 else None,
             conversation=goal.get("conversation"),
+            source_learning=goal.get("source_learning") == 1,
             goals=(self.recipe.get("production") or {}).get("goals"))
 
     def review_dialogue(self, client, role, prepared, tools=(), *, prior_attempts=()):
@@ -96,7 +121,12 @@ class LeadProduction:
 
     def plan_context(self, inputs):
         if self.policy.get("goal") and supports_goal_plan(self.recipe, inputs):
-            return self.goal_context()
+            context = self.goal_context()
+            if self.policy["goal"].get("source_learning") == 1:
+                # Run-wide demand is for the scheduler, not the size of this assignment.
+                context["goal"].pop("remaining", None)
+                context["current_assignment"] = {"task_count": len(inputs["candidates"])}
+            return context
 
     @staticmethod
     def bind_visibility(candidate, task):
@@ -108,12 +138,14 @@ class LeadProduction:
             return {**task, "visible_context": ""}
         return task
 
-    def author_check(self, stage):
+    def author_check(self, stage, *, learning_goal=None):
         if stage not in {"sft", "multiturn"}:
             return
         conversation = self.policy.get("goal", {}).get("conversation", {})
         note = conversation.get("coaching", {}).get("author_note")
         trial = self.progress.trial
+        if trial and trial.get("learning_goal") and trial["learning_goal"] != learning_goal:
+            trial = None
         check = self.policy["checks"][trial["check"]] if trial else None
         return "\n".join(filter(None, (note, check))) or None
 
@@ -124,7 +156,7 @@ class LeadProduction:
         # A coached lead works in order even when planning or writing a larger group.
         # Other jobs keep their configured parallelism.
         conversation = self.policy.get("goal", {}).get("conversation", {})
-        if conversation.get("coaching", {}).get("turns"):
+        if conversation.get("coaching", {}).get("turns") or self.policy.get("goal", {}).get("source_learning") == 1:
             for i, row in enumerate(rows):
                 if row.get("status") == "eligible" and row.get("qa_contract") and not row.get("review_repair"):
                     self._review_window(stage, rows, [i], workers)

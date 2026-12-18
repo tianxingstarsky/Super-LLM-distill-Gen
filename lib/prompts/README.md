@@ -1,5 +1,7 @@
 # 版本化提示词
 
+论文问答的 `/goal` 新任务冻结 `GOAL_DIRECTOR_V3` 和 `SOURCE_REVIEW_V1`。启用原生示范时，`workflow_native_examples.py` 提供独立对话边界和知识应用练习。评审带教与作者经验分别选择，详见[论文问答经验迁移](../../docs/architecture/agent-scheduling.md#在论文阅读和知识问答之间分配任务)。
+
 `workflow_goal_review.REVIEW_GOAL_V7` 用于新建目标的持续审读。沿用 V6 的疑点跟踪，在原对话中结合本稿的本地计算记录核查推导和正式答案。旧目标沿用创建时冻结的指令。
 
 [`preserve-correct-work`](preserve-correct-work/SKILL.md) 是目标任务的内置返修技能。通用方法和多轮示范分别在技能目录的 Markdown 和 JSON 中维护，模型请求及适用条件见[保留正确成果](../../docs/architecture/agent-scheduling.md#在返修中保留正确成果)。

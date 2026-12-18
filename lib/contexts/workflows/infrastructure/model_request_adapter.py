@@ -164,7 +164,13 @@ class CheckpointedModelRequest:
                 guidance = lead.policy["review"]
             elif (request.role == "generation" and request.prompt_id in
                   (_READING_AUTHOR_PROMPTS | {"workflow.cot_native_joint"}) and not request.reasoning_prefix):
-                guidance = lead.author_check(self.runtime.stage)
+                if lead.policy.get("goal", {}).get("source_learning") == 1:
+                    from ..domain.native_cot import NATIVE_CONTEXT_CONTRACT
+                    data = request.data if isinstance(request.data, dict) else {}
+                    contract = data.get(NATIVE_CONTEXT_CONTRACT) or data.get("qa_contract") or {}
+                    guidance = lead.author_check(self.runtime.stage, learning_goal=contract.get("learning_goal"))
+                else:
+                    guidance = lead.author_check(self.runtime.stage)
             if guidance:
                 messages = [{**messages[0], "content": messages[0]["content"] + "\n" + guidance}, *messages[1:]]
         profile = self.runtime.recipe.get("open_qa")

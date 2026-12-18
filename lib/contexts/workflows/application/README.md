@@ -1,5 +1,7 @@
 # 工作流用例
 
+`production_lead.source_goal_coaching` 从一次复盘选出可迁移的经验，保留同路线的带教历史。跨任务试用与作者提示的边界见[论文阅读和知识问答](../../../../docs/architecture/agent-scheduling.md#在论文阅读和知识问答之间分配任务)。
+
 `production_lead.propose_lead_coaching` 按已核验的轮次重建领导对话，按需生成可供下一任务试用的经验。调用示例见[领导经验](../../../../docs/architecture/agent-scheduling.md#从已提交的任务提炼下一批的领导经验)。
 
 `production_lead.py` 协调普通任务和批量任务的指导员候选、原评审及下一组作者。参见[跨节点生产调度](../README.md#跨节点生产调度)与 `tests/test_workflow_production_lead.py`。

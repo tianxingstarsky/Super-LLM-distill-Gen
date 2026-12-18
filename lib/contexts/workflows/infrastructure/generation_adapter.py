@@ -66,7 +66,7 @@ class CheckpointedGenerationAdapter:
 
     def edit_knowledge_reasoning(self, key, session, messages, tools):
         from .native_feedback_adapter import NativeFeedbackAdapter
-        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True)
+        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True, passage=True)
 
     def check_reasoning_cancel(self):
         self._runtime.check_cancel()

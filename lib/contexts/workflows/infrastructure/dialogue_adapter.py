@@ -83,7 +83,7 @@ class CheckpointedDialogueAdapter:
 
     def edit_knowledge_reasoning(self, key, session, messages, tools):
         from .native_feedback_adapter import NativeFeedbackAdapter
-        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True)
+        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True, passage=True)
 
     def edit_passage(self, key, session, messages, tool):
         return self.author_tool_turn(key, session, messages, tool)

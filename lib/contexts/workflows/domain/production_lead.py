@@ -89,7 +89,7 @@ def _repair_signal(row):
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
-    def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None):
+    def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None, source_learning=False):
         self.version = version
         self.targets = {}
         self.trial = None
@@ -98,6 +98,7 @@ class LeadProgress:
         self.goals = dict(goals or {})
         self.actions = {}
         self.recent = []
+        self.source_progress = {} if source_learning else None
         self.conversation = GoalConversation(conversation) if conversation else None
 
     def snapshot(self):
@@ -110,10 +111,21 @@ class LeadProgress:
                              "actions": dict(self.actions), "recent": deepcopy(self.recent)}
             if self.conversation:
                 state["goal"]["conversation"] = self.conversation.snapshot()
+            if self.source_progress is not None:
+                state["goal"]["source_progress"] = deepcopy(self.source_progress)
         return state
 
     def _record_decision(self, target, row, eligible):
         audit = row.get("guided_review") or {}
+        route = (row.get("qa_contract") or {}).get("learning_goal")
+        source = (self.source_progress is not None and target in {"sft", "multiturn"}
+                  and route in {"document_reading", "knowledge_application"})
+        counts = None
+        if source and (audit.get("target") == target or not audit):
+            counts = self.source_progress.setdefault(route, {
+                "reviewed": 0, "released": 0, "repaired": 0, "unreviewed": 0})
+            if not audit:
+                counts["unreviewed"] += 1
         if audit.get("target") != target:
             if (self.conversation and not audit and not eligible and target in {"sft", "multiturn"}
                     and row.get("qa_contract") and row.get("id")):
@@ -129,6 +141,11 @@ class LeadProgress:
         # Keep transferable signals. Never promote a raw model note, task
         # content or an unverified proposed rule into the next system prompt.
         episode = {"target": target, "path": path, "stop": audit["stop"], "eligible": eligible}
+        if counts is not None:
+            episode["learning_goal"] = route
+            counts["reviewed" if path else "unreviewed"] += 1
+            counts["released"] += int(eligible and audit["stop"] == "accepted")
+            counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
         if eligible and (signal := _repair_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]
@@ -161,6 +178,8 @@ class LeadProgress:
                 counts["repaired_and_approved"] += 1
                 if window == self.window and target in {"sft", "multiturn"} and (signal := _repair_signal(row)):
                     self.trial = {"check": signal, "target": target, "source": receipt["candidate_sha256"]}
+                    if self.source_progress is not None and (row.get("qa_contract") or {}).get("learning_goal"):
+                        self.trial["learning_goal"] = row["qa_contract"]["learning_goal"]
         elif status in {"rejected", "delivery_rejected"} and observation.get("status") == "observed":
             counts["rejected"] += 1
         else:

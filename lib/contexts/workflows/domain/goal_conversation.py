@@ -23,7 +23,8 @@ def freeze_conversation(coaching):
     """Import reviewed exchanges as dialogue. Only an explicitly selected note guides authors."""
     if coaching is None:
         coaching = {"turns": []}
-    if (not isinstance(coaching, dict) or coaching.keys() - {"turns", "author_note", "author_input"}
+    if (not isinstance(coaching, dict) or coaching.keys() - {"turns", "author_note", "author_input", "source_route"}
+            or coaching.get("source_route", "mixed") not in ("mixed", "document_reading", "knowledge_application")
             or not isinstance(coaching.get("turns"), list)
             or coaching.get("author_input", "guided") not in ("guided", "question_only")
             or coaching.get("author_input") == "question_only" and coaching.get("author_note")

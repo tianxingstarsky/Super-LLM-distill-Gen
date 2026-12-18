@@ -83,6 +83,28 @@ goal_coaching = {"turns": [trial["turn"]], "author_input": "question_only"}
 
 在仅给题面的模式下，返修时作者会收到一条临时系统消息，包含该稿经过定位的修改依据。真实用户问题保持原样。领导提交完整返修工具请求时若另附说明，支持该协议的新任务可在原对话确认一次。确认只能执行原申请，不能改评分、改引文或批准入库。拒绝或无效确认仍然隔离。新稿需重新核查。
 
+### 在论文阅读和知识问答之间分配任务
+
+导入文档后，在补充生成要求里写 `/goal 为读者设计能检验方法适用条件的问答`。选择原生推理的 SFT 或多轮节点，启用对话指导员和自动引导评审。只做阅读时选择 `document_reading`，只做知识应用时选择 `knowledge_application`。混合模式沿用任务中的阅读概率。自定义指导员模板仍用原协议。无需开启 Python 验算。
+
+* 阅读题由程序按行号取出选段并提供给读者。知识应用题的教师可以使用背景，读者只看到问题。指导员按这次分给它的候选数出题，总目标仍由调度器维护。
+* 领导在同一任务中按顺序审读可评审的稿件。上一题的判断、工具回执和修改会进入后面的评审对话。模型可能认可原稿、追查依据或发起返修。作者只收到本题的材料和适用的写作提示。需要让上一题影响下一题的首稿时，将每轮数量设为 1。
+* 在 `state.production_lead.goal.source_progress` 分路线查看审读、放行和有过返修的样本数。未出稿、未送审或已隔离的条目仍要算进端到端可用率的分母。放行数还需对照原文核验，尤其留意后文的例外能否推翻前面的概括。
+
+跨任务迁移需要明确选择。使用上节的已验证记录和模型调用函数，按需传入交付后发现的异议。先保存复盘原文，再选择可复用的连续片段，例如识别全称断言与例外冲突的方法。不要选原题事实、用户身份或旧答案。
+
+```python
+from lib.contexts.workflows.api import propose_lead_coaching, source_goal_coaching
+
+trial = propose_lead_coaching(recipe, committed_rows, snapshot, reflect,
+                              audit_feedback=inspection_note)
+# selected_text 是从 trial["turn"]["reflection"] 中选定的原话。
+coaching = source_goal_coaching(recipe, trial, selected_text)
+# 新建同路线任务时传 goal_coaching=coaching。
+```
+
+领导的复盘和作者经验分开使用。要试用已核对的 ReasoningBank 条目，可在 `source_goal_coaching` 传 `author_note`。它只供新任务作者使用。之前的领导对话示范会保留，旧作者提示不会自动继承。路线不匹配时请改选同路线的候选经验。原任务、已发布的经验库和已有训练数据保持不变。
+
 ## 谁能改变一次生产
 
 图中蓝色节点由程序控制，绿色节点可能调用模型。同一个模型可以扮演多个角色。批次负责人 `LeadProduction` 维护本轮进度、安排顺序、选择要交给后续作者的核查方向。模型判断由受调度的角色完成。没有额外常驻的大模型在阅读所有工作区、所有题目的原文。

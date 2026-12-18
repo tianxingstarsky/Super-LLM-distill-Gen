@@ -385,6 +385,9 @@ def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_p
         def chat(self, messages, **options):
             request = task_payload(messages) or {}
             if request.get("goal_plan"):
+                plan = request["goal_plan"]
+                assert plan["current_assignment"] == {"task_count": 1}
+                assert "remaining" not in plan["goal"]
                 question = questions[len(self.plans)]
                 self.plans.append(messages)
                 return json.dumps({"tasks": [dict(index=1, question=question, goal="整理操作卡",
@@ -444,8 +447,10 @@ def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_p
         assert feedback not in str(draft) and reflection not in str(draft)
     assert questions[0] not in str(writer.answers[1])
 
-    from lib.contexts.workflows.api import propose_lead_coaching
+    from lib.contexts.workflows.api import propose_lead_coaching, source_goal_coaching
     source = [("sft", row) for row in records(resumed.path)]
+    assert state["production_lead"]["goal"]["source_progress"] == {
+        "knowledge_application": {"reviewed": 2, "released": 2, "repaired": 0, "unreviewed": 0}}
     seen = state["production_lead"]["goal"]["conversation"]
     dialogue = []
 
@@ -460,6 +465,14 @@ def test_goal_resume_keeps_coaching_and_first_decision_private_to_the_lead(tmp_p
     assert trial["status"] == "trial" and trial["turn"]["source"] == seen["digest"]
     assert all(q in str(dialogue) and q not in str(trial) for q in questions)
     assert trial["turn"]["feedback"] == dialogue[-1]["content"]
+    lesson = source_goal_coaching(resumed.recipe, trial, "核对次序对操作结果的影响。")
+    assert len(lesson["turns"]) == 2 and "author_note" not in lesson
+    assert lesson["source_route"] == "knowledge_application"
+    with pytest.raises(ValueError, match="excerpt_mismatch"):
+        source_goal_coaching(resumed.recipe, trial, "任务之外的新信息")
+    with pytest.raises(ValueError, match="source_route_mismatch"):
+        engine.create_run(output, sources=sources, targets=["sft"], brief="/goal 阅读手册",
+            goal_coaching=lesson, qa_director={"enabled": True, "learning_goal": "document_reading"})
 
 
 @pytest.mark.parametrize("production", [False, True])
@@ -523,18 +536,31 @@ def test_future_questions_stay_in_private_design_and_use_verified_lines():
         plan_goal_dialogue(plan, source, materials, 1)
 
 
-def test_no_model_grade_or_missing_messages_crash_after_failed_goal_plan(tmp_path):
+def test_quarantined_knowledge_edit_counts_as_unreviewed_only_on_its_own_route():
+    from lib.contexts.workflows.domain.production_lead import LeadProgress
+
+    progress = LeadProgress(objective="交付论文问答", source_learning=True)
+    row = {"status": "quarantined", "reason": "knowledge_edit_no_safe_span",
+           "qa_contract": {"learning_goal": "knowledge_application"}}
+    progress.observe("sft", row)
+    progress.observe("cot", row)
+    assert progress.snapshot()["goal"]["source_progress"] == {
+        "knowledge_application": {"reviewed": 0, "released": 0, "repaired": 0, "unreviewed": 1}}
+
+
+@pytest.mark.parametrize("target", ["sft", "multiturn"])
+def test_no_model_grade_or_missing_messages_crash_after_failed_goal_plan(tmp_path, target):
     class InvalidPlan(Workshop):
         def chat(self, messages, **options):
             assert (task_payload(messages) or {}).get("goal_plan")
             return '{"tasks":[]}'
 
-    runtime, writer, *_ = make_run(tmp_path, writer=InvalidPlan(), targets=["multiturn"],
+    runtime, writer, *_ = make_run(tmp_path, writer=InvalidPlan(), targets=[target],
         brief="/goal 制作设备使用对话", conversation_turns=2,
         qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
     state = runtime.execute()
     assert state["status"] == "needs_attention", state.get("error")
-    row, = records(runtime.path, "multiturn")
+    row, = records(runtime.path, target)
     assert row["reason"] == "qa_director_plan_invalid_after_repair"
     assert row["status"] == "quarantined" and not writer.reviews
 

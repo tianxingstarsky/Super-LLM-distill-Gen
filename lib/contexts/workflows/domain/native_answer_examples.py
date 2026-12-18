@@ -9,6 +9,7 @@ from lib.prompts.answer_delivery import (
 )
 from lib.prompts.workflow_native_examples import (
     DIALOGUE_FOLLOWUP_EXAMPLES_V1, NATIVE_ANSWER_EXAMPLES_V4, STRUCTURED_ANSWER_CLOSING_V4,
+    SOURCE_APPLICATION_EXAMPLES_V1, SOURCE_PRACTICE_BOUNDARY_V1,
     reading_design_practice_v2,
 )
 from .dialogue import dialogue_digest
@@ -20,6 +21,15 @@ from .qa_learning_goal_routing import effective_learning_goal
 def _catalog(stages):
     return deepcopy({key: value for key, value in NATIVE_ANSWER_EXAMPLES_V4.items()
         if key not in {"sft", "multiturn"} or key in stages})
+
+
+def use_source_practice(recipe):
+    """Specialize the opt-in, per-run catalog without changing other jobs or personal templates."""
+    catalog = recipe.get("native_answer_examples")
+    if catalog and recipe.get("native_answer_examples_version") == 4:
+        catalog.update(SOURCE_PRACTICE_BOUNDARY_V1)
+        if "sft" in recipe["native_answer_example_stages"]:
+            catalog["sft"]["knowledge_application"] = [list(pair) for pair in SOURCE_APPLICATION_EXAMPLES_V1]
 
 
 def freeze_native_answer_examples(recipe, default_template):

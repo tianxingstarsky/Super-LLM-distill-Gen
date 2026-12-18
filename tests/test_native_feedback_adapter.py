@@ -73,6 +73,20 @@ def session_for(runtime, client, stage):
 
 
 @pytest.mark.parametrize("stage", ["sft", "multiturn"])
+def test_auto_thinking_can_submit_a_local_patch_but_not_continue_native_thought(tmp_path, stage):
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+    from lib.contexts.workflows.infrastructure.generation_adapter import CheckpointedGenerationAdapter
+    runtime, clients, _, _ = runtime_for(tmp_path)
+    clients[stage].reasoning = {"mode": "auto"}
+    session = session_for(runtime, clients[stage], stage)
+    adapter = CheckpointedGenerationAdapter if stage == "sft" else CheckpointedDialogueAdapter
+    adapter(runtime).edit_knowledge_reasoning(["local-patch"], session, HISTORY, TOOLS)
+    with pytest.raises(ValueError, match="native_feedback_thinking_not_enabled"):
+        NativeFeedbackAdapter(runtime).turn(["continue"], session, HISTORY, TOOLS)
+    assert len(clients[stage].calls) == 1
+
+
+@pytest.mark.parametrize("stage", ["sft", "multiturn"])
 def test_native_feedback_uses_original_node_preserves_history_and_replays_without_request(tmp_path, stage):
     runtime, clients, loaded, keys = runtime_for(tmp_path)
     session = session_for(runtime, clients[stage], stage)

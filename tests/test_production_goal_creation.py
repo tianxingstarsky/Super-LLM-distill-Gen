@@ -55,6 +55,23 @@ def test_cli_goal_freezes_native_review_and_restores_command(tmp_path, monkeypat
     assert read_json(path / "state.json")["recipe_hash"] == digest(recipe)
 
 
+def test_document_goal_examples_do_not_assign_a_user_format_or_change_other_runs(tmp_path):
+    source = tmp_path / "paper.txt"
+    source.write_text("只对夜间开启的缓存做了观察。", encoding="utf-8")
+
+    def examples(brief):
+        rid = engine.create_run(tmp_path, sources=[source], targets=["sft"], brief=brief,
+            native_answer_examples=True, node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}})
+        return read_json(run_path(tmp_path, rid) / "recipe.json")["native_answer_examples"]
+
+    ordinary = examples("用日常问题说明实验条件")
+    scoped = examples("/goal 用日常问题说明实验条件")
+    assert "格式" not in scoped["closing"]
+    assert scoped["sft"]["knowledge_application"] != ordinary["sft"]["knowledge_application"]
+    assert scoped["sft"]["document_reading"] == ordinary["sft"]["document_reading"]
+    assert examples("另一批材料") == ordinary
+
+
 def test_notebook_is_a_goal_option_not_part_of_the_task(tmp_path, monkeypatch):
     monkeypatch.delenv("DATAFORGE_GOAL_PYTHON", raising=False)
     brief = "/goal +python 核对每条论证"

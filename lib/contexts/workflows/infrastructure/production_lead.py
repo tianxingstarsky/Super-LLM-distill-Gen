@@ -6,9 +6,13 @@ import os
 
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
+from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import PYTHON_CHECK_V2
-from lib.prompts.workflow_goal_review import PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, VERIFY_LEAD_V2
+from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3
+from lib.prompts.workflow_goal_review import (
+    PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_REVIEW_V1, VERIFY_LEAD_V2,
+)
 
 
 def freeze_preservation_skill():
@@ -31,6 +35,17 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
         if teacher_python or os.getenv("DATAFORGE_GOAL_PYTHON") == "1":
             policy["goal"].update(teacher_python={"version": 2, "instruction": PYTHON_CHECK_V2},
                                   review=REVIEW_GOAL_V9)
+        if (recipe.get("sources") and not recipe.get("open_qa")
+                and (goal_coaching or {}).get("author_input") != "question_only"
+                and recipe.get("qa_director", {}).get("learning_goal") in
+                {"mixed", "knowledge_application", "document_reading"}):
+            policy["goal"].update(source_learning=1, director=GOAL_DIRECTOR_V3)
+            policy["goal"]["review"] += SOURCE_REVIEW_V1
+            use_source_practice(recipe)
+        scope = policy["goal"]["conversation"]["coaching"].get("source_route")
+        if scope and (not policy["goal"].get("source_learning")
+                      or scope != recipe["qa_director"]["learning_goal"]):
+            raise ValueError("goal_coaching_source_route_mismatch")
         recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy
