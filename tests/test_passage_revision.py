@@ -53,6 +53,17 @@ def test_adjacent_consequence_is_replayed_against_the_reviewed_target():
     assert not _matches_passage_receipt(attempt, BEFORE, after)
 
 
+def test_empty_extra_form_field_cannot_add_edit_instructions():
+    turn = proposed_edit(TARGET + CONSEQUENCE)
+    function = turn["assistant"]["tool_calls"][0]["function"]
+    fields = json.loads(function["arguments"])
+    function["arguments"] = json.dumps({**fields, "replacement_note": ""})
+    assert apply_passage(BEFORE, HINT, "content", turn, allow_expansion=True)["answer"].endswith(RETAIN)
+    function["arguments"] = json.dumps({**fields, "replacement_note": "另改一处"})
+    with pytest.raises(ValueError, match="invalid_schema"):
+        apply_passage(BEFORE, HINT, "content", turn, allow_expansion=True)
+
+
 @pytest.mark.parametrize("original", [
     CONSEQUENCE, TARGET + "改写过的相邻句。", TARGET + CONSEQUENCE + RETAIN[:3], BEFORE["content"],
 ])

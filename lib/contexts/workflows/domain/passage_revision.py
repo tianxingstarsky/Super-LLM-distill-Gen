@@ -105,7 +105,11 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False):
     assistant = turn["assistant"]
     if not isinstance(assistant, dict) or not isinstance(assistant.get("content") or "", str):
         raise ValueError("passage_submission_invalid")
-    patch = read_edit_tool({**assistant, "content": ""}, "replace_passage", _passage_schema(allow_expansion))
+    schema = _passage_schema(allow_expansion)
+    # Keep the advertised tool closed. A local engine can append blank form
+    # fields on receipt. They carry no edit and cannot supply a missing field.
+    schema["additionalProperties"] = {"const": ""}
+    patch = read_edit_tool({**assistant, "content": ""}, "replace_passage", schema)
     if patch["action"] == "defer":
         return {"issue": "author_deferred", "reason": patch["reason"]}
     original = patch.get("expanded_original") or hint["passage"]
