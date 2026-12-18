@@ -376,6 +376,23 @@ def test_lead_follows_confirmation_with_only_the_unresolved_anchor(setup_guided,
     assert len(turns) == 5 and [t["tool_calls"][0]["id"] for t in turns[::2]] == ["c1"] * 3
 
 
+def test_lead_archives_incomplete_experience_without_repeating_its_grade(setup_guided):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, responses, _ = setup_guided
+    freeze_run_options(port.recipe, objective="核对检修顺序")
+    proposal = dict(title="核查", description="先后顺序", content="核实先决条件。")
+    submitted = goal_example(grade(True, memory_items=[proposal]), track_issues=True)
+    responses.append(submitted)
+    observed = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    assert len(port.submissions) == 1 and observed["status"] == "observed"
+    assert observed["raw_response"] == {**submitted, "memory_items": []}
+    assert observed["response_details"]["original_submission"] == submitted
+    assert observed["response_details"]["withheld_memory"] == [proposal]
+    assert observed["memory_proposal"]["status"] == "no_update"
+
+
 @pytest.mark.parametrize("choice", [True, False])
 def test_only_an_explicit_confirmation_can_resolve_a_mixed_patch_submission(setup_guided, monkeypatch, choice):
     from lib.contexts.review.contracts import goal_example

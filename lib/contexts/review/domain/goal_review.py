@@ -5,8 +5,8 @@ from jsonschema import Draft202012Validator
 from .review_evolution import review_evolution_schema, render_review_memory_item
 
 
-def partition_repair_memory(raw, *, all_actions=False):
-    """A bad experience scope must never veto a repair or become a reusable rule."""
+def partition_repair_memory(raw, *, all_actions=False, isolate_proposals=False):
+    """Keep unusable experience separate from the decision and its evidence."""
     if (not isinstance(raw, dict) or (not all_actions and raw.get("action") != "repair")
             or not isinstance(raw.get("memory_items"), list)):
         return raw, []
@@ -15,10 +15,10 @@ def partition_repair_memory(raw, *, all_actions=False):
         try:
             render_review_memory_item(item)
         except ValueError as error:
-            if str(error) == "reasoning_bank_invalid_dialogue_context_assignment":
+            if isolate_proposals or str(error) == "reasoning_bank_invalid_dialogue_context_assignment":
                 withheld.append(item)
                 continue
-            # Leave other protocol errors to normal submission validation.
+            # Earlier recipes validated other proposal errors together with the decision.
         kept.append(item)
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 

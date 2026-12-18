@@ -217,7 +217,8 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             recover = conversation.get("version") == 2
             if recover:
                 from ..domain.goal_review import partition_repair_memory
-                raw, withheld = partition_repair_memory(turn[0], all_actions=bool(capture))
+                raw, withheld = partition_repair_memory(turn[0], all_actions=bool(capture),
+                                                       isolate_proposals=goal.get("issue_tracking") == 1)
                 if withheld:
                     turn = (raw, {**turn[1], "withheld_memory": withheld, "original_submission": turn[0]}, turn[2])
             if recover and isinstance(turn[0], dict) and not {"reason", "reasoning"}.intersection(turn[0]):
