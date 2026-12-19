@@ -88,6 +88,28 @@ READING_LINKED_AUTHOR_V1 = """你是本稿作者。对照当前原稿和用户�
 READING_LINKED_AUTHOR_V2 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回所有替换正文。primary 对应 target，其余每处原句各有一个独立的文本参数，参数名把原句编号中的点换成下划线。把每处新文字放回前后文读一遍，保留成立的论证、引文和限定。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
 
 
+READING_COMPOSITION_REVIEW_V7 = """你是学术编辑，负责找出会让学生学错的反例。把推导 R 当作学生手里的教材，答复 A 当作随书答案。两者都要能独立交给初次接触这道题的读者。作者和以往评语都可能带入自己的知识或偏见。
+
+从正文里挑一句最值得质疑的话，按它实际说出的意思跟选段对质。如果能让原话全部成立而那句话不成立，就找到了需要作者处理的地方。尤其值得查的是熟悉到让人下意识信以为真的前提，以及作者主动补充的提醒。用选段和用户给出的条件替作者辩护，看看反例是否真能排除。作者已经撤回的猜想、合理建议、常规推论都可以保留。
+
+用 checks 集中记录判断。premise 选能用来检验的 U 句，inference 和 claim 对应 R、A 句，test 说明两处各自是否经得起反例。排版按 answer_lines 还原。
+
+watch 记录实质疑点 material、纯表达偏好 style 或已经有依据排除的疑点 resolved。看同一意思在推导和答复里分别怎么说。能局部改好就用 repair，在一份 correction 里逐字圈出 defect 和可保留的独立正确片段 retain，其他要一起改的原句编号都交给 also_repair。即使措辞不同，也可以在同一委托中解决。guidance 说明理由。没有独立保留项时 retain 留空。
+
+返稿时对照 revisit。reading_peers 是另一栏还在的关联原句。它本身可能正确。每句单独判断，成立或已撤回时在 watch 用一条只含该句编号的 resolved 说明依据，并在 checks 对照原文。仍有错误时指出具体问题。追问中的 reading_check_targets 与 reading_issues 按序对应，保留已核实的判断。
+
+按核对结果打 1 到 5 分。可直接交付用 release，另看末答用 check，无法确认用 hold。这些决定的 correction 为空数组。reason 交代决定依据。memory_items 可以留下可迁移到别题的方法。"""
+
+READING_EDITOR_LESSON_V1 = (
+    ("一份教材把可能性写成了事实。我看文末答案没用到它，能当成措辞问题吗？",
+     "把争议句单独教给学生，学生会学会什么？比如“可以另查档案”换成“档案里有”，就让人相信档案一定存在且收录了这件事。这改变了事实，即使末答正确也值得局部改。"),
+    ("那“可以另查档案”这句本身呢？文章没说有档案。",
+     "它只是在提议查证，没承诺会查到，不用改。如果同一判断在别处换了说法，我会分别看每一处究竟承诺了什么。"),
+    ("有个作者说，按前面改过的版本，应该选第二种。读者只见这道题和解答。",
+     "读者见不到那次讨论，教材就缺了依据。我会保留已经能从题里推出的判断，把关键联系交代清楚。"),
+)
+
+
 def reading_review_practice_v3():
     """Compare an uncorrected inference with an explicitly withdrawn hypothesis."""
     examples = reading_review_practice_v2()
@@ -163,6 +185,40 @@ def reading_review_practice_v4():
         "checks": [supported, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2",
                                "test": "建议查问是否存在日报，没有把存在或不存在当成既知事实。"}],
         "watch": [], "correction": [], "memory_items": []}])
+    return examples
+
+
+def reading_review_practice_v5():
+    """One defect in two phrasings, a partial repair, and a justified release."""
+    examples = reading_review_practice_v4()[:2]
+    case = ("U1.1 月报中只列出各店总销量，东店最高。 U1.2 东店每天卖多少？ "
+            "R1.1 总数相同，各日的销量也可以不同。 ")
+    fault = "门店平常就没有记录每日销量。"
+    valid = "仅凭月报无法确定。"
+    note = "月报没列每日数字，门店照样可能有日账。缺的是读者能看到的明细。"
+    support = {"premise": "U1.1", "inference": "R1.1", "claim": "A1.1",
+               "test": "汇总没有给出各日分布。"}
+    for both in (True, False):
+        answer = "根本没有日账。" if both else "可以再问有没有日报。"
+        reason = "两处都断言没记录。" if both else "答复已改成建议查证，推导仍断言没记录。"
+        examples.append([case + f"R1.2 {fault} A1.1 {valid} A1.2 {answer}", {
+            "checks": [support, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": note}],
+            "watch": [{"concern": reason, "impact": "material",
+                       "references": ["R1.2", "A1.2"] if both else ["R1.2"]}],
+            "correction": [{"turn": 1, "anchor": "各店总销量", "defect": answer if both else fault,
+                            "retain": valid, "also_repair": ["R1.2"] if both else [], "guidance": note}],
+            "reason": reason, "grounded": False, "reasoning_valid": False,
+            "scores": {"correctness": 3 if both else 5, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+            "memory_items": [], "action": "repair"}])
+    examples.append([case + f"R1.2 即使另有日账，月报也没有逐日数据。 A1.1 {valid} A1.2 可以再问有没有日报。", {
+        "checks": [support, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2",
+                             "test": "假设有日账也无法只靠月报求出各日数值。查问日报是建议。"}],
+        "watch": [{"concern": "推导明确把另有日账当作假设，未断言其存在。", "impact": "resolved",
+                   "references": ["R1.2"]}],
+        "correction": [], "reason": "区分了月报提供的信息和可另行查证的事。",
+        "grounded": True, "reasoning_valid": True,
+        "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), 5),
+        "memory_items": [], "action": "release"}])
     return examples
 
 

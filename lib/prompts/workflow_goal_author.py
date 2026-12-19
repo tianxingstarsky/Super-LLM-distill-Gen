@@ -46,6 +46,12 @@ READING_DRAFT_FEEDBACK_V7 = """这里是读者会读到的文字。如果原文�
 
 READING_RESUBMIT_V5 = "刚才的正文还没有写入。沿用刚才的工作，用 write_reading 提交，推导中用编号或逐字片段嵌入原文。"
 
+READING_COMPOSITION_V8 = """读者有一个实际问题，手边只有给出的这段话。把最有用的字眼和它在这道题里起的作用联系起来。引入例子时让读者看出哪些是举例，提建议时说清依据。没有写明的部分留给能验证它的观察。选段中的话是阅读对象。
+
+第一次调用 write_reading 做笔记。reasoning 写支撑解答的关键联系，用 [S2] 取回整句，也可以用 [S2|at least] 取出其中唯一的一处连续原话。answer 记下打算怎样回答读者。工具会从读者可见的原文取证。第二次调用同一工具，面向初次提问的读者写出独立成篇的推导与答复。"""
+
+READING_EVIDENCE_FEEDBACK_V2 = """取证完成。现在用 write_reading 一次交付完整解答。这次提交单独成篇，读者只会拿到这一份。reasoning 从提问出发展开关键联系，用 [S2] 或 [S2|逐字片段] 插入原话，可以另选更贴切的一句。answer 是直接给提问者的正式答复，每个问题都要能从这份答复中读到答案。"""
+
 READING_AUTHOR_PRACTICE_V4 = (
     ("[S1] Orders may be placed online or at the counter. [S2] On Tuesday the shop received forty orders.\n周二两种渠道各有多少单？",
      "总数是 40。既然有两种渠道，分布会是各 20 吗？"),

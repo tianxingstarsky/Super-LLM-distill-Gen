@@ -34,6 +34,20 @@ def test_reading_phrase_uses_original_typography_and_cannot_move_or_join_evidenc
         reading_replacement('[S1|other]', passage, dict(policy, author_version=3))
 
 
+def test_reading_excerpts_allow_literal_tokens_but_not_nested_source_controls():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+
+    passage = 'Replace with [MASK] as in [2]. Literal [S1].'
+    policy = {"author_version": 7, "literal_brackets": 1, "source_sha256": dialogue_digest(passage)}
+    assert reading_replacement('[S1|with [MASK] as in [2]]', passage, policy) == 'with [MASK] as in [2]'
+    with pytest.raises(ValueError, match="reading_phrase_not_unique"):
+        reading_replacement('[S1|with [CLS]]', passage, policy)
+    for malformed in ('[S2|Literal [S1]]', '[S1|with [MASK]', '[S1|with [[MASK]]]'):
+        with pytest.raises(ValueError, match="reading_invalid_reference"):
+            reading_replacement(malformed, passage, policy)
+
+
 def test_academic_quotation_preserves_abbreviations_offsets_and_legacy_numbering():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import index_passage, reading_replacement

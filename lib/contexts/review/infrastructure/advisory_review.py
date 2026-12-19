@@ -109,17 +109,21 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["linked_reading_repair"] = 1
                     if reading.get("check_targets") == 1:
                         payload["reading_check_targets"] = 1
+                    if reading.get("peer_review") == 1:
+                        payload["reading_peer_review"] = 1
                     examples["system"] = reading["review"]
                 else:
                     examples["system"] += reading["review"]
                 if examples["pairs"] and not guided.get("custom"):
                     examples["pairs"] = reading["practice"]
+                    if reading.get("editor_lesson"):
+                        examples["preservation_pairs"] = reading["editor_lesson"]
             payload["submission_contract"] = "goal_review_v1"
             if prior_attempts:
                 skill = goal.get("preservation")
                 if skill and any(entry.get("hint", {}).get("preserve") for entry in prior_attempts):
                     examples["system"] += "\n" + skill["body"]
-                    examples["preservation_pairs"] = skill["pairs"]
+                    examples["preservation_pairs"] = [*examples.get("preservation_pairs", ()), *skill["pairs"]]
                 # Only the same case's grounded work follows a revision. Never
                 # forward a previous review to the independent delivery reader.
                 payload["prior_revisions"] = [{
@@ -137,10 +141,14 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             from ..domain.answer_delivery import answer_lines
             payload["answer_lines"] = [answer_lines(turn["answer"]) for turn in payload["candidate"]["turns"]]
         if goal and tracking:
-            from ..domain.revision_issues import revisit_issues
+            from ..domain.revision_issues import reading_peers, revisit_issues
             examples["issue_tracking"] = 1
             if prior_attempts:
-                payload["revisit"] = revisit_issues(payload["prior_revisions"], payload["candidate"]["turns"])
+                peers = payload.get("reading_peer_review") == 1
+                payload["revisit"] = revisit_issues(payload["prior_revisions"], payload["candidate"]["turns"],
+                                                    track_peers=peers)
+                if peers and (pending := reading_peers(payload["revisit"])):
+                    payload["reading_peers"] = pending
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):

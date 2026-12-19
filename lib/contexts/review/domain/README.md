@@ -1,5 +1,7 @@
 # 审核规则
 
+`revision_issues.reading_peers` 按同轮同栏原句追踪同一核查中未改动的另一处陈述。复审如要认定保留有理，须单独引用当前编号并给出核查。关联不扩大编辑权限。验证见 `tests/test_guided_review.py`。
+
 `answer_delivery.answer_lines` 按原答复的实际换行列出每行包含的片段。阅读评审可据此区分句子编号和项目数量。多句可同处一行，缩进的续行可以共享编号。验证见 `tests/test_guided_review.py`。
 
 阅读联动返修由 `revision_issues.linked_selections` 解析同轮的额外 R/A 原句。复审时，`unchanged_reading_issues` 以原句重新定位仍未处理的实质疑点。导出验证从历史委托和受审原稿重建选区，重放两个字段的修改并核对交付内容。验证见 `tests/test_passage_revision.py` 和 `tests/test_guided_review.py`。

@@ -113,10 +113,14 @@ def _locate(passage, anchor):
     return {"start": left, "end": right, "text": original}
 
 
-def _expand_indexed(body, resolve, *, phrases=False):
+def _expand_indexed(body, resolve, *, phrases=False, literal_brackets=False):
     """A source tag may introduce an exact quotation already typed by the author."""
     pieces, cursor = [], 0
     pattern = r"\[S([0-9][^\[\]\n]*)\]"
+    if literal_brackets:
+        # Token names and bibliography entries can be part of the original.
+        # The two alternatives are disjoint. A nested source instruction is never a literal.
+        pattern = r"\[S([0-9](?:[^\[\]\n]|\[(?!S[0-9])[^\[\]\n]*\])*)\]"
     if phrases:
         # An unclosed or nested phrase must not leave a literal control tag in the text.
         pattern += r"|\[S[0-9]+\|"
@@ -205,11 +209,11 @@ def reading_replacement(text, passage, composition):
     excerpts = {} if composition.get("author_version") in (4, 5, 6, 7) else None
     typography = composition.get("author_version") in (5, 6, 7)
     return _expand_indexed(text, lambda match: _selection(match, quotes, excerpts, typography=typography)[1],
-                           phrases=excerpts is not None)
+                           phrases=excerpts is not None, literal_brackets=composition.get("literal_brackets") == 1)
 
 
 def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None, excerpts=None,
-                     typography=False):
+                     typography=False, literal_brackets=False):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -230,7 +234,8 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
         if not body:
             raise ValueError("reading_missing_channel")
         # Scoped references do not consume bare numbers in arrays or bibliographies.
-        composed[field] = (_expand_indexed(body, insert, phrases=excerpts is not None) if indexed
+        composed[field] = (_expand_indexed(body, insert, phrases=excerpts is not None,
+                                           literal_brackets=literal_brackets) if indexed
                            else re.sub(r"\[\[([0-9]+)\]\]", insert, body))
     if not mentions["reasoning"]:
         raise ValueError("reading_unreferenced_reasoning")

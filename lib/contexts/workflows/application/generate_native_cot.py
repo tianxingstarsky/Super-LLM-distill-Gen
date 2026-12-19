@@ -171,7 +171,8 @@ class GenerateNativeCot:
                     and goal.get("reading_composition")):
                 from .compose_reading import compose_reading
                 response, details, composition = compose_reading(
-                    self.port, sample["id"], request, guidance, excerpt, goal["reading_composition"])
+                    self.port, sample["id"], request, guidance, excerpt, goal["reading_composition"],
+                    question=qa_contract.get("question"))
             else:
                 response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
                     "generation", "workflow.cot_native_joint", request, instruction=guidance,

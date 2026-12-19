@@ -954,6 +954,35 @@ def test_goal_reading_rejects_other_documents_and_invalid_line_boundaries():
         _validated_reading_assignment(window=[1, 6])
 
 
+def test_parallel_reading_calls_cannot_finalize_before_evidence():
+    from types import SimpleNamespace
+    from lib.contexts.workflows.application.compose_reading import compose_reading
+
+    def call(key, answer):
+        return {"id": key, "type": "function", "function": {"name": "write_reading",
+                "arguments": json.dumps({"reasoning": "[S1]", "answer": answer})}}
+
+    def author(key, messages, tools):
+        if key[-1] == 0:
+            calls = [call("draft", "拟答"), call("early", "抢先定稿")]
+        else:
+            assert [c["id"] for c in messages[-3]["tool_calls"]] == ["draft", "early"]
+            assert [m["tool_call_id"] for m in messages[-2:]] == ["draft", "early"]
+            assert json.loads(messages[-2]["content"])["sentences"] == {"[S1]": "全长五米。"}
+            assert json.loads(messages[-1]["content"])["accepted"] is False
+            calls = [call("final", "五米。")]
+        return {"assistant": {"role": "assistant", "tool_calls": calls}, "author_session": {}}
+
+    port = SimpleNamespace(reading_messages=lambda *_: [{"role": "user", "content": "全长五米。"}],
+                           reading_attention=lambda: None, reading_turn=author)
+    policy = dict(version=2, author_version=7, instruction="", evidence_receipt=1, draft_feedback="")
+    assert compose_reading(port, "case", {}, "", "全长五米。", policy)[2]["status"] == "incomplete"
+    pair, _, audit = compose_reading(port, "case", {}, "", "全长五米。", {**policy, "serial_drafts": 1})
+    assert audit["turns"][0]["premature_calls"] == ["early"]
+    assert audit["draft"]["answer"] == "拟答"
+    assert pair == {"reasoning": "全长五米。", "answer": "五米。"}
+
+
 @pytest.mark.parametrize("bad_ref,issue", [("[S2]", "reading_unknown_quote"),
                                             ("[S1|5米]", "reading_phrase_not_unique")])
 def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch, bad_ref, issue):
@@ -992,7 +1021,11 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         else:
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
             receipt = json.loads(messages[-1]["content"])
-            assert receipt["reading"] == {"reasoning": "我先抓住单位。每卷五米。", "answer": "初稿十米。"}
+            assert receipt["sentences"] == {"[S1]": visible}
+            assert receipt["question"] == "两卷有多长？"
+            assert receipt["next_submission"] == "final"
+            draft = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
+            assert "初稿十米" not in str(receipt) and draft["answer"] == "初稿十米。"
             args = {"reasoning": "标注为“[S1|每卷五米]”，两卷合计五米加五米，得到十米。",
                     "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",

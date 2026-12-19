@@ -1,6 +1,6 @@
 # 版本化提示词
 
-`/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`。新任务使用 `workflow_goal_author.READING_COMPOSITION_V7`、`READING_DRAFT_FEEDBACK_V7`、`READING_RESUBMIT_V5` 和 `workflow_goal_review.READING_COMPOSITION_REVIEW_V5`。返修多处原句时使用 `READING_LINKED_AUTHOR_V2`。作者示范练习在其他解释下重新核对结论，领导示范包含主结论正确但理由出错的情形。旧任务沿用冻结的引文协议和评审指令。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
+`/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`。新任务使用 `workflow_goal_author.READING_COMPOSITION_V8`、`READING_EVIDENCE_FEEDBACK_V2`、`READING_RESUBMIT_V5` 和 `workflow_goal_review.READING_COMPOSITION_REVIEW_V7`、`READING_EDITOR_LESSON_V1`。返修多处原句时使用 `READING_LINKED_AUTHOR_V2`。作者示范练习在其他解释下重新核对结论，领导示范包含主结论正确但理由出错的情形。旧任务沿用冻结的引文协议和评审指令。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
 
 `workflow_goal_review.SOURCE_EDITOR_V4` 供 `/goal +blind-edit` 对照使用。主编在首次看到稿件前留下自己的判断，再打开同一题的推导与回答。判断与改稿回执仅留在编辑会话和审计中。适用范围与成本见[局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。
 

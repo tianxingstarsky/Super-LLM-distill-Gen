@@ -111,6 +111,41 @@ def test_answer_fragment_ids_preserve_the_original_list_layout():
     assert answer_lines(turn["answer"]) == [["A1.1"], ["A1.2", "A1.3"], [], ["A1.3"]]
 
 
+def test_reading_repair_tracks_a_paraphrase_without_a_material_watch_or_new_edit_permission():
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.domain.revision_issues import (
+        reading_check_targets, reading_peers, revisit_issues, unchanged_reading_issues, unchecked_reading_issues,
+    )
+    before = {"role": "assistant", "reasoning_content": "有差异。最终采用甲是事实。", "content": "最后是甲。"}
+    after = {**before, "reasoning_content": "拿两种做对比。有差异。最终采用甲是事实。", "content": "没有给出最终选择。"}
+    check = {"premise": "U1.1", "inference": "R1.2", "claim": "A1.1", "test": "原文只说有差异。"}
+    correction = {"turn": 1, "defect": "最后是甲", "also_repair": []}
+    revision = {"draft": review_document([before]), "decision": {"reason": "修正结论。",
+                "checks": [check], "watch": [], "correction": [correction]}}
+    current = review_document([after])
+    assert not reading_peers(revisit_issues([revision], current))
+    trail = revisit_issues([revision], current, track_peers=True)
+    prior = unchanged_reading_issues({"linked_reading_repair": 1, "revisit": trail,
+                                      "reading_peers": reading_peers(trail)})
+    assert len(prior) == 1 and prior[0]["references"] == ["R1.3"]
+    assert prior[0]["quote"] == "最终采用甲是事实。"
+    checks = [{**check, "inference": "R1.3"}]
+    joint = {"impact": "resolved", "references": ["R1.3", "A1.1"], "concern": "回答已修改。"}
+    assert unchecked_reading_issues(current, [joint], checks, prior) == prior
+    assert reading_check_targets(current, prior)[0]["if_resolved"]["watch.references"] == ["R1.3"]
+    withdrawal = review_document([{**after, "reasoning_content": after["reasoning_content"] + "不对，选型只是猜测。"}])
+    focused = {"impact": "resolved", "references": ["R1.3"], "concern": "下一句明确撤回了选型断言。"}
+    assert not unchecked_reading_issues(withdrawal, [focused], checks, prior)
+    assert not correction["also_repair"]
+    fixed = review_document([{**after, "reasoning_content": "有差异。最终选择未知。"}])
+    assert not reading_peers(revisit_issues([revision], fixed, track_peers=True))
+    shared = {**before, "content": "最终采用甲。"}
+    revision["draft"] = review_document([shared])
+    correction["defect"] = "最终采用甲"
+    assert [item["references"] for item in reading_peers(
+        revisit_issues([revision], current, track_peers=True))] == [["R1.3"]]
+
+
 def test_unresolved_reading_issue_follows_the_sentence_after_an_unrelated_answer_edit():
     from lib.contexts.review.domain.answer_delivery import review_document
     from lib.contexts.review.domain.revision_issues import (

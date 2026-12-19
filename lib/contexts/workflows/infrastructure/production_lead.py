@@ -9,14 +9,14 @@ from ..domain.production_goal import freeze_goal
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
-    PYTHON_CHECK_V2, READING_ATTENTION_V3, READING_AUTHOR_PRACTICE_V4, READING_COMPOSITION_V7,
-    READING_DRAFT_FEEDBACK_V7, READING_RESUBMIT_V5,
+    PYTHON_CHECK_V2, READING_ATTENTION_V3, READING_AUTHOR_PRACTICE_V4, READING_COMPOSITION_V8,
+    READING_EVIDENCE_FEEDBACK_V2, READING_RESUBMIT_V5,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
-    READING_COMPOSITION_REVIEW_V5, READING_LINKED_AUTHOR_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
-    CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v4,
+    READING_COMPOSITION_REVIEW_V7, READING_EDITOR_LESSON_V1, READING_LINKED_AUTHOR_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v5,
 )
 
 
@@ -61,17 +61,19 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                     list(pair) for pair in READING_AUTHOR_PRACTICE_V4]
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
                                   reading_composition={
-                                      "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V7,
+                                      "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V8,
+                                      "evidence_receipt": 1, "literal_brackets": 1, "serial_drafts": 1,
                                       "tool_choice": choice,
-                                      "resubmit": READING_RESUBMIT_V5, "draft_feedback": READING_DRAFT_FEEDBACK_V7,
+                                      "resubmit": READING_RESUBMIT_V5, "draft_feedback": READING_EVIDENCE_FEEDBACK_V2,
                                       "segmenter": "pysbd-0.3.4",
                                       "attention": dict(READING_ATTENTION_V3),
-                                      "review": READING_COMPOSITION_REVIEW_V5, "answer_lines": True,
-                                      "check_targets": 1,
+                                      "review": READING_COMPOSITION_REVIEW_V7, "answer_lines": True,
+                                      "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V1],
+                                      "check_targets": 1, "peer_review": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
                                       "linked_format": 2,
                                       "confirm_related": CONFIRM_RELATED_QUOTE_V1,
-                                      "practice": reading_review_practice_v4()})
+                                      "practice": reading_review_practice_v5()})
         if source_editor:
             if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
                 raise ValueError("source_editor_requires_source_sft")

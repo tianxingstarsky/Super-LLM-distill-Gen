@@ -6,7 +6,7 @@ from ..domain.dialogue import dialogue_digest
 from ..domain.reading_composition import ReadingPhraseError, compose_passages, index_passage, reading_tool
 
 
-def compose_reading(port, identity, task, guidance, passage, policy):
+def compose_reading(port, identity, task, guidance, passage, policy, *, question=None):
     version = policy["version"]
     if version not in (1, 2):
         raise ValueError("unsupported_reading_composition")
@@ -26,13 +26,16 @@ def compose_reading(port, identity, task, guidance, passage, policy):
     quotes = None
     if indexed:
         numbered, quotes = index_passage(passage, segmenter=policy.get("segmenter"))
+        if policy.get("literal_brackets") == 1:
+            audit["literal_brackets"] = 1
         if segmenter := policy.get("segmenter"):
             audit.update(segmenter=segmenter, catalog_sha256=dialogue_digest(quotes))
         message = next((m for m in reversed(thread) if m["role"] == "user"), None)
         if not message or passage not in message["content"]:
             audit["issue"] = "reading_source_not_visible"
             return {"reasoning": "", "answer": ""}, {}, audit
-        message["content"] = message["content"].replace(passage, numbered, 1)
+        before, _, after = message["content"].partition(passage)
+        message["content"] = before + numbered + after
         audit["passage_count"] = len(quotes)
         audit["quotes"] = {}
     seen = set()
@@ -61,19 +64,34 @@ def compose_reading(port, identity, task, guidance, passage, policy):
             thread.extend([reply, {"role": "system", "content": policy["resubmit"]}])
             continue
         if (details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls")
-                or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
-                or not isinstance(calls[0].get("id"), str) or not calls[0]["id"] or calls[0]["id"] in seen):
+                or not isinstance(calls, list) or not calls or not all(isinstance(c, dict) for c in calls)):
             record["issue"] = "reading_invalid_tool_turn"
             break
-        call_id = calls[0]["id"]
-        seen.add(call_id)
+        ids = [c.get("id") for c in calls]
+        if (not all(isinstance(key, str) and key and key not in seen for key in ids)
+                or len(set(ids)) != len(ids)):
+            record["issue"] = "reading_invalid_tool_turn"
+            break
+        submission = reply
+        if len(calls) > 1:
+            # The author may try to submit both phases in one turn. No
+            # sibling call could have seen the actual evidence receipt.
+            if not (drafting and policy.get("serial_drafts") == 1 and all(
+                    isinstance(c.get("function"), dict) and c["function"].get("name") == record["tool"]
+                    and isinstance(c["function"].get("arguments"), str) for c in calls)):
+                record["issue"] = "reading_invalid_tool_turn"
+                break
+            submission = {**reply, "tool_calls": calls[:1]}
+            record["premature_calls"] = ids[1:]
+        seen.update(ids)
         thread.append(reply)
         try:
             placements = {} if drafting and policy.get("preview_insertions") else None
             excerpts = {} if author_version in (4, 5, 6, 7) else None
-            pair, located, usage = compose_passages(reply, tool, passage, quotes, indexed=indexed,
+            pair, located, usage = compose_passages(submission, tool, passage, quotes, indexed=indexed,
                                                    placements=placements, excerpts=excerpts,
-                                                   typography=author_version in (5, 6, 7))
+                                                   typography=author_version in (5, 6, 7),
+                                                   literal_brackets=audit.get("literal_brackets") == 1)
         except ValueError as error:
             record["issue"] = str(error)
             feedback = {"issue": str(error), "message": (
@@ -102,7 +120,16 @@ def compose_reading(port, identity, task, guidance, passage, policy):
                 return pair, details, audit
             quotes = located
             audit["draft"] = pair
-            if author_version in (6, 7):
+            if indexed and policy.get("evidence_receipt") == 1:
+                # The original tool call already contains the author's working notes.
+                # A tool can attest to source text, never to an inference in the notes.
+                feedback = {"sentences": {f"[S{k}]": q["text"] for k, q in audit["quotes"].items()}}
+                if excerpts:
+                    feedback["excerpts"] = {key: item["text"] for key, item in excerpts.items()}
+                if isinstance(question, str) and question.strip() and (question in before or question in after):
+                    feedback["question"] = question
+                feedback.update(next_submission="final", message=policy["draft_feedback"])
+            elif author_version in (6, 7):
                 # Return exactly what the reader would see, including punctuation at
                 # quote boundaries. The numbered excerpt is still in the original turn.
                 feedback = {"reading": pair, "message": policy["draft_feedback"]}
@@ -128,6 +155,11 @@ def compose_reading(port, identity, task, guidance, passage, policy):
                 if author_version == 5:
                     notes.append(policy["finish"])
                 feedback["message"] = "\n".join(notes)
-        thread.append({"role": "tool", "tool_call_id": call_id,
+        thread.append({"role": "tool", "tool_call_id": ids[0],
                        "content": json.dumps(feedback, ensure_ascii=False)})
+        for premature in ids[1:]:
+            thread.append({"role": "tool", "tool_call_id": premature, "content": json.dumps({
+                "issue": "reading_before_evidence", "accepted": False,
+                "next_submission": "final" if "draft" in audit else "draft",
+            })})
     return {"reasoning": "", "answer": ""}, details, audit

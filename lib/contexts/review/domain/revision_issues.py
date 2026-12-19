@@ -42,7 +42,7 @@ def unchanged_reading_issues(payload):
     """Carry unaddressed findings by exact text, not by a previous draft's line numbers."""
     if payload.get("linked_reading_repair") != 1:
         return []
-    unresolved = []
+    unresolved = list(payload.get("reading_peers", ()))
     for revision in payload.get("revisit", ()):
         for issue in revision["questions"]:
             if issue.get("impact") != "material":
@@ -76,7 +76,9 @@ def reading_check_targets(document, issues):
         unknown = [ref for ref in issue["references"] if ref not in locations]
         if unknown:
             target["unknown_references"] = unknown
-        if issue.get("impact") == "material":
+        if issue.get("source") == "linked_check":
+            target["if_resolved"] = {"watch.impact": "resolved", "watch.references": refs}
+        elif issue.get("impact") == "material":
             target["if_resolved"] = {"watch.impact": "resolved", "watch.references": "include_checked_id"}
         targets.append(target)
     return targets
@@ -105,7 +107,13 @@ def unchecked_reading_issues(document, watch, checks, prior=()):
         refs = set(_reading_targets(issue, locations))
         if not refs or issue in missing:
             continue
-        if issue.get("impact") == "material":
+        if issue.get("source") == "linked_check":
+            # A single mixed dismissal of the fixed answer and the untouched
+            # rationale is not a finding about the untouched statement.
+            if not any(other.get("impact") == "resolved" and other["references"] == issue["references"]
+                       and covered(other) for other in watch):
+                missing.append(issue)
+        elif issue.get("impact") == "material":
             if not any(other.get("impact") == "resolved" and covered(other)
                        and refs.intersection(other["references"], checked) for other in watch):
                 missing.append(issue)
@@ -114,7 +122,7 @@ def unchecked_reading_issues(document, watch, checks, prior=()):
     return missing
 
 
-def _linked_checks(decision, locations):
+def _linked_checks(decision, locations, *, identify_target=False):
     """An edit can target just the answer while the check also implicates the reasoning."""
     for correction in decision["correction"]:
         defect = correction["defect"].strip()
@@ -126,11 +134,40 @@ def _linked_checks(decision, locations):
                 if ref in locations:
                     turn, _, quote = locations[ref]
                     if turn == correction["turn"] and (defect in quote or quote in defect):
-                        yield {"concern": check["test"], "references": refs}
-                        break
+                        issue = {"concern": check["test"], "references": refs}
+                        if identify_target:
+                            issue.update(selected=ref, previous_defect=defect)
+                        yield issue
+                        # Both channels may contain the same phrase. Only the
+                        # current draft tells us which occurrence disappeared.
+                        if not identify_target:
+                            break
 
 
-def revisit_issues(revisions, current):
+def reading_peers(trail):
+    """Find the other side of a check after an edit. A link alone never grants edit rights."""
+    pending = {}
+    for entry in trail:
+        evidence = entry["evidence"]
+        for issue in entry["questions"]:
+            selected = issue.get("selected")
+            if not selected or evidence[selected]["current_matches"]:
+                continue
+            _, inference, claim = issue["references"]
+            peer = evidence.get(inference if selected == claim else claim)
+            if not peer:
+                continue
+            # Matches use text, field and turn, even when an earlier edit renumbered a sentence.
+            for ref in peer["current_matches"]:
+                question = pending.setdefault(ref, {"source": "linked_check", "references": [ref],
+                                                    "quote": peer["quote"], "links": []})
+                link = {"concern": issue["concern"], "previous_defect": issue["previous_defect"]}
+                if link not in question["links"]:
+                    question["links"].append(link)
+    return list(pending.values())
+
+
+def revisit_issues(revisions, current, *, track_peers=False):
     """Use the actual versions, including full rewrites. Old line numbers are draft-local."""
     latest = _locations(current)
     by_quote = {}
@@ -146,7 +183,7 @@ def revisit_issues(revisions, current):
                    for before, updated in zip(draft, after) for field in ("reasoning", "answer")
                    if before[field] != updated[field]]
         questions = list(decision.get("watch", []))
-        questions.extend(_linked_checks(decision, locations))
+        questions.extend(_linked_checks(decision, locations, identify_target=track_peers))
         for check in (revision.get("delivery") or {}).get("checks", []):
             if not check["ok"]:
                 questions.append({"source": "delivery", "concern": check["test"],

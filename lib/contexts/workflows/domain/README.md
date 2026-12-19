@@ -1,5 +1,7 @@
 # 工作流规则
 
+新配方冻结 `literal_brackets=1`，允许引文中出现一层配对的方括号，例如 `[S2|the [MASK] token]`。嵌套来源指令、未闭合标签和找不到的片段仍需重选。起草、定稿和选区返修采用同一规则。验证见 `tests/test_passage_revision.py`。
+
 阅读工具 V7 的 `[S2|逐字片段]` 只在第二句内查找。精确查找失败后可以对照直弯引号、去掉片段两端的省略号再定位，始终回填原文切片。重叠匹配、跨句拼接与内部省略不能靠近似匹配通过。只替换标记，保留短引文之后的正文。无法定位时 `ReadingPhraseError` 携带所选句和原始标记，定稿和返修共用定位逻辑。旧版整句标记照常使用。
 
 `production_goal.py` 把阅读题的证据行和读者可见范围分开。`lines` 是主证据，`support` 补充同一文件的其他证据行，`window` 可扩大主单元的可见范围。`reading_composition.py` 只在实际交付的选段内查找原文。V1 解析起止锚点，V2 按序号区分重复句。偏移从零开始，右端不含。引文只展开一次，文档中的编号不会触发递归替换。新任务冻结 `segmenter` 并保存引文目录摘要。pySBD 分句后逐行拼回，若内容有差异，对该行使用原分句函数。没有 `segmenter` 的旧任务始终使用原分句函数。验证见 `tests/test_workflow_production_lead.py` 和 `tests/test_passage_revision.py`。
