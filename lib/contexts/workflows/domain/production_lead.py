@@ -251,7 +251,12 @@ class LeadProgress:
             episode["learning_goal"] = route
             counts["reviewed" if path else "unreviewed"] += 1
             counts["released"] += int(eligible and audit["stop"] == "accepted")
-            counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
+            attempts = audit["attempts"]
+            if any((a["observation"].get("response_details") or {}).get("reading_editor_version") == 2
+                   for a in attempts):
+                counts["repaired"] += int(any(a["payload"] != b["payload"] for a, b in zip(attempts, attempts[1:])))
+            else:
+                counts["repaired"] += int(any(a.get("revision") for a in attempts))
             if focus:
                 episode["reading_attention"] = focus
         if eligible and (signal := self._trial_signal(row)):

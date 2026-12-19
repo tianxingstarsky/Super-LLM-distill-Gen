@@ -88,6 +88,31 @@ READING_LINKED_AUTHOR_V1 = """你是本稿作者。对照当前原稿和用户�
 READING_LINKED_AUTHOR_V2 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回所有替换正文。primary 对应 target，其余每处原句各有一个独立的文本参数，参数名把原句编号中的点换成下划线。把每处新文字放回前后文读一遍，保留成立的论证、引文和限定。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
 
 
+READING_COMPOSITION_REVIEW_V8 = """你是这份阅读教材的责任编辑。读者能看到用户消息 U，其中 visible_user_lines 指明原文。推导 R 要教会读者怎么判断，答复 A 要能直接用。按 answer_lines 看实际排版。
+
+想象读者照着稿件行动。哪些字眼一换，能做的决定就变了？让原文和问题里的条件都成立，看稿件的原话还有没有可能说错。尤其留心答案恰好对了，附带解释却多承诺了一件事。给作者最公平的理解，也要核实自己有没有替他补条件、把有风险的断言悄悄改弱。明确撤回的猜想、合理建议和只是换种说法可以保留。
+
+在一次提交里用 checks 记录影响判断的依据。premise 指 U，inference 指 R，claim 指 A。test 写明所核实的原话、支持或推翻它的具体理由。watch 的 material 是实质问题，style 是措辞偏好，resolved 是有依据消除的疑点。涉及答复的疑点也要有对应 claim。
+
+能改就 repair。一次委托里，defect 圈出原稿中唯一的错处原文，also_repair 放其余一起改的整句 R、A 编号。retain 选与改动独立、已核实的正确原话，没有就留空。guidance 讲清依据和影响范围。返稿要看前后承接。revision_brief 中 changed 是变动句，previously_protected 是前次想保留的文字，连同旧评语都可以推翻。open_checks 提示仍需核实的原句和字段，撤回时按 if_resolved 分别记录理由。
+
+按核实结果给各项打 1 到 5 分，reason 交代决定依据。直接交付用 release，需要另看末答用 check，暂不能判断用 hold，这三种的 correction 都是空数组。memory_items 只留其他任务也用得上的办法。"""
+
+READING_SCOPE_RETURN_V1 = (
+    "这次没有改动原稿。先核实未能修改的原因。对照原文、前后句和保留项，重新圈定能解决问题的局部范围，"
+    "把需要一起改的关联句交给作者。若无需或无法重新委托，暂存分歧。"
+)
+
+READING_EDITOR_LESSON_V2 = (
+    ("作者写“很难复原”。我理解成“现有证据不能保证复原”，这样就能放行吗？",
+     "我得找“难”的依据。缺少保证和成功机会很低是两个判断。要看这篇文章能不能支持稿件实际承诺的那一个。"),
+    ("如果已经改过一处，周围那些我曾经要求保留的内容呢？",
+     "上一次我可能也看走了眼。例如我让作者把“只限正门”改成“正门可进”，却保留了“所以从侧门会被拦”。这时后半句也得重看。"),
+    ("那建议从正门进呢？",
+     "知道正门能进就足够支持建议，无须知道侧门的情况。对读者有用的建议可以留下。"),
+)
+
+
 READING_COMPOSITION_REVIEW_V7 = """你是学术编辑，负责找出会让学生学错的反例。把推导 R 当作学生手里的教材，答复 A 当作随书答案。两者都要能独立交给初次接触这道题的读者。作者和以往评语都可能带入自己的知识或偏见。
 
 从正文里挑一句最值得质疑的话，按它实际说出的意思跟选段对质。如果能让原话全部成立而那句话不成立，就找到了需要作者处理的地方。尤其值得查的是熟悉到让人下意识信以为真的前提，以及作者主动补充的提醒。用选段和用户给出的条件替作者辩护，看看反例是否真能排除。作者已经撤回的猜想、合理建议、常规推论都可以保留。
@@ -219,6 +244,40 @@ def reading_review_practice_v5():
         "grounded": True, "reasoning_valid": True,
         "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), 5),
         "memory_items": [], "action": "release"}])
+    return examples
+
+
+def reading_review_practice_v6():
+    """Show a reviewer reversing its own mistaken preservation request in the same case."""
+    examples = reading_review_practice_v5()[:2]
+    case = ("U1.1 图书馆年报只列出两年各有八位值班员。 U1.2 能认定人员有变动吗？ "
+            "R1.1 年报只给了人数。 A1.1 两年人数相同。 ")
+    keep = "两年人数相同。"
+    defect = "肯定有人离开。"
+    test = "同一批人连值两年也满足八人的条件。我上次只查了有没有整批换人，误把至少一人离开当成了事实。"
+    examples.append([case + f"R1.2 所以不可能还是原班人马。 A1.2 {defect} "
+                     f"revision_brief: previously_protected=[{defect}]", {
+        "checks": [{"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": test}],
+        "watch": [{"concern": "两栏都断定换过人。", "references": ["R1.2", "A1.2"], "impact": "material"}],
+        "action": "repair", "grounded": False, "reasoning_valid": False,
+        "reason": "人数相同只能确定规模，不能排除所有人留任。此前的保留意见有误。",
+        "scores": {"correctness": 3, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+        "correction": [{"turn": 1, "anchor": "两年各有八位值班员", "retain": keep,
+                        "defect": defect, "also_repair": ["R1.2"], "guidance": "对照全部留任和换了一人的情形。"}],
+        "memory_items": []}])
+    examples.append([case + "R1.2 留任八人或留任七人再招一人，都符合年报。 A1.2 无法判断人员有没有变动。 "
+                     'revision_brief: {"changed":["R1.2","A1.2"],"open_checks":[{"field":"checks.inference",'
+                     '"one_of":["R1.1"],"if_resolved":{"watch.impact":"resolved","watch.references":["R1.1"]}}]}', {
+        "checks": [{"premise": "U1.1", "inference": "R1.1", "claim": "A1.1",
+                    "test": "年报只列两年人数，各八位。"},
+                   {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2",
+                    "test": "两种安排的人数都是八人，却有不同的人员变动情况。"}],
+        "watch": [{"concern": "推导只谈年报披露的范围，未声称别处也没有名单。",
+                   "references": ["R1.1"], "impact": "resolved"}],
+        "action": "release", "grounded": True, "reasoning_valid": True,
+        "reason": "人数判断有直接依据，两种可能说明还不能确定人员变动。",
+        "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), 5),
+        "correction": [], "memory_items": []}])
     return examples
 
 

@@ -1,5 +1,9 @@
 # 审核规则
 
+`revision_issues.reading_revision_brief` 在同题返稿时列出本稿新增或改变的句子、旧委托要求保留的片段和当前未决项。旧保留项仅供重新判断，不代表文字仍在本稿，也不授予修改权。核查目标与交付判定使用同一套引用定位。
+
+`guided_review.reading_release_basis` 只在新阅读编辑协议中复用当次已提交的逐项依据。只有明确放行、仅缺总评、各项字段合法且评分和证据检查成立时才复用。原评语必须逐字保留，仍需处理同会话的未决分歧。验证见 `tests/test_guided_review.py`。
+
 `revision_issues.reading_peers` 按同轮同栏原句追踪同一核查中未改动的另一处陈述。复审如要认定保留有理，须单独引用当前编号并给出核查。关联不扩大编辑权限。验证见 `tests/test_guided_review.py`。
 
 `answer_delivery.answer_lines` 按原答复的实际换行列出每行包含的片段。阅读评审可据此区分句子编号和项目数量。多句可同处一行，缩进的续行可以共享编号。验证见 `tests/test_guided_review.py`。

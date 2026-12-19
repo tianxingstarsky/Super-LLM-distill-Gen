@@ -56,6 +56,30 @@ def unchanged_reading_issues(payload):
     return unresolved
 
 
+def reading_revision_brief(payload):
+    """Give the returning editor current locations, including its own earlier assumptions."""
+    current = payload["candidate"]["turns"]
+    last = payload["prior_revisions"][-1]
+    previous = set(_locations(last["draft"]).values())
+    changed = [ref for ref, loc in _locations(current).items()
+               if loc[1] != "user" and loc not in previous]
+    brief = {"changed": changed}
+    # Preserving text limits the author's edit. It does not validate the text.
+    retained = list(dict.fromkeys(
+        patch["retain"] for revision in payload["prior_revisions"]
+        for patch in revision["decision"].get("correction", []) if patch.get("retain")
+    ))
+    if retained:
+        brief["previously_protected"] = retained
+    pending = unchanged_reading_issues(payload)
+    if pending:
+        brief["open_checks"] = [
+            {**target, "concern": issue.get("concern") or issue.get("links")}
+            for target, issue in zip(reading_check_targets(current, pending), pending)
+        ]
+    return brief
+
+
 def _reading_targets(issue, locations):
     # If the answer is implicated, checking only the supporting reasoning cannot clear it.
     refs = [ref for ref in dict.fromkeys(issue["references"]) if ref in locations]

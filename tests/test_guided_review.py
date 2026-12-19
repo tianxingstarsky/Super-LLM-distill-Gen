@@ -133,6 +133,13 @@ def test_reading_repair_tracks_a_paraphrase_without_a_material_watch_or_new_edit
     joint = {"impact": "resolved", "references": ["R1.3", "A1.1"], "concern": "回答已修改。"}
     assert unchecked_reading_issues(current, [joint], checks, prior) == prior
     assert reading_check_targets(current, prior)[0]["if_resolved"]["watch.references"] == ["R1.3"]
+    from lib.contexts.review.domain.revision_issues import reading_revision_brief
+    correction["retain"] = "有差异。"
+    brief = reading_revision_brief({"linked_reading_repair": 1, "revisit": trail,
+        "candidate": {"turns": current}, "prior_revisions": [revision], "reading_peers": reading_peers(trail)})
+    assert brief["open_checks"][0]["if_resolved"]["watch.references"] == ["R1.3"]
+    assert brief["previously_protected"] == ["有差异。"]
+    assert brief["changed"] == ["R1.1", "A1.1"]
     withdrawal = review_document([{**after, "reasoning_content": after["reasoning_content"] + "不对，选型只是猜测。"}])
     focused = {"impact": "resolved", "references": ["R1.3"], "concern": "下一句明确撤回了选型断言。"}
     assert not unchecked_reading_issues(withdrawal, [focused], checks, prior)
@@ -307,6 +314,26 @@ def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guid
     final["guided_review"]["attempts"][0]["revision"]["passage_edit"]["field"] = "reasoning_content"
     final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
     assert not guided_release_valid(final, port.payload("sft", final), cfg)
+
+
+def test_reading_author_objection_returns_to_editor_without_releasing_unchanged_draft(setup_guided):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, grades, _ = setup_guided
+    port.recipe["review_repair"].update(paired_answers=True, goal_review=1, score_threshold=.8)
+    port.recipe.update(targets=["sft"], sources=["page"], qa_director={"learning_goal": "document_reading"})
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    port.recipe["guided_review"].update(version=2)
+    port.evidence.return_value = {"source_kind": "learner_visible_excerpt", "teacher_evidence": TEXT}
+    port.optimize_native_sft = Mock(return_value={"issue": "author_deferred", "reason": "推导中也有这个问题。"})
+    grades.extend([goal_example(grade(False, defect="直接检查线路。", retain="直接检查。")),
+                   goal_example(grade(True))])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    audit = final["guided_review"]
+    assert final["status"] == "quarantined" and audit["stop"] == "scope_unresolved"
+    assert audit["attempts"][0]["scope_return"] and final["messages"] == first["messages"]
+    assert port.optimize_native_sft.call_count == 1 and not grades
 
 
 def test_replacement_needs_own_approval_and_authenticates_preference_source(setup_guided):
@@ -767,6 +794,47 @@ def test_goal_evidence_is_completed_once_in_original_tool_conversation(setup_gui
             {**check, "premise": "U1.1", "claim": "A1.1", "request": "U1.1"}]}
     else:
         assert observed["status"] == "invalid"
+
+
+def test_reading_wire_points_only_to_a_unique_complete_user_span():
+    from lib.contexts.review.infrastructure.review_evolution_request import _reading_wire
+
+    lines = {"U1.1": "选段\n", "U1.2": "甲。", "U1.3": "乙。\n", "U1.4": "问题里也有甲。"}
+    payload = {"candidate": {"turns": [{"user": lines}]}, "source_evidence": {"teacher_evidence": "甲。乙。"}}
+    assert _reading_wire(payload)["source_evidence"] == {"visible_user_lines": ["U1.2", "U1.3"]}
+    assert payload["source_evidence"] == {"teacher_evidence": "甲。乙。"}
+    for fragment in ["甲。", "乙", "丙"]:
+        payload["source_evidence"]["teacher_evidence"] = fragment
+        assert _reading_wire(payload) == payload
+
+
+def test_reading_editor_preserves_the_original_submission_and_uses_the_recorded_tests(setup_guided, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+
+    port, first, _, _ = setup_guided
+    port.recipe["production_lead"] = {"goal": {
+        "conversation": freeze_conversation(None), "review": "复核原稿", "issue_tracking": 1,
+        "reading_composition": {"version": 2, "review": "核对依据", "editor_version": 2, "linked_repair": 1}}}
+    port.recipe["review_repair"]["score_threshold"] = .8
+    submitted = goal_example(grade(True), track_issues=True)
+    submitted["checks"][0].pop("turn")
+    submitted.pop("reason")
+    submitted.pop("correction")
+    response = {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+        {"type": "function", "id": "submit-01", "function": {
+            "name": "submit_guided_review", "arguments": json.dumps(submitted)}}]}}
+    submit = Mock(return_value=response)
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    evidence = {**port.evidence(first), "source_kind": "learner_visible_excerpt"}
+    observed = port.review_once("sft", first, evidence, "guided_review_v1")
+    assert submit.call_count == 1
+    assert observed["response_details"]["original_submission"] == submitted
+    assert observed["response_details"]["reason_source"] == "checks.test"
+    assert observed["response_details"]["empty_correction"] is True
+    assert observed["checkpoint"]["kind"] == "review_observation"
+    assert observed["raw_response"] == {**submitted, "correction": [], "reason": "断电在检查之前。"}
 
 
 def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):

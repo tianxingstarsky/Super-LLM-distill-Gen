@@ -1,5 +1,7 @@
 # 工作流规则
 
+`goal_conversation` 用实际工具 ID 回传选区退回原因，标明是作者有异议还是编辑器拒绝写入。新版阅读任务的 `repaired` 只统计至少有一次正文变更的样本，仍可能未放行。
+
 新任务冻结 `inline_quotes=1`。`reading_composition.py` 在未编号的可见原文内定位 `<q>原话</q>`。起草、定稿和局部替换均要求原话唯一、连续且在同一句内。编号仅供审计。工具回执中的原句能说明出处，具体解释由领导对照原文核实。验证见 `tests/test_passage_revision.py`。
 
 旧版配方冻结 `literal_brackets=1`，允许引文中出现一层配对的方括号，例如 `[S2|the [MASK] token]`。嵌套来源指令、未闭合标签和找不到的片段仍需重选。起草、定稿和选区返修采用同一规则。验证见 `tests/test_passage_revision.py`。

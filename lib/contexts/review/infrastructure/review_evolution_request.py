@@ -94,6 +94,31 @@ def request_guided_review(runtime, key, role, payload, practice):
         parse=parse)
 
 
+def _reading_wire(payload):
+    """Point to an exact run of learner-visible lines. Keep the complete text for validation."""
+    source = payload.get("source_evidence")
+    turns = payload["candidate"]["turns"]
+    if len(turns) != 1 or not isinstance(source, dict) or set(source) != {"teacher_evidence"}:
+        return payload
+    text = source["teacher_evidence"]
+    if not isinstance(text, str) or not text.strip():
+        return payload
+    lines = turns[0]["user"]
+    full = "".join(lines.values())
+    start = full.find(text)
+    if start < 0 or full.find(text, start + 1) >= 0:
+        return payload
+    end = start + len(text)
+    refs, offset = [], 0
+    for ref, line in lines.items():
+        if offset < end and offset + len(line) > start:
+            refs.append(ref)
+        offset += len(line)
+    if "".join(lines[ref] for ref in refs).strip() != text.strip():
+        return payload
+    return {**payload, "source_evidence": {"visible_user_lines": refs}}
+
+
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
     client = runtime.client(role, stage="review")
     if (getattr(client, "api_format", None) == "chat"
@@ -103,12 +128,13 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
             "description": description, "parameters": schema}}
         if practice:
             prepared = _practice_messages(_review_system(runtime, system, payload), {**practice, "opening": ""}, name)
-            prepared.append({"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
+            body = _reading_wire(payload) if payload.get("reading_editor_version") == 2 else payload
+            prepared.append({"role": "user", "content": json.dumps(body, ensure_ascii=False, separators=(",", ":"))})
             if payload.get("submission_contract") == "goal_review_v1" and (lead := getattr(runtime, "production_lead", None)):
                 # Place prior exchanges before the closing tool instruction and current draft.
                 previous = practice.get("leader_attempts")
                 if previous:
-                    current = {k: v for k, v in payload.items() if k != "prior_revisions"}
+                    current = {k: v for k, v in body.items() if k != "prior_revisions"}
                     prepared[-1]["content"] = json.dumps(current, ensure_ascii=False, separators=(",", ":"))
                 prepared[-2:-2] = lead.review_dialogue(client, role, prepared, [tool],
                     **({"prior_attempts": previous} if previous else {}))
@@ -236,13 +262,30 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 messages = [*prepared, *exchange[:-1]]
                 turn = (turn[0], turn[1], exchange[-1])
             recover = conversation.get("version") == 2
+            if recover and payload.get("reading_editor_version") == 2:
+                original, details, assistant = turn
+                # These decisions cannot authorize an edit. Do not guess a missing
+                # action, overwrite an explicit value or complete a repair this way.
+                if (isinstance(original, dict) and original.get("action") in ("release", "hold", "check")
+                        and "correction" not in original):
+                    turn = ({**original, "correction": []},
+                            {**details, "original_submission": original, "empty_correction": True}, assistant)
             if recover:
                 from ..domain.goal_review import partition_repair_memory
                 raw, withheld = partition_repair_memory(turn[0], all_actions=bool(capture),
                                                        isolate_proposals=goal.get("issue_tracking") == 1)
                 if withheld:
-                    turn = (raw, {**turn[1], "withheld_memory": withheld, "original_submission": turn[0]}, turn[2])
+                    turn = (raw, {"original_submission": turn[0], **turn[1], "withheld_memory": withheld}, turn[2])
             if recover and isinstance(turn[0], dict) and not {"reason", "reasoning"}.intersection(turn[0]):
+                if payload.get("reading_editor_version") == 2:
+                    from ..domain.guided_review import reading_release_basis
+                    basis = reading_release_basis(turn[0], tool["function"]["parameters"], payload,
+                                                  runtime.recipe["review_repair"])
+                    if basis:
+                        original, details, assistant = turn
+                        return ({**original, "reason": basis},
+                                {"original_submission": original, **details, "reason_source": "checks.test"},
+                                assistant)
                 return _complete_fields(runtime, call_key, role, messages, tool, turn,
                     conversation["complete_reason"], reason_only=True, capture=capture)
             return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"],

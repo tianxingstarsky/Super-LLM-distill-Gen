@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+新建 `/goal +cite` 任务时同时冻结阅读编辑示范和无法落笔时的反馈。已有任务使用保存的策略。相关选项与排查见[阅读问答](../../../../docs/architecture/agent-features.md#用原文构建阅读问答)。
+
 `production_lead.freeze_run_options` 为开启示范的默认阅读作者冻结配对的工具练习。阅读专用答复规则只替换新任务的内置默认值。知识题和用户自定义规则不变。验证见 `tests/test_workflow_production_lead.py`。
 
 `production_lead.freeze_run_options` 为 `/goal +cite` 冻结阅读规划、作者与核查指令。`generation_adapter.py` 复用 SFT 请求投影、运行时、模型身份和检查点，草稿及成稿使用同一作者。作者工具调用完成后，保留真实消息前缀，供定点返修核对。验证见 `tests/test_workflow_production_lead.py`、`tests/test_passage_revision.py`。

@@ -111,6 +111,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         payload["reading_check_targets"] = 1
                     if reading.get("peer_review") == 1:
                         payload["reading_peer_review"] = 1
+                    if reading.get("editor_version") == 2 and not guided.get("custom"):
+                        payload["reading_editor_version"] = 2
                     examples["system"] = reading["review"]
                 else:
                     examples["system"] += reading["review"]
@@ -133,6 +135,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     **({"teacher_python": receipt}
                        if (receipt := entry["observation"].get("production_lead", {}).get("teacher_python")) else {}),
                     "guidance": entry["hint"],
+                    **({"scope_return": {"instruction": entry["scope_return"], "revision": entry["revision"]}}
+                       if entry.get("scope_return") else {}),
                     **({"applied_edit": entry["revision"]["passage_edit"]}
                        if entry.get("revision", {}).get("passage_edit") else {}),
                 } for entry in prior_attempts]
@@ -149,6 +153,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                                                     track_peers=peers)
                 if peers and (pending := reading_peers(payload["revisit"])):
                     payload["reading_peers"] = pending
+                if payload.get("reading_editor_version") == 2:
+                    from ..domain.revision_issues import reading_revision_brief
+                    payload["revision_brief"] = reading_revision_brief(payload)
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):
@@ -220,16 +227,18 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         runtime.check_cancel()
         if payload.get("reading_review_version") == 2:
             details = {**details, "reading_review_version": 2}
+            if payload.get("reading_editor_version") == 2:
+                details["reading_editor_version"] = 2
             if payload.get("linked_reading_repair") == 1:
                 details["linked_reading_repair"] = 1
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if conversation:
+        if conversation or details.get("reason_source") == "checks.test" or details.get("empty_correction"):
             checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
                               checkpoint_sha256=digest(observation_key))
-            if conversation["outcome"] == "unresolved":
+            if conversation and conversation["outcome"] == "unresolved":
                 return {"status": "disputed", "checkpoint": checkpoint, "raw_response": raw,
                         "response_details": details}
         if guided:

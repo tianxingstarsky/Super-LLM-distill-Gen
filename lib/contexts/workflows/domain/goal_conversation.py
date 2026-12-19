@@ -52,6 +52,11 @@ def coaching_messages(frozen):
 
 
 def _outcome(attempt, revised, stop):
+    if instruction := attempt.get("scope_return"):
+        revision = attempt["revision"]
+        return {"case_outcome": "assignment_not_applied", "feedback": instruction,
+                "source": "author" if revision["issue"] == "author_deferred" else "editor",
+                "issue": revision["issue"], "reason": revision["reason"]}
     result = {"case_outcome": "returned_for_revision" if revised else stop}
     if revised and (edit := attempt.get("revision", {}).get("passage_edit")):
         result["applied_edit"] = edit

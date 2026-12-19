@@ -165,6 +165,22 @@ def decision_conflict(assessment, config, payload):
     return None
 
 
+def reading_release_basis(raw, schema, payload, config):
+    """Reuse the editor's own complete justification only when the summary alone is absent."""
+    from .review_dialogue import missing_review_fields
+
+    if (raw.get("action") != "release" or not raw.get("checks")
+            or not missing_review_fields(schema, raw, reason_only=True)):
+        return None
+    basis = "\n".join(check["test"] for check in raw["checks"])
+    try:
+        submitted = parse_guided_submission({**raw, "reason": basis}, goal=True)
+    except ValueError:
+        return None
+    if not decision_conflict(submitted, config, payload):
+        return basis
+
+
 def _grounded_in_turns(document, checks):
     turns = {turn["turn"]: turn for turn in document}
     if not turns or set(turns) != {check["turn"] for check in checks}:
@@ -358,6 +374,24 @@ def unchanged_task(original, updated, index):
             and not text_issue(after[index].get("reasoning_content")))
 
 
+def returned_reading_scope(attempt):
+    """An author's objection and a refused write are not edits or approval evidence."""
+    observed = attempt["observation"]
+    details = observed.get("response_details") or {}
+    revision = attempt.get("revision") or {}
+    if (details.get("reading_editor_version") != 2 or not details.get("leader_turns")
+            or observed.get("action") != "repair" or "passage" not in attempt.get("hint", {})
+            or "passage_edit" in revision or text_issue(revision.get("reason"))):
+        return False
+    return (revision.get("issue") == "author_deferred"
+            or (revision.get("issue") == "passage_revision_unavailable"
+                and revision["reason"] == "passage_retained_text_changed"))
+
+
+def same_assignment(first, second):
+    return all(first.get(k) == second.get(k) for k in ("passage", "related", "preserve", "index"))
+
+
 def _matches_passage_receipt(attempt, before, after):
     edit = attempt["revision"]["passage_edit"]
     field = edit["field"]
@@ -433,6 +467,7 @@ def guided_release_valid(row, payload, config):
                 or row["semantic_status"] != "model_assessed" or not passes(observed, config, payload)
                 or receipt["verdict"] != observed["verdict"]):
             return False
+        returns = 0
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
             goal = config.get("goal_review") == 1
@@ -461,6 +496,16 @@ def guided_release_valid(row, payload, config):
                 return False
             if i:
                 earlier = history[i-1]
+                if earlier.get("scope_return"):
+                    returns += 1
+                    if (returns > 1 or not goal or audit["target"] != "sft"
+                            or not returned_reading_scope(earlier) or earlier["payload"] != attempt["payload"]
+                            or parsed["action"] != "repair" or "passage" not in attempt["hint"]
+                            or same_assignment(earlier["hint"], attempt["hint"])
+                            or earlier["hint"]["passage"] != earlier["observation"]["focus"]["defect"]
+                            or earlier["hint"]["preserve"] != earlier["observation"]["focus"]["retain"]):
+                        return False
+                    continue
                 position = earlier["hint"]["index"]
                 current, previous = attempt["payload"]["messages"], earlier["payload"]["messages"]
                 if ((not paired and passes(earlier["observation"], config, earlier["payload"]))

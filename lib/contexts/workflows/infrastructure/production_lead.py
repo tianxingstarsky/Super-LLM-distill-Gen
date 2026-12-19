@@ -16,8 +16,9 @@ from lib.prompts.workflow_goal_author import (
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
-    READING_COMPOSITION_REVIEW_V7, READING_EDITOR_LESSON_V1, READING_LINKED_AUTHOR_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
-    CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v5,
+    READING_COMPOSITION_REVIEW_V8, READING_EDITOR_LESSON_V2, READING_LINKED_AUTHOR_V2,
+    READING_SCOPE_RETURN_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
 )
 
 
@@ -65,13 +66,15 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "resubmit": READING_RESUBMIT_V6, "draft_feedback": READING_EVIDENCE_FEEDBACK_V3,
                                       "segmenter": "pysbd-0.3.4",
                                       "attention": dict(READING_ATTENTION_V3), "attention_version": 2,
-                                      "review": READING_COMPOSITION_REVIEW_V7, "answer_lines": True,
-                                      "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V1],
+                                      "review": READING_COMPOSITION_REVIEW_V8, "answer_lines": True,
+                                      "editor_version": 2,
+                                      "scope_return": READING_SCOPE_RETURN_V1,
+                                      "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V2],
                                       "check_targets": 1, "peer_review": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
                                       "linked_format": 2,
                                       "confirm_related": CONFIRM_RELATED_QUOTE_V1,
-                                      "practice": reading_review_practice_v5()})
+                                      "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:

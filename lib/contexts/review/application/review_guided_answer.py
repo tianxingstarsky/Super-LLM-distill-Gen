@@ -7,7 +7,9 @@ from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
-from ..domain.guided_review import answer_positions, guided_release_valid, next_hint, passes, unchanged_task
+from ..domain.guided_review import (
+    answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope, same_assignment, unchanged_task,
+)
 
 
 class ReviewGuidedAnswer:
@@ -64,7 +66,8 @@ class ReviewGuidedAnswer:
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
                 **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
                 **({"prior_attempts": history} if carry else {}))
-            passed = passes(observed, self.config, payload)
+            reassign = bool(history and history[-1].get("scope_return"))
+            passed = not reassign and passes(observed, self.config, payload)
             entry = {"payload": payload, "observation": observed}
             history.append(entry)
             feedback = observed
@@ -94,6 +97,9 @@ class ReviewGuidedAnswer:
             if action == "hold":
                 stop = "goal_held"
                 break
+            if reassign and action != "repair":
+                stop = "scope_unresolved"
+                break
             if passed or not observed["verdict"]["keep"]:
                 # Unsupported approval is an audit event, not a positive example.
                 entry["memory"] = self.port.record_review_memory(target, current, observed)
@@ -117,12 +123,16 @@ class ReviewGuidedAnswer:
             if (goal.get("preservation") and action == "repair" and isinstance(hint["preserve"], str)
                     and hint["preserve"].strip()):
                 hint["passage"] = feedback["focus"]["defect"]
+            if reassign and ("passage" not in hint or same_assignment(history[-2]["hint"], hint)):
+                stop = "assignment_not_changed"
+                break
             if hint in hints:
                 stop = "repeated_guidance"
                 break
             entry["hint"] = hint
             hints.append(hint)
-            support = [h for h in hints if h["index"] == hint["index"]]
+            support = [a["hint"] for a in history if not a.get("scope_return")
+                       and a["hint"]["index"] == hint["index"]]
             instruction = self.recipe["guided_review"]["author"] + "\n" + (
                 revision_context(support) if paired else canonical(support))
             try:
@@ -150,6 +160,11 @@ class ReviewGuidedAnswer:
                 stop = replacement.get("issue") or "incomplete_or_changed_task"
                 if updated:
                     entry["failed_revision"] = updated
+                note = (goal.get("reading_composition") or {}).get("scope_return")
+                if (not updated and target == "sft" and note and step + 1 < self.config["guided_rounds"]
+                        and not any(a.get("scope_return") for a in history) and returned_reading_scope(entry)):
+                    entry["scope_return"] = note
+                    continue
                 break
             revised = self.port.payload(target, updated)
             if digest(revised) in seen:
