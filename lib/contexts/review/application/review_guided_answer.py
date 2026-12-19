@@ -84,7 +84,10 @@ class ReviewGuidedAnswer:
                        "status": "eligible" if passed else "quarantined"}
             if not passed:
                 subject["reason"] = "guided_review_" + receipt["review_status"]
-            entry["experience"] = self.port.record_advisory_observation(target, subject)
+            # The draft observation is saved before the final audit exists. Keep
+            # its own delivery evidence separate from the lead's verdict.
+            entry["experience"] = self.port.record_advisory_observation(target,
+                {**subject, "delivery_observation": entry["delivery"]} if "delivery" in entry else subject)
             if observed.get("status") != "observed":
                 stop = "review_" + observed["status"]
                 break
@@ -130,7 +133,9 @@ class ReviewGuidedAnswer:
                         signal["current_message"] = current["messages"][hint["index"]]
                         signal["current_id"] = current["id"]
                         signal["reasoning_origin"] = current.get("reasoning_origin")
-                    replacement = self.port.optimize_native_sft(original, evidence, signal, entry.get("memory"))
+                    # A prior full re-answer owns a new author session. Local edits must continue that version.
+                    owner = current if "passage" in hint and goal.get("source_editor", {}).get("version") == 2 else original
+                    replacement = self.port.optimize_native_sft(owner, evidence, signal, entry.get("memory"))
                 else:
                     replacement = self.port.optimize_native_dialogue(current, hint, instruction)
             except ValueError as error:

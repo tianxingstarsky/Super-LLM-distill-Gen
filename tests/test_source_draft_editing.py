@@ -84,3 +84,31 @@ def test_plain_text_acceptance_resumes_but_never_releases_the_draft(draft):
     assert "edit_source_draft" in continued[-1]["content"]
     assert [step["action"] for step in proposal["history"]] == ["unsubmitted", "unsubmitted"]
     assert proposal["status"] == "exhausted" and proposal["messages"] == draft
+
+
+def test_editor_can_navigate_revert_and_submit_once_without_resending_full_drafts(draft):
+    query = decision("accept")
+    query["tool_calls"][0]["function"] = {"name": "lookup_source", "arguments": '{"query":"装箱"}'}
+    lookup = Mock(return_value={"hits": [{"text": "装箱复核，8 件一箱。"}]})
+    draft[-1]["content"] += " 附注。" * 500
+    turn = Mock(side_effect=[
+        query, decision("edit", dict(field="answer", old_text="= 54", new_text="= 52")),
+        decision("undo"), decision("submit", dict(field="answer", old_text="= 54，共 54", new_text="= 56，共 56"),
+                                   dict(field="reasoning", old_text="54", new_text="56"))])
+    outcome = EditSourceDraft(turn, version=2).execute(draft, learning_goal="knowledge_application", lookup=lookup)
+    lookup.assert_called_once_with("装箱")
+    assert "装箱复核" in turn.call_args_list[1].args[0][-1]["content"]
+    receipt = turn.call_args_list[2].args[0][-1]["content"]
+    assert "= 52" in receipt and len(receipt) < len(draft[-1]["content"])
+    lookup_step, edit, undo, submit = outcome["history"]
+    assert lookup_step["matches"] == 1 and undo["after"] == edit["before"] == submit["before"]
+    assert outcome["turns"] == 4 and outcome["status"] == "accept"
+    assert outcome["messages"][-1]["content"].startswith("8 × 7 = 56，共 56 件。")
+    assert "装箱复核" not in str(outcome["messages"])
+
+
+def test_reading_never_exposes_a_private_lookup_even_if_one_is_supplied(draft):
+    lookup, turn = Mock(), Mock(return_value=decision("accept"))
+    EditSourceDraft(turn, version=2).execute(draft, learning_goal="document_reading", lookup=lookup)
+    assert [tool["function"]["name"] for tool in turn.call_args.args[1]] == ["edit_source_draft"]
+    lookup.assert_not_called()

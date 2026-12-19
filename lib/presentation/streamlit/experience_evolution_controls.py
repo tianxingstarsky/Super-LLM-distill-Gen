@@ -260,13 +260,10 @@ def render_experience_evolution(workspace, scope, prompt_id, *, text_key, enable
                 try:
                     if not batch.get("records"):
                         st.info("No pending feedback." if en else "暂无待学习反馈。")
+                    elif google.observed_outcome(batch["records"][0]) is None:
+                        st.session_state[prefix + ":google-pending-feedback"] = deepcopy(batch)
                     else:
-                        record = batch["records"][0]
-                        verdict = record.get("review_observation", {}).get("verdict") or record.get("review", {}).get("verdict")
-                        if not isinstance(verdict, dict) or type(verdict.get("keep")) is not bool:
-                            st.session_state[prefix + ":google-pending-feedback"] = deepcopy(batch)
-                        else:
-                            _learn_feedback(app, workspace, scope, prompt_id, prefix, batch, en)
+                        _learn_feedback(app, workspace, scope, prompt_id, prefix, batch, en)
                 except (OSError, ValueError, RuntimeError) as error:
                     st.error(_error(error, en))
                 finally:

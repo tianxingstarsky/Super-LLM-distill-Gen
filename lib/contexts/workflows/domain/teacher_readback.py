@@ -18,8 +18,18 @@ def teacher_edit_tool():
             "edits": edits, "notes": {"type": "string"}}})}}
 
 
-def source_edit_tool():
+def source_edit_tool(version=1):
     edits = edit_schema(answer_required=True)["properties"]["edits"]
+    if version == 2:
+        return {"type": "function", "function": {
+            "name": "edit_source_draft", "strict": True,
+            "description": "submit 一次提交全部局部修改送审。edit 先应用，再看实际改动继续编辑。"
+                           "reasoning 对应推导，answer 对应答复。old_text 复制当前稿唯一连续原文，"
+                           "new_text 直接接回，删除可留空。view 回看全文，undo 撤回上一组，"
+                           "accept 原样送审，hold 待核。后四种动作 edits 留空。reason 写依据，不入稿。",
+            "parameters": strict_tool_schema({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["submit", "edit", "view", "undo", "accept", "hold"]},
+                "reason": {"type": "string"}, "edits": edits}})}}
     return {"type": "function", "function": {
         "name": "edit_source_draft", "strict": True,
         "description": "edit 对当前稿提交一组互不重叠的局部替换。reasoning 是推导，answer 是正式答复。"
@@ -33,9 +43,46 @@ def source_edit_tool():
 def source_edit_submission(current, assistant, tool):
     proposal = read_edit_tool({**assistant, "content": ""}, tool["function"]["name"],
                               tool["function"]["parameters"])
-    if (proposal["action"] == "edit") != bool(proposal["edits"]) or not proposal["reason"].strip():
+    if (proposal["action"] in {"edit", "submit"}) != bool(proposal["edits"]) or not proposal["reason"].strip():
         raise ValueError("source_edit_inconsistent_decision")
     return _replace_channels(current, proposal["edits"], allow_omissions=True), proposal
+
+
+def source_lookup_tool():
+    return {"type": "function", "function": {
+        "name": "lookup_source", "strict": True,
+        "description": "在本题同一份已认证材料中查证。query 填原文关键词，空字符串查看所选段落的邻文。"
+                       "返回的命中供核对，不能证明未查到的结论。",
+        "parameters": strict_tool_schema({"type": "object", "properties": {"query": {"type": "string"}}})}}
+
+
+def source_lookup_query(reply, tool):
+    query = read_edit_tool({**reply, "content": ""}, tool["function"]["name"],
+                           tool["function"]["parameters"])["query"].strip()
+    if len(query) > 500 or "\x00" in query:
+        raise ValueError("invalid_generation_source_query")
+    return query
+
+
+def changed_passages(previous, current, edits, *, radius=96):
+    """Show the actual joins, mapping offsets from the pre-edit text to the updated version."""
+    result = {}
+    for field, key in (("reasoning", "reasoning_content"), ("answer", "content")):
+        positions = sorted((previous[key].index(edit["old_text"]), edit) for edit in edits if edit["field"] == field)
+        if not positions:
+            continue
+        windows, shift = [], 0
+        for offset, edit in positions:
+            start = offset + shift
+            end = start + len(edit["new_text"])
+            shift += len(edit["new_text"]) - len(edit["old_text"])
+            left, right = max(0, start - radius), min(len(current[key]), end + radius)
+            if windows and left <= windows[-1][1]:
+                windows[-1] = windows[-1][0], max(right, windows[-1][1])
+            else:
+                windows.append((left, right))
+        result[field] = [current[key][a:b] for a, b in windows]
+    return result
 
 
 def _replace_channels(current, edits, *, allow_omissions=False):

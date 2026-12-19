@@ -1,5 +1,7 @@
 """Authenticated source reads, checkpointed requests and streaming reasoning delivery."""
 from __future__ import annotations
+from collections.abc import Callable
+
 from ..domain.generation import EmptyVisibleAnswer
 
 
@@ -11,9 +13,9 @@ class CheckpointedGenerationAdapter:
     def generation_source_messages(self, *args):
         return self._source_lookup.messages(*args)
 
-    def edit_source_draft(self, identity, messages, *, learning_goal, evidence):
+    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None):
         return self._runtime.production_lead.edit_source_draft(
-            identity, messages, learning_goal=learning_goal, evidence=evidence)
+            identity, messages, learning_goal=learning_goal, evidence=evidence, lookup=lookup)
 
     def prepare_generation_context(self, context):
         from .reasoning_agent_adapter import CheckpointedReasoningAgent
@@ -40,6 +42,36 @@ class CheckpointedGenerationAdapter:
     def selected_evidence_blocks(self, source, contract):
         from lib.infrastructure.source_memory_messages import directed_evidence_blocks
         return directed_evidence_blocks(self._runtime.path, source, contract)
+
+    def source_edit_lookup(self, unit: dict) -> Callable[[str], dict] | None:
+        """Bind the editor to one authenticated material, never to the whole planning pack."""
+        from lib.domain.source_line_ranges import resolve_source_line_ranges
+        from lib.infrastructure.workflow_source_context import load_context_pack
+        from ..domain.qa_learning_goal_routing import effective_learning_goal
+        from .generation_source_search import supplemental_source_lookup
+
+        contract = unit.get("qa_contract") or {}
+        ranges = contract.get("source_line_ranges")
+        source_id, material_id = unit.get("source_id"), unit.get("source_line_material_id")
+        if (unit.get("kind") != "document" or contract.get("learning_goal") != "knowledge_application"
+                or not source_id or not material_id or not ranges or unit.get("source_line_ranges", ranges) != ranges
+                or self._runtime.recipe.get("source_line_protocol_version") != 1):
+            return None
+        try:
+            if effective_learning_goal(self._runtime.recipe, contract) != "knowledge_application":
+                return None
+            pack = load_context_pack(self._runtime.path, unit.get("source_context_pack"))
+            material = next((m for m in pack["materials"] if m.get("material_id") == material_id), None)
+            if not material or material.get("source_id") != source_id:
+                return None
+            selected = resolve_source_line_ranges([material], ranges)
+        except ValueError:
+            return None
+        provided = unit.get("source_context")
+        if provided is not None and (not isinstance(provided, dict) or provided.get("source_id") != source_id
+                or provided.get("text") != "\n\n".join(block["text"] for block in selected)):
+            return None
+        return supplemental_source_lookup(material, selected)
 
     def prepare_source_request(self, payload, source, contract):
         from lib.infrastructure.source_memory_messages import directed_source_request

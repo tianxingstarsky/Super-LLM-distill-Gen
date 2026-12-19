@@ -46,6 +46,11 @@ def _pair(question, reply):
     return ({"role": "user", "content": question}, {"role": "assistant", "content": reply})
 
 
+def coaching_messages(frozen):
+    return [message for turn in frozen["coaching"]["turns"]
+            for message in _pair(turn["feedback"], turn["reflection"])]
+
+
 def _outcome(attempt, revised, stop):
     result = {"case_outcome": "returned_for_revision" if revised else stop}
     if revised and (edit := attempt.get("revision", {}).get("passage_edit")):
@@ -107,6 +112,11 @@ class GoalConversation:
         self.seen = self.size = 0
         self.history = deque()
         self.failures = deque(maxlen=4)
+        self.edit_digest = None
+
+    def bind_edit(self, identity, edit, observation):
+        """Include rejected and evicted edit outcomes in the identity of a later retrospective."""
+        self.edit_digest = _digest([self.edit_digest, identity, edit["thread_sha256"], observation])
 
     def report_failure(self, row, observation=None):
         """Failures without a usable submission are events, never simulated leader replies."""
@@ -136,14 +146,15 @@ class GoalConversation:
             self.size -= self.history.popleft()[0]
 
     def snapshot(self):
+        journal = [self.seed, *(key for _, key, _ in self.history)]
+        if self.edit_digest:
+            journal.append(self.edit_digest)
         return {"taught": self.taught, "seen": self.seen, "retained": len(self.history),
                 **({"recent_failures": list(self.failures)} if self.failures else {}),
-                "digest": _digest([self.seed, *(key for _, key, _ in self.history)])}
+                "digest": _digest(journal)}
 
     def messages(self, frozen, *, available=None):
-        messages = []
-        for turn in frozen["coaching"]["turns"]:
-            messages.extend(_pair(turn["feedback"], turn["reflection"]))
+        messages = coaching_messages(frozen)
         if available is not None:
             available -= sum(len(m["content"].encode()) for m in messages)
         retained = []

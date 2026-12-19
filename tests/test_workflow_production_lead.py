@@ -236,7 +236,7 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
             return super().chat(messages, **options)
 
     def turn(self, key, role, messages, tools, **options):
-        assert options["model_stage"] == "review" and key[1] == "source_edit_v1"
+        assert options["model_stage"] == "review" and key[1] == "source_edit_v2"
         assert "teacher_evidence" in messages[1]["content"]
         edits = [] if messages[-1]["role"] == "tool" else [
             dict(field="reasoning", old_text="检查前", new_text="检查包数前"),
@@ -260,6 +260,98 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
     assert row["native_generation"]["source_edit"]["original"]["content"].endswith("8 * 7 = 54.")
     assert row["messages"][-1]["content"].endswith("8 * 7 = 56.")
     assert "检查包数前" in row["messages"][-1]["reasoning_content"]
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+    # Restore a committed window, then inspect the actual prompts of two new assignments.
+    from unittest.mock import Mock
+    from lib.contexts.workflows.api import propose_lead_coaching
+
+    replay = LeadProduction(runtime.recipe, Mock())
+    replay.committed.observe("sft", row)
+    replay.begin_window(["sft"])
+    replay.port.source_edit_turn.return_value = {"role": "assistant", "content": ""}
+    fresh = [{"role": "user", "content": "如何计时？"},
+             {"role": "assistant", "content": "从启动算起。", "reasoning_content": "计时起点是启动。"}]
+    for route in ("knowledge_application", "document_reading"):
+        replay.edit_source_draft("new", fresh, learning_goal=route, evidence="")
+        prompt = replay.port.source_edit_turn.call_args.args[1][-1]["content"]
+        assert "8 * 7" not in prompt and "操作卡" not in prompt
+        task = json.loads(prompt.split("\n\n", 1)[0])
+        if route == "knowledge_application":
+            event, = task["prior_edit_observations"]["recent"]
+            assert event["changed"] == ["reasoning", "answer"] and event["answer_check"] == "unknown"
+        else:
+            assert "prior_edit_observations" not in task
+    reflection = Mock(return_value="下一轮要从输入条件独立回验。")
+    propose_lead_coaching(runtime.recipe, [("sft", row)], replay.committed.conversation.snapshot(), reflection)
+    assert "source_edit_observations" in str(reflection.call_args.args[0])
+
+
+def test_source_edit_keeps_authorship_through_python_and_answer_only_repair(tmp_path, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure import tutor_notebook
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+    from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLeadReviews
+
+    class Leader(Workshop):
+        def chat(self, messages, **options):
+            body = task_payload(messages) or {}
+            if body.get("goal_plan"):
+                return json.dumps({"tasks": [dict(index=1, question="操作卡怎么写？", goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 1])]})
+            if body.get("assessment") == "guided_review":
+                self.reviews.append(body)
+                decision = (grade(False, anchor=self.source_quote, defect="暂不断电", retain="检查设备")
+                            if len(self.reviews) == 1 else grade(True))
+                return json.dumps(goal_example(decision))
+            return super().chat(messages, **options).replace("先断电", "暂不断电")
+
+    def reply(name, **args):
+        call = {"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+        return {"role": "assistant", "content": "", "tool_calls": [call]}
+
+    def editor(self, identity, messages, tools):
+        return reply("edit_source_draft", action="submit", reason="核对工序。", edits=[
+            dict(field="reasoning", old_text="检查前", new_text="检查设备前")])
+
+    actions = []
+
+    def author(self, key, session, messages, tools):
+        start = len(session["messages"])
+        assert messages[:start] == session["messages"]
+        original, working = messages[start:start + 2]
+        assert original["role"] == "assistant" and original["reasoning_content"] == "要在检查前断电。"
+        assert original["content"].endswith("8 * 7 = 54.")
+        assert working["role"] == "system" and "检查设备前" in working["content"]
+        if not isinstance(tools, list):
+            assert "8 * 7 = 56" in working["content"]
+            response = reply("replace_passage", action="replace", replacement="先断电", reason="")
+        elif messages[-1]["role"] == "tool":
+            response = reply("submit_teacher_edits", notes="验算乘积。", edits=[
+                dict(field="answer", old_text="54", new_text="56")])
+        else:
+            assert "8 * 7 = 54" in working["content"]
+            response = reply("check_python", code="print(8*7)")
+        actions.append(response["tool_calls"][0]["function"]["name"])
+        return {"assistant": response}
+
+    monkeypatch.setattr(CheckpointedLeadReviews, "source_edit_turn", editor)
+    monkeypatch.setattr(CheckpointedDialogueAdapter, "author_tool_turn", author)
+    monkeypatch.setattr(tutor_notebook, "make_notebook", lambda: lambda code: "56")
+    runtime, writer, *_ = make_run(tmp_path, writer=Leader(), brief="/goal +python +edit 整理操作卡",
+        qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert actions == ["check_python", "submit_teacher_edits", "replace_passage"]
+    assert len(writer.drafts) == 1 and len(writer.reviews) == 2
+    row, = records(runtime.path)
+    archive = row["reviewed_first_draft"]
+    receipt = archive["before_python"]["native_generation"]["source_edit"]
+    for draft in (archive["record"], row):
+        assert draft["native_generation"]["source_edit"] == receipt
+        assert draft["reasoning_origin"] == "lead_passage_edit"
+        assert draft["native_generation"]["raw_reasoning_preserved"] is False
+    assert row["messages"][-1]["content"] == FIRST_ANSWER + "8 * 7 = 56."
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 

@@ -7,6 +7,7 @@ from lib.contexts.review.contracts import project_tool_ids
 from ..domain.dialogue import dialogue_digest
 from ..domain.knowledge_reasoning_editor import read_edit_tool
 from ..domain.teacher_readback import teacher_edit_tool, teacher_submission
+from .optimize_native_sft import _restore_author_turn
 from .tutor_dialogue import NOTEBOOK
 
 
@@ -44,6 +45,7 @@ def _observe(port, row, policy, make_notebook, apply_edit):
     tool["function"]["strict"] = True
     dialogue = [*deepcopy(session["messages"]), deepcopy(messages[index]),
                 {"role": "system", "content": policy["instruction"]}]
+    _restore_author_turn(dialogue, session, native, policy)
     attempts = []
     receipt = {"draft_sha256": dialogue_digest(messages), "attempts": attempts}
     readback = policy["version"] == 2
@@ -141,6 +143,7 @@ def _submit(receipt, author, session, revised, note, apply_edit):
             "details": {"author_session": session, "api_format": author.get("reasoning_api_format"),
                         "checkpoint": author.get("reasoning_call"), "generation_control": author.get("generation_control"),
                         "answer_examples": author["native_generation"].get("answer_examples"),
+                        "source_edit": author["native_generation"].get("source_edit"),
                         "reasoning_origin": author.get("reasoning_origin")}}
     candidate = apply_edit(edit)
     if candidate.get("record"):

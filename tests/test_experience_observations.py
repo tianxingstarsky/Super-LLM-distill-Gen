@@ -8,8 +8,10 @@ from lib.contexts.workflows.application.experience_evolution import EvolveExperi
 from lib.contexts.workflows.domain.experience_evolution import digest
 from lib.contexts.workflows.infrastructure.experience_evolution import ExperienceEvolutionRepository
 from lib.contexts.workflows.infrastructure.experience_evolution_model import ExperienceEvolutionModelPort
+from lib.contexts.workflows.infrastructure.google_reasoning_bank import GoogleReasoningBank, recorded_episode
 from lib.contexts.review.infrastructure.experience_observations import record_advisory_review_observation
 from lib.io_utils import atomic_json
+from test_guided_review import grade, setup_guided
 
 
 class ProposalPort(ExperienceEvolutionModelPort):
@@ -109,8 +111,68 @@ def test_review_projection_preserves_raw_record_and_never_fabricates_reasoning(t
     assert record_advisory_review_observation(runtime, "sft", row, app) is None
 
 
+def test_guided_learning_keeps_the_delivery_veto_with_its_own_draft(setup_guided, tmp_path):
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.contexts.review.application.review_candidate import ReviewCandidate
+    from lib.contexts.review.domain.goal_review import goal_example
+    from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
+
+    bank = google_reasoning_bank_application(root=tmp_path, user_key="fixture")
+    runtime, first, grades, _ = setup_guided
+    runtime.state = {"id": "a" * 32}
+    runtime.recipe["review_repair"].update(paired_answers=True, goal_review=1)
+    runtime.recipe["production_lead"] = {"goal": {"review": REVIEW_GOAL_V1}}
+    runtime.recipe["guided_review"].update(version=2, delivery="仅核对实际交付", delivery_version="answer-delivery/3")
+    runtime.record_advisory_observation = lambda target, row: record_advisory_review_observation(
+        runtime, target, row, bank.experience)
+    approve = {**goal_example(grade(True)), "action": "check"}
+    defect = "正式答复漏了断电。"
+    grades.extend([approve, {"checks": [{"turn": 1, "ok": False, "quote": "A1.1", "test": defect}],
+        "anchor": "维护前必须断电", "guidance": "确保正式答复也包含前提。", "retain": ""},
+        approve, {"checks": [{"turn": 1, "ok": True, "quote": "A1.1", "test": "先断电再检查。"}],
+        "anchor": "", "guidance": "", "retain": ""}])
+    row, = ReviewCandidate(runtime, runtime.recipe).execute({"target": "sft", "record": first})
+    rejected, accepted = row["guided_review"]["attempts"]
+    restored = google_reasoning_bank_application(root=tmp_path, user_key="fixture").experience
+    stored = restored.get_observation(rejected["experience"]["id"])
+    assert stored["source_record"]["delivery_observation"] == rejected["delivery"]
+    assert "delivery_observation" not in row
+    before, after = restored.claim_observation_batch("reasoning")["records"]
+    assert after["id"] == accepted["experience"]["id"]
+    assert bank.observed_outcome(stored) == "failure"
+    projected = recorded_episode(before)
+    assert projected["status"] == "fail" and defect in projected["feedback"]
+    assert approve["reason"] not in projected["feedback"]
+    assert recorded_episode(after)["status"] == "success"
+    labelled = recorded_episode(before, "success")
+    assert labelled["status"] == "success" and labelled["assessment_source"]["kind"] == "user_label"
+    assert defect not in labelled["feedback"] and approve["reason"] not in labelled["feedback"]
+
+    # Earlier observations saved the veto in review_status without its explanation.
+    legacy = {key: value for key, value in before.items() if key != "delivery_observation"}
+    assert bank.observed_outcome(legacy) == "failure"
+    outcome = bank.learn("reasoning", legacy)
+    assert outcome["reason"] == "verdict_without_evidence" and outcome["model_request_receipt"] == []
+
+
+@pytest.mark.parametrize(("action", "review_status"), [
+    ("check", "delivery_unavailable"), ("check", "delivery_invalid"),
+    ("release", "accepted"), ("release", "rejected"), ("hold", "rejected"),
+])
+def test_unresolved_guided_receipt_waits_for_explicit_feedback(action, review_status):
+    prior = {"id": "draft", "conversation": {"messages": episode()["messages"]},
+        "review_observation": {"status": "observed", "action": action,
+                               "verdict": {"keep": action != "hold", "reason": "Lead opinion."}},
+        "review": {"assessment": "guided_review", "review_status": review_status,
+                   "status": "accepted" if review_status == "accepted" else "rejected"}}
+    assert GoogleReasoningBank.observed_outcome(prior) is None
+    with pytest.raises(ValueError, match="no_observed_outcome"):
+        recorded_episode(prior)
+    labelled = recorded_episode(prior, "failure")
+    assert labelled["status"] == "fail" and "Lead opinion." not in labelled["feedback"]
+
+
 def test_followup_is_observed_only_after_the_first_action(tmp_path):
-    from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
     app, _ = application(tmp_path)
     row = {"id": "two-turns", "messages": [
         {"role": "user", "content": "Schedule Friday."},
@@ -128,7 +190,6 @@ def test_followup_is_observed_only_after_the_first_action(tmp_path):
 
 
 def test_preference_learning_tracks_design_not_the_quality_of_the_negative_answer(tmp_path):
-    from lib.contexts.workflows.infrastructure.google_reasoning_bank import recorded_episode
     app, port = application(tmp_path)
     runtime = SimpleNamespace(recipe={"review_advisory_policy_version": 1, "preference_review_version": 1,
         "preference_design": {"mode": "associative_drift_short"}}, state={"id": "a" * 32})

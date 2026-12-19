@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`generation_adapter.source_edit_lookup` 在知识问答中核对任务材料、行号和选段原文。通过后，`generation_source_search.supplemental_source_lookup` 只在该材料未提供的行中搜索。空查询返回邻文，关键词查询复用 SQLite FTS5。文档阅读及无法确认来源的任务不提供此工具。验证见 `tests/test_generation_source_lookup.py`。
+
 `production_lead.py` 保存新任务的负责人策略和采样选项，在已有执行池中复用审核检查点。`production_adapter.py` 从已提交轮次的记录恢复进度。参见[跨节点生产调度](../README.md#跨节点生产调度)。
 
 `tutor_dialogue_records.py` 保存显式采样参数、批内调度版本和前一题收据摘要，落盘后再更新生产进度。`tutor_lesson_store.py` 绑定导入底稿与真正获准的教师回执。

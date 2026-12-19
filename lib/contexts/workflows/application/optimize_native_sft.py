@@ -1,5 +1,6 @@
 """Generate one same-task native replacement from a saved review observation."""
 from copy import deepcopy
+import json
 
 from lib.contexts.review.contracts import (
     review_evolution_step_snapshot, review_evolution_system_instruction,
@@ -15,6 +16,21 @@ from ..domain.native_sft_optimization import native_sft_optimization_input
 from ..domain.passage_revision import apply_passage, passage_tool, prepare_passage
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from .native_generation import generate_native_turn
+
+
+def _restore_author_turn(messages, session, native, policy):
+    """Keep a lead-edited working copy separate from the provider's own response."""
+    receipt = native.get("source_edit") or {}
+    if receipt.get("version") != 2:
+        return
+    index = len(session["messages"])
+    current = messages[index]
+    if current == receipt["original"]:
+        return
+    draft = {"reasoning": current["reasoning_content"], "answer": current["content"]}
+    messages[index] = deepcopy(receipt["original"])
+    messages.insert(index + 1, {"role": "system", "content":
+        policy["working_copy"] + "\n" + json.dumps(draft, ensure_ascii=False)})
 
 
 class OptimizeNativeSft:
@@ -76,6 +92,7 @@ class OptimizeNativeSft:
         allow_expansion = goal.get("conversation", {}).get("tool_history") == 1
         try:
             channel, messages = prepare_passage(skill, session, current, hint)
+            _restore_author_turn(messages, session, native, goal.get("source_editor"))
             tool = passage_tool(allow_expansion=allow_expansion)
             turn = self.port.edit_passage([identity, skill["sha256"]], session, messages, tool)
             edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion)
@@ -90,6 +107,7 @@ class OptimizeNativeSft:
                            "checkpoint": author.get("reasoning_call"),
                            "generation_control": author.get("generation_control"),
                            "answer_examples": native.get("answer_examples"),
+                           "source_edit": native.get("source_edit"),
                            "reasoning_origin": author.get("reasoning_origin")}
         return edit
 

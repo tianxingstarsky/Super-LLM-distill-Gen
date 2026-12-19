@@ -48,6 +48,12 @@ def record_advisory_review_observation(runtime, target, record, evolution):
                                    if key in original}
     if target == "multiturn" and runtime.recipe.get("dialogue_episode_projection_version") == 1:
         episode["dialogue_episode_projection_version"] = 1
+    if receipt.get("assessment") == "guided_review" and "delivery_observation" in original:
+        # Provider details stay in the source record. The batch projection needs
+        # the actual decision and its supporting checks, including a refusal.
+        episode["delivery_observation"] = {key: deepcopy(value)
+            for key, value in original["delivery_observation"].items()
+            if key in {"status", "passed", "raw_response", "checkpoint", "error", "request_sha256"}}
     if agent_optimization:
         episode.update(agent_episode_projection_version=1, source_outcome="unknown",
             agent_optimization={key: deepcopy(value) for key, value in original.get("agent_optimization", {}).items()

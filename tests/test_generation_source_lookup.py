@@ -115,6 +115,47 @@ def test_real_source_pack_projection_enforces_selected_scope(tmp_path):
     assert search_generation_sources(sources.passages, "OUTSIDE FORGED", 3) == []
 
 
+def test_source_editor_only_searches_extra_lines_of_the_bound_knowledge_material(tmp_path):
+    from types import SimpleNamespace
+    from test_source_memory_requests import pack, RANGES, RAW, SELECTED
+    from lib.contexts.workflows.infrastructure.generation_adapter import CheckpointedGenerationAdapter
+    from lib.domain.source_line_ranges import number_source_material
+    from lib.infrastructure.workflow_source_context import _pack_payload
+    from lib.infrastructure.workflow_store import digest
+
+    recipe = {"source_line_protocol_version": 1, "qa_director": {"learning_goal": "knowledge_application"}}
+    port = CheckpointedGenerationAdapter(SimpleNamespace(path=tmp_path, recipe=recipe))
+    material, = pack()["materials"]
+    other = number_source_material({**material, "unit_id": "material-b", "text": "UNRELATED",
+                                    "cleaned_text_sha256": digest("UNRELATED")})
+    unit = {"kind": "document", "source_id": "manual", "source_line_material_id": "material-a",
+            "source_context_pack": _pack_payload([other, material]),
+            "source_context": {"source_id": "manual", "text": SELECTED},
+            "qa_contract": {"learning_goal": "knowledge_application", "source_line_ranges": deepcopy(RANGES)}}
+    lookup = port.source_edit_lookup(unit)
+    neighbors = lookup("")
+    assert neighbors["material_id"] == "material-a"
+    assert [(hit["line_start"], hit["text"]) for hit in neighbors["hits"]] == [
+        (1, "OUTSIDE_START\r\n"), (4, "OUTSIDE_END")]
+    assert lookup("END")["hits"] == [neighbors["hits"][1]]
+    assert lookup("UNRELATED pump")["hits"] == []
+
+    contract = unit["qa_contract"]
+    assert port.source_edit_lookup({**unit, "qa_contract": {**contract, "learning_goal": "document_reading"}}) is None
+    assert port.source_edit_lookup({**unit, "source_id": "other"}) is None
+    assert port.source_edit_lookup({**unit, "source_line_material_id": "material-b"}) is None
+    unit["source_context"]["text"] = "UNVERIFIED"
+    assert port.source_edit_lookup(unit) is None
+    unit["source_context"]["text"] = RAW
+    contract["source_line_ranges"][0].update(start_line=1, end_line=4)
+    assert port.source_edit_lookup(unit) is None
+    contract["source_line_ranges"] = RANGES
+    unit["source_context"]["text"] = SELECTED
+    material["text"] = "CHANGED"
+    assert port.source_edit_lookup(unit) is None
+    assert lookup("") == neighbors
+
+
 @pytest.mark.parametrize("tamper", [False, True])
 def test_routed_reading_source_tools_authenticate_parent_then_index_only_actual_visible_excerpt(tmp_path, tamper):
     from types import SimpleNamespace

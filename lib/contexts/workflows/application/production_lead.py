@@ -1,9 +1,11 @@
 """Give existing reviewers a batch view and route bounded interventions during production."""
 from copy import deepcopy
+import json
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
 from .edit_source_draft import EditSourceDraft
+from ..domain.goal_conversation import coaching_messages
 from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
@@ -16,13 +18,17 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
     frozen = goal.get("conversation")
     if not frozen:
         raise ValueError("missing_goal_conversation")
-    progress = LeadProgress(policy["version"], objective=goal["objective"], conversation=frozen)
+    progress = LeadProgress(policy["version"], objective=goal["objective"], conversation=frozen,
+                            source_learning=goal.get("source_learning") == 1)
     for target, record in committed_rows:
         progress.observe(target, record)
     thread = progress.conversation
-    if not thread.history or thread.snapshot() != snapshot:
+    if not (thread.history or progress.edits) or thread.snapshot() != snapshot:
         raise ValueError("goal_conversation_receipts_mismatch")
     messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *thread.messages(frozen)]
+    if progress.edits:
+        messages.append({"role": "user", "content": json.dumps(
+            {"source_edit_observations": progress.edits}, ensure_ascii=False, sort_keys=True)})
     if audit_feedback:
         # Batch-specific evidence stays in the retrospective, never in future user turns.
         messages.append({"role": "user", "content": "交付后的核查意见，结合原记录重新判断。\n" + audit_feedback})
@@ -70,15 +76,22 @@ class LeadProduction:
         self.progress = deepcopy(self.committed)
         self.pending = None
 
-    def edit_source_draft(self, identity, messages, *, learning_goal, evidence):
+    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None):
         """Keep this candidate's receipts in one conversation, separate from delivery reviews."""
         policy = self.policy["goal"]["source_editor"]
 
         def turn(thread, tools):
             return self.port.source_edit_turn(identity, project_tool_ids(thread), tools)
 
-        return EditSourceDraft(turn, instruction=policy["instruction"], max_calls=policy["max_calls"]).execute(
-            messages, learning_goal=learning_goal, evidence=evidence)
+        options = {}
+        if policy["version"] == 2:
+            frozen = self.policy["goal"]["conversation"]
+            lessons = coaching_messages(frozen) if frozen["coaching"].get("source_route") in (
+                "mixed", learning_goal) else []
+            options.update(learning=lessons, feedback=self.progress.edit_feedback(learning_goal), lookup=lookup)
+        return EditSourceDraft(turn, instruction=policy["instruction"], max_calls=policy["max_calls"],
+                               version=policy["version"]).execute(
+            messages, learning_goal=learning_goal, evidence=evidence, **options)
 
     def reset_committed(self):
         self.committed = self._new_progress()

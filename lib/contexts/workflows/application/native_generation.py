@@ -71,6 +71,7 @@ def generate_native_turn(port, recipe, *, stage, unit, messages, style,
     coaching = goal.get("conversation", {}).get("coaching", {})
     row, = GenerateNativeCot(port, recipe, stage=stage).execute(
         sample, style or {}, instruction=instruction, draft=draft, authored_edit=authored_edit,
+        initial_author=identity is None,
         guided_instruction=guided_instruction if coaching.get("author_input") == "question_only" else None)
     prompt = row.get("question", without_source_reasoning(messages))
     notes_receipt = row.get("native_generation", {}).get("review_guidance")

@@ -53,7 +53,7 @@ def _preference_episode(episode, check):
             "prompt": conversation["prompt"], "reference": reference, "design": episode["design"]}, ensure_ascii=False),
         "think_list": [contrast[0].get("reasoning_content") or contrast[0].get("reasoning") or ""],
         "action_list": [json.dumps({"contrast": contrast[0]["content"]}, ensure_ascii=False)],
-        "status": "success" if check["keep"] and episode["review"]["review_status"] == "accepted" else "fail",
+        "status": "success" if check["keep"] else "fail",
         "assessment_source": {"kind": "recorded_model_autoeval", "independently_verified": False,
                               "scope": "contrast_quality"},
         "feedback": "只提炼负例写作方法。评审对两份答案的优劣判断和负例构造是否成功是两件事。"
@@ -61,15 +61,55 @@ def _preference_episode(episode, check):
                     "不写制作旁白。评审是可错的观察，不把题中细节写成经验。\n" + json.dumps(feedback, ensure_ascii=False)}
 
 
+def _recorded_verdict(episode):
+    """Resolve a model assessment for induction without changing the archived review."""
+    observed = episode.get("review_observation", {})
+    receipt = episode.get("review", {})
+    check = observed.get("verdict") or receipt.get("verdict")
+    if not isinstance(check, dict) or type(check.get("keep")) is not bool:
+        return None
+    if episode.get("preference_episode_projection_version") == 1:
+        return {**check, "keep": check["keep"] and receipt["review_status"] == "accepted"}
+    if receipt.get("assessment") == "native_sft_first_draft":
+        return {**check, "keep": check["keep"] and receipt["status"] == "accepted"}
+    if receipt.get("assessment") != "guided_review":
+        return check
+
+    # A hold, an unsupported approval and an unavailable check have no
+    # binary outcome. Older receipts do distinguish an actual delivery veto.
+    action = observed.get("action")
+    if observed.get("status") != "observed" or action == "hold":
+        return None
+    status = receipt.get("status"), receipt.get("review_status")
+    delivery = episode.get("delivery_observation")
+    if delivery is not None and delivery.get("status") != "observed":
+        return None
+    if status == ("accepted", "accepted") and check["keep"]:
+        # Legacy /goal releases bypassed the independent reader entirely.
+        if delivery is None:
+            return None if action == "release" else check
+        return check if delivery.get("passed") is True else None
+    if status == ("rejected", "rejected") and not check["keep"] and delivery is None:
+        return check
+    if status == ("rejected", "delivery_rejected") and check["keep"]:
+        if delivery is None:
+            # No negative rationale survived in the old observation. Never
+            # teach the lead's approval as the reason the answer failed.
+            return {"keep": False, "reason": ""}
+        if delivery.get("passed") is False:
+            checks = delivery["raw_response"]["checks"]
+            return {"keep": False, "reason": "\n".join(c["test"] for c in checks if not c["ok"])}
+    return None
+
+
 def recorded_episode(observation, user_outcome=None):
-    """Project actual dialogue and the one recorded review; never invent thought."""
+    """Project actual dialogue and its recorded assessment without inventing thought."""
     episode = observation.get("episode", observation)
     messages = episode.get("conversation", episode).get("messages", [])
-    check = (episode.get("review_observation", {}).get("verdict")
-             or episode.get("review", {}).get("verdict"))
+    check = _recorded_verdict(episode) if user_outcome is None else None
     tutor = episode.get("tutor_projection_version") == 1
     if episode.get("preference_episode_projection_version") == 1:
-        if user_outcome is not None or not isinstance(check, dict) or type(check.get("keep")) is not bool:
+        if check is None:
             raise ValueError("reasoning_bank_no_observed_outcome")
         return _preference_episode(episode, check)
     if not messages:
@@ -80,11 +120,8 @@ def recorded_episode(observation, user_outcome=None):
         if user_outcome not in {"success", "failure"}:
             raise ValueError("reasoning_bank_invalid_user_outcome")
         check = {"keep": user_outcome == "success", "reason": "Outcome explicitly labelled by the operator."}
-    if not isinstance(check, dict) or type(check.get("keep")) is not bool:
+    if check is None:
         raise ValueError("reasoning_bank_no_observed_outcome")
-    if user_outcome is None and episode.get("review", {}).get("assessment") == "native_sft_first_draft":
-        first = episode["review"]
-        check = {**check, "keep": check["keep"] and first["status"] == "accepted"}
     agent_trace = episode.get("agent_episode_projection_version") == 1 and episode.get("target") == "agent"
     guided_trace = episode.get("guided_answer_projection_version") == 1
     teacher_draft = episode.get("guided_disclosure_projection_version") == 1
@@ -143,6 +180,13 @@ class GoogleReasoningBank:
     def __init__(self, repository, bank, experience, inductor, binding):
         self.repository, self.bank, self.experience = repository, bank, experience
         self.inductor, self.binding = inductor, deepcopy(binding)
+
+    @staticmethod
+    def observed_outcome(observation):
+        """Return the recorded learning label, or None when operator feedback is needed."""
+        check = _recorded_verdict(observation.get("episode", observation))
+        if check is not None:
+            return "success" if check["keep"] else "failure"
 
     def learn(self, scope, observation, *, parent_id=None, user_outcome=None):
         validate_scope(scope)
@@ -225,8 +269,7 @@ class GoogleReasoningBank:
             identity["memory_policy"] = policy
         if (not contrast and policy and policy["version"] == "1.2.0"
                 and episode["assessment_source"]["kind"] == "recorded_model_autoeval"):
-            raw = observation.get("episode", observation)
-            verdict = raw.get("review_observation", {}).get("verdict") or raw["review"]["verdict"]
+            verdict = _recorded_verdict(observation.get("episode", observation))
             if verdict_only(verdict.get("reason", "")):
                 identity["skip_reason"] = "verdict_without_evidence"
         source_hash = digest(identity)

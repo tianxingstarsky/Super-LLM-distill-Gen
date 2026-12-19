@@ -86,6 +86,42 @@ def _repair_signal(row):
     return None
 
 
+def _answer_check(attempt):
+    """A release is a decision by the lead, not evidence from the separate answer reader."""
+    delivery = attempt.get("delivery") or {}
+    if delivery.get("status") == "observed" and type(delivery.get("passed")) is bool:
+        return "passed" if delivery["passed"] else "rejected"
+    return "unknown"
+
+
+def _edit_observation(row, attempts):
+    """Project only operations and outcomes. Never transfer text, queries or issue quotes between tasks."""
+    archive = row.get("reviewed_first_draft") or {}
+    initial = archive.get("before_python") or archive.get("record") or row
+    edit = (initial.get("native_generation") or {}).get("source_edit")
+    if not edit or edit.get("version") != 2:
+        return None, None
+    before, after = edit["original"], initial["messages"][-1]
+    fields = [label for key, label in (("reasoning_content", "reasoning"), ("content", "answer"))
+              if before.get(key) != after.get(key)]
+    result = {"changed": fields, "editor_turns": edit["turns"],
+              "lookups": sum(step["action"] == "lookup" for step in edit["history"])}
+    if not attempts:
+        return edit, {**result, "outcome": "not_reviewed"}
+    observed = attempts[0]["observation"]
+    if archive.get("before_python"):
+        result["teacher_also_edited"] = True
+    result["first_decision"] = observed.get("action") if observed.get("status") == "observed" else None
+    result["answer_check"] = _answer_check(attempts[0])
+    result["outcome"] = "released" if row.get("status") == "eligible" else "withheld"
+    if len(attempts) > 1:
+        result["after_repair_check"] = _answer_check(attempts[-1])
+    if result["first_decision"] == "repair":
+        scores = (observed.get("verdict") or {}).get("scores", {})
+        result["review_concerns"] = sorted(k for k in AUTHOR_CHECKS if scores.get(k, 5) < 4)
+    return edit, result
+
+
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
@@ -100,6 +136,10 @@ class LeadProgress:
         self.recent = []
         self.source_progress = {} if source_learning else None
         self.conversation = GoalConversation(conversation) if conversation else None
+        self.edits = {} if (conversation or {}).get("source_edit_feedback") == 1 else None
+
+    def edit_feedback(self, route):
+        return deepcopy((self.edits or {}).get(route))
 
     def snapshot(self):
         state = {"version": self.version, "window": self.window,
@@ -113,6 +153,8 @@ class LeadProgress:
                 state["goal"]["conversation"] = self.conversation.snapshot()
             if self.source_progress is not None:
                 state["goal"]["source_progress"] = deepcopy(self.source_progress)
+            if self.edits:
+                state["goal"]["source_edit_observations"] = deepcopy(self.edits)
         return state
 
     def _record_decision(self, target, row, eligible):
@@ -124,6 +166,13 @@ class LeadProgress:
         if source and (audit.get("target") == target or not audit):
             counts = self.source_progress.setdefault(route, {
                 "reviewed": 0, "released": 0, "repaired": 0, "unreviewed": 0})
+            if self.edits is not None and target == "sft":
+                edit, event = _edit_observation(row, audit.get("attempts", []))
+                if event:
+                    self.conversation.bind_edit(row["id"], edit, event)
+                    ledger = self.edits.setdefault(route, {"seen": 0, "recent": []})
+                    ledger["seen"] += 1
+                    ledger["recent"] = [*ledger["recent"][-3:], event]
             if not audit:
                 counts["unreviewed"] += 1
         if audit.get("target") != target:
@@ -146,7 +195,7 @@ class LeadProgress:
             counts["reviewed" if path else "unreviewed"] += 1
             counts["released"] += int(eligible and audit["stop"] == "accepted")
             counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
-        if eligible and (signal := _repair_signal(row)):
+        if eligible and (signal := self._trial_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]
         if self.conversation:
@@ -154,6 +203,13 @@ class LeadProgress:
             final = audit["attempts"][-1]["observation"]
             if final.get("status") != "observed":
                 self.conversation.report_failure(row, final)
+
+    def _trial_signal(self, row):
+        if self.edits is not None:
+            attempts = (row.get("guided_review") or {}).get("attempts", [])
+            if not attempts or _answer_check(attempts[-1]) != "passed":
+                return None
+        return _repair_signal(row)
 
     def observe(self, target, row):
         # Package files are grouped by format, not by production order. Do
@@ -176,7 +232,7 @@ class LeadProgress:
             counts["approved"] += 1
             if eligible and receipt.get("attempts"):
                 counts["repaired_and_approved"] += 1
-                if window == self.window and target in {"sft", "multiturn"} and (signal := _repair_signal(row)):
+                if window == self.window and target in {"sft", "multiturn"} and (signal := self._trial_signal(row)):
                     self.trial = {"check": signal, "target": target, "source": receipt["candidate_sha256"]}
                     if self.source_progress is not None and (row.get("qa_contract") or {}).get("learning_goal"):
                         self.trial["learning_goal"] = row["qa_contract"]["learning_goal"]

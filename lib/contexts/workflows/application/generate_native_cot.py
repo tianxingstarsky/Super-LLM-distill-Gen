@@ -25,7 +25,8 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
-    def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None, authored_edit=None):
+    def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None, authored_edit=None,
+                initial_author=False):
         messages = sample.get("messages", [])
         context_positions = authenticated_context_positions(messages, self.recipe)
         repair_session = (sample.get("native_tool_feedback") or {}).get("session") or {}
@@ -191,12 +192,13 @@ class GenerateNativeCot:
         source_edit = None
         goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
         if (goal.get("source_editor") and self.stage == "sft" and draft and not issues
+                and (initial_author or goal["source_editor"]["version"] == 1)
                 and not previous and feedback_receipt is None and authored_edit is None
                 and qa_contract.get("learning_goal") in {"document_reading", "knowledge_application"}):
             from .edit_source_draft import edit_native_pair
             reasoning, answer, source_edit = edit_native_pair(
-                self.port, sample["id"], prompt, reasoning, answer, qa_contract["learning_goal"],
-                (task.get("source") or {}).get("text", ""))
+                self.port, sample, prompt, reasoning, answer, qa_contract["learning_goal"],
+                (task.get("source") or {}).get("text", ""), goal["source_editor"])
             if source_edit["status"] != "accept":
                 issues.append("source_edit_" + source_edit["status"])
             elif text_issue(reasoning) or text_issue(answer):
@@ -312,6 +314,8 @@ class GenerateNativeCot:
                 row["native_generation"]["raw_reasoning_preserved"] = False
         if authored_edit is not None:
             row["native_generation"]["passage_edit"] = deepcopy(authored_edit["passage_edit"])
+            if (details.get("source_edit") or {}).get("version") == 2:
+                row["native_generation"]["source_edit"] = deepcopy(details["source_edit"])
             if details.get("answer_examples"):
                 row["native_generation"]["answer_examples"] = deepcopy(details["answer_examples"])
             if details.get("reasoning_origin"):
@@ -319,6 +323,7 @@ class GenerateNativeCot:
             if authored_edit["passage_edit"]["field"] == "reasoning_content":
                 row["reasoning_origin"] = "author_passage_edit"
             if (row["reasoning_origin"] == "author_passage_edit"
+                    or row["reasoning_origin"] == "lead_passage_edit" and "source_edit" in row["native_generation"]
                     or teacher_edit and row["reasoning_origin"] == "knowledge_local_edit"):
                 row["native_generation"]["raw_reasoning_preserved"] = False
         if edit is not None:
