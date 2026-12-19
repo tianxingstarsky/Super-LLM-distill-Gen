@@ -10,14 +10,23 @@ def compose_reading(port, identity, task, guidance, passage, policy):
     version = policy["version"]
     if version not in (1, 2):
         raise ValueError("unsupported_reading_composition")
-    messages = port.reading_messages(task, guidance + "\n" + policy["instruction"])
-    thread = deepcopy(messages)
     indexed = version == 2
     audit = {"version": version, "source_sha256": dialogue_digest(passage),
              "status": "incomplete", "turns": [], "semantic_support": "not_assessed"}
+    author_v3 = indexed and policy.get("author_version") == 3
+    instruction = guidance + "\n" + policy["instruction"]
+    if author_v3:
+        audit["author_version"] = 3
+        signal = port.reading_attention()
+        if signal and (note := policy["attention"].get(signal["signal"])):
+            audit["prior_attention"] = signal
+            instruction += "\n" + note
+    thread = deepcopy(port.reading_messages(task, instruction))
     quotes = None
     if indexed:
-        numbered, quotes = index_passage(passage)
+        numbered, quotes = index_passage(passage, segmenter=policy.get("segmenter"))
+        if segmenter := policy.get("segmenter"):
+            audit.update(segmenter=segmenter, catalog_sha256=dialogue_digest(quotes))
         message = next((m for m in reversed(thread) if m["role"] == "user"), None)
         if not message or passage not in message["content"]:
             audit["issue"] = "reading_source_not_visible"
@@ -49,7 +58,9 @@ def compose_reading(port, identity, task, guidance, passage, policy):
         seen.add(call_id)
         thread.append(reply)
         try:
-            pair, located, usage = compose_passages(reply, tool, passage, quotes, indexed=indexed)
+            placements = {} if drafting and policy.get("preview_insertions") else None
+            pair, located, usage = compose_passages(reply, tool, passage, quotes, indexed=indexed,
+                                                   placements=placements)
         except ValueError as error:
             record["issue"] = str(error)
             feedback = {"issue": str(error), "message": (
@@ -80,7 +91,11 @@ def compose_reading(port, identity, task, guidance, passage, policy):
                 notes = [policy["draft_feedback"]]
                 if set(usage["reasoning"]).intersection(usage["answer"]):
                     notes.append(policy["reuse_feedback"])
-                if signal := port.reading_attention():
+                if placements:
+                    feedback["draft_links"] = placements
+                    if any(len(seq) > len(set(seq)) for seq in usage.values()):
+                        notes.append(policy["repeat_feedback"])
+                if not author_v3 and (signal := port.reading_attention()):
                     audit["prior_attention"] = signal
                     notes.append(policy["scope_feedback"])
                 feedback["message"] = "\n".join(notes)

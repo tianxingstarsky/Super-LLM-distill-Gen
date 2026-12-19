@@ -94,6 +94,39 @@ def _answer_check(attempt):
     return "unknown"
 
 
+def _reading_focus(row, audit):
+    composition = (row.get("native_generation") or {}).get("reading_composition") or {}
+    if composition.get("author_version") == 3:
+        return _reading_revision_focus(row, audit)
+    # Older frozen tasks react to review concerns before a revision has been made.
+    for attempt in audit["attempts"]:
+        observation = attempt["observation"]
+        details = observation.get("response_details") or {}
+        if details.get("reading_review_version") != 2:
+            continue
+        dialogue = details.get("review_dialogue") or {}
+        watch = (observation.get("raw_response") or {}).get("watch", [])
+        if (dialogue.get("reading_issues") or any(item.get("impact") != "style" for item in watch)
+                or observation.get("action") == "repair"):
+            return {"source": observation["checkpoint"]["response_sha256"],
+                    "signal": "dispute" if dialogue.get("reading_issues") else "review_concern"}
+
+
+def _reading_revision_focus(row, audit):
+    """A real local revision identifies an area to recheck, never a fact about the next assignment."""
+    first = (row.get("reviewed_first_draft") or {}).get("record")
+    if not first or audit["stop"] != "accepted" or row.get("status") != "eligible":
+        return None
+    changed = [field for field in ("reasoning", "answer") if first.get(field) != row.get(field)]
+    if not changed:
+        return None
+    for attempt in audit["attempts"]:
+        edit = (attempt.get("revision") or {}).get("passage_edit")
+        if edit and edit.get("before") != edit.get("after"):
+            return {"source": attempt["observation"]["checkpoint"]["response_sha256"],
+                    "signal": "both" if len(changed) == 2 else changed[0]}
+
+
 def _edit_observation(row, attempts):
     """Project only operations and outcomes. Never transfer text, queries or issue quotes between tasks."""
     archive = row.get("reviewed_first_draft") or {}
@@ -201,20 +234,8 @@ class LeadProgress:
             counts["reviewed" if path else "unreviewed"] += 1
             counts["released"] += int(eligible and audit["stop"] == "accepted")
             counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
-            for attempt in audit["attempts"]:
-                observation = attempt["observation"]
-                details = observation.get("response_details") or {}
-                if details.get("reading_review_version") != 2:
-                    continue
-                dialogue = details.get("review_dialogue") or {}
-                watch = (observation.get("raw_response") or {}).get("watch", [])
-                if (dialogue.get("reading_issues") or any(item.get("impact") != "style" for item in watch)
-                        or observation.get("action") == "repair"):
-                    episode["reading_attention"] = {
-                        "source": observation["checkpoint"]["response_sha256"],
-                        "signal": "dispute" if dialogue.get("reading_issues") else "review_concern",
-                    }
-                    break
+            if focus := _reading_focus(row, audit):
+                episode["reading_attention"] = focus
         if eligible and (signal := self._trial_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]

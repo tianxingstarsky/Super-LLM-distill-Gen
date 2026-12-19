@@ -20,12 +20,22 @@ def _passage_schema(allow_expansion):
             "additionalProperties": False}
 
 
-def passage_tool(*, allow_expansion=False, related=None):
+def _replacement_keys(related):
+    # Only reviewer-assigned sentence IDs reach this point. Avoid dots in parameter names.
+    return {"primary": "primary", **{ref: ref.replace(".", "_") for ref in related}}
+
+
+def passage_tool(*, allow_expansion=False, related=None, flat=False):
     if related:
-        fields = {"primary": {"type": "string"}, **{ref: {"type": "string"} for ref in related}}
+        keys = _replacement_keys(related)
+        if flat:
+            fields = {name: {"type": "string", "description": f"{ref} 的替换正文。"}
+                      for ref, name in keys.items()}
+        else:
+            fields = {"replacements": {"type": "object", "properties": {ref: {"type": "string"} for ref in keys}}}
         schema = {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["replace", "defer"]},
-            "replacements": {"type": "object", "properties": fields},
+            **fields,
             "reason": {"type": "string"}}}
         return {"type": "function", "function": {"name": "revise_reading", "strict": True,
                 "description": "一次提交 primary 和相关原句的替换正文，或说明分歧暂存整组。",
@@ -144,7 +154,7 @@ def apply_linked_passages(current, hint, replacements):
                      "replacements": replacements}
 
 
-def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None):
+def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None, flat=False):
     details = turn.get("response_details") or {}
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
@@ -154,11 +164,12 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
     if not isinstance(assistant, dict) or not isinstance(assistant.get("content") or "", str):
         raise ValueError("passage_submission_invalid")
     if related := hint.get("related"):
-        fn = passage_tool(related=related)["function"]
+        fn = passage_tool(related=related, flat=flat)["function"]
         patch = read_edit_tool({**assistant, "content": ""}, fn["name"], fn["parameters"])
         if patch["action"] == "defer":
             return {"issue": "author_deferred", "reason": patch["reason"]}
-        replacements = patch["replacements"]
+        replacements = ({ref: patch[name] for ref, name in _replacement_keys(related).items()}
+                        if flat else patch["replacements"])
         if render:
             replacements = {ref: render(text) for ref, text in replacements.items()}
         updated, receipt = apply_linked_passages(current, hint, replacements)

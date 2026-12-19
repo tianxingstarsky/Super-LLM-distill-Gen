@@ -15,6 +15,23 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+def test_academic_quotation_preserves_abbreviations_offsets_and_legacy_numbering():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import index_passage, reading_replacement
+
+    sentence = "The objective (classification vs. regression) depends on the dataset."
+    passage = "  " + sentence + " See Table 6.\r\n\r\n  " + sentence
+    previous = {"source_sha256": dialogue_digest(passage)}
+    assert reading_replacement("[S2]", passage, previous) == "regression) depends on the dataset."
+    _, catalog = index_passage(passage, segmenter="pysbd-0.3.4")
+    assert [q["text"] for q in catalog] == [sentence, "See Table 6.", sentence]
+    assert all(passage[q["start"]:q["end"]] == q["text"] for q in catalog)
+    current = dict(previous, segmenter="pysbd-0.3.4", catalog_sha256=dialogue_digest(catalog))
+    assert reading_replacement("[S2]", passage, current) == "See Table 6."
+    with pytest.raises(ValueError, match="reading_catalog_changed"):
+        reading_replacement("[S1]", passage, dict(current, catalog_sha256="bad"))
+
+
 def test_linked_reading_correction_is_atomic_and_replays_only_delegated_text():
     from lib.contexts.review.domain.guided_review import next_hint, parse_guided_submission
     from lib.prompts.workflow_goal_review import reading_review_practice_v3
@@ -40,6 +57,12 @@ def test_linked_reading_correction_is_atomic_and_replays_only_delegated_text():
     assert edited["passage_edit"]["field"] == "reasoning_content"
     assert _matches_passage_receipt(attempt, before, after)
     assert not _matches_passage_receipt(attempt, before, {**after, "reasoning_content": before["reasoning_content"]})
+    fn["arguments"] = json.dumps({"action": "replace", "reason": "", "primary": "雨天耗时未知。",
+                                  "R1_2": "不能外推到雨天。"})
+    assert apply_passage(before, hint, "content", turn, flat=True) == edited
+    fn["arguments"] = json.dumps({**patch, "replacements": json.dumps(patch["replacements"])})
+    with pytest.raises(ValueError, match="invalid_schema"):
+        apply_passage(before, hint, "content", turn, flat=True)
     del patch["replacements"]["R1.2"]
     fn["arguments"] = json.dumps(patch)
     with pytest.raises(ValueError, match="invalid_schema"):

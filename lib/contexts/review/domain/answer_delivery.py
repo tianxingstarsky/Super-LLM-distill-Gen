@@ -15,6 +15,18 @@ def _numbered(text, prefix):
     return {f"{prefix}.{i}": part for i, part in enumerate(review_fragments(text), 1)}
 
 
+def answer_lines(answer):
+    """Project the original layout onto fragment IDs, including blank lines and indentation."""
+    lines = [[]]
+    for ref, text in answer.items():
+        for chunk in text.splitlines(keepends=True):
+            if chunk.strip():
+                lines[-1].append(ref)
+            if chunk.endswith(("\n", "\r")):
+                lines.append([])
+    return lines
+
+
 def review_document(messages):
     """Keep chronology, but separate each speaker and both native answer channels."""
     turns, context, user = [], [], None

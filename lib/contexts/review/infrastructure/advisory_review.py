@@ -131,6 +131,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                        if entry.get("revision", {}).get("passage_edit") else {}),
                 } for entry in prior_attempts]
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
+        if payload.get("linked_reading_repair") and reading.get("answer_lines"):
+            from ..domain.answer_delivery import answer_lines
+            payload["answer_lines"] = [answer_lines(turn["answer"]) for turn in payload["candidate"]["turns"]]
         if goal and tracking:
             from ..domain.revision_issues import revisit_issues
             examples["issue_tracking"] = 1

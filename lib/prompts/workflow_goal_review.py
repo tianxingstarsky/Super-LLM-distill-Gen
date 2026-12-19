@@ -69,7 +69,13 @@ READING_COMPOSITION_REVIEW_V3 = """你是阅读训练样本的交付负责人。
 可以交付用 release，需要独立再看末答用 check，证据不足用 hold。需要修订用 repair，将本稿需要一起改的内容交给原作者。correction 只发一份委托，defect 逐字选中一处错误，retain 逐字保留另一处独立正确的成果。其他需要替换的句子编号放 also_repair，只读的依据和示例留在 watch。guidance 提醒作者怎样核对各处。若无可保留的结论，retain 留空。其他动作的 correction 为空数组。
 返稿时用 revisit 对照修订前后的主张，分清实际改动和仍成立的反例。每轮 checks 的 premise、inference、claim 分别对应本稿 U、R、A 的原句编号，test 说明核实依据。各维度 1 到 5 分，越高越可靠。memory_items 只保存可迁移的方法。"""
 
+READING_COMPOSITION_REVIEW_V4 = READING_COMPOSITION_REVIEW_V3 + """
+核对格式时按读者实际看到的排版判断。answer_lines 按轮列出每行包含的答复片段编号，一项可以有多个句子。核实归因时，比较没有单独测出某个因素的作用，和已经测出它没有作用，证据要求不同。
+若有 reading_issues，先看所指原句。认定疑点已化解时，用 checks 的 inference 对应存疑的 R 编号、claim 对应存疑的 A 编号，test 说明理由。用相邻句说明或只写在总评里，读者仍无法核对争议原句。"""
+
 READING_LINKED_AUTHOR_V1 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回各处可直接接回上下文的替换文字。primary 对应 target，其余键对应 related 中的原句。保留成立的论证、原文和限定，区分自己的推断与原文的发现。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
+
+READING_LINKED_AUTHOR_V2 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回所有替换正文。primary 对应 target，其余每处原句各有一个独立的文本参数，参数名把原句编号中的点换成下划线。把每处新文字放回前后文读一遍，保留成立的论证、引文和限定。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
 
 
 def reading_review_practice_v3():

@@ -9,13 +9,13 @@ from ..domain.production_goal import freeze_goal
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
-    PYTHON_CHECK_V2, READING_COMPOSITION_V2, READING_DRAFT_FEEDBACK_V2, READING_REUSE_FEEDBACK_V2,
-    READING_SCOPE_FEEDBACK_V2,
+    PYTHON_CHECK_V2, READING_ATTENTION_V3, READING_COMPOSITION_V3, READING_DRAFT_FEEDBACK_V3,
+    READING_REPEAT_FEEDBACK_V3, READING_REUSE_FEEDBACK_V3,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
-    READING_COMPOSITION_REVIEW_V3, READING_LINKED_AUTHOR_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    READING_COMPOSITION_REVIEW_V4, READING_LINKED_AUTHOR_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v3,
 )
 
@@ -54,12 +54,15 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 raise ValueError("reading_composition_requires_reading_sft")
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
                                   reading_composition={
-                                      "version": 2, "instruction": READING_COMPOSITION_V2,
-                                      "draft_feedback": READING_DRAFT_FEEDBACK_V2,
-                                      "reuse_feedback": READING_REUSE_FEEDBACK_V2,
-                                      "scope_feedback": READING_SCOPE_FEEDBACK_V2,
-                                      "review": READING_COMPOSITION_REVIEW_V3,
-                                      "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V1,
+                                      "version": 2, "author_version": 3, "instruction": READING_COMPOSITION_V3,
+                                      "draft_feedback": READING_DRAFT_FEEDBACK_V3,
+                                      "reuse_feedback": READING_REUSE_FEEDBACK_V3,
+                                      "preview_insertions": True, "repeat_feedback": READING_REPEAT_FEEDBACK_V3,
+                                      "segmenter": "pysbd-0.3.4",
+                                      "attention": dict(READING_ATTENTION_V3),
+                                      "review": READING_COMPOSITION_REVIEW_V4, "answer_lines": True,
+                                      "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
+                                      "linked_format": 2,
                                       "confirm_related": CONFIRM_RELATED_QUOTE_V1,
                                       "practice": reading_review_practice_v3()})
         if source_editor:

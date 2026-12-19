@@ -986,6 +986,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
             receipt = json.loads(messages[-1]["content"])
             assert receipt["quotes"] == {"[S1]": visible} and "draft" not in receipt
+            assert receipt["draft_links"] == {"reasoning": {"[S1]": ["我先抓住单位。[S1]"]}}
             args = {"reasoning": "标注为“[S1]”两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
@@ -999,6 +1000,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert turns == ["write_reading"] * 3
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
+    assert audit["author_version"] == 3
     assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
     assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
     assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
@@ -1057,8 +1059,10 @@ def test_indexed_reading_preserves_repeated_source_and_literal_array_notation():
     args["reasoning"] = '「[S1] 取值见表[S1]。」再看 [S1] "取值见表[S1]。"'
     args["answer"] = "另一版 [S1] 取值见表[3]。"
     reply["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
-    pair, _, used = compose_passages(reply, tool, passage, catalog, indexed=True)
+    sites = {}
+    pair, _, used = compose_passages(reply, tool, passage, catalog, indexed=True, placements=sites)
     assert pair["reasoning"] == '「取值见表[S1]。」再看 "取值见表[S1]。"'
+    assert len(sites["reasoning"]["[S1]"]) == 2
     assert pair["answer"] == "另一版 取值见表[S1]。 取值见表[3]。"
     assert used == {"reasoning": [1, 1], "answer": [1]}
 
@@ -1077,5 +1081,24 @@ def test_reading_attention_expires_after_the_next_reading_and_does_not_copy_clai
     progress.observe("sft", {"status": "quarantined", "qa_contract": {"learning_goal": "knowledge_application"}})
     assert progress.reading_attention() == {"signal": "review_concern", "source": "a" * 64}
     observation["raw_response"]["watch"][0]["impact"] = "style"
+    progress.observe("sft", row)
+    assert progress.reading_attention() is None
+
+    # The new author learns where a repair actually changed the submitted pair.
+    observation["raw_response"]["watch"] = [{"impact": "resolved", "concern": "仅上题的原句"}]
+    row["native_generation"] = {"reading_composition": {"author_version": 3}}
+    progress.observe("sft", row)
+    assert progress.reading_attention() is None
+    row.update(reviewed_first_draft={"record": {"answer": "会涨。", "reasoning": ["试点涨了。"]}},
+               answer="试点有增长，其他地区待测。", reasoning=["试点涨了。"])
+    row["guided_review"]["attempts"].insert(0, {
+        "observation": {**observation, "action": "repair", "checkpoint": {"response_sha256": "b" * 64}},
+        "revision": {"passage_edit": {"before": "a" * 64, "after": "b" * 64}}})
+    progress.observe("sft", row)
+    assert progress.reading_attention() == {"signal": "answer", "source": "b" * 64}
+    row["reasoning"] = ["目前只观察了试点。"]
+    progress.observe("sft", row)
+    assert progress.reading_attention() == {"signal": "both", "source": "b" * 64}
+    row["status"] = "quarantined"
     progress.observe("sft", row)
     assert progress.reading_attention() is None

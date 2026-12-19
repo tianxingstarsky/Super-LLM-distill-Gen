@@ -105,7 +105,8 @@ class OptimizeNativeSft:
             channel, messages = prepare_passage(skill, session, current, hint,
                                                 linked_instruction=reading.get("linked_author"))
             _restore_author_turn(messages, session, native, goal.get("source_editor"))
-            tool = passage_tool(allow_expansion=allow_expansion, related=hint.get("related"))
+            flat = reading.get("linked_format") == 2
+            tool = passage_tool(allow_expansion=allow_expansion, related=hint.get("related"), flat=flat)
             instruction_id = (dialogue_digest(["linked_reading", reading["linked_repair"], reading["linked_author"]])
                               if hint.get("related") else skill["sha256"])
             turn = self.port.edit_passage([identity, instruction_id], session, messages, tool)
@@ -114,7 +115,7 @@ class OptimizeNativeSft:
             if composition.get("version") == 2 and reading.get("linked_repair") == 1:
                 render = partial(reading_replacement, passage=author["qa_contract"]["visible_context"],
                                  composition=composition)
-            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render)
+            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render, flat=flat)
         except ValueError as error:
             return {"issue": "passage_revision_unavailable", "reason": str(error)}
         if edit.get("issue"):

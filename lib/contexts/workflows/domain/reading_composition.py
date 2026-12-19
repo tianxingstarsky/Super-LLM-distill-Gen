@@ -8,16 +8,49 @@ from .dialogue import dialogue_digest
 from .knowledge_reasoning_editor import read_edit_tool
 
 
-def index_passage(passage):
+def _source_fragments(passage, segmenter):
+    if segmenter is None:
+        yield from review_fragments(passage)
+        return
+    if segmenter != "pysbd-0.3.4":
+        raise ValueError("reading_segmenter_unsupported")
+    import pysbd
+
+    # Preserve source lines, including indentation. pySBD handles abbreviations such as
+    # "vs." inside an English sentence. It may skip text in non-prose input.
+    detector = pysbd.Segmenter(language="en", clean=False)
+    for line in passage.splitlines(keepends=True):
+        if "." not in line or not line.strip():
+            yield from review_fragments(line)
+            continue
+        sentences = detector.segment(line)
+        prefix = line[:len(line) - len(line.lstrip())]
+        if prefix + "".join(sentences) == line:
+            yield prefix
+            yield from sentences
+        else:
+            # Keep the entire original if the model-facing index would lose any characters.
+            yield from review_fragments(line)
+
+
+def index_passage(passage, *, segmenter=None):
     """Select by position, even if the same sentence occurs more than once."""
     offset, numbered, catalog = 0, [], []
-    for part in review_fragments(passage):
+    for part in _source_fragments(passage, segmenter):
         if quote := part.strip():
             start = offset + len(part) - len(part.lstrip())
             catalog.append({"start": start, "end": start + len(quote), "text": quote})
             numbered.append(f"[S{len(catalog)}] {quote}")
         offset += len(part)
     return "\n".join(numbered), catalog
+
+
+def _placement(match):
+    """Preview the insertion site, not another copy of a potentially very long quote."""
+    text, start, end = match.string, match.start(), match.end()
+    before = text[max(0, start - 36):start].rsplit("\n", 1)[-1]
+    after = text[end:end + 36].split("\n", 1)[0]
+    return before + match[0] + after
 
 
 def reading_tool(*, drafting, indexed=False):
@@ -106,11 +139,13 @@ def reading_replacement(text, passage, composition):
         return text
     if dialogue_digest(passage) != composition["source_sha256"]:
         raise ValueError("reading_source_changed")
-    _, quotes = index_passage(passage)
+    _, quotes = index_passage(passage, segmenter=composition.get("segmenter"))
+    if composition.get("catalog_sha256") and dialogue_digest(quotes) != composition["catalog_sha256"]:
+        raise ValueError("reading_catalog_changed")
     return _expand_indexed(text, lambda match: quotes[_quote_index(match, quotes) - 1]["text"])
 
 
-def compose_passages(reply, tool, passage, quotes=None, *, indexed=False):
+def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -121,6 +156,8 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False):
     def insert(match):
         index = _quote_index(match, quotes)
         mentions[field].append(index)
+        if placements is not None:
+            placements.setdefault(field, {}).setdefault(f"[S{index}]", []).append(_placement(match))
         return quotes[index - 1]["text"]
 
     composed = {}

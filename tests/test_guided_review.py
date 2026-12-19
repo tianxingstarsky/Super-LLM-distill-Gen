@@ -102,6 +102,15 @@ def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample()
     assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
 
 
+def test_answer_fragment_ids_preserve_the_original_list_layout():
+    from lib.contexts.review.domain.answer_delivery import answer_lines, review_document
+    reply = "- 比的是目标。\n- 选择有影响。幅度未知。\n\n  补充说明。"
+    turn, = review_document([{"role": "user", "content": "列两点。"}, {"role": "assistant", "content": reply}])
+    # Indented continuation lines share their original fragment ID.
+    assert turn["answer"]["A1.3"] == "幅度未知。\n\n  补充说明。"
+    assert answer_lines(turn["answer"]) == [["A1.1"], ["A1.2", "A1.3"], [], ["A1.3"]]
+
+
 def test_unresolved_reading_issue_follows_the_sentence_after_an_unrelated_answer_edit():
     from lib.contexts.review.domain.answer_delivery import review_document
     from lib.contexts.review.domain.revision_issues import (

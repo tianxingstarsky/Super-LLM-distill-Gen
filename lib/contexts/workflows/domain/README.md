@@ -1,6 +1,6 @@
 # 工作流规则
 
-`production_goal.py` 把阅读题的证据行和读者可见范围分开。`lines` 是主证据，`support` 补充同一文件的其他证据行，`window` 可扩大主单元的可见范围。`reading_composition.py` 只在实际交付的选段内查找原文。V1 解析起止锚点，V2 使用审核域的分句合同，按序号区分重复句。偏移从零开始，右端不含。引文只展开一次，文档中的编号不会触发递归替换。验证见 `tests/test_workflow_production_lead.py`。
+`production_goal.py` 把阅读题的证据行和读者可见范围分开。`lines` 是主证据，`support` 补充同一文件的其他证据行，`window` 可扩大主单元的可见范围。`reading_composition.py` 只在实际交付的选段内查找原文。V1 解析起止锚点，V2 按序号区分重复句。偏移从零开始，右端不含。引文只展开一次，文档中的编号不会触发递归替换。新任务冻结 `segmenter` 并保存引文目录摘要。pySBD 分句后逐行拼回，若内容有差异，对该行使用原分句函数。没有 `segmenter` 的旧任务始终使用原分句函数。验证见 `tests/test_workflow_production_lead.py` 和 `tests/test_passage_revision.py`。
 
 `teacher_readback.py` 为可选的独立判断模式定义开稿与冲突重交。开稿依据只供编辑对照。重交按原序号恢复对应字段，缺号、重复和越界都不应用，合并后依旧校验全部改动。重叠区间两端都标为冲突。定位信息仅供核实，不能自动改稿。见 `tests/test_source_draft_editing.py`。
 
