@@ -2,6 +2,8 @@
 
 `production_lead.freeze_run_options` 在创建阅读任务时冻结作者会话模式和引文版本。`google_reasoning_bank` 核对阅读交付时检查的候选摘要，只有答案被检查时不把整份推导记为正向经验。
 
+阅读任务默认沿用原作者会话。显式选择 `DATAFORGE_READING_WRITER=independent` 时冻结独立定稿 V3 的提示词、工具说明及启用的示范。跨题历史、核查补交和关联返修的行为分别由 `case_history`、`reading_check_carry`、`linked_scope_return` 固定，恢复旧任务不补写新选项。
+
 `reference_editor` 和写作示范一样在新建任务时冻结。支持工具的默认阅读评审可以选择原句或精确片段。领导复盘提案和试用中的带教内容不算独立验收证据。
 
 新建 `/goal +cite` 任务时同时冻结写作示范、引文邻句、工作笔记取证范围和返修反馈方式。已有任务使用保存的策略。相关选项与排查见[阅读问答](../../../../docs/architecture/agent-features.md#用原文构建阅读问答)。

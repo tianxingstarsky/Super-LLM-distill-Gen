@@ -107,6 +107,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["linked_reading_repair"] = 1
                     if reading.get("check_targets") == 1:
                         payload["reading_check_targets"] = 1
+                        if reading.get("reading_check_carry") == 1 and not guided.get("custom"):
+                            payload["reading_check_carry"] = 1
                     if reading.get("peer_review") == 1:
                         payload["reading_peer_review"] = 1
                     if reading.get("editor_version") == 2 and not guided.get("custom"):

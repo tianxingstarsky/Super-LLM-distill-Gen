@@ -433,6 +433,8 @@ def returned_reading_scope(attempt):
             or "passage_edit" in revision or text_issue(revision.get("reason"))):
         return False
     return (revision.get("issue") == "author_deferred"
+            or (revision.get("issue") == "linked_passage_scope_conflict"
+                and details.get("linked_reading_repair") == 1 and bool(attempt["hint"].get("related")))
             or (revision.get("issue") == "passage_revision_unavailable"
                 and revision["reason"] == "passage_retained_text_changed"))
 

@@ -53,6 +53,37 @@ def test_blind_reading_coaching_recovers_version_text_without_disclosing_the_rel
     assert len(requests) == 1
 
 
+def test_reading_history_keeps_decisions_and_edits_without_teaching_unpublished_memory():
+    from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation, review_history_messages
+    from lib.model_protocols import _paired_tools
+
+    def review(key, action):
+        request = {"assessment": "guided_review", "reading_review_version": 2}
+        submission = {"action": action, "memory_items": [{"context_types": ["grounded"], "title": "未采用"}]}
+        call = {"id": key, "type": "function", "function": {
+            "name": "submit_guided_review", "arguments": json.dumps(submission, ensure_ascii=False)}}
+        return {"observation": {"status": "observed", "action": action, "response_details": {
+            "leader_request": {"role": "user", "content": json.dumps(request)},
+            "leader_turns": [{"role": "assistant", "content": "", "tool_calls": [call],
+                              "reasoning_content": "尚未核对的假设"}]}}}
+
+    frozen = freeze_conversation(None)
+    thread = GoalConversation(frozen)
+    draft, revised = review("first", "repair"), review("second", "release")
+    draft["revision"] = {"passage_edit": {"before": "x", "after": "y"}}
+    thread.remember({"attempts": [draft, revised], "stop": "accepted"})
+    receipt = thread.snapshot()
+    history = thread.messages(frozen, reading_history=True)
+    _paired_tools(history)
+    assert [json.loads(m["tool_calls"][0]["function"]["arguments"]) for m in history if m["role"] == "assistant"
+            ] == [{"action": "repair", "memory_items": []}, {"action": "release", "memory_items": []}]
+    assert json.loads(history[2]["content"])["applied_edit"] == draft["revision"]["passage_edit"]
+    assert not any("reasoning_content" in message for message in history)
+    assert thread.snapshot() == receipt
+    assert thread.messages(frozen)[:3] == review_history_messages([draft])
+    assert "未采用" in str(thread.messages(frozen)) and "尚未核对的假设" in str(thread.messages(frozen))
+
+
 def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching():
     from lib.contexts.workflows.api import propose_lead_coaching
     from lib.contexts.workflows.domain.goal_conversation import (
@@ -1070,11 +1101,17 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
             args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
         elif writer == "independent":
-            assert messages[-2]["role"] == "system" and messages[-1]["role"] == "user"
-            assert "初稿十米" not in str(messages[:-1]) and "取证私有" not in str(messages)
-            notes, reader = messages[-1]["content"].split("\n\n读者原话\n")
-            assert json.loads(notes.split("\n", 1)[1]) == {
-                "evidence": [visible], "proposal": {"reasoning": "我先抓住单位。<q>每卷五米。</q>", "answer": "初稿十米。"}}
+            assert [m["role"] for m in messages[-3:]] == ["user", "assistant", "tool"]
+            assert "先用 write_reading 试答" not in str(messages) and "提交定稿" in messages[0]["content"]
+            assert "第一次提交" not in str(tools) and "查证已完成" in tools[0]["function"]["description"]
+            assert all("_draft" not in m["tool_call_id"] for m in messages[:-3] if m["role"] == "tool")
+            assert "初稿十米" not in str(messages[:-2]) and "取证私有" not in str(messages)
+            reader = messages[-3]["content"]
+            call, = messages[-2]["tool_calls"]
+            assert call["id"] == messages[-1]["tool_call_id"] == "2"
+            assert json.loads(call["function"]["arguments"]) == {
+                "reasoning": "我先抓住单位。<q>每卷五米。</q>", "answer": "初稿十米。"}
+            assert json.loads(messages[-1]["content"])["sentences"] == [visible]
             assert visible in reader and "两卷有多长？" in reader and "初稿十米" not in reader
             args = {"reasoning": "标注为“<q>每卷五米</q>”，两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
         else:
@@ -1116,7 +1153,10 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert (session["stage"], session["role"]) == ("sft", "generation")
     if writer == "independent":
         discovery = audit["handoff"]["discovery"]
-        assert [m["role"] for m in discovery] == ["user", "assistant", "tool", "assistant", "tool"]
+        assert audit["handoff"]["version"] == 3 and "先用 write_reading 试答" in discovery[0]["content"]
+        assert session["messages"][-3] == discovery[-5]
+        assert session["messages"][-1] == discovery[-1]
+        assert [m["role"] for m in discovery[-5:]] == ["user", "assistant", "tool", "assistant", "tool"]
         assert discovery[-2]["reasoning_content"] == "取证私有"
         assert discovery[-1]["tool_call_id"] == "2"
         assert "附带笔记" not in str(row["messages"]) + str(reviews)

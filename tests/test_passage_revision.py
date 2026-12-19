@@ -211,6 +211,67 @@ def test_same_claim_in_both_fields_is_disambiguated_by_authorized_reference():
         apply_passage(current, hint, "content", turn, render=render)
 
 
+def test_linked_scope_reports_both_rejected_sentences_without_applying_the_reasoning_change():
+    from unittest.mock import Mock
+
+    from lib.contexts.review.domain.guided_review import returned_reading_scope
+    from lib.contexts.workflows.application.optimize_native_sft import OptimizeNativeSft
+
+    retained = "不一致，而且方向相反。"
+    target = "删一个词最终表现更差，原因正是均匀性增益更小。"
+    related = "只看一项会选出相反的方法。"
+    cause = "因为均匀性增益更小，最终表现更差。"
+    answer = retained + target + related
+    reasoning = "先比较两项指标。" + cause
+    current = {"role": "assistant", "content": answer, "reasoning_content": reasoning}
+    hint = {"turn": 1, "passage": target, "preserve": retained, "origin": "user",
+            "anchor": "eventually underperforms unsupervised SimCSE.",
+            "related": {"R1.2": {"field": "reasoning", "text": cause},
+                        "A1.3": {"field": "answer", "text": related}}}
+    patch = {"action": "replace", "primary": retained + "删一个词最终表现更差，文中未断言原因。",
+             "R1_2": "原文并列报告两件事，未断言因果。", "A1_3": related, "reason": ""}
+    port = Mock()
+    port.edit_passage.return_value = {"assistant": {"role": "assistant", "tool_calls": [{"function": {
+        "name": "revise_reading", "arguments": json.dumps(patch)}}]}}
+    author = {"native_generation": {"author_session": {"messages": []}, "reading_composition": {"version": 2}},
+              "qa_contract": {"visible_context": hint["anchor"]}}
+    reading = {"linked_author": "按选区修改。", "linked_repair": 1, "linked_format": 2}
+    goal = {"preservation": {}, "reading_composition": reading}
+    optimizer = OptimizeNativeSft(port, {"production_lead": {"goal": goal}}, "offline")
+    assert optimizer._edit_passage("legacy", author, current, hint) == {
+        "issue": "passage_revision_unavailable", "reason": "knowledge_reasoning_editor_unchanged_edit"}
+    reading["linked_scope_return"] = 1
+    revision = optimizer._edit_passage("new", author, current, hint)
+    assert set(revision) == {"issue", "reason", "conflicts"}
+    assert revision["issue"] == "linked_passage_scope_conflict"
+    assert revision["conflicts"] == [{"ref": "A1.2", "code": "duplicate_retain"},
+                                     {"ref": "A1.3", "code": "unchanged"}]
+    assert all(item["ref"] in revision["reason"] for item in revision["conflicts"])
+    assert current == {"role": "assistant", "content": answer, "reasoning_content": reasoning}
+    details = {"reading_editor_version": 2, "leader_turns": [{"role": "assistant"}], "linked_reading_repair": 1}
+    attempt = {"observation": {"action": "repair", "response_details": details}, "hint": hint, "revision": revision}
+    assert returned_reading_scope(attempt)
+    assert not returned_reading_scope({**attempt, "hint": {**hint, "related": {}}})
+
+
+def test_linked_duplicate_requires_a_whole_protected_sentence_at_the_adjoining_edge():
+    from lib.contexts.workflows.domain.passage_revision import LinkedPassageScopeConflict, apply_linked_passages
+
+    hint = {**HINT, "turn": 1, "related": {"A1.3": {"field": "answer", "text": CONSEQUENCE}}}
+    changes = {"primary": "共有3个红面。", "A1.3": "其中2个在红红卡上，概率为2/3。"}
+    with pytest.raises(LinkedPassageScopeConflict) as rejected:
+        apply_linked_passages(BEFORE, hint, {**changes, "A1.3": changes["A1.3"] + RETAIN}, linked_scope_return=True)
+    assert rejected.value.conflicts == [{"ref": "A1.3", "code": "duplicate_retain"}]
+    # A mention away from the join, or an adjacent common substring, is not a duplicated sentence.
+    for preserve, change in ((RETAIN, RETAIN + changes["A1.3"]), ("第二种玩法", "再比较第二种玩法")):
+        updated, _ = apply_linked_passages(BEFORE, {**hint, "preserve": preserve}, {**changes, "A1.3": change},
+                                           linked_scope_return=True)
+        assert updated["content"].endswith(change + RETAIN)
+    with pytest.raises(ValueError, match="passage_retained_text_changed"):
+        apply_linked_passages(BEFORE, {**hint, "preserve": TARGET}, {**changes, "A1.3": CONSEQUENCE},
+                              linked_scope_return=True)
+
+
 def proposed_edit(original):
     patch = {"action": "replace", "reason": "", "expanded_original": original,
              "replacement": "共有3个红面。其中2个在红红卡上，概率为2/3。"}

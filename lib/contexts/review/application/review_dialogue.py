@@ -7,7 +7,9 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
 from ..domain.review_dialogue import source_dispute
-from ..domain.revision_issues import reading_check_targets, unchecked_reading_issues, unchanged_reading_issues
+from ..domain.revision_issues import (
+    reading_check_followup, reading_check_targets, unchecked_reading_issues, unchanged_reading_issues,
+)
 
 
 def decide_in_conversation(key, payload, prepared, submit, parse, question, config):
@@ -35,15 +37,13 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
             except (KeyError, TypeError, ValueError) as error:
                 raise ModelJSONError(1) from error
             conflict = decision_conflict(assessment, config, payload)
-            if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
+            reading_release = payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]
+            if reading_release:
                 previous = unchanged_reading_issues(payload) + receipt.get("reading_issues", [])
                 document = payload["candidate"]["turns"]
                 uncovered = unchecked_reading_issues(document, raw.get("watch", []), assessment["checks"], previous)
                 if uncovered:
                     conflict = {**(conflict or {}), "reading_issues": uncovered}
-                    if not receipt and payload.get("reading_check_targets") == 1:
-                        conflict["reading_check_targets"] = reading_check_targets(
-                            document, uncovered, single_subject=bool(payload.get("watch_subject")))
             location = source_dispute(payload, assessment)
             if location and (not receipt or (location == receipt.get("location")
                     and assessment["verdict"]["reason"] == receipt.get("reason"))):
@@ -56,6 +56,13 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                                if any(ref.startswith("A") for ref in d["references"])]
                 if differences:
                     conflict = {"calculator": differences}
+            if not receipt and conflict and reading_release and payload.get("reading_check_targets") == 1:
+                single_subject = bool(payload.get("watch_subject"))
+                if payload.get("reading_check_carry") == 1:
+                    conflict.update(reading_check_followup(document, previous, uncovered, single_subject=single_subject))
+                elif uncovered:
+                    conflict["reading_check_targets"] = reading_check_targets(
+                        document, uncovered, single_subject=single_subject)
             if not conflict or receipt:
                 if receipt:
                     receipt["outcome"] = "unresolved" if conflict else "reconsidered"

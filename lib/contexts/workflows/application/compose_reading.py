@@ -28,7 +28,7 @@ def _evidence_receipt(policy, quotes, excerpts, question, catalog):
     return dict(receipt, next_submission="final", message=policy["draft_feedback"])
 
 
-def reading_workshop(exercises, policy):
+def reading_workshop(exercises, policy, *, final_only=False):
     """Build labelled examples with the same evidence lookup used by the actual author."""
     tool = reading_tool(drafting=True, indexed=True, author_version=policy["author_version"],
                         tool_text=policy["tool_text"])
@@ -37,7 +37,7 @@ def reading_workshop(exercises, policy):
         text, question = example["text"], example["question"]
         _, catalog = index_passage(text, segmenter=policy.get("segmenter") if policy.get("evidence_context") else None)
         turns.append({"role": "user", "content": text + "\n\n" + question})
-        for phase in ("draft", "final"):
+        for phase in (("final",) if final_only else ("draft", "final")):
             reasoning, answer = example[phase]
             key = f"example_{n}_{phase}"
             call = {"id": key, "type": "function", "function": {"name": tool["function"]["name"],
@@ -54,7 +54,7 @@ def reading_workshop(exercises, policy):
     return turns
 
 
-def _handoff(prefix, submission, receipt, instruction):
+def _handoff(prefix, submission, receipt, instruction=None):
     """Start a distinct writing session without elevating provisional content to system instructions."""
     reader = prefix[-1]
     if reader["role"] != "user":
@@ -64,7 +64,11 @@ def _handoff(prefix, submission, receipt, instruction):
     proposal = json.loads(submission["tool_calls"][0]["function"]["arguments"])
     notes = {"evidence": receipt["sentences"], "proposal": proposal}
     content = "附带笔记（待核对）\n" + json.dumps(notes, ensure_ascii=False) + "\n\n读者原话\n" + reader["content"]
-    return [*prefix[:-1], {"role": "system", "content": instruction}, {**reader, "content": content}]
+    messages = prefix[:-1]
+    if instruction:
+        # Frozen v1 sessions appended a second instruction after the discovery prefix.
+        messages.append({"role": "system", "content": instruction})
+    return [*messages, {**reader, "content": content}]
 
 
 def compose_reading(port, identity, task, guidance, passage, policy, *, question=None):
@@ -77,12 +81,14 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
     author_version = policy.get("author_version") if indexed else None
     draft_attention = author_version in (3, 4, 5, 6, 7)
     instruction = guidance + "\n" + policy["instruction"]
+    attention = ""
     if draft_attention:
         audit["author_version"] = author_version
         signal = port.reading_attention()
         if signal and (note := policy["attention"].get(signal["signal"])):
             audit["prior_attention"] = signal
-            instruction += "\n" + note
+            attention = "\n" + note
+            instruction += attention
     practice = policy.get("author_practice")
     if practice and (examples := task.get("native_answer_examples")):
         # Project practice only into the private author session. Keep the
@@ -122,8 +128,9 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         if turn == 2 and drafting and author_version == 7:
             # No turn left to finish even if the next draft succeeds.
             break
+        tool_text = writer.get("tool_text") if writer and not drafting else None
         tool = reading_tool(drafting=drafting, indexed=indexed, author_version=author_version,
-                            tool_text=policy.get("tool_text"))
+                            tool_text=tool_text or policy.get("tool_text"))
         response = port.reading_turn([identity, f"reading_composition_v{version}", turn], deepcopy(thread), [tool])
         reply = response["assistant"]
         details = response.get("response_details") or {}
@@ -239,8 +246,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 if author_version == 5:
                     notes.append(policy["finish"])
                 feedback["message"] = "\n".join(notes)
-        thread.append({"role": "tool", "tool_call_id": ids[0],
-                       "content": json.dumps(feedback, ensure_ascii=False)})
+        evidence = {"role": "tool", "tool_call_id": ids[0], "content": json.dumps(feedback, ensure_ascii=False)}
+        thread.append(evidence)
         for premature in ids[1:]:
             thread.append({"role": "tool", "tool_call_id": premature, "content": json.dumps({
                 "issue": "reading_before_evidence", "accepted": False,
@@ -249,6 +256,23 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         if writer and drafting and "draft" in audit:
             # The discovery dialogue stays intact for audit. Corrections and
             # retries belong to the actual writer, not the discovery session.
-            audit["handoff"] = {"version": writer["version"], "discovery": thread[prefix_size - 1:]}
-            thread = _handoff(thread[:prefix_size], submission, feedback, writer["instruction"])
+            if writer["version"] in (2, 3):
+                # The final writer has its own examples and tool description. Preserve
+                # the full discovery prefix in the receipt, outside training messages.
+                audit["handoff"] = {"version": writer["version"], "discovery": thread}
+                if writer.get("practice") and task.get("native_answer_examples"):
+                    task = {**task, "native_answer_examples": {**task["native_answer_examples"], **writer["practice"]}}
+                prefix = port.reading_messages(task, guidance + "\n" + writer["instruction"] + attention)
+                if prefix[-1] != thread[prefix_size - 1]:
+                    raise ValueError("reading_writer_reader_changed")
+                if writer["version"] == 3:
+                    # Only the paired lookup that actually produced the evidence
+                    # enters the new session. The reader never authored our notes.
+                    lookup = {"role": "assistant", "content": "", "tool_calls": [deepcopy(calls[0])]}
+                    thread = [*prefix, lookup, deepcopy(evidence)]
+                else:
+                    thread = _handoff(prefix, submission, feedback)
+            else:
+                audit["handoff"] = {"version": writer["version"], "discovery": thread[prefix_size - 1:]}
+                thread = _handoff(thread[:prefix_size], submission, feedback, writer["instruction"])
     return {"reasoning": "", "answer": ""}, details, audit

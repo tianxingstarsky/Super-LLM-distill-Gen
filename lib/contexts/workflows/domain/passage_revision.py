@@ -133,7 +133,49 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
     return updated, receipt["edits"][0]
 
 
-def apply_linked_passages(current, hint, replacements):
+class LinkedPassageScopeConflict(ValueError):
+    """An unapplied group whose assigned sentences need reconsideration."""
+
+    def __init__(self, conflicts):
+        self.conflicts = conflicts
+        reasons = {"unchanged": "替换与原句相同", "duplicate_retain": "替换会重复紧邻的保留句"}
+        super().__init__("整组未写入。" + "".join(f"{c['ref']} 的{reasons[c['code']]}。" for c in conflicts))
+
+
+def _check_linked_scope(current, hint, selections, replacements, *, require_unchanged=False):
+    # The review contract also imports the replay functions in this module.
+    from lib.contexts.review.contracts import review_fragments
+
+    retained = hint["preserve"]
+    if not retained.strip() or not any(retained in current[key] for key in ("content", "reasoning_content")):
+        return
+    fields = {"answer": ("A", current["content"]), "reasoning": ("R", current["reasoning_content"])}
+    sentences = {key: [part.strip() for part in review_fragments(body)] for key, (_, body) in fields.items()}
+    conflicts = []
+    for slot, selection in selections.items():
+        prefix, body = fields[selection["field"]]
+        old, new = selection["text"], replacements[slot]
+        parts = sentences[selection["field"]]
+        # Attribute only a unique whole sentence. A repeated substring, a stale
+        # reference or a selection crossing a sentence boundary cannot authorize a retry.
+        if not new.strip() or old not in parts or body.find(old) != body.rfind(old):
+            return
+        index = parts.index(old)
+        ref = f"{prefix}{hint['turn']}.{index + 1}"
+        if slot not in ("primary", ref):
+            return
+        if new == old:
+            conflicts.append({"ref": ref, "code": "unchanged"})
+            continue
+        replacement = review_fragments(new.strip())
+        if ((index and parts[index - 1] == retained == replacement[0].strip())
+                or (index + 1 < len(parts) and parts[index + 1] == retained == replacement[-1].strip())):
+            conflicts.append({"ref": ref, "code": "duplicate_retain"})
+    if conflicts and (not require_unchanged or any(item["code"] == "unchanged" for item in conflicts)):
+        raise LinkedPassageScopeConflict(conflicts)
+
+
+def apply_linked_passages(current, hint, replacements, *, linked_scope_return=False):
     """Bind each replacement to its original field. No partial commit or global rewrite."""
     primary, _ = _selected_channel(current, hint)
     selections = {"primary": {"field": "answer" if primary == "content" else "reasoning",
@@ -149,17 +191,24 @@ def apply_linked_passages(current, hint, replacements):
         protected = body.find(retain, max(0, start - len(retain) + 1))
         if 0 <= protected < start + len(change["old_text"]):
             raise ValueError("passage_retained_text_changed")
-    updated = replace_channels(current, changes)
+    try:
+        updated = replace_channels(current, changes)
+    except ValueError as error:
+        if linked_scope_return and str(error) == "knowledge_reasoning_editor_unchanged_edit":
+            _check_linked_scope(current, hint, selections, replacements, require_unchanged=True)
+        raise
     if not retain.strip() or not any(retain in current[k] and retain in updated[k]
                                      for k in ("content", "reasoning_content")):
         raise ValueError("passage_retained_text_changed")
+    if linked_scope_return:
+        _check_linked_scope(current, hint, selections, replacements)
     field = "reasoning_content" if updated["reasoning_content"] != current["reasoning_content"] else "content"
     return updated, {"field": field, "before": dialogue_digest(current), "after": dialogue_digest(updated),
                      "replacements": replacements}
 
 
 def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None, flat=False,
-                  report_observation=False):
+                  report_observation=False, linked_scope_return=False):
     details = turn.get("response_details") or {}
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
@@ -184,7 +233,7 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
                         if flat else patch["replacements"])
         if render:
             replacements = {ref: render(text) for ref, text in replacements.items()}
-        updated, receipt = apply_linked_passages(current, hint, replacements)
+        updated, receipt = apply_linked_passages(current, hint, replacements, linked_scope_return=linked_scope_return)
         return applied(updated, receipt, patch["reason"])
     schema = _passage_schema(allow_expansion)
     # Keep the advertised tool closed. A local engine can append blank form

@@ -118,6 +118,15 @@ READING_EDITOR_LESSON_V3 = (
 )
 
 
+READING_EDITOR_LESSON_V4 = (
+    *READING_EDITOR_LESSON_V3,
+    ("把通知原样投到屏幕上，作者写了“供内部参考”的部分会怎样？",
+     "屏幕会显示整个 A。作者的标注没有改变实际交付的文字。我会按用户明确要的成品核对。若只是我更喜欢另一种排版，就保留原样。"),
+    ("原文说甲馆和乙馆各收到一批书。答复的建议可用，讲解举例说两批书一定没有相同的书目。这个例子重要吗？",
+     "馆名不同，书目仍可重合。这里能直接构造反例。我会修正这个保证，并核对答复是否也用了它。若只是建议两馆先查重，就有充分理由保留。"),
+)
+
+
 def reading_review_practice_v7():
     """Teach the distinction between a valid choice and an unsupported explanation for it."""
     case = ("U1.1 快线中途停两站，用时三十分钟。慢线停五站，用时四十分钟。 "

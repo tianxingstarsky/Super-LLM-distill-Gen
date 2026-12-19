@@ -39,7 +39,9 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
         messages = [{"role": "system", "content": READING_COMPARISON_V1},
                     {"role": "user", "content": json.dumps({"works": works}, ensure_ascii=False)}]
     else:
-        messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *thread.messages(frozen)]
+        reading = goal.get("reading_composition") or {}
+        history = thread.messages(frozen, reading_history=reading.get("case_history") == 1)
+        messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *history]
     if progress.edits and not blind_reading:
         messages.append({"role": "user", "content": json.dumps(
             {"source_edit_observations": progress.edits}, ensure_ascii=False, sort_keys=True)})
@@ -132,7 +134,10 @@ class LeadProduction:
             from ..domain.goal_conversation import review_history_messages
             current = review_history_messages(prior_attempts)
             available = self.port.history_capacity(client, role, [*prepared, *current], tools)
-            history = self.progress.conversation.messages(self.policy["goal"]["conversation"], available=available)
+            goal = self.policy["goal"]
+            reading = goal.get("reading_composition") or {}
+            history = self.progress.conversation.messages(goal["conversation"], available=available,
+                                                          reading_history=reading.get("case_history") == 1)
             return [*history, *current]
         return []
 

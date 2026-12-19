@@ -8,6 +8,8 @@
 
 阅读任务启用 `reading_check_targets=1` 时，同稿分歧追问在 `unresolved.reading_issues` 旁逐项列出可复核的原句编号和检查字段。领导可在同次提交中提供多条核查。仅在总评中解释、再次放行但未补齐证据时，仍按 `unresolved` 处理。旧任务保留原追问。验证见 `tests/test_guided_review.py`。
 
+启用 `reading_check_carry=1` 后，`reading_check_targets` 列出待补项，`reading_checks_to_resubmit` 列出上次已回应、再次放行仍须提交的核查。一次追问只接收一份完整决定。领导可以重新判断，调度器不会把两份提交拼成一次放行。
+
 `ReviewGuidedAnswer` 负责可选的逐稿引导。它通过已有审核端口保存每一稿、定位有依据的修正点，并在重答后重新检查所有轮次。接入点为 `ReviewCandidate`。批量收尾由 `ReviewGeneratedCollections` 验证收据，不再次调用评审。领域规则见 `../domain/guided_review.py`，回归见 `tests/test_guided_review.py`。
 
 新建自动偏好任务冻结 `preference_review_version=1` 后，`ReviewGeneratedCollections` 把同一来源流的 DPO、ORPO 和 RLAIF 合并为一次审查。每对由 `review_preference_once` 获取一次匿名 A/B 比较，按原标签绑定两份分数和评语。只有优选方向、正例质量、分差和负例依据均符合要求才交付，未决或无效提交保留原记录。生产汇总复用已绑定收据，不能重新购买比较。没有该版本的旧任务仍按原配置审核。

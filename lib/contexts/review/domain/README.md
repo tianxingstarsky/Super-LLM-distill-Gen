@@ -16,6 +16,8 @@
 
 `revision_issues.reading_check_targets` 与审核判定共用原句定位规则。每项 `issue` 从 1 起对应一条未决疑点，`one_of` 列出本稿可核对的编号。仍涉及答复时核对 `checks.claim`，仅涉及推导时核对 `checks.inference`。失效编号单列。若核实后撤回实质疑点，`watch` 还须标为 `resolved` 并引用同一核查编号。
 
+`reading_check_followup` 在新阅读追问中合并指向相同原句集合的核查目标，保留更严格的撤回条件。`issues` 对应本次 `reading_issues`，`open_checks` 沿用返稿 `revision_brief.open_checks` 的编号。两组编号都从 1 起算。原始疑点和逐项判定不合并。
+
 新目标启用 `issue_tracking=1` 后，领导可在 `watch` 记录多个疑点，一次只委托一处具体修订。`revision_issues.py` 从同题历史重建 `revisit`，在返稿里按轮次、字段和原文找回旧引文，同时带回与修订点关联的检查。编号只在各自稿件内有效。原文仍在可能是旧评语有误，找不到原文也可能只是换了说法。领导在原对话中结合推导和正式答案决定下一步。疑点随请求与原始工具提交存档，训练消息不包含这些记录。回归见 `tests/test_guided_review.py`。
 
 目标任务通过 `goal_review.py` 将主审的 `release`、`check`、`repair`、`hold` 和实际评分接入逐轮核查。没有明确决定或缺失分数时不推测结论。`guided_review.py` 复核原始提交和逐轮证据，只有明确请求 `check` 的合格稿需要额外的独立末答凭据。旧配方沿用原先的双审合同。对应验证见 `tests/test_guided_review.py`。

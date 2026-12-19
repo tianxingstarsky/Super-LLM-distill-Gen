@@ -111,6 +111,28 @@ def reading_check_targets(document, issues, *, single_subject=False):
     return targets
 
 
+def reading_check_followup(document, previous, uncovered, *, single_subject=False):
+    """Describe one complete resubmission without merging evidence across submissions."""
+    groups = {}
+    # The same sentence may appear both in a new watch and in an earlier open check.
+    # Keep the two numbering spaces separate, including every underlying concern.
+    for label, issues in (("issues", uncovered), ("open_checks", previous)):
+        for target in reading_check_targets(document, issues, single_subject=single_subject):
+            index = target.pop("issue")
+            key = (frozenset(target.get("one_of", ())), frozenset(target.get("unknown_references", ())))
+            group = groups.setdefault(key, target)
+            group.setdefault(label, []).append(index)
+            if condition := target.get("if_resolved"):
+                # A linked check requires the exact reference, even when a second
+                # concern on that sentence would accept a broader explanation.
+                if not group.get("if_resolved") or isinstance(condition.get("watch.references"), list):
+                    group["if_resolved"] = condition
+    pending = [item for item in groups.values() if "issues" in item]
+    retained = [item for item in groups.values() if "issues" not in item]
+    return {**({"reading_check_targets": pending} if pending else {}),
+            **({"reading_checks_to_resubmit": retained} if retained else {})}
+
+
 def unchecked_reading_issues(document, watch, checks, prior=()):
     """Link a concern to the actual assertion, never to a neighbouring check on the same turn."""
     locations = _locations(document)

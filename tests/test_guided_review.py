@@ -261,6 +261,57 @@ def test_reading_followup_locates_both_layout_and_surviving_claims_after_revisio
     assert details["review_dialogue"]["outcome"] == ("reconsidered" if complete else "unresolved")
 
 
+@pytest.mark.parametrize("omitted", [None, "claim", "peer", "peer_watch"])
+def test_reading_followup_keeps_the_resolved_peer_when_a_claim_still_needs_evidence(omitted):
+    from lib.contexts.review.application.review_dialogue import decide_in_conversation
+    from lib.contexts.review.domain.guided_review import parse_guided_submission, review_document
+    from lib.contexts.review.domain.goal_review import goal_example
+    from lib.contexts.review.domain.revision_issues import reading_peers, reading_revision_brief, revisit_issues
+
+    user = {"role": "user", "content": "选中后有一成不改变词形。比较词形能找回所有位置吗？"}
+    before = {"role": "assistant", "reasoning_content": "先选位置。十个里约有一个没变。",
+              "content": "选中不等于改变词形。实际替换得越多，漏得越多。"}
+    after = {**before, "content": "选中不等于改变词形。选中却未变的比例越高，漏得越多。"}
+    current = review_document([user, after])
+    check = {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": "反例是全部被替换。"}
+    concern = {"impact": "material", "concern": "漏掉的是哪一类？", "references": ["A1.1", "A1.2"]}
+    revision = {"draft": review_document([user, before]), "decision": {"checks": [check], "watch": [concern],
+                "correction": [{"turn": 1, "defect": "实际替换得越多"}], "reason": "方向反了。"}}
+    trail = revisit_issues([revision], current, track_peers=True)
+    payload = {"candidate": {"turns": current}, "reading_review_version": 2, "linked_reading_repair": 1,
+               "reading_check_targets": 1, "reading_check_carry": 1, "watch_subject": "核实的原句",
+               "prior_revisions": [revision], "revisit": trail, "reading_peers": reading_peers(trail)}
+    payload["revision_brief"] = reading_revision_brief(payload)
+    request = [{"role": "user", "content": json.dumps(payload)}]
+
+    def submit(key, exchange, capture):
+        checks = [dict(check, test="若全部被替换，就没有选中却未变的位置。")]
+        watch = [{"impact": "resolved", "references": ["R1.2"], "concern": "一成换算为十个里约一个。"},
+                 {"impact": "resolved", "references": ["A1.1"], "concern": "有未变分支，所以二者不等价。"}]
+        if exchange and omitted != "claim":
+            checks.append(dict(check, claim="A1.1", inference="R1.1", test="选中后仍可能不改变词形。"))
+        if exchange and omitted == "peer":
+            checks.pop(0)
+        if exchange and omitted == "peer_watch":
+            watch.pop(0)
+        reply = {"role": "assistant", "tool_calls": [{"id": "second" if exchange else "first"}]}
+        capture(request + exchange, reply)
+        return {**goal_example(grade(True, checks=checks)), "watch": watch}, {}, reply
+
+    _, _, details = decide_in_conversation(["grade"], payload, request, submit,
+        lambda raw: parse_guided_submission(raw, goal=True), "核对分歧", {"score_threshold": .8})
+    first, feedback, second = details["leader_turns"]
+    conflict = json.loads(feedback["content"])["unresolved"]
+    assert [issue["impact"] for issue in conflict["reading_issues"]] == ["resolved", "material"]
+    assert conflict["reading_check_targets"] == [
+        {"issues": [1, 2], "open_checks": [2], "field": "checks.claim", "one_of": ["A1.1"],
+         "if_resolved": {"watch.impact": "resolved", "watch.subject": "A1.1"}}]
+    assert conflict["reading_checks_to_resubmit"] == [
+        {"open_checks": [1], "field": "checks.inference", "one_of": ["R1.2"],
+         "if_resolved": {"watch.impact": "resolved", "watch.subject": "R1.2"}}]
+    assert details["review_dialogue"]["outcome"] == ("unresolved" if omitted else "reconsidered")
+
+
 def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guided):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options

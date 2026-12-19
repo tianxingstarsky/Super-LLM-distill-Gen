@@ -12,7 +12,7 @@ from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
-    READING_WRITER_V1,
+    READING_WRITER_V3, READING_WRITER_TOOL_V2,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
@@ -20,7 +20,7 @@ from lib.prompts.workflow_goal_review import (
     READING_COMPOSITION_REVIEW_V8, READING_EDITOR_LESSON_V2, READING_LINKED_AUTHOR_V2,
     READING_AUTHOR_OBSERVATION_V1, READING_SCOPE_RETURN_V1, READING_WATCH_SUBJECT_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
-    READING_COMPOSITION_REVIEW_V10, READING_EDITOR_LESSON_V3, reading_review_practice_v7,
+    READING_COMPOSITION_REVIEW_V10, READING_EDITOR_LESSON_V4, reading_review_practice_v7,
 )
 
 
@@ -78,9 +78,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V2],
                                       "reference_editor": {
                                           "review": READING_COMPOSITION_REVIEW_V10,
-                                          "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V3],
+                                          "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V4],
                                           "practice": reading_review_practice_v7()},
-                                      "check_targets": 1, "peer_review": 1,
+                                      "check_targets": 1, "reading_check_carry": 1, "peer_review": 1,
+                                      "linked_scope_return": 1, "case_history": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
                                       "linked_format": 2,
                                       "confirm_related": CONFIRM_RELATED_QUOTE_V1,
@@ -89,7 +90,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             reading = policy["goal"]["reading_composition"]
             writer = os.environ.get("DATAFORGE_READING_WRITER", "continue").strip().lower()
             if writer == "independent":
-                reading["independent_writer"] = {"version": 1, "instruction": READING_WRITER_V1}
+                reading["independent_writer"] = {"version": 3, "instruction": READING_WRITER_V3,
+                                                 "tool_text": dict(READING_WRITER_TOOL_V2)}
             elif writer != "continue":
                 raise ValueError("invalid_reading_writer")
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:
@@ -101,6 +103,12 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                     "turns": [*reading_workshop(READING_WORKSHOP_V2, reading),
                               {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
                 }
+                if writer == "independent":
+                    reading["independent_writer"]["practice"] = {
+                        "opening": READING_WORKSHOP_OPENING_V1,
+                        "turns": [*reading_workshop(READING_WORKSHOP_V2, reading, final_only=True),
+                                  {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
+                    }
         if source_editor:
             if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
                 raise ValueError("source_editor_requires_source_sft")

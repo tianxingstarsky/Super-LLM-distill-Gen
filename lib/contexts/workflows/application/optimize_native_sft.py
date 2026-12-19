@@ -14,7 +14,7 @@ from ..domain.generation import directed_sft_instruction
 from ..domain.generation_control import generation_controls_metadata
 from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
 from ..domain.native_sft_optimization import native_sft_optimization_input
-from ..domain.passage_revision import apply_passage, passage_tool, prepare_passage
+from ..domain.passage_revision import LinkedPassageScopeConflict, apply_passage, passage_tool, prepare_passage
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from ..domain.reading_composition import reading_replacement
 from .native_generation import generate_native_turn
@@ -120,7 +120,10 @@ class OptimizeNativeSft:
                 render = partial(reading_replacement, passage=author["qa_contract"]["visible_context"],
                                  composition=composition)
             edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render,
-                                 flat=flat, report_observation=bool(report))
+                                 flat=flat, report_observation=bool(report),
+                                 linked_scope_return=render is not None and reading.get("linked_scope_return") == 1)
+        except LinkedPassageScopeConflict as conflict:
+            return {"issue": "linked_passage_scope_conflict", "reason": str(conflict), "conflicts": conflict.conflicts}
         except ValueError as error:
             return {"issue": "passage_revision_unavailable", "reason": str(error)}
         if edit.get("issue"):
