@@ -91,6 +91,10 @@ class LeadProduction:
             options.update(learning=lessons, feedback=self.progress.edit_feedback(learning_goal), lookup=lookup)
             if policy.get("local_observations") == 1:
                 options["observe"] = observe
+            if policy.get("independent_basis") == 1:
+                options["independent_basis"] = True
+            if policy.get("recover_conflicts") == 1:
+                options["recover_conflicts"] = True
         return EditSourceDraft(turn, instruction=policy["instruction"], max_calls=policy["max_calls"],
                                version=policy["version"]).execute(
             messages, learning_goal=learning_goal, evidence=evidence, **options)

@@ -105,10 +105,12 @@ def directed_source():
 
 def test_native_sft_authors_once_from_director_scope_and_projects_exact_channels():
     from lib.contexts.workflows.domain.native_generation import native_sft_to_cot_record
+    evidence_reads = []
     class ScopedPort(MemoryGenerationPort):
         def prepare_source_request(self, payload, source, contract):
             return {**payload, "source_line_scope": "selected"}
         def selected_evidence_text(self, source, contract):
+            evidence_reads.append(source["id"])
             return "设备维护前必须断电"
         def selected_evidence_blocks(self, source, contract):
             return [self.selected_evidence_text(source, contract)]
@@ -117,6 +119,7 @@ def test_native_sft_authors_once_from_director_scope_and_projects_exact_channels
     port.styles["sft"] = {"preset": "default", "instruction": "说明实际判断。"}
     unit = directed_source()
     row, = GenerateDirectedSft(port, native_recipe()).execute(unit)
+    assert evidence_reads == [unit["id"]]
     assert row["status"] == "eligible" and len(port.calls) == 1
     assert port.calls[0][2] == "workflow.cot_native_joint"
     assert port.calls[0][3]["prompt"] == [{"role": "user", "content": unit["qa_contract"]["question"]}]

@@ -59,11 +59,11 @@ class GenerateDirectedSft:
         if self.recipe.get("source_memory_protocol_version") in {1, 2}:
             context["learner_messages"] = controlled_training_messages(
                 [{"role": "user", "content": learner_prompt(contract)}], style)
-        selected_blocks = (self._port.selected_evidence_blocks(unit, contract)
-                           if context.get("source_line_scope") == "selected" else None)
         from ..domain.native_generation import native_generation_enabled
         if native_generation_enabled(self.recipe, "sft"):
             return self._native(unit, contract, context, style, evidence_level)
+        selected_blocks = (self._port.selected_evidence_blocks(unit, contract)
+                           if context.get("source_line_scope") == "selected" else None)
         reading_unit, review_context = self._review_inputs(unit, context)
         feedback = None
         check = contract_check = style_check = None

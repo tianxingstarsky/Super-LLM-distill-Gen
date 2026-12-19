@@ -219,7 +219,8 @@ def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(t
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
-def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flag", ["+edit", "+blind-edit"])
+def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_path, monkeypatch, flag):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
     from lib.presentation.streamlit.workflow_reuse import recipe_to_draft
@@ -235,13 +236,23 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
                 return json.dumps(goal_example(grade(True)))
             return super().chat(messages, **options)
 
+    blind = flag == "+blind-edit"
+    opening = {"role": "assistant", "content": "", "tool_calls": [{"id": "basis", "type": "function",
+        "function": {"name": "open_source_draft", "arguments": json.dumps({"basis": "independent_product_56"})}}]}
+
     def turn(self, key, role, messages, tools, **options):
         assert options["model_stage"] == "review" and key[1] == "source_edit_v2"
         assert "teacher_evidence" in messages[1]["content"]
-        task = json.loads(messages[1]["content"].split("\n\n", 1)[0])
+        if blind and len(messages) == 2:
+            assert [t["function"]["name"] for t in tools] == ["open_source_draft"]
+            assert "observations" not in messages[1]["content"] and "8 * 7 = 54" not in str(messages)
+            return {"assistant": opening}
+        handoff = messages[3 if blind else 1]
+        assert "8 * 7 = 54" in handoff["content"]
+        task = json.loads(handoff["content"].split("\n\n", 1)[0])
         assert task["observations"]["learner_view"]["prior_assistant_turns"] == 0
         assert task["observations"]["local_findings"] == []
-        edits = [] if messages[-1]["role"] == "tool" else [
+        edits = [] if len(messages) > (4 if blind else 2) else [
             dict(field="reasoning", old_text="检查前", new_text="检查包数前"),
             dict(field="answer", old_text="54", new_text="56")]
         args = dict(action="edit" if edits else "accept", reason="核算乘积", edits=edits)
@@ -250,7 +261,7 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
         return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
 
     monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", turn)
-    brief = "/goal +edit 整理操作卡"
+    brief = f"/goal {flag} 整理操作卡"
     runtime, writer, *_ = make_run(tmp_path, writer=Leader(), brief=brief,
         qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"})
     assert runtime.recipe["brief"] == "整理操作卡"
@@ -261,6 +272,9 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
     assert "8 * 7 = 54" not in str(review["candidate"])
     row, = records(runtime.path)
     assert row["native_generation"]["source_edit"]["original"]["content"].endswith("8 * 7 = 54.")
+    if blind:
+        assert row["native_generation"]["source_edit"]["history"][0]["reason"] == "independent_product_56"
+        assert "independent_product_56" not in str(review["candidate"]) + str(row["messages"])
     assert row["messages"][-1]["content"].endswith("8 * 7 = 56.")
     assert "检查包数前" in row["messages"][-1]["reasoning_content"]
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
@@ -276,6 +290,8 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
     fresh = [{"role": "user", "content": "如何计时？"},
              {"role": "assistant", "content": "从启动算起。", "reasoning_content": "计时起点是启动。"}]
     for route in ("knowledge_application", "document_reading"):
+        if blind:
+            replay.port.source_edit_turn.side_effect = [opening, {"role": "assistant", "content": ""}]
         replay.edit_source_draft("new", fresh, learning_goal=route, evidence="")
         prompt = replay.port.source_edit_turn.call_args.args[1][-1]["content"]
         assert "8 * 7" not in prompt and "操作卡" not in prompt

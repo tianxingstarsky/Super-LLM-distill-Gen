@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`production_lead.freeze_run_options` 在创建 `/goal +blind-edit` 任务时冻结 V4 指令、开稿、局部重交和交付问题定位。普通 `+edit` 沿用 V3，历史任务按原配置恢复。只允许阅读用户节选的任务不会获得教师资料查询。单轮和多轮原生问答从同一次选段核对结果取得证据，避免重复读取。验证见 `tests/test_workflow_production_lead.py` 与 `tests/test_multiturn_source_context.py`。
+
 `generation_adapter.source_edit_lookup` 在知识问答中核对任务材料、行号和选段原文。通过后，`generation_source_search.supplemental_source_lookup` 只在该材料未提供的行中搜索。空查询返回邻文，关键词查询复用 SQLite FTS5。文档阅读及无法确认来源的任务不提供此工具。验证见 `tests/test_generation_source_lookup.py`。
 
 `production_lead.py` 保存新任务的负责人策略和采样选项，在已有执行池中复用审核检查点。`production_adapter.py` 从已提交轮次的记录恢复进度。参见[跨节点生产调度](../README.md#跨节点生产调度)。

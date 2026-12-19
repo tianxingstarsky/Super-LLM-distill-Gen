@@ -19,13 +19,14 @@ def goal_command(brief):
         options = set()
         while body:
             option, *rest = body[0].split(maxsplit=1)
-            if option.casefold() not in {"+python", "+edit"}:
+            if option.casefold() not in {"+python", "+edit", "+blind-edit"}:
                 break
             options.add(option.casefold())
             body = rest
         if not body:
             raise ValueError("production_goal_required")
-        return body[0], "+python" in options, "+edit" in options
+        editor = "independent" if "+blind-edit" in options else "+edit" in options
+        return body[0], "+python" in options, editor
     return None, False, False
 
 

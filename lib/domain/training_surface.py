@@ -216,10 +216,16 @@ def training_surface_internal_process_issue(reasoning, *, visible_messages=()):
     return None
 
 
-def training_surface_issue(reasoning, answer, *, visible_messages=(), contract=None, protocol_version=1,
-                           knowledge_application_voice_version=None, learning_goal=None, public_reading_context=False,
-                           public_system_positions=()):
-    """Return a stable issue code for explicit leakage in exported output text.
+def training_surface_issue(reasoning, answer, **options):
+    """Return the stable code used by existing export and review callers."""
+    finding = training_surface_finding(reasoning, answer, **options)
+    return finding["issue"] if finding else None
+
+
+def training_surface_finding(reasoning, answer, *, visible_messages=(), contract=None, protocol_version=1,
+                             knowledge_application_voice_version=None, learning_goal=None,
+                             public_reading_context=False, public_system_positions=()):
+    """Locate the first issue in the candidate itself without exposing private checks.
 
     ``contract`` is not evidence by itself: source references are allowed only
     when its article is present in actual learner messages. Technical discussion
@@ -238,20 +244,22 @@ def training_surface_issue(reasoning, answer, *, visible_messages=(), contract=N
     public_rules = public_reading_context or bool(public_system_positions)
     from lib.domain.knowledge_voice import knowledge_voice_rules, knowledge_voice_sentence_issue
     voice_active = knowledge_application_voice_version == 3 and bool(knowledge_voice_rules(learning_goal, contract))
-    for text in (_text(reasoning), _text(answer)):
+    for field, text in (("reasoning", _text(reasoning)), ("answer", _text(answer))):
         if protocol_version == 2 and public_system_positions:
             from lib.contexts.workflows.contracts import native_instruction_scope_evidence
             evidence = native_instruction_scope_evidence(text, visible_messages,
                 public_system_positions=public_system_positions)
-            if any(item["disposition"] == "block" for item in evidence):
-                return "training_surface_internal_process_reference"
+            for item in evidence:
+                if item["disposition"] == "block":
+                    return {"issue": "training_surface_internal_process_reference", "field": field,
+                            "quote": item.get("quote", "")}
         for sentence in re.split(r"[。！？!?；;\n]+|(?<=[.!?])\s+", text):
             if voice_active and (issue := knowledge_voice_sentence_issue(sentence, visible, article_visible=article_visible)):
-                return issue
+                return {"issue": issue, "field": field, "quote": sentence.strip()}
             if protocol_version == 2 and _production_protocol_reference(sentence, visible, public_task_rules=public_rules):
-                return "training_surface_internal_process_reference"
+                return {"issue": "training_surface_internal_process_reference", "field": field, "quote": sentence.strip()}
             if _INTERNAL_FIELD.search(sentence) and _PROCESS_CUE.search(sentence):
-                return "training_surface_internal_process_reference"
+                return {"issue": "training_surface_internal_process_reference", "field": field, "quote": sentence.strip()}
             if match := _HIDDEN_PROTOCOL.search(sentence):
                 # "What is a system prompt?" legitimately has the prompt as
                 # its subject. It does not authorize "my hidden prompt says…".
@@ -266,7 +274,7 @@ def training_surface_issue(reasoning, answer, *, visible_messages=(), contract=N
                 public_rule_reference = public_rules and not re.search(
                     r"指导员|生成|评分|开发者|\b(?:generation|scoring|developer)\b", match[0], re.I)
                 if not (discussion or quoted or public_rule_reference):
-                    return "training_surface_internal_process_reference"
+                    return {"issue": "training_surface_internal_process_reference", "field": field, "quote": sentence.strip()}
             for pattern, allowed in ((_PRIVATE_REFERENCE, False), (_SOURCE_REFERENCE, article_visible)):
                 if allowed:
                     continue
@@ -281,7 +289,7 @@ def training_surface_issue(reasoning, answer, *, visible_messages=(), contract=N
                                             and not _CURRENT_RESPONSE_ACTOR.search(sentence)
                                             and _RETRIEVAL_REFERENCE.fullmatch(match.group(0)))
                     if not (quoted_discussion or general_rag_behavior):
-                        return "training_surface_hidden_source_reference"
+                        return {"issue": "training_surface_hidden_source_reference", "field": field, "quote": sentence.strip()}
     return None
 
 

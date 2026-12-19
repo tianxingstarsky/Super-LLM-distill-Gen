@@ -369,6 +369,29 @@ def test_native_visible_excerpt_mode_keeps_reading_scope_and_excludes_private_fu
     assert wire[1:] == task["prompt"]
     assert "UNRELATED PRIVATE FULL PAPER" not in json.dumps(wire)
 
+    # The same scoped request may arrive on a planned knowledge route. The
+    # editor must not recover the unprojected pack through its lookup port.
+    from lib.contexts.workflows.application.generate_native_cot import GenerateNativeCot
+    from tests.test_generation_node_use_cases import MemoryGenerationPort
+
+    class EditorPort(MemoryGenerationPort):
+        def source_edit_lookup(self, unit):
+            pytest.fail("passage-only editing attempted private lookup")
+
+        def edit_source_draft(self, identity, messages, *, learning_goal, evidence, observe):
+            assert learning_goal == "document_reading" and not evidence
+            assert observe(messages[-1])["learner_view"]["teacher_source_visibility"] == "learner_visible"
+            return dict(messages=messages, version=2, status="accept", history=[], thread=[], turns=1, learning="")
+
+    recipe.update(production_lead={"goal": {"source_editor": {"version": 2, "local_observations": 1}}},
+                  node_generation={"sft": {}})
+    sample = dict(id="demo", source_id="source", source_context=task["source"], messages=task["prompt"],
+                  qa_contract={"learning_goal": "knowledge_application", "qa_type": "closed_book"})
+    port = EditorPort([{"reasoning": "Only the given observation is available.", "answer": "Visible evidence."}])
+    row, = GenerateNativeCot(port, recipe, stage="sft").execute(sample, {}, draft=True, initial_author=True)
+    assert row["native_generation"]["source_edit"]["status"] == "accept"
+    assert row["qa_contract"] == sample["qa_contract"]
+
 
 @pytest.mark.parametrize("probability,goal,qa_type", [
     (0, "knowledge_application", "closed_book"),

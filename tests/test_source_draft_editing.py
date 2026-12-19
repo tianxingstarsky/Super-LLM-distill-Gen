@@ -6,7 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from lib.contexts.workflows.api import EditSourceDraft
-from lib.contexts.workflows.domain.native_text_checks import learner_view
+from lib.contexts.workflows.domain.native_text_checks import NativeTextChecks, learner_view
+from lib.domain.training_surface import training_surface_finding
 
 
 @pytest.fixture
@@ -27,6 +28,73 @@ def decision(action, *edits):
     return {"role": "assistant", "content": "", "reasoning_content": "对照验算结果。",
             "tool_calls": [{"id": action, "type": "function", "function": {
                 "name": "edit_source_draft", "arguments": json.dumps(arguments, ensure_ascii=False)}}]}
+
+
+def test_editor_forms_its_own_basis_before_receiving_the_manuscript_or_its_checks(draft):
+    def request_draft(basis, call_id):
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": call_id, "type": "function",
+            "function": {"name": "open_source_draft", "arguments": json.dumps({"basis": basis})}}]}
+
+    prior = {"outcome": "not_reviewed"}
+    checks = {"local_findings": [{"issue": "synthetic_finding", "quote": "按后台要求作答。"}]}
+    turn = Mock(side_effect=[request_draft(" ", "empty"), request_draft("乘积应为 56。", "basis"),
+                             decision("hold")])
+    proposal = EditSourceDraft(turn, version=2, max_calls=3).execute(
+        draft, learning_goal="knowledge_application", evidence="装箱说明", feedback=prior,
+        observe=lambda _: checks, independent_basis=True)
+    for opening in turn.call_args_list[:2]:
+        messages, tools = opening.args
+        assert [t["function"]["name"] for t in tools] == ["open_source_draft"]
+        assert "装箱说明" in messages[1]["content"]
+        assert all(term not in str(messages) for term in ("54", "后台", "not_reviewed", "synthetic_finding"))
+    messages, tools = turn.call_args_list[2].args
+    assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "basis"
+    assert all(term in messages[-1]["content"] for term in ("54", "后台", "not_reviewed", "synthetic_finding"))
+    assert [t["function"]["name"] for t in tools] == ["edit_source_draft"]
+    assert [s["action"] for s in proposal["history"]] == ["invalid", "open", "hold"]
+    assert proposal["messages"] == draft and proposal["status"] == "hold"
+
+
+def test_retry_only_conflicting_anchors_revalidates_the_whole_edit_group(draft):
+    def retry(call_id, *corrections):
+        arguments = {"action": "submit", "corrections": corrections}
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": call_id, "type": "function",
+            "function": {"name": "retry_source_edits", "arguments": json.dumps(arguments)}}]}
+
+    patch = decision("edit", dict(field="reasoning", old_text="54", new_text="56"),
+                     dict(field="answer", old_text="54", new_text="56"),
+                     dict(field="answer", old_text="54 件", new_text="56 件"))
+    fix = dict(edit=2, old_text="= 54", new_text="= 56")
+    turn = Mock(side_effect=[patch, retry("duplicate", fix, fix), decision("view"),
+                             retry("overlap", dict(fix, old_text="54 件")),
+                             retry("exact", fix, dict(edit=3, old_text="54 件", new_text="56 件"))])
+    proposal = EditSourceDraft(turn, version=2).execute(
+        draft, learning_goal="document_reading", recover_conflicts=True)
+    history = proposal["history"]
+    assert history[0]["retry_indices"] == [2]
+    assert history[1]["reason"] == "source_edit_conflict_indices_mismatch"
+    assert history[3]["action"] == "invalid" and history[3]["retry_indices"] == [2, 3]
+    assert all(s["before"] == s["after"] for s in history[:-1])
+    assert draft[-1]["content"] in turn.call_args_list[3].args[0][-1]["content"]
+    assert all(turn_call.args[1][-1]["function"]["name"] == "retry_source_edits"
+               for turn_call in turn.call_args_list[1:])
+    assert history[-1]["retried"] == [2, 3] and len(history[-1]["edits"]) == 3
+    assert proposal["status"] == "accept"
+    assert proposal["messages"][-1]["content"] == "8 × 7 = 56，共 56 件。"
+    assert proposal["messages"][-1]["reasoning_content"] == draft[-1]["reasoning_content"].replace("54", "56")
+
+
+def test_editor_can_locate_a_closed_book_narration_without_changing_the_delivery_code():
+    sentence = "其他防泄漏路线材料未涉及，本轮不写，留给后续查证"
+    finding = training_surface_finding("先分析模型。" + sentence + "。", "使用遮蔽。", protocol_version=2,
+        visible_messages=[{"role": "user", "content": "怎样避免直接复制输入？"}],
+        learning_goal="knowledge_application", knowledge_application_voice_version=3,
+        contract={"qa_type": "closed_book", "learning_goal": "knowledge_application"})
+    checks = NativeTextChecks(finding, [], [], {"defects": []})
+    assert checks.surface == "training_surface_knowledge_source_narration"
+    assert checks.editor_findings() == [{"issue": checks.surface}]
+    assert checks.editor_findings(locate_surface=True) == [
+        {"field": "reasoning", "issue": checks.surface, "quote": sentence}]
 
 
 def test_editor_sees_quote_origin_but_not_author_demonstrations_or_other_private_text():

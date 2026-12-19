@@ -41,9 +41,38 @@ def source_edit_tool(version=1):
             "reason": {"type": "string"}, "edits": edits}})}}
 
 
-def source_edit_submission(current, assistant, tool, *, locate_conflicts=False, confirm_applied=False):
+def retry_source_edits_tool():
+    return {"type": "function", "function": {
+        "name": "retry_source_edits", "strict": True,
+        "description": "只重交上次回执列出的每一处冲突，edit 填原序号，old_text 逐字匹配当前稿，"
+                       "new_text 完整替换这段原文。其余修改从暂存组恢复，整组重新校验。"
+                       "action 选 edit 先应用或 submit 一起提交。",
+        "parameters": strict_tool_schema({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["edit", "submit"]},
+            "corrections": {"type": "array", "items": {"type": "object", "properties": {
+                "edit": {"type": "integer"}, "old_text": {"type": "string"},
+                "new_text": {"type": "string"}}}}}})}}
+
+
+def _retry_proposal(retry, pending):
+    corrections = retry["corrections"]
+    indices = [item["edit"] for item in corrections]
+    if any(type(i) is not int for i in indices) or sorted(indices) != pending["indices"]:
+        raise ValueError("source_edit_conflict_indices_mismatch")
+    proposal = pending["proposal"]
+    edits = list(proposal["edits"])
+    for item in corrections:
+        index = item["edit"] - 1
+        edits[index] = {**edits[index], "old_text": item["old_text"], "new_text": item["new_text"]}
+    return {**proposal, "edits": edits, "action": retry["action"], "retried": indices}
+
+
+def source_edit_submission(current, assistant, tool, *, locate_conflicts=False, confirm_applied=False,
+                           pending=None, keep_conflicts=False):
     proposal = read_edit_tool({**assistant, "content": ""}, tool["function"]["name"],
                               tool["function"]["parameters"])
+    if pending is not None:
+        proposal = _retry_proposal(proposal, pending)
     # A submit after a successful edit can explicitly refer to the current
     # working copy. This never applies a patch or certifies its correctness.
     if (confirm_applied and proposal["action"] == "submit" and not proposal["edits"]
@@ -54,16 +83,21 @@ def source_edit_submission(current, assistant, tool, *, locate_conflicts=False, 
     try:
         return _replace_channels(current, proposal["edits"], allow_omissions=True), proposal
     except ValueError as error:
-        if not locate_conflicts or str(error) not in (
-                "knowledge_reasoning_editor_stale_edit", "knowledge_reasoning_editor_ambiguous_edit"):
+        overlap = keep_conflicts and str(error) == "knowledge_reasoning_editor_overlapping_edits"
+        if not locate_conflicts or (not overlap and str(error) not in (
+                "knowledge_reasoning_editor_stale_edit", "knowledge_reasoning_editor_ambiguous_edit")):
             raise
-        return current, {"action": "invalid", "reason": str(error), "edits": [],
-                         "conflicts": _quote_conflicts(current, proposal["edits"])}
+        conflicts = _quote_conflicts(current, proposal["edits"], locate_overlap=keep_conflicts)
+        step = {"action": "invalid", "reason": str(error), "edits": [], "conflicts": conflicts}
+        if keep_conflicts and conflicts:
+            step["retry_group"] = {"proposal": proposal, "indices": [item["edit"] for item in conflicts]}
+        return current, step
 
 
-def _quote_conflicts(current, edits):
+def _quote_conflicts(current, edits, *, locate_overlap=False):
     """Offer read-only context for failed anchors. Never apply or guess a replacement."""
     conflicts = []
+    ranges = []
     for index, edit in enumerate(edits, 1):
         text = current["reasoning_content" if edit["field"] == "reasoning" else "content"]
         quote = edit["old_text"]
@@ -78,11 +112,40 @@ def _quote_conflicts(current, edits):
         else:
             other = text.find(quote, start + 1)
             if other == -1:
+                if locate_overlap:
+                    ranges.append((edit["field"], start, start + len(quote), index))
                 continue
             item["issue"] = "ambiguous"
             item["nearby"] = [text[max(0, pos - 64):pos + 96] for pos in (start, other)]
         conflicts.append(item)
-    return conflicts
+    # Mark both sides, including ranges nested in a longer replacement.
+    furthest = None
+    overlapping = set()
+    for field, start, end, index in sorted(ranges):
+        if furthest and furthest[0] == field and start < furthest[1]:
+            overlapping.update((furthest[2], index))
+            if end <= furthest[1]:
+                continue
+        furthest = field, end, index
+    for index in overlapping:
+        conflicts.append({"edit": index, "field": edits[index - 1]["field"], "issue": "overlap"})
+    return sorted(conflicts, key=lambda item: item["edit"])
+
+
+def open_source_draft_tool():
+    return {"type": "function", "function": {
+        "name": "open_source_draft", "strict": True,
+        "description": "留下未见稿时对问题的独立判断，打开待核对的推导和答复。"
+                       "basis 供主编自己对照，不作为标准答案或训练内容。",
+        "parameters": strict_tool_schema({"type": "object", "properties": {"basis": {"type": "string"}}})}}
+
+
+def source_draft_basis(reply, tool):
+    proposal = read_edit_tool({**reply, "content": ""}, tool["function"]["name"],
+                              tool["function"]["parameters"])
+    if not proposal["basis"].strip():
+        raise ValueError("source_editor_missing_basis")
+    return proposal["basis"]
 
 
 def source_lookup_tool():

@@ -153,8 +153,9 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         goal = (recipe.get("production_lead") or {}).get("goal")
         brief = recipe.get("brief", "")
         if goal:
-            options = [flag for flag, key in (("+python", "teacher_python"), ("+edit", "source_editor"))
-                       if goal.get(key)]
+            options = ["+python"] if goal.get("teacher_python") else []
+            if editor := goal.get("source_editor"):
+                options.append("+blind-edit" if editor.get("independent_basis") == 1 else "+edit")
             brief = " ".join(["/goal", *options, goal["objective"]])
         values[f"workflow-open-brief:{workspace}" if mode == "开放需求" else
                f"workflow-source-brief:{workspace}:{mode}"] = brief

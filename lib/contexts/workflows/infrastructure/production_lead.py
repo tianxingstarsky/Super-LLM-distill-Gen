@@ -11,7 +11,7 @@ from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import PYTHON_CHECK_V2
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3
 from lib.prompts.workflow_goal_review import (
-    PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_REVIEW_V1,
+    PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
     SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
 )
 
@@ -49,6 +49,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             policy["goal"]["source_editor"] = {"version": 2, "instruction": SOURCE_EDITOR_V3, "max_calls": 6,
                                                "local_observations": 1,
                                                "working_copy": SOURCE_WORKING_COPY_V2, "ordered_feedback": 1}
+            if source_editor == "independent":
+                policy["goal"]["source_editor"].update(instruction=SOURCE_EDITOR_V4, independent_basis=1,
+                                                        recover_conflicts=1, locate_surface=1)
             policy["goal"]["conversation"]["source_edit_feedback"] = 1
             if "teacher_python" in policy["goal"]:
                 policy["goal"]["teacher_python"]["working_copy"] = SOURCE_WORKING_COPY_V2

@@ -38,6 +38,7 @@ class Generator:
         if data.get("request_phase") == "next_turn":
             assert data["dialogue_messages"][1]["content"].startswith("Switch off power")
             return json.dumps({"continue": True, "user_message": "What should I record after restart?",
+                "user_constraint_refs": [0],
                 "reason": "The restart procedure has been explained; complete the requested inspection record.",
                 "dialogue_state": {"progress": "Restart steps have been explained.",
                     "shared_understanding": [data["dialogue_messages"][1]["content"]],
@@ -106,6 +107,29 @@ def make_worker(tmp_path, *, packed=True):
     unit["family_id"] = "offline-family"
     worker.stage = "multiturn"
     return worker, unit, generator, reviewer
+
+
+def test_multiturn_selected_evidence_uses_one_verified_pack_for_text_and_quote_boundaries(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+    from lib.infrastructure import workflow_source_context
+    from tests.test_source_memory_requests import pack
+
+    runtime = SimpleNamespace(path=tmp_path, recipe={"source_context_pack_version": 1,
+        "source_line_protocol_version": 1, "qa_director": {"question_rules": "", "answer_rules": ""}})
+    unit = {"kind": "document", "source_id": "manual", "source_context_pack": pack(),
+            "qa_contract": {"source_line_ranges": [
+                {"material_id": "material-a", "start_line": line, "end_line": line} for line in (3, 1)]}}
+    adapter = CheckpointedDialogueAdapter(runtime)
+    with patch.object(workflow_source_context, "load_context_pack", wraps=workflow_source_context.load_context_pack) as load:
+        source = adapter.prepare_source(unit, None)
+        load.assert_called_once()
+    assert source.evidence_blocks == ["Wait 10 minutes before opening.\r\n", "OUTSIDE_START\r\n"]
+    assert source.evidence_text == "Wait 10 minutes before opening.\r\n\n\nOUTSIDE_START\r\n"
+    unit["source_context_pack"]["materials"][0]["text"] += "changed"
+    with pytest.raises(ValueError, match="source_context_pack_invalid"):
+        adapter.prepare_source(unit, None)
 
 
 def test_multiturn_full_source_pack_reaches_generation_and_judges_with_neighbor_quotes(tmp_path):

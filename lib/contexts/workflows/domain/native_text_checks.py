@@ -3,33 +3,37 @@ from dataclasses import dataclass
 import re
 
 from lib.domain.knowledge_voice import knowledge_voice_options
-from lib.domain.training_surface import training_surface_issue
+from lib.domain.training_surface import training_surface_finding
 from .authored_task_contract import task_surface_receipt
 from .native_cot import native_instruction_leakage, native_instruction_scope_evidence
 
 
 @dataclass(frozen=True)
 class NativeTextChecks:
-    surface: str | None
+    surface_finding: dict | None
     scope_evidence: list
     leakage: list
     delivery: dict
 
-    def editor_findings(self):
+    @property
+    def surface(self):
+        return self.surface_finding["issue"] if self.surface_finding else None
+
+    def editor_findings(self, *, locate_surface=False):
         """Only quote the work under edit. The author prompt and previous reviews stay private."""
         findings = [{"field": f["field"], "issue": f["issue"], "quote": f["quote"]}
                     for f in self.leakage]
         for defect in self.delivery["defects"]:
             findings.append({"field": defect["field"], "issue": defect["issue"],
                              "quote": defect.get("quote", "")[:240]})
-        if self.surface:
-            findings.append({"issue": self.surface})
+        if self.surface_finding:
+            findings.append(dict(self.surface_finding) if locate_surface else {"issue": self.surface})
         return findings
 
 
 def check_native_text(reasoning, answer, *, prompt, task_contract, source, recipe, qa_contract,
                       public_positions, environment_version):
-    surface = training_surface_issue(reasoning, answer, visible_messages=prompt,
+    surface = training_surface_finding(reasoning, answer, visible_messages=prompt,
         contract=qa_contract, protocol_version=recipe.get("training_surface_protocol_version", 2),
         public_system_positions=public_positions, **knowledge_voice_options(recipe, qa_contract))
     scope_version = recipe.get("native_instruction_scope_version")

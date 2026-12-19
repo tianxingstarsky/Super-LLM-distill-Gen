@@ -213,6 +213,10 @@ class GenerateNativeCot:
             from .edit_source_draft import edit_native_pair
             observe = None
             evidence = (task.get("source") or {}).get("text", "")
+            # A user's passage-only request can narrow a knowledge assignment.
+            # Keep the planning record intact, but do not reopen its private pack.
+            excerpt_only = contract["source_scope"] == "learner_excerpt_only"
+            edit_goal = "document_reading" if excerpt_only else qa_contract["learning_goal"]
             if goal["source_editor"].get("local_observations") == 1:
                 # Cache only this candidate's latest pair. The final check uses
                 # exactly the same text, or recomputes if a later stage changed it.
@@ -220,7 +224,8 @@ class GenerateNativeCot:
 
                 def observe(draft):
                     pair = draft["reasoning_content"], draft["content"]
-                    findings = inspect(*pair).editor_findings()
+                    findings = inspect(*pair).editor_findings(
+                        locate_surface=goal["source_editor"].get("locate_surface") == 1)
                     if knowledge_check:
                         attribution, spans = knowledge_check(*pair)
                         if attribution and not any(f["issue"] == attribution["reason"] for f in findings):
@@ -229,11 +234,13 @@ class GenerateNativeCot:
                             if not spans:
                                 findings.append({"issue": attribution["reason"]})
                     view = learner_view(prompt, details.get("author_session"), draft, evidence)
-                    if context_contract:
+                    if excerpt_only:
+                        view["teacher_source_visibility"] = "learner_visible"
+                    elif context_contract:
                         view["teacher_source_visibility"] = context_contract["teacher_source_visibility"]
                     return {"learner_view": view, "local_findings": findings}
             reasoning, answer, source_edit = edit_native_pair(
-                self.port, sample, prompt, reasoning, answer, qa_contract["learning_goal"],
+                self.port, sample, prompt, reasoning, answer, edit_goal,
                 evidence, goal["source_editor"], observe=observe)
             if source_edit["status"] != "accept":
                 issues.append("source_edit_" + source_edit["status"])

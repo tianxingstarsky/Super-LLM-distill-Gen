@@ -33,21 +33,21 @@ class CheckpointedDialogueAdapter:
         pack_evidence = None
         selected_evidence_blocks = None
         if runtime.recipe.get("source_context_pack_version") == 1 and unit.get("source_context_pack"):
-            from lib.infrastructure.workflow_source_context import pack_evidence_text
             source_context["source_context_pack"] = deepcopy(unit["source_context_pack"])
-            pack_evidence = pack_evidence_text(unit, runtime.path)
         contract = unit.get("qa_contract")
         if contract is not None:
             source_context.update(qa_contract=contract,
                 question_rules=runtime.recipe["qa_director"]["question_rules"],
                 answer_rules=runtime.recipe["qa_director"]["answer_rules"],
                 teacher_evidence_not_learner_context=True)
-            from lib.infrastructure.source_memory_messages import directed_source_request, directed_evidence_text, directed_evidence_blocks
+            from lib.infrastructure.source_memory_messages import directed_source_request, directed_evidence_blocks
             source_context = directed_source_request(runtime.recipe, source_context, unit, contract)
             if source_context.get("source_line_scope") == "selected":
                 source_context.pop("task", None)
-                pack_evidence = directed_evidence_text(runtime.path, unit, contract)
                 selected_evidence_blocks = directed_evidence_blocks(runtime.path, unit, contract)
+                pack_evidence = "\n\n".join(selected_evidence_blocks)
+        if selected_evidence_blocks is None and source_context.get("source_context_pack"):
+            pack_evidence = self.source_evidence(unit)
         if runtime.recipe.get("source_memory_protocol_version") in {1, 2} and source_context.get("source_context_pack"):
             source_context.pop("task", None)
         return DialogueSource(source_context, pack_evidence, selected_evidence_blocks)
