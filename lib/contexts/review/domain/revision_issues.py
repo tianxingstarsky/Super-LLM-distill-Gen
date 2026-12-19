@@ -56,15 +56,37 @@ def unchanged_reading_issues(payload):
     return unresolved
 
 
+def _reading_targets(issue, locations):
+    # If the answer is implicated, checking only the supporting reasoning cannot clear it.
+    refs = [ref for ref in dict.fromkeys(issue["references"]) if ref in locations]
+    return [ref for ref in refs if ref.startswith("A")] or [ref for ref in refs if ref.startswith("R")]
+
+
+def reading_check_targets(document, issues):
+    """Describe each missing check in the same order as the lead's outstanding issues."""
+    locations = _locations(document)
+    targets = []
+    for index, issue in enumerate(issues, 1):
+        target = {"issue": index}
+        refs = _reading_targets(issue, locations)
+        if refs:
+            target.update(field="checks.claim" if refs[0].startswith("A") else "checks.inference", one_of=refs)
+        else:
+            target["missing_answer_or_reasoning_reference"] = True
+        unknown = [ref for ref in issue["references"] if ref not in locations]
+        if unknown:
+            target["unknown_references"] = unknown
+        if issue.get("impact") == "material":
+            target["if_resolved"] = {"watch.impact": "resolved", "watch.references": "include_checked_id"}
+        targets.append(target)
+    return targets
+
+
 def unchecked_reading_issues(document, watch, checks, prior=()):
     """Link a concern to the actual assertion, never to a neighbouring check on the same turn."""
     locations = _locations(document)
     checked = {item[key] for item in checks for key in ("claim", "inference")}
     missing = []
-
-    def targets(issue):
-        refs = [ref for ref in issue["references"] if ref in locations]
-        return {ref for ref in refs if ref.startswith("A")} or {ref for ref in refs if ref.startswith("R")}
 
     def covered(issue):
         refs = issue["references"]
@@ -72,9 +94,7 @@ def unchecked_reading_issues(document, watch, checks, prior=()):
             return True
         if issue.get("impact") == "material":
             return False
-        # A concern can cite a premise, a line of reasoning and the actual answer.
-        # In that case checking only the premise or reasoning cannot clear the answer.
-        return bool(checked.intersection(targets(issue)) and all(ref in locations for ref in refs))
+        return bool(checked.intersection(_reading_targets(issue, locations)) and all(ref in locations for ref in refs))
 
     for issue in watch:
         if not covered(issue) and issue not in missing:
@@ -82,7 +102,7 @@ def unchecked_reading_issues(document, watch, checks, prior=()):
     for issue in prior:
         # Reconsideration may retract a substantive concern, but quietly dropping it
         # from the list is not a resolution. Only valid, same-draft locations carry.
-        refs = targets(issue)
+        refs = set(_reading_targets(issue, locations))
         if not refs or issue in missing:
             continue
         if issue.get("impact") == "material":

@@ -67,7 +67,7 @@ class CheckpointedReasoningAgent:
 
     def prepared_tool_turn(self, key, role, prepared, tools, *, recover_arguments=False, final=False, strict=False,
                            request_options=None, capture_details=False, model_stage="cot", reasoning_prefix=None,
-                           reasoning_prefix_mode="reasoning", checkpoint_incomplete=False):
+                           reasoning_prefix_mode="reasoning", checkpoint_incomplete=False, require_tool=False):
         """Transport a prepared author or reviewer turn; never add role instructions here."""
         runtime = self.runtime
         call_key = [*key, checklist_digest(prepared), checklist_digest(tools)]
@@ -82,6 +82,10 @@ class CheckpointedReasoningAgent:
             call_key.append("tools_disabled")
         if strict:
             call_key.append("strict_tools_v1")
+        if require_tool:
+            if not strict or len(tools) != 1:
+                raise ValueError("invalid_required_tool_request")
+            call_key.append("required_tool_v1")
         if checkpoint_incomplete:
             call_key.append("retain_incomplete_submission_v1")
         if request_options is not None or capture_details:
@@ -130,7 +134,8 @@ class CheckpointedReasoningAgent:
                             **(request_options if request_options is not None else
                                {"max_tokens": binding.get("max_output_tokens", 32768)}),
                             **({"recover_arguments": True} if recover_arguments else {}),
-                            **({"tool_choice": "none"} if final and not strict else {}),
+                            **({"tool_choice": "required"} if require_tool else
+                               {"tool_choice": "none"} if final and not strict else {}),
                             **({"strict": True, "retries": 1} if strict else {}),
                             **({"response_details": details} if capture_details else {}),
                             **({"on_stream": journal} if journal is not None else {}))

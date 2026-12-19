@@ -15,6 +15,25 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+def test_reading_phrase_uses_original_typography_and_cannot_move_or_join_evidence():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+
+    passage = 'See “the same” or the other. Rates rose.'
+    policy = {"author_version": 7, "source_sha256": dialogue_digest(passage)}
+    assert reading_replacement('[S1|...“the same”]', passage, policy) == '“the same”'
+    assert reading_replacement('[S1|"the same"]', passage, policy) == '“the same”'
+    assert reading_replacement('[S1|other] otherwise', passage, policy) == 'other otherwise'
+    for bad in ("[S1|other", "[S1|the [S2]]", "[S1|original [2]]"):
+        with pytest.raises(ValueError, match="reading_invalid_reference"):
+            reading_replacement("[S1] " + bad, passage, policy)
+    for phrase in ("the", "same...other", "Rates rose", "the Same", "..."):
+        with pytest.raises(ValueError, match="reading_phrase_not_unique"):
+            reading_replacement(f"[S1|{phrase}]", passage, policy)
+    with pytest.raises(ValueError, match="reading_invalid_reference"):
+        reading_replacement('[S1|other]', passage, dict(policy, author_version=3))
+
+
 def test_academic_quotation_preserves_abbreviations_offsets_and_legacy_numbering():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import index_passage, reading_replacement

@@ -89,9 +89,17 @@ def guided_schema(turns=()):
     return schema
 
 
-def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False):
-    return goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
-                       reading_impact=reading_impact, linked_repair=linked_repair)
+def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False,
+                       reading_check_targets=False):
+    schema = goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
+                         reading_impact=reading_impact, linked_repair=linked_repair)
+    if reading_impact and reading_check_targets:
+        fields = schema["properties"]
+        fields["watch"]["items"]["properties"]["impact"]["description"] = (
+            "material 包括会教错的事实或解释，即使主结论仍然正确。style 只涉及表达。resolved 已用依据排除。")
+        fields["checks"]["description"] = (
+            "可一起核对多处推断。premise 指向选段中真正提供依据的原句，test 说明该句能支持什么。")
+    return schema
 
 
 def parse_guided_submission(raw, *, goal=False):

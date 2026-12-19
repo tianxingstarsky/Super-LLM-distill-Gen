@@ -4,6 +4,8 @@
 
 `review_dialogue.py` 在将反馈交给作者之前处理同稿证据分歧。新目标的 `decide_in_conversation` 在原对话中核对提交与评分的冲突，保留每次助手调用和实际工具回执。原来的 `review_in_context` 继续服务旧任务和普通 JSON 通道。只有最终有效判断进入已有评审流程。提交不全、分歧未解均不能作为成功经验。见[实际调度和记录](../../../../docs/architecture/agent-scheduling.md#遇到分歧时保留什么)。
 
+阅读任务启用 `reading_check_targets=1` 时，同稿分歧追问在 `unresolved.reading_issues` 旁逐项列出可复核的原句编号和检查字段。领导可在同次提交中提供多条核查。仅在总评中解释、再次放行但未补齐证据时，仍按 `unresolved` 处理。旧任务保留原追问。验证见 `tests/test_guided_review.py`。
+
 `ReviewGuidedAnswer` 负责可选的逐稿引导。它通过已有审核端口保存每一稿、定位有依据的修正点，并在重答后重新检查所有轮次。接入点为 `ReviewCandidate`。批量收尾由 `ReviewGeneratedCollections` 验证收据，不再次调用评审。领域规则见 `../domain/guided_review.py`，回归见 `tests/test_guided_review.py`。
 
 新建自动偏好任务冻结 `preference_review_version=1` 后，`ReviewGeneratedCollections` 把同一来源流的 DPO、ORPO 和 RLAIF 合并为一次审查。每对由 `review_preference_once` 获取一次匿名 A/B 比较，按原标签绑定两份分数和评语。只有优选方向、正例质量、分差和负例依据均符合要求才交付，未决或无效提交保留原记录。生产汇总复用已绑定收据，不能重新购买比较。没有该版本的旧任务仍按原配置审核。

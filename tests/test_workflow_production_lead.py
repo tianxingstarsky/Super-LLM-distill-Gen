@@ -954,10 +954,13 @@ def test_goal_reading_rejects_other_documents_and_invalid_line_boundaries():
         _validated_reading_assignment(window=[1, 6])
 
 
-def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad_ref,issue", [("[S2]", "reading_unknown_quote"),
+                                            ("[S1|5米]", "reading_phrase_not_unique")])
+def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch, bad_ref, issue):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
 
+    monkeypatch.setenv("DATAFORGE_READING_TOOL_CHOICE", "required")
     visible = "每卷五米。"
     hidden = "只属于第二节的运输说明。"
     turns, reviews = [], []
@@ -975,19 +978,23 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
 
     def author(self, key, role, messages, tools, **options):
         assert role == "generation" and options["model_stage"] == "sft" and options["strict"]
+        assert options["require_tool"]
         assert hidden not in str(messages) and visible in str(messages)
         name = tools[0]["function"]["name"]
         turns.append(name)
         if len(turns) < 3:
             assert "[S1] " + visible in messages[-1 if len(turns) == 1 else -3]["content"]
-            args = {"reasoning": "我先抓住单位。" + ("[S2]" if len(turns) == 1 else "[S1]"),
+            if len(turns) == 2 and issue == "reading_phrase_not_unique":
+                retry = json.loads(messages[-1]["content"])
+                assert (retry["marker"], retry["sentence"], retry["original"]) == ("[S1|5米]", "[S1]", visible)
+            args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "[S1]"),
                     "answer": "初稿十米。"}
         else:
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
             receipt = json.loads(messages[-1]["content"])
-            assert receipt["quotes"] == {"[S1]": visible} and "draft" not in receipt
-            assert receipt["draft_links"] == {"reasoning": {"[S1]": ["我先抓住单位。[S1]"]}}
-            args = {"reasoning": "标注为“[S1]”两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
+            assert receipt["reading"] == {"reasoning": "我先抓住单位。每卷五米。", "answer": "初稿十米。"}
+            args = {"reasoning": "标注为“[S1|每卷五米]”，两卷合计五米加五米，得到十米。",
+                    "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
         return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
@@ -1000,11 +1007,12 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert turns == ["write_reading"] * 3
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
-    assert audit["author_version"] == 3
+    assert audit["author_version"] == 7
+    assert audit["turns"][-1]["excerpts"]["[S1|每卷五米]"] == {"start": 0, "end": 4, "text": "每卷五米"}
     assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
     assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
     assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
-    assert audit["turns"][0]["issue"] == "reading_unknown_quote"
+    assert audit["turns"][0]["issue"] == issue
     assert audit["quotes"] == {"1": {"start": 0, "end": len(visible), "text": visible}}
     assert row["reasoning_origin"] == "reading_composition"
     assert row["provided_source_context"]["model_selected_quotes"]
@@ -1013,10 +1021,10 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert (session["stage"], session["role"]) == ("sft", "generation")
     assert session["messages"][-1]["tool_call_id"] == "2"
     assert session["reading_submission"]["tool_calls"][0]["id"] == "3"
-    assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米。”两卷合计五米加五米，得到十米。"
+    assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米”，两卷合计五米加五米，得到十米。"
     assert row["messages"][-1]["content"] == "两卷一共十米。"
     assert reviews and all(t not in str(reviews) + str(row["messages"])
-                           for t in (hidden, "初稿十米", "[S1]", "write_reading"))
+                           for t in (hidden, "初稿十米", "[S1]", "[S1|", "write_reading"))
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
@@ -1036,6 +1044,42 @@ def test_reading_rejects_ambiguous_or_disconnected_quote_and_unknown_reference()
         compose("甲组", "持平。")
     with pytest.raises(ValueError, match="reading_unknown_quote"):
         compose("甲组提高。", "", "[[2]]")
+
+
+def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventing_a_tool_turn():
+    from lib.contexts.workflows.application.compose_reading import compose_reading
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    recipe = {"review_repair": {"mode": "auto"}, "targets": ["sft"], "sources": ["page"],
+              "qa_director": {"learning_goal": "document_reading"}}
+    freeze_run_options(recipe, objective="核实范围", reading_composition=True)
+    policy = recipe["production_lead"]["goal"]["reading_composition"]
+    source = "只有东门周日开放。"
+    plain = {"role": "assistant", "content": "东门可以进入。"}
+    declarations = []
+
+    class Author:
+        def reading_attention(self):
+            return None
+
+        def reading_messages(self, task, instruction):
+            return [{"role": "user", "content": source}]
+
+        def reading_turn(self, key, messages, tools):
+            declarations.append(tools)
+            if len(declarations) == 2:
+                return {"assistant": plain}
+            if len(declarations) == 3:
+                assert messages[-2:] == [plain, {"role": "system", "content": policy["resubmit"]}]
+            args = {"reasoning": "原文说“[S1]”", "answer": "可以走东门。"}
+            call = {"id": str(len(declarations)), "type": "function",
+                    "function": {"name": "write_reading", "arguments": json.dumps(args)}}
+            return {"assistant": {"role": "assistant", "tool_calls": [call]}, "author_session": {}}
+
+    pair, _, audit = compose_reading(Author(), "id", {}, "", source, policy)
+    assert len(declarations) == 3 and declarations[0] == declarations[1] == declarations[2]
+    assert audit["turns"][1]["issue"] == "reading_missing_submission"
+    assert pair == {"reasoning": "原文说“只有东门周日开放。”", "answer": "可以走东门。"}
 
 
 def test_indexed_reading_preserves_repeated_source_and_literal_array_notation():

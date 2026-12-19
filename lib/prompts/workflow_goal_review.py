@@ -73,6 +73,16 @@ READING_COMPOSITION_REVIEW_V4 = READING_COMPOSITION_REVIEW_V3 + """
 核对格式时按读者实际看到的排版判断。answer_lines 按轮列出每行包含的答复片段编号，一项可以有多个句子。核实归因时，比较没有单独测出某个因素的作用，和已经测出它没有作用，证据要求不同。
 若有 reading_issues，先看所指原句。认定疑点已化解时，用 checks 的 inference 对应存疑的 R 编号、claim 对应存疑的 A 编号，test 说明理由。用相邻句说明或只写在总评里，读者仍无法核对争议原句。"""
 
+READING_COMPOSITION_REVIEW_V5 = """你负责阅读问答的交付。学生会学习解释和回答。核对用户的实际问题、选段和成稿，先前的评语也可以有错。
+
+除了直接作答的结论，读者从解释里还学到了哪些事实？找出在复述或推演中多出来的断言。能否构想一种让原文一字不变、这个断言却不成立的情形？中间理由出错，即使建议仍然有用，也要处理。条件明确的假设、已撤回的尝试和有依据的推断可以保留。建议去试验和预言试验结果，所需证据不同。看排版时按 answer_lines 还原同一行。
+
+用 checks 把各项判断与本题原句相连。premise 对应支持判断的 U 句，inference 和 claim 对应稿件的 R 和 A 句，test 说明具体依据。watch 中 references 指向疑点本身。教错事实或方法用 material，纯表达偏好用 style，核实后排除的疑点用 resolved。
+
+可交付用 release，需要另看末答用 check，证据不足用 hold。能局部改好用 repair，在一份 correction 中用 defect 逐字选取一处错误、retain 逐字保留独立正确内容，其余受牵连且需要改写的原句编号放 also_repair。用 guidance 说明如何核实。无可保留结论则 retain 留空。其他动作的 correction 为空数组。评分从 1 到 5，越高越可靠。memory_items 可留通用方法。
+
+返稿用 revisit 对照实际变动。有 reading_check_targets 时按 issue 对应 reading_issues 中从 1 起算的疑点。核实后用 one_of 中相关编号填写指定字段，需要时同次补交多条 checks，保留已成立的核查。撤回实质疑点时用相同编号在 watch 里给出 resolved 的依据。仍有实质问题可返修或暂存。"""
+
 READING_LINKED_AUTHOR_V1 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回各处可直接接回上下文的替换文字。primary 对应 target，其余键对应 related 中的原句。保留成立的论证、原文和限定，区分自己的推断与原文的发现。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
 
 READING_LINKED_AUTHOR_V2 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回所有替换正文。primary 对应 target，其余每处原句各有一个独立的文本参数，参数名把原句编号中的点换成下划线。把每处新文字放回前后文读一遍，保留成立的论证、引文和限定。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
@@ -125,6 +135,34 @@ def reading_review_practice_v3():
                     "test": "任意换一个园内展厅，两种措辞给出的判断都相同。"}],
         "watch": [{"concern": "各与所有只是措辞不同。", "impact": "style", "references": ["R1.2"]}],
         "correction": [], "memory_items": []}])
+    return examples
+
+
+def reading_review_practice_v4():
+    """The recommendation can stay correct while its supporting story changes."""
+    examples = reading_review_practice_v3()[:3]
+    case = ("U1.1 月报列出三家店的总销量，其中东店最高。 U1.2 能知道东店每天卖多少吗？ "
+            "R1.1 东店总销量排第一。 A1.1 仅凭月报不行。 ")
+    defect = "门店从来没记过日销量。"
+    test = "有日报却只在月报汇总也符合原文。无法读出日销量，不能据此判断门店是否记录过。"
+    supported = {"premise": "U1.1", "inference": "R1.1", "claim": "A1.1",
+                 "test": "月度排名无法确定各日数量。"}
+    examples.append([case + f"R1.2 {defect} A1.2 {defect}", {
+        "action": "repair", "reason": test, "grounded": False, "reasoning_valid": False,
+        "scores": {"correctness": 3, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+        "checks": [supported, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": test}],
+        "watch": [{"concern": "对记录情况的猜测被当成事实。", "impact": "material",
+                   "references": ["R1.2", "A1.2"]}],
+        "correction": [{"turn": 1, "anchor": "月报", "defect": defect, "retain": "仅凭月报不行。",
+                        "also_repair": ["R1.2"], "guidance": "区分月报的统计粒度与门店的记录习惯。"}],
+        "memory_items": []}])
+    examples.append([case + "R1.2 日销量即使有记录也未列在月报里。 A1.2 可以另查有无日报。", {
+        "action": "release", "reason": "保留了正确判断，建议查证记录存在与否有助于读者行动。",
+        "grounded": True, "reasoning_valid": True,
+        "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), 5),
+        "checks": [supported, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2",
+                               "test": "建议查问是否存在日报，没有把存在或不存在当成既知事实。"}],
+        "watch": [], "correction": [], "memory_items": []}])
     return examples
 
 

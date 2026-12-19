@@ -29,12 +29,14 @@ class CheckpointedGenerationAdapter:
         from .authored_edit_adapter import author_session
         from .reasoning_agent_adapter import CheckpointedReasoningAgent
         binding = self._runtime.recipe.get("node_models", {}).get("sft", {}).get("generation", {})
+        reading = self._runtime.recipe["production_lead"]["goal"]["reading_composition"]
         session = author_session(self._runtime.client("generation", stage="sft"), binding,
                                  messages, tools, stage="sft", role="generation",
                                  max_tokens=binding.get("max_output_tokens", 32768), temperature=0.7)
         response = CheckpointedReasoningAgent(self._runtime).prepared_tool_turn(
             [*key, session["author"]], "generation", messages, tools, model_stage="sft", strict=True,
-            capture_details=True, checkpoint_incomplete=True)
+            capture_details=True, checkpoint_incomplete=True,
+            **({"require_tool": True} if reading.get("tool_choice") == "required" else {}))
         return {**response, "author_session": session}
 
     def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None, observe=None):

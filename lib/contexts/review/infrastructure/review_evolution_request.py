@@ -89,7 +89,7 @@ def request_guided_review(runtime, key, role, payload, practice):
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
         schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
-                                   linked_repair=linked)
+                                   linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1)
                 if goal else guided_schema(payload["candidate"]["turns"])),
         parse=parse)
 
@@ -226,6 +226,8 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         messages = [*prepared, *exchange]
         revisions = (payload or {}).get("prior_revisions")
         turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete, capture=capture,
+                          require_tool=bool(guided_goal and payload.get("linked_reading_repair")
+                              and (goal.get("reading_composition") or {}).get("tool_choice") == "required"),
                           edited=bool(revisions and revisions[-1].get("applied_edit")))
         if guided_goal:
             # Confirmation is a real turn. A subsequent quote request answers the
@@ -350,13 +352,15 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     return {**raw, **patch}, receipt, assistant
 
 
-def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None):
+def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None,
+               require_tool=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
     try:
         wire = project_tool_ids(prepared) if capture else prepared
         response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, [tool],
             model_stage="review", strict=True, capture_details=True,
+            **({"require_tool": True} if require_tool else {}),
             **({"checkpoint_incomplete": True} if retain_incomplete else {}))
     except ValueError as error:
         details = getattr(error, "response_details", {})

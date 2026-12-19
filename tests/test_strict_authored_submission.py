@@ -86,6 +86,25 @@ def test_wire_strict_stream_is_scoped_and_preserves_full_native_and_authored_out
         client.client.close()
 
 
+def test_required_choice_reaches_the_wire_only_for_one_strict_chat_tool():
+    captured = []
+
+    def handle(request):
+        captured.append(json.loads(request.content))
+        return sse_response(stream_bytes(submission()))
+
+    client = sdk_client("chat", handle)
+    tools = [authored_submission_tool(answer_required=True)]
+    history = [{"role": "user", "content": "阅读选段。"}]
+    try:
+        with pytest.raises(ValueError, match="invalid_model_tool_choice"):
+            client.tool_turn(history, tools * 2, tool_choice="required", strict=True)
+        client.tool_turn(history, tools, tool_choice="required", strict=True)
+        assert [request["tool_choice"] for request in captured] == ["required"]
+    finally:
+        client.client.close()
+
+
 @pytest.mark.parametrize("finish,error", [("length", ModelOutputLimitError), (None, ModelStreamError)])
 def test_incomplete_arguments_never_admitted_or_retried(finish, error):
     requests, events, details = [], [], {}

@@ -107,6 +107,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 payload["reading_review_version"] = 2
                 if reading.get("linked_repair") == 1 and tracking:
                     payload["linked_reading_repair"] = 1
+                    if reading.get("check_targets") == 1:
+                        payload["reading_check_targets"] = 1
                     examples["system"] = reading["review"]
                 else:
                     examples["system"] += reading["review"]

@@ -1,5 +1,7 @@
 # 审核持久化
 
+阅读评审 V5 通过 `reading_check_targets` 让原会话的补证反馈指向待核实的真实原句。相同标志选用对应的工具说明，澄清主结论正确时仍要处理的错误理由。独立末答检查、其他目标和旧任务保留原协议。
+
 `experience_observations.py` 将独立末答核验绑定到本次受审版本。Google ReasoningBank 读取经验时区分领导意见和末答核验。直接放行且缺少独立核验、暂缓或核验不可用时，由用户在待学习反馈中确认结果。若末答遭否决，提炼依据来自否决项。旧记录仅保存否决状态时不编造原因。验证见 `tests/test_experience_observations.py`。
 
 新目标由 `advisory_review.py` 绑定当前稿、对话摘要和返修记录，`review_evolution_request.py` 只发送一份历史。领导上一次真实请求和后续往来分别保存在 `response_details.leader_request` 与 `leader_turns`，不把历史工具参数写进助手正文。补交引文、确认、原位核实都使用已有请求检查点。验收见 `tests/test_guided_review.py` 与 `tests/test_workflow_production_lead.py`。

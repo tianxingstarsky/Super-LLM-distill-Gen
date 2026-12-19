@@ -18,7 +18,9 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
             raise ValueError("invalid_model_request_attempts")
         if type(temperature) not in (int, float) or not math.isfinite(temperature):
             raise ValueError("invalid_model_temperature")
-        if not isinstance(tool_choice, str) or tool_choice not in {"auto", "none"}:
+        forced = (tool_choice == "required" and strict and self.client.api_format == "chat"
+                  and isinstance(tools, list) and len(tools) == 1)
+        if not isinstance(tool_choice, str) or (tool_choice not in {"auto", "none"} and not forced):
             raise ValueError("invalid_model_tool_choice")
         tools = (self.runtime._tools(tools, allow_empty=True)
                  if tools == [] and tool_choice == "none" and not strict else self.runtime._tools(tools))

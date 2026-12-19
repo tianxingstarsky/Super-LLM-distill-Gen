@@ -53,7 +53,7 @@ def _placement(match):
     return before + match[0] + after
 
 
-def reading_tool(*, drafting, indexed=False):
+def reading_tool(*, drafting, indexed=False, author_version=None):
     text = {"type": "string"}
     fields = {"reasoning": text, "answer": text}
     name = "draft_reading" if drafting else "finish_reading"
@@ -64,6 +64,19 @@ def reading_tool(*, drafting, indexed=False):
             "完整推导正文。用 [S1] 这样的标记嵌入原句，结合原话解释判断。"}
         fields["answer"] = {"type": "string", "description": "对用户的直接回复。"}
         description = "提交推导和答复草稿。" if drafting else "提交展开后的完整推导和正式答复。"
+        if author_version in (4, 5, 6, 7):
+            fields["reasoning"]["description"] = (
+                "用 [S1] 引入整句，或用 [S1|逐字片段] 引入该句中唯一的连续原话，结合引文说明判断。")
+            if author_version in (6, 7):
+                description = "提交推导与答复，引句自动展开。读者看到的内容由这两个字段构成。"
+            elif drafting:
+                fields["challenge"] = {"type": "string", "description":
+                    "仅用于定稿前试读。哪些拟写的断言在另一种同样符合原文的情形下会失效？无需额外假设时可留空。"}
+            if author_version == 5:
+                # Keep the tool declaration identical across the cached conversation.
+                description = "用相同的三个字段提交草稿或定稿。是否已写入草稿由工具回执说明。"
+                fields["challenge"] = {"type": "string", "description":
+                    "不交付给读者。哪种符合原文的情形会使某个判断失效？定稿可写如何处理该疑点，无则留空。"}
     elif drafting:
         fields["quotes"] = {"type": "array", "items": {"type": "object",
                             "properties": {"start": text, "end": text}}}
@@ -100,15 +113,25 @@ def _locate(passage, anchor):
     return {"start": left, "end": right, "text": original}
 
 
-def _expand_indexed(body, resolve):
+def _expand_indexed(body, resolve, *, phrases=False):
     """A source tag may introduce an exact quotation already typed by the author."""
     pieces, cursor = [], 0
-    for marker in re.finditer(r"\[S([0-9][^\[\]\n]*)\]", body):
+    pattern = r"\[S([0-9][^\[\]\n]*)\]"
+    if phrases:
+        # An unclosed or nested phrase must not leave a literal control tag in the text.
+        pattern += r"|\[S[0-9]+\|"
+    for marker in re.finditer(pattern, body):
         if marker.start() < cursor:
             continue
+        if marker[1] is None:
+            raise ValueError("reading_invalid_reference")
         pieces.append(body[cursor:marker.start()])
         original = resolve(marker)
         cursor = marker.end()
+        if "|" in marker[1]:
+            # A word or even a single digit can legitimately begin the next clause.
+            pieces.append(original)
+            continue
         start = cursor
         while start < len(body) and body[start] in " \t":
             start += 1
@@ -124,13 +147,50 @@ def _expand_indexed(body, resolve):
     return "".join(pieces)
 
 
-def _quote_index(match, quotes):
-    if not re.fullmatch(r"[0-9]+", match[1]):
+def _quote_index(ref, quotes):
+    if not re.fullmatch(r"[0-9]+", ref):
         raise ValueError("reading_invalid_reference")
-    index = int(match[1])
+    index = int(ref)
     if not 1 <= index <= len(quotes):
         raise ValueError("reading_unknown_quote")
     return index
+
+
+_QUOTES = str.maketrans("“”‘’", "\"\"''")
+
+
+class ReadingPhraseError(ValueError):
+    """Return the exact source sentence to the author without guessing the span."""
+
+    def __init__(self, marker, index, original):
+        super().__init__("reading_phrase_not_unique")
+        self.marker = marker
+        self.sentence = f"[S{index}]"
+        self.original = original
+
+
+def _selection(marker, quotes, excerpts, *, typography=False):
+    """A phrase belongs to exactly one position within the selected sentence."""
+    ref, separator, phrase = marker[1].partition("|")
+    if not separator or excerpts is None:
+        index = _quote_index(marker[1], quotes)
+        return index, quotes[index - 1]["text"]
+    index = _quote_index(ref, quotes)
+    source = quotes[index - 1]
+    line = source["text"]
+    if typography and phrase not in line:
+        # Only straight/curly quote variants preserve 1:1 offsets. An editorial
+        # ellipsis can flank an excerpt; it never joins non-contiguous words.
+        line, phrase = line.translate(_QUOTES), phrase.translate(_QUOTES)
+        if phrase not in line:
+            phrase = re.sub(r"^(?:\.\.\.|…)\s*|\s*(?:\.\.\.|…)$", "", phrase)
+    pos = line.find(phrase)
+    if not phrase.strip() or pos == -1 or line.find(phrase, pos + 1) != -1:
+        raise ReadingPhraseError(marker[0], index, source["text"])
+    start = source["start"] + pos
+    original = source["text"][pos:pos + len(phrase)]
+    excerpts[marker[0]] = {"start": start, "end": start + len(original), "text": original}
+    return index, original
 
 
 def reading_replacement(text, passage, composition):
@@ -142,10 +202,14 @@ def reading_replacement(text, passage, composition):
     _, quotes = index_passage(passage, segmenter=composition.get("segmenter"))
     if composition.get("catalog_sha256") and dialogue_digest(quotes) != composition["catalog_sha256"]:
         raise ValueError("reading_catalog_changed")
-    return _expand_indexed(text, lambda match: quotes[_quote_index(match, quotes) - 1]["text"])
+    excerpts = {} if composition.get("author_version") in (4, 5, 6, 7) else None
+    typography = composition.get("author_version") in (5, 6, 7)
+    return _expand_indexed(text, lambda match: _selection(match, quotes, excerpts, typography=typography)[1],
+                           phrases=excerpts is not None)
 
 
-def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None):
+def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None, excerpts=None,
+                     typography=False):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -154,11 +218,11 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
     mentions = {"reasoning": [], "answer": []}
 
     def insert(match):
-        index = _quote_index(match, quotes)
+        index, original = _selection(match, quotes, excerpts, typography=typography)
         mentions[field].append(index)
         if placements is not None:
-            placements.setdefault(field, {}).setdefault(f"[S{index}]", []).append(_placement(match))
-        return quotes[index - 1]["text"]
+            placements.setdefault(field, {}).setdefault(match[0], []).append(_placement(match))
+        return original
 
     composed = {}
     for field in mentions:
@@ -166,8 +230,10 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
         if not body:
             raise ValueError("reading_missing_channel")
         # Scoped references do not consume bare numbers in arrays or bibliographies.
-        composed[field] = (_expand_indexed(body, insert) if indexed
+        composed[field] = (_expand_indexed(body, insert, phrases=excerpts is not None) if indexed
                            else re.sub(r"\[\[([0-9]+)\]\]", insert, body))
     if not mentions["reasoning"]:
         raise ValueError("reading_unreferenced_reasoning")
+    if "challenge" in submission:
+        composed["challenge"] = submission["challenge"]
     return composed, quotes, mentions

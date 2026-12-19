@@ -114,7 +114,7 @@ def test_answer_fragment_ids_preserve_the_original_list_layout():
 def test_unresolved_reading_issue_follows_the_sentence_after_an_unrelated_answer_edit():
     from lib.contexts.review.domain.answer_delivery import review_document
     from lib.contexts.review.domain.revision_issues import (
-        revisit_issues, unchanged_reading_issues, unchecked_reading_issues,
+        reading_check_targets, revisit_issues, unchanged_reading_issues, unchecked_reading_issues,
     )
     before = {"role": "assistant", "reasoning_content": "一组观察。它必然有效。", "content": "总是有效。"}
     after = {**before, "content": "这组有效。", "reasoning_content": "另有假设。一组观察。它必然有效。"}
@@ -126,6 +126,8 @@ def test_unresolved_reading_issue_follows_the_sentence_after_an_unrelated_answer
     assert prior == [{**concern, "references": ["R1.3"]}]
     checks = [{"claim": "A1.1", "inference": "R1.2"}]
     assert unchecked_reading_issues(current, [], checks, prior) == prior
+    target, = reading_check_targets(current, prior)
+    assert target["field"] == "checks.inference" and target["one_of"] == ["R1.3"]
     checks[0]["inference"] = "R1.3"
     assert not unchecked_reading_issues(current, [{**prior[0], "impact": "resolved"}], checks, prior)
 
@@ -153,7 +155,7 @@ def test_reading_dispute_stays_on_the_actual_claim(impact, recheck, withdraw, ou
         second = bool(exchange)
         if second:
             assert recheck
-            assert json.loads(exchange[-1]["content"])["unresolved"]["reading_issues"] == watch
+            assert json.loads(exchange[-1]["content"])["unresolved"] == {"reading_issues": watch}
             assert exchange[-1]["tool_call_id"] == "first"
         reply = {"role": "assistant", "tool_calls": [{"id": "second" if second else "first"}]}
         capture(request + exchange, reply)
@@ -169,6 +171,52 @@ def test_reading_dispute_stays_on_the_actual_claim(impact, recheck, withdraw, ou
         lambda raw: parse_guided_submission(raw, goal=True), "对照原句", {"score_threshold": .8})
     assert details.get("review_dialogue", {}).get("outcome") == outcome
     assert len(details["leader_turns"]) == (3 if outcome else 1)
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_reading_followup_locates_both_layout_and_surviving_claims_after_revision(complete):
+    from lib.contexts.review.application.review_dialogue import decide_in_conversation
+    from lib.contexts.review.domain.guided_review import parse_guided_submission, review_document
+    from lib.contexts.review.domain.goal_review import goal_example
+    from lib.contexts.review.domain.revision_issues import revisit_issues
+
+    user = {"role": "user", "content": "原文取十个种子的均值。"}
+    before = {"role": "assistant", "reasoning_content": "附加项应注明。",
+              "content": "**结论：取均值。**\n不要逐种子罗列。原文没禁止报告波动范围。附标准差时注明是补充。"}
+    after = {**before, "content": before["content"].replace("不要逐种子罗列", "逐种子罗列属于补充")}
+    current = review_document([user, after])
+    scope = {"impact": "material", "concern": "原文是否禁止额外汇报？",
+             "references": ["R1.1", "A1.3", "A1.4", "A1.5"]}
+    layout = {"impact": "resolved", "concern": "加粗星号是否残留？", "references": ["A1.1", "A1.2"]}
+    revision = {"draft": review_document([user, before]),
+                "decision": {"watch": [scope], "correction": [], "reason": "原文只描述均值。"}}
+    payload = {"candidate": {"turns": current}, "reading_review_version": 2, "linked_reading_repair": 1,
+               "reading_check_targets": 1, "revisit": revisit_issues([revision], current)}
+    request = [{"role": "user", "content": json.dumps(payload)}]
+
+    def submit(key, exchange, capture):
+        check = {"premise": "U1.1", "inference": "R1.1", "claim": "A1.3", "test": "已撤去禁令。"}
+        decision = goal_example(grade(True, reason="加粗成对，汇报范围已修正。", checks=[check]))
+        decision["watch"] = [dict(scope, impact="resolved"), layout]
+        if exchange and complete:
+            decision["checks"].extend([dict(check, claim="A1.1", test="同一行首尾加粗配对。"),
+                                       dict(check, claim="A1.5", test="标准差注明为自行补充，与均值口径相符。")])
+        reply = {"role": "assistant", "tool_calls": [{"id": "second" if exchange else "first"}]}
+        capture(request + exchange, reply)
+        return decision, {}, reply
+
+    _, _, details = decide_in_conversation(["grade"], payload, request, submit,
+        lambda raw: parse_guided_submission(raw, goal=True), "核对分歧", {"score_threshold": .8})
+    first, feedback, second = details["leader_turns"]
+    assert feedback["role"] == "tool" and feedback["tool_call_id"] == first["tool_calls"][0]["id"]
+    conflict = json.loads(feedback["content"])["unresolved"]
+    assert conflict["reading_issues"] == [layout, dict(scope, references=["R1.1", "A1.4", "A1.5"])]
+    assert conflict["reading_check_targets"] == [
+        {"issue": 1, "field": "checks.claim", "one_of": ["A1.1", "A1.2"]},
+        {"issue": 2, "field": "checks.claim", "one_of": ["A1.4", "A1.5"],
+         "if_resolved": {"watch.impact": "resolved", "watch.references": "include_checked_id"}},
+    ]
+    assert details["review_dialogue"]["outcome"] == ("reconsidered" if complete else "unresolved")
 
 
 def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guided):

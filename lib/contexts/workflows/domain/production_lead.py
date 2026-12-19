@@ -96,7 +96,7 @@ def _answer_check(attempt):
 
 def _reading_focus(row, audit):
     composition = (row.get("native_generation") or {}).get("reading_composition") or {}
-    if composition.get("author_version") == 3:
+    if composition.get("author_version") in (3, 4, 5, 6, 7):
         return _reading_revision_focus(row, audit)
     # Older frozen tasks react to review concerns before a revision has been made.
     for attempt in audit["attempts"]:
