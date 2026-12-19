@@ -90,7 +90,7 @@ def guided_schema(turns=()):
 
 
 def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False,
-                       reading_check_targets=False):
+                       reading_check_targets=False, reading_edit_refs=False):
     schema = goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
                          reading_impact=reading_impact, linked_repair=linked_repair)
     if reading_impact and reading_check_targets:
@@ -99,6 +99,18 @@ def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, li
             "material 包括会教错的事实或解释，即使主结论仍然正确。style 只涉及表达。resolved 已用依据排除。")
         fields["checks"]["description"] = (
             "可一起核对多处推断。premise 指向选段中真正提供依据的原句，test 说明该句能支持什么。")
+    if reading_edit_refs and linked_repair:
+        fields = schema["properties"]
+        patch = fields["correction"]["items"]["properties"]
+        patch["anchor"]["description"] = "依据所在的 @U 编号，例如 @U1.2，或逐字原话。"
+        patch["defect"]["description"] = "授权修订的完整一句，例如 @R1.2 或 @A1.3。只改局部时给唯一的逐字片段。"
+        patch["retain"]["description"] = "选区外需保留的一句，例如 @A1.1，或准确片段。无则留空。"
+        fields["checks"]["items"]["properties"]["test"]["description"] = (
+            "原句中最值得核实的具体主张，以及它成立的理由或反例。")
+        # Show the evidence fields before the decision, without changing the saved contract.
+        first = {k: fields[k] for k in ("checks", "watch", "reason") if k in fields}
+        schema["properties"] = {**first, **fields}
+        schema["required"] = list(schema["properties"])
     return schema
 
 
@@ -206,6 +218,35 @@ def _repair_fragments(raw, turns):
         return {}
     return {ref: text.strip() for channel in ("answer", "reasoning")
             for ref, text in turn[channel].items() if text.strip()}
+
+
+def resolve_reading_selection(raw, turns):
+    """Resolve explicit editor selections against this submission, never a previous draft."""
+    if not isinstance(raw, dict) or raw.get("action") != "repair":
+        return raw, {}
+    corrections = raw.get("correction")
+    if not isinstance(corrections, list) or len(corrections) != 1 or not isinstance(corrections[0], dict):
+        return raw, {}
+    patch = corrections[0]
+    turn = patch.get("turn")
+    if type(turn) is not int or not any(t["turn"] == turn for t in turns):
+        return raw, {}
+    selected = {field: value[1:] for field in ("anchor", "defect", "retain")
+                if isinstance(value := patch.get(field), str) and re.fullmatch(r"@[URA][0-9]+\.[0-9]+", value)}
+    if not selected:
+        return raw, {}
+    evidence = {key: text.strip() for t in turns if t["turn"] <= turn
+                for key, text in t["user"].items() if text.strip()}
+    fragments = _repair_fragments(raw, turns)
+    resolved = patch.copy()
+    for field, ref in selected.items():
+        channel = evidence if field == "anchor" else fragments
+        if ref not in channel:
+            raise ValueError("unknown_reading_selection")
+        resolved[field] = channel[ref]
+    if not isinstance(resolved.get("retain"), str) or not resolved["retain"].strip():
+        raise ValueError("reading_selection_requires_retained_text")
+    return {**raw, "correction": [resolved]}, selected
 
 
 def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False,
@@ -325,6 +366,12 @@ def _anchor_source(anchor, users, evidence, facts):
         return "evidence"
 
 
+def _primary_field(observation):
+    ref = observation.get("response_details", {}).get("reading_selection", {}).get("defect")
+    if ref:
+        return "reasoning_content" if ref.startswith("R") else "content"
+
+
 def next_hint(target, row, observation, evidence, *, facts=""):
     """Ground each intervention before showing it to the answering model."""
     check = observation["verdict"]
@@ -349,6 +396,8 @@ def next_hint(target, row, observation, evidence, *, facts=""):
         return None
     hint = {"turn": focus["turn"], "index": index, "origin": origin, "anchor": anchor,
             "preserve": focus["retain"]}
+    if field := _primary_field(observation):
+        hint["primary_field"] = field
     corrections = observation.get("raw_response", {}).get("correction")
     if corrections and corrections[0].get("also_repair"):
         if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
@@ -389,7 +438,7 @@ def returned_reading_scope(attempt):
 
 
 def same_assignment(first, second):
-    return all(first.get(k) == second.get(k) for k in ("passage", "related", "preserve", "index"))
+    return all(first.get(k) == second.get(k) for k in ("passage", "primary_field", "related", "preserve", "index"))
 
 
 def _matches_passage_receipt(attempt, before, after):
@@ -398,6 +447,7 @@ def _matches_passage_receipt(attempt, before, after):
     focus = attempt["observation"]["focus"]
     hint = attempt["hint"]
     if (field not in ("content", "reasoning_content")
+            or hint.get("primary_field") != _primary_field(attempt["observation"])
             or hint["passage"] != focus["defect"] or hint["preserve"] != focus["retain"]
             or edit["before"] != digest(before) or edit["after"] != digest(after)):
         return False

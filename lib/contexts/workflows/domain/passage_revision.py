@@ -45,8 +45,10 @@ def passage_tool(*, allow_expansion=False, related=None, flat=False):
         "parameters": strict_tool_schema(_passage_schema(allow_expansion))}}
 
 
-def _selected_channel(current, quote, related=None):
-    channels = [key for key in ("content", "reasoning_content") if quote in current[key]]
+def _selected_channel(current, hint):
+    quote, related = hint["passage"], hint.get("related")
+    channels = [key for key in ("content", "reasoning_content")
+                if key == hint.get("primary_field", key) and quote in current[key]]
     if related:
         # Identical wording in both fields is unambiguous if the reviewer
         # explicitly selected one copy by ID for the second replacement.
@@ -66,7 +68,7 @@ def _selected_channel(current, quote, related=None):
 def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
     """All earlier decisions stay with the lead. This author sees only its own turn."""
     quote = hint["passage"]
-    channel, position = _selected_channel(current, quote, hint.get("related"))
+    channel, position = _selected_channel(current, hint)
     body = current[channel]
     selection = {"field": channel, "target": quote, "retain": hint["preserve"],
                  "source": hint["origin"], "anchor": hint["anchor"],
@@ -93,9 +95,11 @@ def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
 def apply_selected_passage(current, hint, channel, original, replacement, *, omit_duplicate=False):
     """Replay one exact edit, including any author-proposed adjoining text."""
     target, retain = hint["passage"], hint["preserve"]
+    if "primary_field" in hint and channel != hint["primary_field"]:
+        raise ValueError("passage_selection_ambiguous")
     body = current[channel]
     if original != target:
-        selected, _ = _selected_channel(current, target)
+        selected, _ = _selected_channel(current, hint)
         start = body.find(original)
         if selected != channel or start < 0 or target not in original:
             raise ValueError("passage_expansion_unbound")
@@ -108,7 +112,7 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
         # An empty replacement may remove a second copy and its delimiter, never
         # an expanded passage, the only instance of the text or the whole field.
         if (replacement != "" or original != target or not retain.strip()
-                or _selected_channel(current, original)[0] != channel):
+                or _selected_channel(current, hint)[0] != channel):
             raise ValueError("passage_omission_unbound")
         before, _, after = body.partition(original)
         text = original.strip()
@@ -131,7 +135,7 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
 
 def apply_linked_passages(current, hint, replacements):
     """Bind each replacement to its original field. No partial commit or global rewrite."""
-    primary, _ = _selected_channel(current, hint["passage"], hint["related"])
+    primary, _ = _selected_channel(current, hint)
     selections = {"primary": {"field": "answer" if primary == "content" else "reasoning",
                               "text": hint["passage"]}, **hint["related"]}
     if set(replacements) != set(selections):

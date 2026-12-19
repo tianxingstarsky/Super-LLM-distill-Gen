@@ -123,6 +123,10 @@ class ReviewGuidedAnswer:
             if (goal.get("preservation") and action == "repair" and isinstance(hint["preserve"], str)
                     and hint["preserve"].strip()):
                 hint["passage"] = feedback["focus"]["defect"]
+            elif feedback.get("response_details", {}).get("reading_selection"):
+                # A sentence selection never delegates a full rewrite.
+                stop = "unsubstantiated_guidance"
+                break
             if reassign and ("passage" not in hint or same_assignment(history[-2]["hint"], hint)):
                 stop = "assignment_not_changed"
                 break

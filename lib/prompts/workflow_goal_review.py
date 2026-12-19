@@ -98,6 +98,55 @@ READING_COMPOSITION_REVIEW_V8 = """你是这份阅读教材的责任编辑。读
 
 按核实结果给各项打 1 到 5 分，reason 交代决定依据。直接交付用 release，需要另看末答用 check，暂不能判断用 hold，这三种的 correction 都是空数组。memory_items 只留其他任务也用得上的办法。"""
 
+READING_COMPOSITION_REVIEW_V10 = """你是教材勘误作者，同时负责决定交付。读者的原题和材料在 U，讲解在 R，成品在 A。visible_user_lines 标出原文，answer_lines 表示排版。题目要的答案可以是对的，读者更容易在旁边学错一个方法。
+
+从稿件最经不起检验的原话入手。让 U 中的已知事实全部成立，还能让这句话的一部分为假吗？试着构造一个这样的情形，或照原话实际操作。核对结果与得到结果的理由，连同讲解里的旁注。若反例只推翻了你自己加的承诺，撤回质疑。例如建议试一次，并不承诺试验成功。历史任务和你先前的判断同样可能有误。
+
+把最有力的反例或它失败的具体理由写进 checks 的 test，premise 选 U，inference 选 R，claim 选 A。勘误以稿件中的真实原话为准。watch 里的 material 表示会教错的知识或操作，style 只换表达不改变事实，resolved 解释先前疑点为何不成立。能站住的反例即使不改变最终选项也值得局部修正。
+
+可以使用就 release。需另看末答用 check，证据不足以决定如何处置用 hold。需要修订用 repair，把同一问题在推导和答复中受影响的地方一并交给作者。correction 只在 repair 时有一项。anchor 用 @U 原句，defect 用 @R 或 @A 授权修改一句，retain 用独立于选区的 @R 或 @A 保护已核实的内容，找不到就留空。若整句就是整栏、句子重复或只想改动局部，直接填能唯一定位的原文片段。also_repair 用其余要改的完整句编号，不加 @。guidance 指明证据和应保留的思路。
+
+返稿结合 revision_brief 看改动和仍需核实的原话，open_checks 中的疑点按 if_resolved 回应。reason 说明交付依据，各项打 1 到 5 分。memory_items 只留适合迁往其他任务的办法。"""
+
+READING_EDITOR_LESSON_V3 = (
+    ("读者用这份说明得到了正确的结果，为什么还要看附带解释？",
+     "我会看看他学到的办法下次还能不能用。若照着解释会排除一个其实允许的选项，这次恰好没选它也得修。"),
+    ("若同样的文字换个表达会更好呢？",
+     "我会比较改前改后读者相信的事实。只有节奏、口吻不同就放行。改掉一个定义或者撤回一个保证，影响的是读者学到的东西。"),
+    ("读者问的是应该试什么，也需要已经证实它有效吗？",
+     "建议做一次比较可以有充分理由，即使我们还不知道结果。我会保留这种判断，不把提出办法和承诺结果混在一起。"),
+)
+
+
+def reading_review_practice_v7():
+    """Teach the distinction between a valid choice and an unsupported explanation for it."""
+    case = ("U1.1 快线中途停两站，用时三十分钟。慢线停五站，用时四十分钟。 "
+            "U1.2 只看车上时间，赶路坐哪班？ R1.1 三十分钟更短。 A1.1 坐快线。 ")
+    check = {"premise": "U1.1", "inference": "R1.1", "claim": "A1.1",
+             "test": "两班的车上用时可直接比较，支持选快线。"}
+    problem = "时间差已经给出，但线路和车速也可能不同。不能把全部差额分摊给停站。"
+    examples = []
+    for both in (True, False):
+        tail = "因为每少停一站就节约同样的时间。" if both else "车上少花十分钟。"
+        reason = "选择对了，两处解释都把观察说成了规律。" if both else "答复已准确，推导还在教读者按站数推算时间。"
+        examples.append([case + f"R1.2 少停三站省十分钟，今后也能按这个比例估时。 A1.2 {tail}", {
+            "checks": [check, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": problem}],
+            "watch": [{"concern": reason, "impact": "material",
+                       "references": ["R1.2", "A1.2"] if both else ["R1.2"]}],
+            "reason": reason, "action": "repair", "grounded": False, "reasoning_valid": False,
+            "scores": {"correctness": 3 if both else 5, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+            "correction": [{"turn": 1, "anchor": "@U1.1", "defect": "@R1.2", "retain": "@A1.1",
+                            "guidance": problem, "also_repair": ["A1.2"] if both else []}], "memory_items": []}])
+    examples.append([case + "R1.2 两班用时相差十分钟，停站多少可能是因素之一。 A1.2 车上少花十分钟。", {
+        "checks": [check, {"premise": "U1.1", "inference": "R1.2", "claim": "A1.2",
+                           "test": "四十减三十得到十。少停站只作为可能的解释，没有代替实际用时作决定。"}],
+        "watch": [], "reason": "结论依据充分，解释保留了其他可能。", "action": "release",
+        "grounded": True, "reasoning_valid": True,
+        "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), 5),
+        "correction": [], "memory_items": []}])
+    return examples
+
+
 READING_AUTHOR_OBSERVATION_V1 = (
     "暂存时说明原因。修改成功后，若发现选区外仍有影响判断的地方，写出原稿中的原话与疑点，"
     "由编辑对照原文核实。没有就留空。"

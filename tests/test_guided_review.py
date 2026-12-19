@@ -837,7 +837,55 @@ def test_reading_editor_preserves_the_original_submission_and_uses_the_recorded_
     assert observed["raw_response"] == {**submitted, "correction": [], "reason": "断电在检查之前。"}
 
 
-def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(setup_guided, monkeypatch):
+def test_reading_selection_binds_the_whole_sentence_without_requoting_or_rebuying_it(setup_guided):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+    from lib.prompts.workflow_goal_review import reading_review_practice_v7
+
+    port, first, grades, _ = setup_guided
+    port.recipe["guided_review"]["pairs"] = [["常规示范", grade(True)]]
+    port.recipe["production_lead"] = {"goal": {
+        "conversation": freeze_conversation(None), "review": "复核原稿", "issue_tracking": 1,
+        "reading_composition": {"version": 2, "review": "原句", "editor_version": 2, "linked_repair": 1,
+                                "reference_editor": {"review": "按编号选区", "practice": reading_review_practice_v7()}}}}
+    first["messages"] = [{"role": "user", "content": "两班车相差十分钟。能估计每站用时吗？"},
+                         {"role": "assistant", "content": "两班车相差十分钟。每站肯定是五分钟。",
+                          "reasoning_content": "相差十分钟。少停两站，所以每站必省五分钟！"}]
+    submitted = goal_example(grade(False, anchor="@U1.1", defect="@R1.2", retain="@A1.1"), track_issues=True)
+    submitted["watch"] = [{"impact": "material", "references": ["R1.2", "A1.2"], "concern": "归因无据。"}]
+    submitted["correction"][0]["also_repair"] = ["A1.2"]
+    grades.append(submitted)
+    observed = port.review_once("sft", first, {"source_kind": "learner_visible_excerpt",
+                                "teacher_evidence": "两班车相差十分钟。"}, "guided_review_v1")
+    assert len(port.submissions) == 1
+    examples = [json.loads(m["tool_calls"][0]["function"]["arguments"])
+                for m in port.submissions[0][1] if m.get("tool_calls")]
+    assert examples and all(list(ex).index("checks") < list(ex).index("action") for ex in examples)
+    assert observed["response_details"]["original_submission"] == submitted
+    assert observed["checkpoint"]["kind"] == "review_observation"
+    assert observed["focus"] == {"turn": 1, "anchor": "两班车相差十分钟。", "retain": "两班车相差十分钟。",
+                                 "defect": "少停两站，所以每站必省五分钟！"}
+    assert observed["raw_response"]["correction"][0]["also_repair"] == ["A1.2"]
+    from lib.contexts.review.domain.guided_review import next_hint
+    assert next_hint("sft", first, observed, {})["primary_field"] == "reasoning_content"
+
+
+def test_reading_selection_cannot_authorize_another_turn_or_use_an_answer_as_evidence():
+    from lib.contexts.review.domain.guided_review import resolve_reading_selection
+
+    turns = [{"turn": t, "user": {f"U{t}.1": "问题"}, "answer": {f"A{t}.1": "结论"},
+              "reasoning": {f"R{t}.1": "说明"}} for t in (1, 2)]
+    for patch in ({"turn": 1, "defect": "@R2.1"}, {"turn": 2, "anchor": "@A2.1"},
+                  {"turn": 1, "anchor": "@U2.1"}, {"turn": 1, "retain": "@U1.1"}):
+        with pytest.raises(ValueError, match="unknown_reading_selection"):
+            resolve_reading_selection({"action": "repair", "correction": [patch]}, turns)
+    with pytest.raises(ValueError, match="reading_selection_requires_retained_text"):
+        resolve_reading_selection({"action": "repair", "correction": [
+            {"turn": 1, "defect": "@R1.1", "retain": ""}]}, turns)
+
+
+@pytest.mark.parametrize("carry_echo", [False, True])
+def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(setup_guided, monkeypatch, carry_echo):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
     from lib.contexts.review.domain.answer_delivery import review_document
@@ -850,6 +898,9 @@ def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(
     submitted = goal_example(grade(True), track_issues=True)
     submitted["checks"][0].pop("turn")
     submitted["watch"] = [{"subject": "R1.1", "impact": "resolved", "concern": "推导已写清先断电。"}]
+    if carry_echo:
+        submitted["watch"][0]["references"] = ["R1.1"]
+        submitted["instruction"] = submitted["scores"]["instruction"]
     response = {"assistant": {"role": "assistant", "content": "", "tool_calls": [
         {"type": "function", "id": "edit-peer", "function": {
             "name": "submit_guided_review", "arguments": json.dumps(submitted)}}]}}
@@ -863,6 +914,8 @@ def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(
                "candidate": {"turns": review_document(messages)}, "reading_peers": [
                    {"source": "linked_check", "references": ["R1.1"]}]}
     practice = {**port.recipe["guided_review"], "issue_tracking": 1}
+    if carry_echo:
+        request["reading_edit_refs"] = 1
     history = [{"role": "user", "content": "对照前稿保留有效解释。"}]
     port.production_lead = SimpleNamespace(review_dialogue=Mock(return_value=history))
     parsed, raw, details = request_guided_review(port, ["test"], "generation", request, practice)
@@ -873,6 +926,20 @@ def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(
     assert "subject" in parameters["properties"]["watch"]["items"]["required"]
     assert raw["watch"][0]["references"] == ["R1.1"]
     assert raw["checks"][0]["claim"] == "A1.1" and details["original_submission"] == submitted
+
+
+def test_reading_wire_keeps_contradictory_fields_visible_to_the_submission_validator():
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.review.domain.guided_review import parse_guided_submission
+    from lib.contexts.review.infrastructure.review_evolution_request import _resolve_reading_turn, _restore_watch_references
+
+    for extra in ({"instruction": 1}, {"safety": True},
+                  {"watch": [{"subject": "R1.1", "references": ["A1.1"], "impact": "resolved", "concern": "不一致"}]}):
+        original = {**goal_example(grade(True), track_issues=True), **extra}
+        turn = _restore_watch_references((original, {}, {}), shared_history=True)
+        raw, _, _ = _resolve_reading_turn(turn, [])
+        with pytest.raises(ValueError, match="invalid_goal_decision"):
+            parse_guided_submission(raw, goal=True)
 
 
 def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):

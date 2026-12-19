@@ -19,6 +19,7 @@ from lib.prompts.workflow_goal_review import (
     READING_COMPOSITION_REVIEW_V8, READING_EDITOR_LESSON_V2, READING_LINKED_AUTHOR_V2,
     READING_AUTHOR_OBSERVATION_V1, READING_SCOPE_RETURN_V1, READING_WATCH_SUBJECT_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
+    READING_COMPOSITION_REVIEW_V10, READING_EDITOR_LESSON_V3, reading_review_practice_v7,
 )
 
 
@@ -73,6 +74,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "author_observation": READING_AUTHOR_OBSERVATION_V1,
                                       "watch_subject": READING_WATCH_SUBJECT_V1,
                                       "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V2],
+                                      "reference_editor": {
+                                          "review": READING_COMPOSITION_REVIEW_V10,
+                                          "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V3],
+                                          "practice": reading_review_practice_v7()},
                                       "check_targets": 1, "peer_review": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
                                       "linked_format": 2,

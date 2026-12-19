@@ -165,6 +165,9 @@ def test_same_claim_in_both_fields_is_disambiguated_by_authorized_reference():
     edited = apply_passage(current, hint, "content", turn, render=render)
     assert edited["reasoning"] == "按题意统计。题中说“三面为红。”"
     assert edited["answer"] == current["content"].replace(TARGET, "共有3个红面。")
+    # Explicitly selecting R1.2 twice must never give the author permission to edit the answer.
+    with pytest.raises(ValueError, match="passage_selection_ambiguous"):
+        apply_passage(current, {**hint, "primary_field": "reasoning_content"}, "content", turn, render=render)
     patch["replacements"]["R1.2"] = "[S99]"
     fn["arguments"] = json.dumps(patch)
     with pytest.raises(ValueError, match="reading_unknown_quote"):

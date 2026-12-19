@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`reference_editor` 和写作示范一样在新建任务时冻结。支持工具的默认阅读评审可以选择原句或精确片段。领导复盘提案和试用中的带教内容不算独立验收证据。
+
 新建 `/goal +cite` 任务时同时冻结写作示范、引文邻句、工作笔记取证范围和返修反馈方式。已有任务使用保存的策略。相关选项与排查见[阅读问答](../../../../docs/architecture/agent-features.md#用原文构建阅读问答)。
 
 `production_lead.freeze_run_options` 为开启示范的默认阅读作者冻结配对的工具练习。阅读专用答复规则只替换新任务的内置默认值。知识题和用户自定义规则不变。验证见 `tests/test_workflow_production_lead.py`。

@@ -89,7 +89,8 @@ def request_guided_review(runtime, key, role, payload, practice):
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
         schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
-                                   linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1)
+                                   linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
+                                   reading_edit_refs=linked and payload.get("reading_edit_refs") == 1)
                 if goal else guided_schema(payload["candidate"]["turns"])),
         parse=parse)
 
@@ -236,8 +237,11 @@ def _practice_messages(system, examples, name):
                 prepared.append({"role": "assistant", "content": judgment, "reasoning_content": ""})
                 continue
             identifier = f"practice_review_{index}"
-            call = {"type": "function", "id": identifier,
-                    "function": {"name": name, "arguments": canonical(judgment)}}
+            # For a reading lesson preserve the author's evidence-before-decision
+            # dialogue. Canonical JSON elsewhere keeps old request prefixes stable.
+            arguments = (json.dumps(judgment, ensure_ascii=False, separators=(",", ":"))
+                         if examples.get("reading_edit_refs") == 1 else canonical(judgment))
+            call = {"type": "function", "id": identifier, "function": {"name": name, "arguments": arguments}}
             prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
             prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})
         prepared.append({"role": "system", "content": examples["closing"]})
@@ -254,16 +258,56 @@ def _subject_tool(tool, instruction):
     return projected
 
 
-def _restore_watch_references(turn):
+def _restore_watch_references(turn, *, shared_history=False):
+    """A retained turn may use either wire spelling of exactly the same subject."""
     raw, details, assistant = turn
     items = raw.get("watch") if isinstance(raw, dict) else None
-    if not isinstance(items, list) or not items or not all(
-            isinstance(item, dict) and set(item) == {"subject", "concern", "impact"}
-            and isinstance(item["subject"], str) for item in items):
+    if not isinstance(items, list) or not items:
         return turn
-    watch = [{"concern": item["concern"], "references": [item["subject"]], "impact": item["impact"]}
-             for item in items]
+    watch = []
+    for item in items:
+        if not isinstance(item, dict) or "subject" not in item:
+            if not shared_history:
+                return turn
+            watch.append(item)
+            continue
+        subject = item["subject"]
+        if not isinstance(subject, str) or ("references" in item and (
+                not shared_history or item["references"] != [subject])):
+            # Never union two selections, discard a reference or pick a winner.
+            # Leave the conflict to the normal submission check and clarification.
+            return turn
+        normalized = {**item, "references": [subject]}
+        del normalized["subject"]
+        watch.append(normalized)
+    if watch == items:
+        return turn
     return {**raw, "watch": watch}, {**details, "original_submission": raw}, assistant
+
+
+def _resolve_reading_turn(turn, document):
+    """Keep the signed tool call and normalize only explicit, unambiguous values."""
+    from ..domain.guided_review import resolve_reading_selection
+
+    raw, details, assistant = turn
+    try:
+        resolved, selection = resolve_reading_selection(raw, document)
+    except ValueError as error:
+        invalid = ModelJSONError(1)
+        invalid.response_details = {"original_submission": raw, **details}
+        raise invalid from error
+    # Some tool servers echo individual scores alongside the nested object.
+    # Never fill a missing score, convert a value or prefer one conflicting score.
+    scores = raw.get("scores") if isinstance(raw, dict) else None
+    if isinstance(scores, dict):
+        # "reasoning" can also name the rationale, so it isn't an unambiguous score.
+        echoes = {"correctness", "grounding", "instruction", "safety"} & raw.keys()
+        if echoes and all(type(raw[k]) is int and type(scores.get(k)) is int and raw[k] == scores[k] for k in echoes):
+            resolved = {k: v for k, v in resolved.items() if k not in echoes}
+    if resolved is raw:
+        return turn
+    return (resolved, {"original_submission": raw, **details,
+                       **({"reading_selection": selection} if selection else {})}, assistant)
 
 
 def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None):
@@ -290,8 +334,11 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 messages = [*prepared, *exchange[:-1]]
                 turn = (turn[0], turn[1], exchange[-1])
             recover = conversation.get("version") == 2
-            if subject:
-                turn = _restore_watch_references(turn)
+            references = payload.get("reading_edit_refs") == 1
+            if subject or references:
+                turn = _restore_watch_references(turn, shared_history=references)
+            if references:
+                turn = _resolve_reading_turn(turn, payload["candidate"]["turns"])
             if recover and payload.get("reading_editor_version") == 2:
                 original, details, assistant = turn
                 # These decisions cannot authorize an edit. Do not guess a missing

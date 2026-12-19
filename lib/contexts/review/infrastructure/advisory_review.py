@@ -114,10 +114,17 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     examples["system"] = reading["review"]
                 else:
                     examples["system"] += reading["review"]
+                editor = reading
+                if (payload.get("reading_editor_version") == 2 and reading.get("reference_editor")
+                        and uses_review_tools(runtime.client(role, stage="review"))):
+                    editor = reading["reference_editor"]
+                    payload["reading_edit_refs"] = 1
+                    examples["reading_edit_refs"] = 1
+                    examples["system"] = editor["review"]
                 if examples["pairs"] and not guided.get("custom"):
-                    examples["pairs"] = reading["practice"]
-                    if reading.get("editor_lesson"):
-                        examples["preservation_pairs"] = reading["editor_lesson"]
+                    examples["pairs"] = editor["practice"]
+                    if editor.get("editor_lesson"):
+                        examples["preservation_pairs"] = editor["editor_lesson"]
             payload["submission_contract"] = "goal_review_v1"
             if prior_attempts:
                 skill = goal.get("preservation")
@@ -239,7 +246,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
         if (conversation or details.get("reason_source") == "checks.test" or details.get("empty_correction")
-                or (payload.get("watch_subject") and details.get("original_submission"))):
+                or ((payload.get("watch_subject") or payload.get("reading_edit_refs"))
+                    and details.get("original_submission"))):
             checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
                               checkpoint_sha256=digest(observation_key))
             if conversation and conversation["outcome"] == "unresolved":
