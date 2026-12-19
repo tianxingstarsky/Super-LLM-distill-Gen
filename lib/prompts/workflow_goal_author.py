@@ -70,6 +70,46 @@ READING_TOOL_TEXT_V1 = {
 
 READING_WORKSHOP_OPENING_V1 = "下面是独立练习的工具往来，用来展示原句怎样进入推导。每道题的事实仅在该题内有效。"
 
+READING_COMPOSITION_V10 = """和读者一起解决眼前这件事。先用 write_reading 试答，把拿不准的推断当作可检验的猜想。原文照旧，事情有没有另一种可能？也许一个小例子就能分辨，也许能确定的部分已经足够读者作决定。
+
+用 <q>原话</q> 圈选关键字句，工具会按原文顺序带回它们所在的句子和邻句。看过回执，再用 write_reading 独立成稿。推导展开真正改变判断的地方，写清哪些是原文所述，哪些是自己推得的，哪些还要另查。读者手里只有问题和选段。"""
+
+READING_EVIDENCE_FEEDBACK_V4 = """把拟答和原句连起来看，最容易误读的地方在哪里？用原话能支持的理由解开它，连同有把握的判断一起讲给初读者。现在用 write_reading 交付正文。reasoning 中用 <q>原话</q> 引出实际推导，answer 按用户要求回答全部问题。"""
+
+READING_TOOL_TEXT_V2 = {
+    "description": "第一次提交拟答以便查证。收到原句及相邻语境后，第二次提交完整解答。",
+    "reasoning": "写出判断是怎样得到的。用 <q>原话</q> 原位引入同一句内、在整份选段仅出现一次的连续原文。",
+    "answer": "供读者直接使用的答复，照顾读者提出的各个问题与交付形式。",
+}
+
+READING_WORKSHOP_V2 = (
+    {
+        "text": "Two filing methods were available throughout the trial.\n"
+                "We compared morning and afternoon shifts (18 vs. 12 filings per hour).\n"
+                "Staff also reported a difference between the two filing methods.",
+        "question": "同事说换个登记方式每小时就能多办六件。给我一句能写进简报的话。",
+        "draft": ("每小时差六件。<q>difference between the two filing methods</q> 似乎也能解释差异，数字究竟属于谁？",
+                  "换登记方式有没有六件的收益，要看比较的是哪两组。"),
+        "final": ("数字跟在 <q>morning and afternoon shifts</q> 后，18 减 12 比的是两个班次。首句提到两种登记方式，末句也提到差异，但没有按方式给出各自的办理量。两班即使采用完全相同的方式，仍可能因为客流不同办出这样的件数。这里能报班次差，登记方式有没有贡献还分不开。",
+                  "试点期间早班每小时登记 18 件，下午班 12 件，早班多 6 件。"),
+    },
+    {
+        "text": "只有通过终检的产品可出库。\n两箱产品都已送到终检处。\n送检单丢失后可以补办。",
+        "question": "那两箱都能直接发货了吧？如果单子没了，是不是货肯定也出不去了？",
+        "draft": ("<q>终检处</q>是地点，没看到结果。要分清单子和检验结果。", "现在还不能确认能否发货。"),
+        "final": ("两箱都到了“<q>终检处</q>”，一箱可能已经通过，另一箱还在排队。两种状态都符合送检记录，所以得核实每箱的终检结果。再看“<q>可以补办</q>”，单据遗失有补救办法，补好单子也不会自动让产品合格。",
+                  "先核实两箱是否都通过终检，再安排发货。丢单不意味着一定发不了，可以补办，终检要求仍然有效。"),
+    },
+    {
+        "text": "Rainfall climbed upstream and remained stable downstream.\n"
+                "The downstream station still recorded more rain overall.",
+        "question": "只看变化，该圈哪一站？总量最高的也是它吗？",
+        "draft": ("下游<q>more rain overall</q>说的是总量，两站的变化还要另看。", "下游总量高。"),
+        "final": ("跟各自之前的水平比，上游是 <q>climbed</q>，下游是 <q>remained stable</q>，所以从趋势看上游涨得更明显。总量比的却是两站之间，原文直接给了下游更高。比如上游从 2 升到 3、下游一直是 5 就能同时满足这两点，例中的数只用来说明这种可能。",
+                  "看增幅圈上游，累计雨量最高的却是下游。原文能看出趋势，算不出具体涨了多少。"),
+    },
+)
+
 READING_WORKSHOP_V1 = (
     {
         "text": "The pilot covered only stations with evening service.\nThe number of recorded delays fell by 12% during the pilot.",

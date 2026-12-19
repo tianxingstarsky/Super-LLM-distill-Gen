@@ -98,6 +98,17 @@ READING_COMPOSITION_REVIEW_V8 = """你是这份阅读教材的责任编辑。读
 
 按核实结果给各项打 1 到 5 分，reason 交代决定依据。直接交付用 release，需要另看末答用 check，暂不能判断用 hold，这三种的 correction 都是空数组。memory_items 只留其他任务也用得上的办法。"""
 
+READING_AUTHOR_OBSERVATION_V1 = (
+    "暂存时说明原因。修改成功后，若发现选区外仍有影响判断的地方，写出原稿中的原话与疑点，"
+    "由编辑对照原文核实。没有就留空。"
+)
+
+READING_WATCH_SUBJECT_V1 = (
+    "返稿核查时，watch 每项的 subject 只选当前要判断的那一句，如 R1.2。"
+    "这句话本身在什么条件下成立？用于旁证的其他句子写进 checks。"
+    "若收到 author_observation，那是作者尚待核实的意见。"
+)
+
 READING_SCOPE_RETURN_V1 = (
     "这次没有改动原稿。先核实未能修改的原因。对照原文、前后句和保留项，重新圈定能解决问题的局部范围，"
     "把需要一起改的关联句交给作者。若无需或无法重新委托，暂存分歧。"

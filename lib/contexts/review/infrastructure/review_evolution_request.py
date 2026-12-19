@@ -119,11 +119,15 @@ def _reading_wire(payload):
     return {**payload, "source_evidence": {"visible_user_lines": refs}}
 
 
+def uses_review_tools(client):
+    return (getattr(client, "api_format", None) == "chat"
+            and (getattr(client, "model_info", None) or {}).get("tools") is True
+            and callable(getattr(client, "tool_turn", None)))
+
+
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
     client = runtime.client(role, stage="review")
-    if (getattr(client, "api_format", None) == "chat"
-            and (getattr(client, "model_info", None) or {}).get("tools") is True
-            and callable(getattr(client, "tool_turn", None))):
+    if uses_review_tools(client):
         tool = {"type": "function", "function": {"name": name, "strict": True,
             "description": description, "parameters": schema}}
         if practice:
@@ -240,6 +244,28 @@ def _practice_messages(system, examples, name):
     return prepared
 
 
+def _subject_tool(tool, instruction):
+    """One finding names one subject. The assessment still cites all supporting lines in checks."""
+    projected = deepcopy(tool)
+    watch = projected["function"]["parameters"]["properties"]["watch"]["items"]
+    del watch["properties"]["references"]
+    watch["properties"]["subject"] = {"type": "string", "description": instruction}
+    watch["required"] = list(watch["properties"])
+    return projected
+
+
+def _restore_watch_references(turn):
+    raw, details, assistant = turn
+    items = raw.get("watch") if isinstance(raw, dict) else None
+    if not isinstance(items, list) or not items or not all(
+            isinstance(item, dict) and set(item) == {"subject", "concern", "impact"}
+            and isinstance(item["subject"], str) for item in items):
+        return turn
+    watch = [{"concern": item["concern"], "references": [item["subject"]], "impact": item["impact"]}
+             for item in items]
+    return {**raw, "watch": watch}, {**details, "original_submission": raw}, assistant
+
+
 def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None):
     from lib.contexts.workflows.contracts import apply_open_qa
     name = tool["function"]["name"]
@@ -247,11 +273,13 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
     guided_goal = name == "submit_guided_review" and goal and payload.get("submission_contract") == "goal_review_v1"
     conversation = goal.get("conversation", {})
+    subject = guided_goal and payload.get("watch_subject")
+    wire_tool = _subject_tool(tool, subject) if subject else tool
 
     def submit(call_key, exchange, capture=None):
         messages = [*prepared, *exchange]
         revisions = (payload or {}).get("prior_revisions")
-        turn = _tool_turn(runtime, call_key, role, messages, tool, retain_incomplete, capture=capture,
+        turn = _tool_turn(runtime, call_key, role, messages, wire_tool, retain_incomplete, capture=capture,
                           require_tool=bool(guided_goal and payload.get("linked_reading_repair")
                               and (goal.get("reading_composition") or {}).get("tool_choice") == "required"),
                           edited=bool(revisions and revisions[-1].get("applied_edit")))
@@ -262,6 +290,8 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 messages = [*prepared, *exchange[:-1]]
                 turn = (turn[0], turn[1], exchange[-1])
             recover = conversation.get("version") == 2
+            if subject:
+                turn = _restore_watch_references(turn)
             if recover and payload.get("reading_editor_version") == 2:
                 original, details, assistant = turn
                 # These decisions cannot authorize an edit. Do not guess a missing
@@ -269,7 +299,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 if (isinstance(original, dict) and original.get("action") in ("release", "hold", "check")
                         and "correction" not in original):
                     turn = ({**original, "correction": []},
-                            {**details, "original_submission": original, "empty_correction": True}, assistant)
+                            {"original_submission": original, **details, "empty_correction": True}, assistant)
             if recover:
                 from ..domain.goal_review import partition_repair_memory
                 raw, withheld = partition_repair_memory(turn[0], all_actions=bool(capture),

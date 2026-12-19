@@ -73,9 +73,10 @@ def reading_revision_brief(payload):
         brief["previously_protected"] = retained
     pending = unchanged_reading_issues(payload)
     if pending:
+        targets = reading_check_targets(current, pending, single_subject=bool(payload.get("watch_subject")))
         brief["open_checks"] = [
             {**target, "concern": issue.get("concern") or issue.get("links")}
-            for target, issue in zip(reading_check_targets(current, pending), pending)
+            for target, issue in zip(targets, pending)
         ]
     return brief
 
@@ -86,7 +87,7 @@ def _reading_targets(issue, locations):
     return [ref for ref in refs if ref.startswith("A")] or [ref for ref in refs if ref.startswith("R")]
 
 
-def reading_check_targets(document, issues):
+def reading_check_targets(document, issues, *, single_subject=False):
     """Describe each missing check in the same order as the lead's outstanding issues."""
     locations = _locations(document)
     targets = []
@@ -100,7 +101,9 @@ def reading_check_targets(document, issues):
         unknown = [ref for ref in issue["references"] if ref not in locations]
         if unknown:
             target["unknown_references"] = unknown
-        if issue.get("source") == "linked_check":
+        if single_subject and refs and (issue.get("source") == "linked_check" or issue.get("impact") == "material"):
+            target["if_resolved"] = {"watch.impact": "resolved", "watch.subject": refs[0] if len(refs) == 1 else "one_of"}
+        elif issue.get("source") == "linked_check":
             target["if_resolved"] = {"watch.impact": "resolved", "watch.references": refs}
         elif issue.get("impact") == "material":
             target["if_resolved"] = {"watch.impact": "resolved", "watch.references": "include_checked_id"}

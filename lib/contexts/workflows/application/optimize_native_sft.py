@@ -109,13 +109,18 @@ class OptimizeNativeSft:
             tool = passage_tool(allow_expansion=allow_expansion, related=hint.get("related"), flat=flat)
             instruction_id = (dialogue_digest(["linked_reading", reading["linked_repair"], reading["linked_author"]])
                               if hint.get("related") else skill["sha256"])
+            composition = native.get("reading_composition") or {}
+            report = reading.get("author_observation") if composition.get("version") == 2 else None
+            if report:
+                tool["function"]["parameters"]["properties"]["reason"]["description"] = report
+                instruction_id = dialogue_digest([instruction_id, report])
             turn = self.port.edit_passage([identity, instruction_id], session, messages, tool)
             render = None
-            composition = native.get("reading_composition") or {}
             if composition.get("version") == 2 and reading.get("linked_repair") == 1:
                 render = partial(reading_replacement, passage=author["qa_contract"]["visible_context"],
                                  composition=composition)
-            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render, flat=flat)
+            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render,
+                                 flat=flat, report_observation=bool(report))
         except ValueError as error:
             return {"issue": "passage_revision_unavailable", "reason": str(error)}
         if edit.get("issue"):
@@ -253,4 +258,4 @@ def _replace_dialogue_turn(row, turn, native):
 
 
 def _edit_receipt(edit):
-    return {key: edit[key] for key in ("passage_edit", "author_note") if key in edit}
+    return {key: edit[key] for key in ("passage_edit", "author_note", "author_observation") if key in edit}

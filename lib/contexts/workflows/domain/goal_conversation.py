@@ -60,6 +60,8 @@ def _outcome(attempt, revised, stop):
     result = {"case_outcome": "returned_for_revision" if revised else stop}
     if revised and (edit := attempt.get("revision", {}).get("passage_edit")):
         result["applied_edit"] = edit
+        if observation := attempt["revision"].get("author_observation"):
+            result["author_observation"] = observation
     if delivery := attempt.get("delivery"):
         # This observation came from a separate blind check, not a call by the lead.
         result["delivery"] = {key: delivery[key] for key in ("status", "passed", "raw_response")

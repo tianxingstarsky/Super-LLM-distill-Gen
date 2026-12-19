@@ -154,7 +154,8 @@ def apply_linked_passages(current, hint, replacements):
                      "replacements": replacements}
 
 
-def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None, flat=False):
+def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None, flat=False,
+                  report_observation=False):
     details = turn.get("response_details") or {}
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
@@ -163,6 +164,13 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
     assistant = turn["assistant"]
     if not isinstance(assistant, dict) or not isinstance(assistant.get("content") or "", str):
         raise ValueError("passage_submission_invalid")
+
+    def applied(updated, receipt, reason):
+        result = {"reasoning": updated["reasoning_content"], "answer": updated["content"], "passage_edit": receipt}
+        if report_observation and reason.strip():
+            result["author_observation"] = {"source": "author", "status": "unverified", "note": reason}
+        return result
+
     if related := hint.get("related"):
         fn = passage_tool(related=related, flat=flat)["function"]
         patch = read_edit_tool({**assistant, "content": ""}, fn["name"], fn["parameters"])
@@ -173,7 +181,7 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
         if render:
             replacements = {ref: render(text) for ref, text in replacements.items()}
         updated, receipt = apply_linked_passages(current, hint, replacements)
-        return {"reasoning": updated["reasoning_content"], "answer": updated["content"], "passage_edit": receipt}
+        return applied(updated, receipt, patch["reason"])
     schema = _passage_schema(allow_expansion)
     # Keep the advertised tool closed. A local engine can append blank form
     # fields on receipt. They carry no edit and cannot supply a missing field.
@@ -187,8 +195,8 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
     omission = allow_expansion and patch["replacement"] == ""
     updated, change = apply_selected_passage(current, hint, channel, original, patch["replacement"],
                                               omit_duplicate=omission)
-    return {"reasoning": updated["reasoning_content"], "answer": updated["content"],
-            "passage_edit": {"field": channel, "before": dialogue_digest(current),
-                             "after": dialogue_digest(updated), "change": change,
-                             **({"omit_duplicate": True} if omission else {}),
-                             **({"expanded_from": hint["passage"]} if original != hint["passage"] else {})}}
+    receipt = {"field": channel, "before": dialogue_digest(current),
+               "after": dialogue_digest(updated), "change": change,
+               **({"omit_duplicate": True} if omission else {}),
+               **({"expanded_from": hint["passage"]} if original != hint["passage"] else {})}
+    return applied(updated, receipt, patch["reason"])

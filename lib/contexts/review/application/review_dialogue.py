@@ -42,7 +42,8 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                 if uncovered:
                     conflict = {**(conflict or {}), "reading_issues": uncovered}
                     if not receipt and payload.get("reading_check_targets") == 1:
-                        conflict["reading_check_targets"] = reading_check_targets(document, uncovered)
+                        conflict["reading_check_targets"] = reading_check_targets(
+                            document, uncovered, single_subject=bool(payload.get("watch_subject")))
             location = source_dispute(payload, assessment)
             if location and (not receipt or (location == receipt.get("location")
                     and assessment["verdict"]["reason"] == receipt.get("reason"))):

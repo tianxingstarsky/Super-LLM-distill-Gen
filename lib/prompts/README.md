@@ -1,6 +1,6 @@
 # 版本化提示词
 
-`/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`。新任务使用 `workflow_goal_author.READING_COMPOSITION_V9`、`READING_EVIDENCE_FEEDBACK_V3`、`READING_RESUBMIT_V6` 和 `workflow_goal_review.READING_COMPOSITION_REVIEW_V8`、`READING_EDITOR_LESSON_V2`。返修多处原句时使用 `READING_LINKED_AUTHOR_V2`，无法落笔时用 `READING_SCOPE_RETURN_V1` 回传原因。`READING_WORKSHOP_V1` 示范怎样圈选原词、对照回执、解释条件并交付完整答复，领导示范包含主结论正确但理由出错的情形。旧任务沿用冻结的引文协议和评审指令。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
+`/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`。新任务使用 `workflow_goal_author.READING_COMPOSITION_V10`、`READING_TOOL_TEXT_V2`、`READING_EVIDENCE_FEEDBACK_V4`、`READING_RESUBMIT_V6` 和 `workflow_goal_review.READING_COMPOSITION_REVIEW_V8`、`READING_EDITOR_LESSON_V2`。返修多处原句时使用 `READING_LINKED_AUTHOR_V2`，无法落笔时用 `READING_SCOPE_RETURN_V1` 回传原因。`READING_WORKSHOP_V2` 示范怎样圈选原词、对照回执、解释条件并交付完整答复，领导示范包含主结论正确但理由出错的情形。只有返修后仍有相关疑点时，支持工具的领导才使用 `READING_WATCH_SUBJECT_V1` 逐条标明核实对象。旧任务沿用冻结的引文协议和评审指令。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
 
 `workflow_goal_review.SOURCE_EDITOR_V4` 供 `/goal +blind-edit` 对照使用。主编在首次看到稿件前留下自己的判断，再打开同一题的推导与回答。判断与改稿回执仅留在编辑会话和审计中。适用范围与成本见[局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。
 

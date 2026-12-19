@@ -3,15 +3,25 @@ from copy import deepcopy
 import json
 
 from ..domain.dialogue import dialogue_digest
-from ..domain.reading_composition import ReadingPhraseError, compose_passages, index_passage, reading_tool
+from ..domain.reading_composition import (
+    ReadingPhraseError, ReadingQuoteConflict, UnmarkedReadingDraft, compose_passages, index_passage, reading_tool,
+)
 
 
-def _evidence_receipt(policy, quotes, excerpts, question):
-    if policy.get("inline_quotes") == 1:
+def _evidence_receipt(policy, quotes, excerpts, question, catalog):
+    if policy.get("evidence_context") == 1:
+        # The author's own wording stays in the prior tool call. Read the
+        # source in document order, including qualifiers outside the selection.
+        if quotes:
+            indices = {int(key) - 1 + delta for key in quotes for delta in (-1, 0, 1)}
+            receipt = {"sentences": [catalog[i]["text"] for i in sorted(indices) if 0 <= i < len(catalog)]}
+        else:
+            receipt = {"sentences": [entry["text"] for entry in catalog], "selection": "unmarked_draft"}
+    elif policy.get("inline_quotes") == 1:
         receipt = {"sentences": [q["text"] for q in quotes.values()]}
     else:
         receipt = {"sentences": {f"[S{k}]": q["text"] for k, q in quotes.items()}}
-    if excerpts:
+    if excerpts and policy.get("evidence_context") != 1:
         receipt["excerpts"] = {key: item["text"] for key, item in excerpts.items()}
     if question:
         receipt["question"] = question
@@ -25,7 +35,7 @@ def reading_workshop(exercises, policy):
     turns = []
     for n, example in enumerate(exercises):
         text, question = example["text"], example["question"]
-        _, catalog = index_passage(text)
+        _, catalog = index_passage(text, segmenter=policy.get("segmenter") if policy.get("evidence_context") else None)
         turns.append({"role": "user", "content": text + "\n\n" + question})
         for phase in ("draft", "final"):
             reasoning, answer = example[phase]
@@ -37,7 +47,7 @@ def reading_workshop(exercises, policy):
             _, _, mentions = compose_passages(proposal, tool, text, catalog, indexed=True, excerpts=spans,
                                                inline_quotes=True)
             selected = {str(i): catalog[i - 1] for field in mentions.values() for i in field}
-            receipt = (_evidence_receipt(policy, selected, spans, question) if phase == "draft"
+            receipt = (_evidence_receipt(policy, selected, spans, question, catalog) if phase == "draft"
                        else {"example": "final"})
             turns.extend([proposal, {"role": "tool", "tool_call_id": key,
                                      "content": json.dumps(receipt, ensure_ascii=False)}])
@@ -79,6 +89,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             audit["issue"] = "reading_source_not_visible"
             return {"reasoning": "", "answer": ""}, {}, audit
         before, _, after = message["content"].partition(passage)
+        visible_question = question if isinstance(question, str) and question.strip() and (
+            question in before or question in after) else None
         if policy.get("inline_quotes") == 1:
             audit["inline_quotes"] = 1
         else:
@@ -153,6 +165,15 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 if quotes is None else "终稿未写入。请使用草稿回执中存在的编号，保留推导里的实文依据和完整答复。")}
             if isinstance(error, ReadingPhraseError) and author_version == 7:
                 feedback.update(marker=error.marker, sentence=error.sentence, original=error.original)
+            if isinstance(error, ReadingQuoteConflict) and policy.get("evidence_context") == 1:
+                feedback.update(marker=error.marker, alternatives=error.alternatives)
+            if (isinstance(error, UnmarkedReadingDraft) and drafting and policy.get("evidence_context") == 1
+                    and 0 < len(passage) <= policy.get("draft_lookup_chars", 0) and quotes):
+                # Return the actual short passage. No spans are credited to the notes.
+                # A missing or malformed quotation in the final still requires resubmission.
+                audit["draft"] = error.notes
+                record["lookup"] = "visible_passage"
+                feedback = _evidence_receipt(policy, {}, {}, visible_question, quotes)
         else:
             record["mentions"] = usage
             if excerpts:
@@ -173,8 +194,7 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             if indexed and policy.get("evidence_receipt") == 1:
                 # The original tool call already contains the author's working notes.
                 # A tool can attest to source text, never to an inference in the notes.
-                visible = isinstance(question, str) and question.strip() and (question in before or question in after)
-                feedback = _evidence_receipt(policy, audit["quotes"], excerpts, question if visible else None)
+                feedback = _evidence_receipt(policy, audit["quotes"], excerpts, visible_question, quotes)
             elif author_version in (6, 7):
                 # Return exactly what the reader would see, including punctuation at
                 # quote boundaries. The numbered excerpt is still in the original turn.

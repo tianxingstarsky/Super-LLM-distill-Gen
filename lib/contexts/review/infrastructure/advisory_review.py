@@ -12,6 +12,7 @@ from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
 from ..domain.control_text_suggestions import build_control_text_review_context
 from .control_text_suggestions import request_with_control_suggestions
+from .review_evolution_request import uses_review_tools
 
 
 def _safe_error(error, fallback):
@@ -64,10 +65,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     dialogue_tool = pair_tool = False
     if ((not guided and target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
             or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
-        client = runtime.client(role, stage="review")
-        tools_enabled = (getattr(client, "api_format", None) == "chat"
-            and (getattr(client, "model_info", None) or {}).get("tools") is True
-            and callable(getattr(client, "tool_turn", None)))
+        tools_enabled = uses_review_tools(runtime.client(role, stage="review"))
         dialogue_tool, pair_tool = tools_enabled and not pair, tools_enabled and pair
         if dialogue_tool:
             payload["submission_contract"] = "dialogue_verdict_flat_v1"
@@ -139,6 +137,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                        if entry.get("scope_return") else {}),
                     **({"applied_edit": entry["revision"]["passage_edit"]}
                        if entry.get("revision", {}).get("passage_edit") else {}),
+                    **({"author_observation": note}
+                       if (note := entry.get("revision", {}).get("author_observation")) else {}),
                 } for entry in prior_attempts]
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
         if payload.get("linked_reading_repair") and reading.get("answer_lines"):
@@ -155,6 +155,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["reading_peers"] = pending
                 if payload.get("reading_editor_version") == 2:
                     from ..domain.revision_issues import reading_revision_brief
+                    if (payload.get("reading_peers") and reading.get("watch_subject")
+                            and uses_review_tools(runtime.client(role, stage="review"))):
+                        payload["watch_subject"] = reading["watch_subject"]
                     payload["revision_brief"] = reading_revision_brief(payload)
         if candidate.get("tools"):
             payload["candidate"]["tools"] = candidate["tools"]
@@ -235,7 +238,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if conversation or details.get("reason_source") == "checks.test" or details.get("empty_correction"):
+        if (conversation or details.get("reason_source") == "checks.test" or details.get("empty_correction")
+                or (payload.get("watch_subject") and details.get("original_submission"))):
             checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
                               checkpoint_sha256=digest(observation_key))
             if conversation and conversation["outcome"] == "unresolved":

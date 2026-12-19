@@ -93,7 +93,62 @@ def reading_tool(*, drafting, indexed=False, author_version=None, tool_text=None
         "strict": True, "parameters": strict_tool_schema({"type": "object", "properties": fields})}}
 
 
-def _locate(passage, anchor):
+class ReadingQuoteConflict(ValueError):
+    """An inline quote has multiple locations. Only the author can select one."""
+
+    def __init__(self, marker, alternatives):
+        super().__init__("reading_ambiguous_anchor")
+        self.marker = marker
+        self.alternatives = alternatives
+
+
+class UnmarkedReadingDraft(ValueError):
+    """A complete pair of working notes can request a lookup, never stand in for a cited final."""
+
+    def __init__(self, notes):
+        super().__init__("reading_unreferenced_reasoning")
+        self.notes = notes
+
+
+def _unique_context(passage, line, pos, phrase):
+    end = pos + len(phrase)
+    for width in (24, 64):
+        left, right = max(line["start"], pos - width), min(line["end"], end + width)
+        before, after = passage[left:pos], passage[end:right]
+        if left > line["start"] and " " in before.rstrip():
+            before = before.partition(" ")[2]
+        if right < line["end"] and " " in after.lstrip():
+            after = after.rpartition(" ")[0]
+        before, after = before.lstrip(), after.rstrip()
+        for text in (before + phrase, phrase + after, before + phrase + after):
+            if text == phrase or "<q>" in text or "</q>" in text:
+                continue
+            # find/rfind also detect overlapping occurrences.
+            if passage.find(text) == passage.rfind(text):
+                return text
+
+
+def _quote_alternatives(passage, catalog, phrase):
+    """Offer bounded verbatim context, including for repeated words in the same sentence."""
+    alternatives = []
+    if len(phrase) > 256:
+        return alternatives
+    # Limit full-passage uniqueness checks even for a single frequently used word.
+    remaining = 8
+    for line in catalog:
+        cursor = line["start"]
+        while (pos := passage.find(phrase, cursor, line["end"])) >= 0:
+            context = _unique_context(passage, line, pos, phrase)
+            if context and context not in alternatives:
+                alternatives.append(context)
+            remaining -= 1
+            if not remaining or len(alternatives) == 4:
+                return alternatives
+            cursor = pos + 1
+    return alternatives
+
+
+def _locate(passage, anchor, *, catalog=None):
     start, end = anchor["start"], anchor["end"]
     if not start.strip() or end and not end.strip():
         raise ValueError("reading_empty_anchor")
@@ -101,6 +156,8 @@ def _locate(passage, anchor):
     if left < 0:
         raise ValueError("reading_missing_anchor")
     if passage.find(start, left + 1) >= 0:
+        if catalog is not None:
+            raise ReadingQuoteConflict(f"<q>{start}</q>", _quote_alternatives(passage, catalog, start))
         raise ValueError("reading_ambiguous_anchor")
     right = left + len(start)
     if end and not start.endswith(end):
@@ -210,7 +267,7 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts):
             continue
         if tag[0] != "</q>" or opening is None:
             raise ValueError("reading_invalid_reference")
-        span = _locate(passage, {"start": body[opening.end():tag.start()], "end": ""})
+        span = _locate(passage, {"start": body[opening.end():tag.start()], "end": ""}, catalog=catalog)
         for number, line in enumerate(catalog, 1):
             if line["start"] <= span["start"] and span["end"] <= line["end"]:
                 mentions.append(number)
@@ -272,6 +329,8 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
                                            literal_brackets=literal_brackets) if indexed
                            else re.sub(r"\[\[([0-9]+)\]\]", insert, body))
     if not mentions["reasoning"]:
+        if inline_quotes and not mentions["answer"]:
+            raise UnmarkedReadingDraft(composed)
         raise ValueError("reading_unreferenced_reasoning")
     if "challenge" in submission:
         composed["challenge"] = submission["challenge"]

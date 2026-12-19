@@ -30,6 +30,29 @@ def test_reading_author_can_quote_verbatim_after_repair_without_copying_source_a
         reading_replacement("<q>[MASK]</q>", passage + "。", receipt)
 
 
+def test_ambiguous_inline_quote_offers_only_verbatim_choices_the_author_can_resubmit():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement
+
+    passage = ("We replace the i-th token with (1) the [MASK] token 80% of the time "
+               "(2) a random token 10% of the time (3) the unchanged i-th token 10% of the time.")
+    marker = "<q>10% of the time</q>"
+    receipt = {"inline_quotes": 1, "source_sha256": dialogue_digest(passage)}
+    with pytest.raises(ReadingQuoteConflict, match="reading_ambiguous_anchor") as conflict:
+        reading_replacement("其中 " + marker + " 保持原样。", passage, receipt)
+    assert conflict.value.marker == marker
+    random, unchanged = conflict.value.alternatives
+    assert "random token 10% of the time" in random
+    assert "unchanged i-th token 10% of the time" in unchanged
+    for choice in conflict.value.alternatives:
+        assert reading_replacement(f"<q>{choice}</q>", passage, receipt) == choice
+
+    repeated = passage + "\n" + passage
+    with pytest.raises(ReadingQuoteConflict) as conflict:
+        reading_replacement(marker, repeated, dict(receipt, source_sha256=dialogue_digest(repeated)))
+    assert not conflict.value.alternatives
+
+
 def test_reading_phrase_uses_original_typography_and_cannot_move_or_join_evidence():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import reading_replacement
@@ -108,6 +131,12 @@ def test_linked_reading_correction_is_atomic_and_replays_only_delegated_text():
     fn["arguments"] = json.dumps({"action": "replace", "reason": "", "primary": "雨天耗时未知。",
                                   "R1_2": "不能外推到雨天。"})
     assert apply_passage(before, hint, "content", turn, flat=True) == edited
+    note = "实测样本数量还需核实。"
+    fn["arguments"] = json.dumps({**json.loads(fn["arguments"]), "reason": note})
+    assert apply_passage(before, hint, "content", turn, flat=True) == edited
+    reported = apply_passage(before, hint, "content", turn, flat=True, report_observation=True)
+    assert reported.pop("author_observation") == {"source": "author", "status": "unverified", "note": note}
+    assert reported == edited
     fn["arguments"] = json.dumps({**patch, "replacements": json.dumps(patch["replacements"])})
     with pytest.raises(ValueError, match="invalid_schema"):
         apply_passage(before, hint, "content", turn, flat=True)

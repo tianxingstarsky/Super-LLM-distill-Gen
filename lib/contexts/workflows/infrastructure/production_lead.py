@@ -10,14 +10,14 @@ from ..domain.production_goal import freeze_goal
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
-    PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V9, READING_EVIDENCE_FEEDBACK_V3,
-    READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V1, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V1,
+    PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
+    READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
     READING_COMPOSITION_REVIEW_V8, READING_EDITOR_LESSON_V2, READING_LINKED_AUTHOR_V2,
-    READING_SCOPE_RETURN_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    READING_AUTHOR_OBSERVATION_V1, READING_SCOPE_RETURN_V1, READING_WATCH_SUBJECT_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
 )
 
@@ -59,16 +59,19 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 raise ValueError("invalid_reading_tool_choice")
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
                                   reading_composition={
-                                      "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V9,
-                                      "tool_text": dict(READING_TOOL_TEXT_V1), "inline_quotes": 1,
+                                      "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V10,
+                                      "tool_text": dict(READING_TOOL_TEXT_V2), "inline_quotes": 1, "evidence_context": 1,
+                                      "draft_lookup_chars": 4096,
                                       "evidence_receipt": 1, "quote_retry": READING_QUOTE_RETRY_V1, "serial_drafts": 1,
                                       "tool_choice": choice,
-                                      "resubmit": READING_RESUBMIT_V6, "draft_feedback": READING_EVIDENCE_FEEDBACK_V3,
+                                      "resubmit": READING_RESUBMIT_V6, "draft_feedback": READING_EVIDENCE_FEEDBACK_V4,
                                       "segmenter": "pysbd-0.3.4",
                                       "attention": dict(READING_ATTENTION_V3), "attention_version": 2,
                                       "review": READING_COMPOSITION_REVIEW_V8, "answer_lines": True,
                                       "editor_version": 2,
                                       "scope_return": READING_SCOPE_RETURN_V1,
+                                      "author_observation": READING_AUTHOR_OBSERVATION_V1,
+                                      "watch_subject": READING_WATCH_SUBJECT_V1,
                                       "editor_lesson": [list(pair) for pair in READING_EDITOR_LESSON_V2],
                                       "check_targets": 1, "peer_review": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
@@ -83,7 +86,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                     and "sft" in recipe["native_answer_example_stages"]):
                 reading["author_practice"] = {
                     "opening": READING_WORKSHOP_OPENING_V1,
-                    "turns": [*reading_workshop(READING_WORKSHOP_V1, reading),
+                    "turns": [*reading_workshop(READING_WORKSHOP_V2, reading),
                               {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
                 }
         if source_editor:

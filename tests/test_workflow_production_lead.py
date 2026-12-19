@@ -43,6 +43,11 @@ def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching()
     assert before[:-1] == [first, *turns]
     assert before[-1]["tool_call_id"] == "b"
     assert json.loads(before[-1]["content"]) == {"case_outcome": "returned_for_revision", "applied_edit": edit}
+    note = {"source": "author", "status": "unverified", "note": "下一句的单位也值得核实。"}
+    with_note = {**initial, "revision": {**initial["revision"], "author_observation": note}}
+    follow_up = review_history_messages([with_note])
+    assert follow_up[:-1] == before[:-1] and follow_up[-1]["tool_call_id"] == "b"
+    assert json.loads(follow_up[-1]["content"])["author_observation"] == note
 
     revised = {"role": "user", "content": "检查 8 × 7 = 56。"}
     check = submit("c", "submit_guided_review", '{"action": "check"}')
@@ -1101,6 +1106,39 @@ def test_cited_reading_scopes_builtin_instructions_to_the_actual_route():
         assert "author_practice" not in recipe["production_lead"]["goal"]["reading_composition"]
 
 
+def test_reading_lookup_retains_unmarked_notes_but_only_credits_a_cited_final():
+    from lib.contexts.workflows.application.compose_reading import compose_reading
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    recipe = {"review_repair": {"mode": "auto"}, "targets": ["sft"], "sources": ["page"],
+              "qa_director": {"learning_goal": "document_reading"}}
+    freeze_run_options(recipe, objective="核实范围", reading_composition=True)
+    policy = recipe["production_lead"]["goal"]["reading_composition"]
+    source = "周日只开东门。西门周一开放。"
+    calls = []
+
+    class Author:
+        def reading_attention(self):
+            return None
+
+        def reading_messages(self, task, instruction):
+            return [{"role": "user", "content": source}]
+
+        def reading_turn(self, key, messages, tools):
+            calls.append(messages)
+            notes = ["考虑开门时间。", "可走东门。", "周日“<q>只开东门</q>”，西门还没开。"]
+            args = {"reasoning": notes[len(calls)-1], "answer": "走东门。"}
+            call = {"id": str(len(calls)), "type": "function",
+                    "function": {"name": "write_reading", "arguments": json.dumps(args)}}
+            return {"assistant": {"role": "assistant", "tool_calls": [call]}, "author_session": {}}
+
+    pair, _, audit = compose_reading(Author(), "id", {}, "", source, policy)
+    assert json.loads(calls[1][-1]["content"])["selection"] == "unmarked_draft"
+    assert json.loads(calls[2][-1]["content"])["issue"] == "reading_unreferenced_reasoning"
+    assert audit["draft"]["reasoning"] == "考虑开门时间。" and "mentions" not in audit["turns"][0]
+    assert list(audit["quotes"]) == ["1"] and "只开东门" in pair["reasoning"]
+
+
 def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventing_a_tool_turn():
     from lib.contexts.workflows.application.compose_reading import compose_reading
     from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
@@ -1109,7 +1147,7 @@ def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventi
               "qa_director": {"learning_goal": "document_reading"}}
     freeze_run_options(recipe, objective="核实范围", reading_composition=True)
     policy = recipe["production_lead"]["goal"]["reading_composition"]
-    source = "只有东门周日开放。"
+    source = "试行期间。只有东门周日开放。节假日另行通知。"
     plain = {"role": "assistant", "content": "东门可以进入。"}
     declarations = []
 
@@ -1123,6 +1161,8 @@ def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventi
         def reading_turn(self, key, messages, tools):
             declarations.append(tools)
             if len(declarations) == 2:
+                receipt = json.loads(messages[-1]["content"])
+                assert "".join(receipt["sentences"]) == source and "excerpts" not in receipt
                 return {"assistant": plain}
             if len(declarations) == 3:
                 assert messages[-2:] == [plain, {"role": "system", "content": policy["resubmit"]}]

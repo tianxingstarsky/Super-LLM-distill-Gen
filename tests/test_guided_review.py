@@ -837,6 +837,44 @@ def test_reading_editor_preserves_the_original_submission_and_uses_the_recorded_
     assert observed["raw_response"] == {**submitted, "correction": [], "reason": "断电在检查之前。"}
 
 
+def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(setup_guided, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+
+    port, first, _, _ = setup_guided
+    port.recipe["production_lead"] = {"goal": {"conversation": freeze_conversation(None),
+                                               "verify_decision": "核实保留的推导。"}}
+    port.recipe["review_repair"]["score_threshold"] = .8
+    submitted = goal_example(grade(True), track_issues=True)
+    submitted["checks"][0].pop("turn")
+    submitted["watch"] = [{"subject": "R1.1", "impact": "resolved", "concern": "推导已写清先断电。"}]
+    response = {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+        {"type": "function", "id": "edit-peer", "function": {
+            "name": "submit_guided_review", "arguments": json.dumps(submitted)}}]}}
+    submit = Mock(return_value=response)
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    messages = [*first["messages"][:-1], {"role": "assistant", "content": "断电再检查。",
+                                         "reasoning_content": "维护前必须断电。"}]
+    request = {"submission_contract": "goal_review_v1", "reading_review_version": 2,
+               "reading_editor_version": 2, "linked_reading_repair": 1, "watch_subject": "被核实的原句。",
+               "candidate": {"turns": review_document(messages)}, "reading_peers": [
+                   {"source": "linked_check", "references": ["R1.1"]}]}
+    practice = {**port.recipe["guided_review"], "issue_tracking": 1}
+    history = [{"role": "user", "content": "对照前稿保留有效解释。"}]
+    port.production_lead = SimpleNamespace(review_dialogue=Mock(return_value=history))
+    parsed, raw, details = request_guided_review(port, ["test"], "generation", request, practice)
+    assert submit.call_count == 1 and parsed["action"] == "release"
+    assert port.production_lead.review_dialogue.call_args.args[0] is port.client.return_value
+    assert history[0] in submit.call_args.args[2]
+    parameters = submit.call_args.args[3][0]["function"]["parameters"]
+    assert "subject" in parameters["properties"]["watch"]["items"]["required"]
+    assert raw["watch"][0]["references"] == ["R1.1"]
+    assert raw["checks"][0]["claim"] == "A1.1" and details["original_submission"] == submitted
+
+
 def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):
     from lib.contexts.review.contracts import freeze_guided_review
     from lib.prompts import get, render
