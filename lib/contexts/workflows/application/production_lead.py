@@ -19,6 +19,7 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
     if not frozen:
         raise ValueError("missing_goal_conversation")
     progress = LeadProgress(policy["version"], objective=goal["objective"], conversation=frozen,
+                            reading_attention_version=(goal.get("reading_composition") or {}).get("attention_version"),
                             source_learning=goal.get("source_learning") == 1)
     for target, record in committed_rows:
         progress.observe(target, record)
@@ -107,6 +108,7 @@ class LeadProduction:
         return LeadProgress(self.policy["version"],
             objective=goal.get("objective") if goal.get("version") == 2 else None,
             conversation=goal.get("conversation"),
+            reading_attention_version=(goal.get("reading_composition") or {}).get("attention_version"),
             source_learning=goal.get("source_learning") == 1,
             goals=(self.recipe.get("production") or {}).get("goals"))
 

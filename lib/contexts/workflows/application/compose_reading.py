@@ -6,6 +6,44 @@ from ..domain.dialogue import dialogue_digest
 from ..domain.reading_composition import ReadingPhraseError, compose_passages, index_passage, reading_tool
 
 
+def _evidence_receipt(policy, quotes, excerpts, question):
+    if policy.get("inline_quotes") == 1:
+        receipt = {"sentences": [q["text"] for q in quotes.values()]}
+    else:
+        receipt = {"sentences": {f"[S{k}]": q["text"] for k, q in quotes.items()}}
+    if excerpts:
+        receipt["excerpts"] = {key: item["text"] for key, item in excerpts.items()}
+    if question:
+        receipt["question"] = question
+    return dict(receipt, next_submission="final", message=policy["draft_feedback"])
+
+
+def reading_workshop(exercises, policy):
+    """Build labelled examples with the same evidence lookup used by the actual author."""
+    tool = reading_tool(drafting=True, indexed=True, author_version=policy["author_version"],
+                        tool_text=policy["tool_text"])
+    turns = []
+    for n, example in enumerate(exercises):
+        text, question = example["text"], example["question"]
+        _, catalog = index_passage(text)
+        turns.append({"role": "user", "content": text + "\n\n" + question})
+        for phase in ("draft", "final"):
+            reasoning, answer = example[phase]
+            key = f"example_{n}_{phase}"
+            call = {"id": key, "type": "function", "function": {"name": tool["function"]["name"],
+                    "arguments": json.dumps({"reasoning": reasoning, "answer": answer}, ensure_ascii=False)}}
+            proposal = {"role": "assistant", "content": "", "tool_calls": [call]}
+            spans = {}
+            _, _, mentions = compose_passages(proposal, tool, text, catalog, indexed=True, excerpts=spans,
+                                               inline_quotes=True)
+            selected = {str(i): catalog[i - 1] for field in mentions.values() for i in field}
+            receipt = (_evidence_receipt(policy, selected, spans, question) if phase == "draft"
+                       else {"example": "final"})
+            turns.extend([proposal, {"role": "tool", "tool_call_id": key,
+                                     "content": json.dumps(receipt, ensure_ascii=False)}])
+    return turns
+
+
 def compose_reading(port, identity, task, guidance, passage, policy, *, question=None):
     version = policy["version"]
     if version not in (1, 2):
@@ -22,6 +60,12 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         if signal and (note := policy["attention"].get(signal["signal"])):
             audit["prior_attention"] = signal
             instruction += "\n" + note
+    practice = policy.get("author_practice")
+    if practice and (examples := task.get("native_answer_examples")):
+        # Project practice only into the private author session. Keep the
+        # original boundary between examples and the reader's real question.
+        task = {**task, "native_answer_examples": {**examples, **practice}}
+        audit["practice_sha256"] = dialogue_digest(practice)
     thread = deepcopy(port.reading_messages(task, instruction))
     quotes = None
     if indexed:
@@ -35,7 +79,10 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             audit["issue"] = "reading_source_not_visible"
             return {"reasoning": "", "answer": ""}, {}, audit
         before, _, after = message["content"].partition(passage)
-        message["content"] = before + numbered + after
+        if policy.get("inline_quotes") == 1:
+            audit["inline_quotes"] = 1
+        else:
+            message["content"] = before + numbered + after
         audit["passage_count"] = len(quotes)
         audit["quotes"] = {}
     seen = set()
@@ -46,7 +93,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         if turn == 2 and drafting and author_version == 7:
             # No turn left to finish even if the next draft succeeds.
             break
-        tool = reading_tool(drafting=drafting, indexed=indexed, author_version=author_version)
+        tool = reading_tool(drafting=drafting, indexed=indexed, author_version=author_version,
+                            tool_text=policy.get("tool_text"))
         response = port.reading_turn([identity, f"reading_composition_v{version}", turn], deepcopy(thread), [tool])
         reply = response["assistant"]
         details = response.get("response_details") or {}
@@ -91,10 +139,12 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             pair, located, usage = compose_passages(submission, tool, passage, quotes, indexed=indexed,
                                                    placements=placements, excerpts=excerpts,
                                                    typography=author_version in (5, 6, 7),
-                                                   literal_brackets=audit.get("literal_brackets") == 1)
+                                                   literal_brackets=audit.get("literal_brackets") == 1,
+                                                   inline_quotes=audit.get("inline_quotes") == 1)
         except ValueError as error:
             record["issue"] = str(error)
             feedback = {"issue": str(error), "message": (
+                policy["quote_retry"] if audit.get("inline_quotes") == 1 else
                 "片段没有在指定句中唯一定位。对照原文字词和标点，或直接用整句编号引用。"
                 if isinstance(error, ReadingPhraseError) else
                 f"没有写入。请提交 reasoning 和 answer 两个正文。推导里用选段中的标记嵌入原句，可用标记为 [S1] 到 [S{len(quotes)}]。"
@@ -123,12 +173,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             if indexed and policy.get("evidence_receipt") == 1:
                 # The original tool call already contains the author's working notes.
                 # A tool can attest to source text, never to an inference in the notes.
-                feedback = {"sentences": {f"[S{k}]": q["text"] for k, q in audit["quotes"].items()}}
-                if excerpts:
-                    feedback["excerpts"] = {key: item["text"] for key, item in excerpts.items()}
-                if isinstance(question, str) and question.strip() and (question in before or question in after):
-                    feedback["question"] = question
-                feedback.update(next_submission="final", message=policy["draft_feedback"])
+                visible = isinstance(question, str) and question.strip() and (question in before or question in after)
+                feedback = _evidence_receipt(policy, audit["quotes"], excerpts, question if visible else None)
             elif author_version in (6, 7):
                 # Return exactly what the reader would see, including punctuation at
                 # quote boundaries. The numbered excerpt is still in the original turn.

@@ -158,7 +158,8 @@ def _edit_observation(row, attempts):
 class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
-    def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None, source_learning=False):
+    def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None, source_learning=False,
+                 reading_attention_version=None):
         self.version = version
         self.targets = {}
         self.trial = None
@@ -167,6 +168,8 @@ class LeadProgress:
         self.goals = dict(goals or {})
         self.actions = {}
         self.recent = []
+        self._track_reading_attention = reading_attention_version == 2
+        self._pending_reading_attention = None
         self.source_progress = {} if source_learning else None
         self.conversation = GoalConversation(conversation) if conversation else None
         self.edits = {} if (conversation or {}).get("source_edit_feedback") == 1 else None
@@ -176,9 +179,23 @@ class LeadProgress:
 
     def reading_attention(self):
         """Carry a check to the next reading assignment only, never the prior manuscript."""
+        if self._track_reading_attention:
+            return deepcopy(self._pending_reading_attention)
         for episode in reversed(self.recent):
             if episode.get("learning_goal") == "document_reading" and episode["target"] == "sft":
                 return deepcopy(episode.get("reading_attention"))
+
+    def _observe_reading(self, target, route, row, audit):
+        if not self._track_reading_attention:
+            return _reading_focus(row, audit) if audit else None
+        if target != "sft" or route != "document_reading":
+            return None
+        if audit:
+            self._pending_reading_attention = _reading_revision_focus(row, audit)
+            return self._pending_reading_attention
+        # An incomplete draft can have seen the reminder. A skipped assignment cannot.
+        if (row.get("native_generation") or {}).get("reading_composition"):
+            self._pending_reading_attention = None
 
     def snapshot(self):
         state = {"version": self.version, "window": self.window,
@@ -205,6 +222,7 @@ class LeadProgress:
         if source and (audit.get("target") == target or not audit):
             counts = self.source_progress.setdefault(route, {
                 "reviewed": 0, "released": 0, "repaired": 0, "unreviewed": 0})
+            focus = self._observe_reading(target, route, row, audit)
             if self.edits is not None and target == "sft":
                 edit, event = _edit_observation(row, audit.get("attempts", []))
                 if event:
@@ -234,7 +252,7 @@ class LeadProgress:
             counts["reviewed" if path else "unreviewed"] += 1
             counts["released"] += int(eligible and audit["stop"] == "accepted")
             counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
-            if focus := _reading_focus(row, audit):
+            if focus:
                 episode["reading_attention"] = focus
         if eligible and (signal := self._trial_signal(row)):
             episode["improved"] = signal

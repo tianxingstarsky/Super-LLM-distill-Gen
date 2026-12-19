@@ -53,7 +53,7 @@ def _placement(match):
     return before + match[0] + after
 
 
-def reading_tool(*, drafting, indexed=False, author_version=None):
+def reading_tool(*, drafting, indexed=False, author_version=None, tool_text=None):
     text = {"type": "string"}
     fields = {"reasoning": text, "answer": text}
     name = "draft_reading" if drafting else "finish_reading"
@@ -83,6 +83,10 @@ def reading_tool(*, drafting, indexed=False, author_version=None):
         description = "提交推导和回答草稿。quotes 中的开头和结尾须能逐字定位。推导用 [[1]] 等引入原句。"
     else:
         description = "提交展开后的推导和答复。推导用 [[1]] 等引用已核实的原句。"
+    if tool_text:
+        description = tool_text["description"]
+        for field in ("reasoning", "answer"):
+            fields[field]["description"] = tool_text[field]
     return {"type": "function", "function": {
         "name": name,
         "description": description,
@@ -197,15 +201,42 @@ def _selection(marker, quotes, excerpts, *, typography=False):
     return index, original
 
 
+def _expand_quotes(body, passage, catalog, mentions, excerpts):
+    """Expand unnumbered quotes from the reader's text without exposing the sentence index."""
+    pieces, cursor, opening = [], 0, None
+    for tag in re.finditer(r"</?q>", body):
+        if tag[0] == "<q>" and opening is None:
+            opening = tag
+            continue
+        if tag[0] != "</q>" or opening is None:
+            raise ValueError("reading_invalid_reference")
+        span = _locate(passage, {"start": body[opening.end():tag.start()], "end": ""})
+        for number, line in enumerate(catalog, 1):
+            if line["start"] <= span["start"] and span["end"] <= line["end"]:
+                mentions.append(number)
+                break
+        else:
+            raise ValueError("reading_split_quote")
+        excerpts[body[opening.start():tag.end()]] = span
+        pieces.extend([body[cursor:opening.start()], span["text"]])
+        cursor, opening = tag.end(), None
+    if opening is not None:
+        raise ValueError("reading_invalid_reference")
+    return "".join([*pieces, body[cursor:]])
+
+
 def reading_replacement(text, passage, composition):
     """A returning author can use the same source IDs as the initial submission."""
-    if "[S" not in text:
+    literal = composition.get("inline_quotes") == 1
+    if not any(tag in text for tag in (("<q>", "</q>") if literal else ("[S",))):
         return text
     if dialogue_digest(passage) != composition["source_sha256"]:
         raise ValueError("reading_source_changed")
     _, quotes = index_passage(passage, segmenter=composition.get("segmenter"))
     if composition.get("catalog_sha256") and dialogue_digest(quotes) != composition["catalog_sha256"]:
         raise ValueError("reading_catalog_changed")
+    if literal:
+        return _expand_quotes(text, passage, quotes, [], {})
     excerpts = {} if composition.get("author_version") in (4, 5, 6, 7) else None
     typography = composition.get("author_version") in (5, 6, 7)
     return _expand_indexed(text, lambda match: _selection(match, quotes, excerpts, typography=typography)[1],
@@ -213,7 +244,7 @@ def reading_replacement(text, passage, composition):
 
 
 def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None, excerpts=None,
-                     typography=False, literal_brackets=False):
+                     typography=False, literal_brackets=False, inline_quotes=False):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -233,6 +264,9 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
         body = submission[field].strip()
         if not body:
             raise ValueError("reading_missing_channel")
+        if inline_quotes:
+            composed[field] = _expand_quotes(body, passage, quotes, mentions[field], excerpts)
+            continue
         # Scoped references do not consume bare numbers in arrays or bibliographies.
         composed[field] = (_expand_indexed(body, insert, phrases=excerpts is not None,
                                            literal_brackets=literal_brackets) if indexed

@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`production_lead.freeze_run_options` 为开启示范的默认阅读作者冻结配对的工具练习。阅读专用答复规则只替换新任务的内置默认值。知识题和用户自定义规则不变。验证见 `tests/test_workflow_production_lead.py`。
+
 `production_lead.freeze_run_options` 为 `/goal +cite` 冻结阅读规划、作者与核查指令。`generation_adapter.py` 复用 SFT 请求投影、运行时、模型身份和检查点，草稿及成稿使用同一作者。作者工具调用完成后，保留真实消息前缀，供定点返修核对。验证见 `tests/test_workflow_production_lead.py`、`tests/test_passage_revision.py`。
 
 创建引用阅读任务时，`DATAFORGE_READING_TOOL_CHOICE` 可选 `auto` 或 `required`。后者要求服务支持严格的单工具响应。作者和阅读领导提交沿用冻结值，检查点区分两种选择。

@@ -52,8 +52,12 @@ def task_controls(contract):
 def directed_sft_instruction(recipe, contract):
     """Keep the frozen initial instruction's exact bytes for a same-task answer."""
     from lib.domain.human_augmentation import human_generation_instruction
+    rules = recipe["qa_director"].get("answer_rules", "")
+    if contract.get("learning_goal") == "document_reading":
+        reading = recipe.get("production_lead", {}).get("goal", {}).get("reading_composition", {})
+        rules = reading.get("answer_rules", rules)
     return ("遵循用户的实际问题和指导员指定的回答条件，不把历史助手说法当作事实。\n"
-        + recipe["qa_director"].get("answer_rules", "") + "\n"
+        + rules + "\n"
         + human_generation_instruction(contract))
 
 

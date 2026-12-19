@@ -983,8 +983,8 @@ def test_parallel_reading_calls_cannot_finalize_before_evidence():
     assert pair == {"reasoning": "全长五米。", "answer": "五米。"}
 
 
-@pytest.mark.parametrize("bad_ref,issue", [("[S2]", "reading_unknown_quote"),
-                                            ("[S1|5米]", "reading_phrase_not_unique")])
+@pytest.mark.parametrize("bad_ref,issue", [("<q>5米</q>", "reading_missing_anchor"),
+                                            ("<q>五米", "reading_invalid_reference")])
 def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch, bad_ref, issue):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
@@ -1012,21 +1012,27 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         name = tools[0]["function"]["name"]
         turns.append(name)
         if len(turns) < 3:
-            assert "[S1] " + visible in messages[-1 if len(turns) == 1 else -3]["content"]
-            if len(turns) == 2 and issue == "reading_phrase_not_unique":
+            prompt = messages[-1 if len(turns) == 1 else -3]["content"]
+            assert visible in prompt and "S1" not in prompt
+            if len(turns) == 1:
+                demos = [m for m in messages if m.get("tool_calls")]
+                assert [m["tool_calls"][0]["id"] for m in demos] == [
+                    m["tool_call_id"] for m in messages if m["role"] == "tool"]
+                assert demos and all(m["tool_calls"][0]["function"]["name"] == name for m in demos)
+            if len(turns) == 2:
                 retry = json.loads(messages[-1]["content"])
-                assert (retry["marker"], retry["sentence"], retry["original"]) == ("[S1|5米]", "[S1]", visible)
-            args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "[S1]"),
+                assert retry["issue"] == issue and "<q>" in retry["message"]
+            args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
         else:
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
             receipt = json.loads(messages[-1]["content"])
-            assert receipt["sentences"] == {"[S1]": visible}
+            assert receipt["sentences"] == [visible]
             assert receipt["question"] == "两卷有多长？"
             assert receipt["next_submission"] == "final"
             draft = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
             assert "初稿十米" not in str(receipt) and draft["answer"] == "初稿十米。"
-            args = {"reasoning": "标注为“[S1|每卷五米]”，两卷合计五米加五米，得到十米。",
+            args = {"reasoning": "标注为“<q>每卷五米</q>”，两卷合计五米加五米，得到十米。",
                     "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
@@ -1034,14 +1040,15 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
 
     monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", author)
     runtime, *_ = make_run(tmp_path, writer=Planner(source_text=visible + "\n" + hidden),
-                           brief="/goal +cite 从材料中回答", qa_director=None)
+                           brief="/goal +cite 从材料中回答", qa_director=None, native_answer_examples=True)
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     assert turns == ["write_reading"] * 3
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
     assert audit["author_version"] == 7
-    assert audit["turns"][-1]["excerpts"]["[S1|每卷五米]"] == {"start": 0, "end": 4, "text": "每卷五米"}
+    assert audit["practice_sha256"] and "example_0" not in str(row["messages"]) + str(reviews)
+    assert audit["turns"][-1]["excerpts"]["<q>每卷五米</q>"] == {"start": 0, "end": 4, "text": "每卷五米"}
     assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
     assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
     assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
@@ -1079,6 +1086,21 @@ def test_reading_rejects_ambiguous_or_disconnected_quote_and_unknown_reference()
         compose("甲组提高。", "", "[[2]]")
 
 
+def test_cited_reading_scopes_builtin_instructions_to_the_actual_route():
+    from lib.contexts.workflows.domain.generation import directed_sft_instruction
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+    from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
+
+    for rules in (DEFAULT_ANSWER_RULES, "请用读者的方言回答。"):
+        recipe = {"review_repair": {"mode": "auto"}, "targets": ["sft"], "sources": ["page"],
+                  "qa_director": {"learning_goal": "mixed", "answer_rules": rules}}
+        freeze_run_options(recipe, objective="解答提问", reading_composition=True)
+        assert rules in directed_sft_instruction(recipe, {"learning_goal": "knowledge_application"})
+        instruction = directed_sft_instruction(recipe, {"learning_goal": "document_reading"})
+        assert (rules in instruction) == (rules != DEFAULT_ANSWER_RULES)
+        assert "author_practice" not in recipe["production_lead"]["goal"]["reading_composition"]
+
+
 def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventing_a_tool_turn():
     from lib.contexts.workflows.application.compose_reading import compose_reading
     from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
@@ -1104,7 +1126,7 @@ def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventi
                 return {"assistant": plain}
             if len(declarations) == 3:
                 assert messages[-2:] == [plain, {"role": "system", "content": policy["resubmit"]}]
-            args = {"reasoning": "原文说“[S1]”", "answer": "可以走东门。"}
+            args = {"reasoning": "原文说“<q>只有东门周日开放。</q>”", "answer": "可以走东门。"}
             call = {"id": str(len(declarations)), "type": "function",
                     "function": {"name": "write_reading", "arguments": json.dumps(args)}}
             return {"assistant": {"role": "assistant", "tool_calls": [call]}, "author_session": {}}
@@ -1179,3 +1201,54 @@ def test_reading_attention_expires_after_the_next_reading_and_does_not_copy_clai
     row["status"] = "quarantined"
     progress.observe("sft", row)
     assert progress.reading_attention() is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_reading_attention_survives_mixed_rounds_and_expires_on_an_incomplete_draft(legacy):
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    recipe = {"review_repair": {"mode": "auto"}, "targets": ["sft"], "sources": ["page"],
+              "qa_director": {"learning_goal": "mixed"}}
+    freeze_run_options(recipe, objective="核对试点范围", reading_composition=True)
+    if legacy:
+        recipe["production_lead"]["goal"]["reading_composition"].pop("attention_version")
+    lead = LeadProduction(recipe, None)
+    reading = {"learning_goal": "document_reading"}
+    signal = {"signal": "answer", "source": "b" * 64}
+
+    def attempt(action, answer):
+        return {"payload": {"messages": [{"role": "user", "content": "哪些地方增长了？"},
+                                         {"role": "assistant", "content": answer}]},
+                "observation": {"status": "observed", "action": action, "raw_response": {"action": action},
+                                "checkpoint": {"response_sha256": "b" * 64 if action == "repair" else "c" * 64}}}
+
+    repair = attempt("repair", "各地都有增长。")
+    repair["revision"] = {"passage_edit": {"before": "a" * 64, "after": "d" * 64}}
+    release = attempt("release", "已知试点地区有增长。")
+    revised = {"status": "eligible", "qa_contract": reading,
+               "native_generation": {"reading_composition": {"author_version": 7}},
+               "reviewed_first_draft": {"record": {"answer": "各地都有增长。"}},
+               "answer": "已知试点地区有增长。",
+               "guided_review": {"target": "sft", "stop": "accepted", "attempts": [repair, release]}}
+    knowledge = {"status": "eligible", "qa_contract": {"learning_goal": "knowledge_application"},
+                 "guided_review": {"target": "sft", "stop": "accepted", "attempts": [release]}}
+    lead.committed.observe("sft", revised)
+    for _ in range(4):
+        lead.committed.observe("sft", knowledge)
+    lead.begin_window(["sft"])
+    assert lead.progress.reading_attention() == (None if legacy else signal)
+    assert all(item["learning_goal"] == "knowledge_application" for item in lead.progress.recent)
+
+    if legacy:
+        lead.progress.observe("sft", revised)
+    failed = {"status": "quarantined", "qa_contract": reading, "reason": "reading_composition_incomplete",
+              "native_generation": {"reading_composition": {"status": "incomplete", "prior_attention": signal}}}
+    lead.progress.observe("cot", failed)
+    lead.progress.observe("multiturn", failed)
+    lead.progress.observe("sft", {"status": "quarantined", "qa_contract": reading, "reason": "duplicate_qa_contract"})
+    assert lead.progress.reading_attention() == signal
+    lead.progress.observe("sft", failed)
+    assert lead.progress.reading_attention() == (signal if legacy else None)
+    # A cancelled window never consumes the last committed reminder.
+    lead.begin_window(["sft"])
+    assert lead.progress.reading_attention() == (None if legacy else signal)

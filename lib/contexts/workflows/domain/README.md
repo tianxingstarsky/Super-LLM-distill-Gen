@@ -1,6 +1,8 @@
 # 工作流规则
 
-新配方冻结 `literal_brackets=1`，允许引文中出现一层配对的方括号，例如 `[S2|the [MASK] token]`。嵌套来源指令、未闭合标签和找不到的片段仍需重选。起草、定稿和选区返修采用同一规则。验证见 `tests/test_passage_revision.py`。
+新任务冻结 `inline_quotes=1`。`reading_composition.py` 在未编号的可见原文内定位 `<q>原话</q>`。起草、定稿和局部替换均要求原话唯一、连续且在同一句内。编号仅供审计。工具回执中的原句能说明出处，具体解释由领导对照原文核实。验证见 `tests/test_passage_revision.py`。
+
+旧版配方冻结 `literal_brackets=1`，允许引文中出现一层配对的方括号，例如 `[S2|the [MASK] token]`。嵌套来源指令、未闭合标签和找不到的片段仍需重选。起草、定稿和选区返修采用同一规则。验证见 `tests/test_passage_revision.py`。
 
 阅读工具 V7 的 `[S2|逐字片段]` 只在第二句内查找。精确查找失败后可以对照直弯引号、去掉片段两端的省略号再定位，始终回填原文切片。重叠匹配、跨句拼接与内部省略不能靠近似匹配通过。只替换标记，保留短引文之后的正文。无法定位时 `ReadingPhraseError` 携带所选句和原始标记，定稿和返修共用定位逻辑。旧版整句标记照常使用。
 
@@ -19,6 +21,8 @@
 `production_goal.py` 解析可选目标，冻结任务配置，将指导员选中的条件绑定到原文行号。未来的对话规划只提供追问意图。目标动作和近期结果由 `production_lead.LeadProgress` 从各批收据重建。
 
 `production_lead.py` 判断当前正文是否可以提前审核，整理公开算式差异和可试用的核查方向。覆盖统计与复用规则见[跨节点生产调度](../README.md#跨节点生产调度)。
+
+新建 `/goal +cite` 任务冻结 `reading_composition.attention_version=2`。经局部修订、复审放行且交付内容有变化的阅读题，只向下一次阅读起草传递核对方向，用原评审响应的 SHA-256 追溯来源。知识题、多轮和 CoT 投影不消耗这条提醒。按顺序记录下一份阅读 SFT 时更新提醒，已起草但未进入评审的失败稿也会使旧提醒失效。并行起草沿用各自开始时的进度。恢复时从已提交记录重建，旧配方仍从最近四条评审中查找。验证见 `tests/test_workflow_production_lead.py`。
 
 新建 `/goal` 的 `calculator=1` 在首稿与每次返稿调用 `draft_calculations.py`。输入为 `review_document` 的逐轮原文。用 `draft_calculations(turns)` 取得每项原文位置、R/A 编号、计算值和状态。普通算式和 TeX 共用教学计算器的有界有理数运算，`clock_calculations.py` 另核对时刻加减和表格中相邻两行的显式分钟变化。不会执行稿件中的代码。
 

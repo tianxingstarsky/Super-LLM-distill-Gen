@@ -15,6 +15,21 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+def test_reading_author_can_quote_verbatim_after_repair_without_copying_source_addresses():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+
+    passage = "先看 [MASK]。这里的 10% 与另一个 10% 不同。"
+    receipt = {"inline_quotes": 1, "source_sha256": dialogue_digest(passage)}
+    assert reading_replacement("“<q>[MASK]</q>”和“<q>另一个 10%</q>”", passage, receipt) == (
+        "“[MASK]”和“另一个 10%”")
+    for fragment in ("<q>10%</q>", "<q>20%</q>", "<q>这里的 <q>10%</q></q>", "<q>看 [MASK]。这里</q>"):
+        with pytest.raises(ValueError):
+            reading_replacement(fragment, passage, receipt)
+    with pytest.raises(ValueError, match="reading_source_changed"):
+        reading_replacement("<q>[MASK]</q>", passage + "。", receipt)
+
+
 def test_reading_phrase_uses_original_typography_and_cannot_move_or_join_evidence():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import reading_replacement
