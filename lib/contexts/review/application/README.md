@@ -10,6 +10,8 @@
 
 启用 `reading_check_carry=1` 后，`reading_check_targets` 列出待补项，`reading_checks_to_resubmit` 列出上次已回应、再次放行仍须提交的核查。一次追问只接收一份完整决定。领导可以重新判断，调度器不会把两份提交拼成一次放行。
 
+新阅读评审启用 `reading_focus=1` 后，`decide_in_conversation` 依据本次退回的 `unresolved` 选择追问。只有其中的 `calculator` 确有差异才附上复算提示。其他情况使用阅读任务冻结的 `verify_decision`，回到未决原句或提交问题。追问仍共用同一次机会。
+
 `ReviewGuidedAnswer` 负责可选的逐稿引导。它通过已有审核端口保存每一稿、定位有依据的修正点，并在重答后重新检查所有轮次。接入点为 `ReviewCandidate`。批量收尾由 `ReviewGeneratedCollections` 验证收据，不再次调用评审。领域规则见 `../domain/guided_review.py`，回归见 `tests/test_guided_review.py`。
 
 新建自动偏好任务冻结 `preference_review_version=1` 后，`ReviewGeneratedCollections` 把同一来源流的 DPO、ORPO 和 RLAIF 合并为一次审查。每对由 `review_preference_once` 获取一次匿名 A/B 比较，按原标签绑定两份分数和评语。只有优选方向、正例质量、分差和负例依据均符合要求才交付，未决或无效提交保留原记录。生产汇总复用已绑定收据，不能重新购买比较。没有该版本的旧任务仍按原配置审核。

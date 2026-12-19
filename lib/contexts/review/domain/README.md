@@ -1,5 +1,7 @@
 # 审核规则
 
+`review_dialogue.review_field_conflicts` 在阅读工具拒收后根据本次提交协议定位错误字段。反馈只包含路径、规则及允许的字段或预期类型，不能据此补造分数、证据或放行意见。验证见 `tests/test_guided_review.py`。
+
 `guided_review.resolve_reading_selection` 只解释评审主动选中的编号。依据来自本轮或之前的用户原文，主改句和保护句必须属于当前受审轮的推导或答复。编号不授予改写整栏、跨轮修改或动用保护片段的权限。选区仍经普通返修分支验证。
 
 `revision_issues.reading_revision_brief` 在同题返稿时列出本稿新增或改变的句子、旧委托要求保留的片段和当前未决项。旧保留项仅供重新判断，不代表文字仍在本稿，也不授予修改权。核查目标与交付判定使用同一套引用定位。

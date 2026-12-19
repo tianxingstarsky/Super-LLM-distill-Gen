@@ -86,13 +86,20 @@ def request_guided_review(runtime, key, role, payload, practice):
             linked_selections(payload["candidate"]["turns"], raw["correction"][0])
         return parsed
 
+    schema = (goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
+                                 linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
+                                 reading_edit_refs=linked and payload.get("reading_edit_refs") == 1)
+              if goal else guided_schema(payload["candidate"]["turns"]))
+    if linked and payload.get("reading_focus") == 1:
+        fields = schema["properties"]
+        fields["checks"]["description"] = (
+            "每格填一个编号。premise 可指读者的要求或选段中的依据。单独核实旁注时，inference 和 claim "
+            "可以对照一处错误和一处正确表述。test 说明具体差异、反例或核查结果。")
+        fields["watch"]["items"]["properties"]["impact"]["description"] = (
+            "material 包括违反读者明确要求或无依据的断言。style 是读者未要求的个人表达偏好。resolved 已有依据排除。")
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
-        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
-                                   linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
-                                   reading_edit_refs=linked and payload.get("reading_edit_refs") == 1)
-                if goal else guided_schema(payload["candidate"]["turns"])),
-        parse=parse)
+        schema=schema, parse=parse)
 
 
 def _reading_wire(payload):
@@ -285,7 +292,32 @@ def _restore_watch_references(turn, *, shared_history=False):
     return {**raw, "watch": watch}, {**details, "original_submission": raw}, assistant
 
 
-def _resolve_reading_turn(turn, document):
+def _reading_premises(checks, document):
+    """Project a joint citation into the single-ID contract, preserving every premise and the joint test."""
+    if len(document) != 1 or not isinstance(checks, list):
+        return checks, []
+    user = document[0]["user"]
+    expanded, groups = [], []
+    for index, check in enumerate(checks):
+        if (not isinstance(check, dict) or not isinstance(check.get("premise"), str)
+                or not isinstance(check.get("claim"), str) or check["claim"] not in document[0]["answer"]
+                or not isinstance(check.get("inference"), str) or check["inference"] not in document[0]["reasoning"]):
+            # Completion refers to the original check indices. Keep all indices stable on a partial submission.
+            return checks, []
+        premise = check["premise"]
+        if premise not in user:
+            refs = re.split(r"(?:\s*[,、，]\s*|\s+)", premise.strip())
+            if (1 < len(refs) <= len(user) and len(set(refs)) == len(refs)
+                    and all(user.get(ref, "").strip() for ref in refs)):
+                groups.append({"index": index, "premises": refs})
+                expanded.extend({**check, "premise": ref} for ref in refs)
+                continue
+            return checks, []
+        expanded.append(check)
+    return expanded, groups
+
+
+def _resolve_reading_turn(turn, document, *, reading_focus=False):
     """Keep the signed tool call and normalize only explicit, unambiguous values."""
     from ..domain.guided_review import resolve_reading_selection
 
@@ -304,6 +336,18 @@ def _resolve_reading_turn(turn, document):
         echoes = {"correctness", "grounding", "instruction", "safety"} & raw.keys()
         if echoes and all(type(raw[k]) is int and type(scores.get(k)) is int and raw[k] == scores[k] for k in echoes):
             resolved = {k: v for k, v in resolved.items() if k not in echoes}
+    # A local tool server sometimes echoes a blank annotation on each watch.
+    # Keep the original call and let the closed schema reject any actual text.
+    if reading_focus and isinstance(resolved, dict) and isinstance(resolved.get("watch"), list):
+        watch = [{k: v for k, v in item.items() if k != "impact_note" or v != ""}
+                 if isinstance(item, dict) else item for item in resolved["watch"]]
+        if watch != resolved["watch"]:
+            resolved = {**resolved, "watch": watch}
+    if reading_focus and isinstance(resolved, dict):
+        checks, groups = _reading_premises(resolved.get("checks"), document)
+        if groups:
+            resolved = {**resolved, "checks": checks}
+            details = {**details, "reading_premise_groups": groups}
     if resolved is raw:
         return turn
     return (resolved, {"original_submission": raw, **details,
@@ -318,6 +362,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     guided_goal = name == "submit_guided_review" and goal and payload.get("submission_contract") == "goal_review_v1"
     conversation = goal.get("conversation", {})
     subject = guided_goal and payload.get("watch_subject")
+    reading_focus = guided_goal and payload.get("reading_focus") == 1
     wire_tool = _subject_tool(tool, subject) if subject else tool
 
     def submit(call_key, exchange, capture=None):
@@ -338,7 +383,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             if subject or references:
                 turn = _restore_watch_references(turn, shared_history=references)
             if references:
-                turn = _resolve_reading_turn(turn, payload["candidate"]["turns"])
+                turn = _resolve_reading_turn(turn, payload["candidate"]["turns"], reading_focus=reading_focus)
             if recover and payload.get("reading_editor_version") == 2:
                 original, details, assistant = turn
                 # These decisions cannot authorize an edit. Do not guess a missing
@@ -378,8 +423,11 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
 
     if guided_goal and goal.get("verify_decision") and conversation.get("tool_history"):
         from ..application.review_dialogue import decide_in_conversation
+        reading = goal.get("reading_composition") or {}
         return decide_in_conversation(key, payload, prepared, submit, parse, goal["verify_decision"],
-                                      runtime.recipe["review_repair"])
+                                      runtime.recipe["review_repair"],
+                                      reading_question=reading.get("verify_decision") if reading_focus else None,
+                                      reading_schema=tool["function"]["parameters"] if reading_focus else None)
     if parse is None:
         raw, details, _ = submit(key, ())
         return raw, details

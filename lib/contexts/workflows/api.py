@@ -10,6 +10,7 @@ These exports are application interfaces, not a second execution engine.
 """
 from .application.runs import WorkflowRunApplication
 from .application.production_lead import propose_lead_coaching, source_goal_coaching
+from .domain.reading_calibration import compare_reading_reviews
 from .application.edit_source_draft import EditSourceDraft
 from .application.ports import WorkflowRunPort
 from .application.conversation_import import ImportConversations

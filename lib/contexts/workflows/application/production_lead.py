@@ -4,9 +4,10 @@ import json
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from lib.prompts.workflow_goal_review import (
-    LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1, READING_COMPARISON_V1, READING_TRANSFER_V1,
+    LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1, READING_COMPARISON_V1, READING_LESSON_RECALL_V1, READING_TRANSFER_V1,
 )
 from .edit_source_draft import EditSourceDraft
+from ..domain.dialogue import dialogue_digest
 from ..domain.goal_conversation import coaching_messages
 from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
@@ -56,6 +57,8 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
              "turn": {"source": snapshot["digest"], "feedback": transfer, "reflection": response}}
     if blind_reading:
         trial["method"] = "blind_reading_v1"
+        trial["reading_inputs"] = sorted({dialogue_digest([turn["user"] for turn in work])
+                                          for group in works for work in group})
     if goal.get("source_learning") == 1:
         trial["source_route"] = recipe["qa_director"]["learning_goal"]
     return trial
@@ -74,8 +77,11 @@ def source_goal_coaching(recipe, trial, excerpt, *, author_note=""):
         raise ValueError("goal_coaching_excerpt_mismatch")
     # The original evidence and review remain with the parent. Author instructions
     # are independently selected and never inferred from a reviewer's private notes.
+    # The next task receives no comparison packet. A question about "these works"
+    # would invite it to invent context that only existed in the retrospective.
+    feedback = READING_LESSON_RECALL_V1 if trial.get("method") == "blind_reading_v1" else turn["feedback"]
     return {"source_route": route, "turns": [*deepcopy(frozen["coaching"]["turns"]),
-                                            {**turn, "reflection": excerpt}],
+                                            {**turn, "feedback": feedback, "reflection": excerpt}],
             **({"author_note": author_note} if author_note else {})}
 
 

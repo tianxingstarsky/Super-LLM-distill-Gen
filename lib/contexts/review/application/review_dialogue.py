@@ -6,13 +6,14 @@ from lib.contexts.models.contracts import (
 )
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
-from ..domain.review_dialogue import source_dispute
+from ..domain.review_dialogue import review_field_conflicts, source_dispute
 from ..domain.revision_issues import (
     reading_check_followup, reading_check_targets, unchecked_reading_issues, unchanged_reading_issues,
 )
 
 
-def decide_in_conversation(key, payload, prepared, submit, parse, question, config):
+def decide_in_conversation(key, payload, prepared, submit, parse, question, config, *,
+                           reading_question=None, reading_schema=None):
     """Return a conflict to the author of the decision, with the original call and receipt."""
     from ..domain.guided_review import decision_conflict
 
@@ -74,12 +75,17 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                 error.response_details = recorded(details)
                 raise
             conflict = {"submission": str(error.__cause__ or "invalid_submission")}
+            if reading_schema and raw is not None and (fields := review_field_conflicts(reading_schema, raw)):
+                conflict["fields_to_correct"] = fields
         except (ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
             error.response_details = recorded(getattr(error, "response_details", {}))
             raise
 
         # A prose-only reply has no tool id. Never invent a call or a user message.
-        note = canonical({"question": question, "unresolved": conflict})
+        # Preserve the original calculator guidance only when that is the
+        # discrepancy returned to the editor, not merely a feature of the run.
+        followup = reading_question if reading_question and not conflict.get("calculator") else question
+        note = canonical({"question": followup, "unresolved": conflict})
         calls = turns[-1].get("tool_calls") or []
         feedback = [{"role": "tool", "tool_call_id": call["id"], "content": note} for call in calls]
         if not feedback:

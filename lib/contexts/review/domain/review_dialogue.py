@@ -66,6 +66,20 @@ def source_dispute(payload, assessment):
                 "matches": [{"start": i, "text": evidence[i:j]} for i, j in spans]}
 
 
+def review_field_conflicts(schema, submission):
+    """Report the failing slots, never echo the submitted values or reinterpret their meaning."""
+    conflicts = []
+    for error in Draft202012Validator(schema).iter_errors(submission):
+        issue = {"path": error.json_path, "rule": error.validator}
+        if error.validator in {"additionalProperties", "required"}:
+            issue["fields"] = list(error.schema.get("properties", {}))
+        elif error.validator == "type":
+            issue["expected"] = error.validator_value
+        if issue not in conflicts:
+            conflicts.append(issue)
+    return conflicts
+
+
 def missing_review_fields(schema, submission, *, reason_only=False):
     """One field-only completion is possible after a substantive decision. Never infer scores."""
     if not isinstance(submission, dict):

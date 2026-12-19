@@ -40,6 +40,8 @@ flowchart LR
 
 **复盘时模型替先前的判断辩护**　对已有阅读会话，可从 `lib.contexts.workflows.api` 调用 `propose_lead_coaching(recipe, committed_rows, snapshot, reflect, blind_reading=True)`。按已核对的收据提取同题各稿，隐藏先前结论与先后顺序，不同时传入外部评语。一次批次复盘只生成候选经验，仍需在新题上验证。单独检查答案的记录不能证明配套推导已通过。
 
+**新经验看起来减少了误放**　先在两组中重用完全相同的受审首稿。通过工作流 API 调用 `compare_reading_reviews(control, trial, labels, reading_inputs=...)`，前两项是含有评审记录的阅读 SFT 行。用 `guided_review.attempts[0].payload` 的规范 JSON SHA-256 对应独立核对的 `PASS` 或 `REVISE_TEACHER` 标签。相同题目改过推导也算换稿。检查 `undecided` 和 `exported`，未决隔离不能记成查出错误，申请返修也不能证明修后正确。传入各代带教的 `reading_inputs` 以排除已见任务，摘要只能确认完全相同的输入。即使得到 `evaluate_further` 也需扩大验证，不会自动替换当前配置。
+
 **局部改完还有遗漏**　若一项核查同时涉及推导和答复，只改了一处，复审的 `reading_peers` 会列出另一处仍在的原句。领导可以说明该句为何成立或要求定点修订。已改写的近义句仍需语义判断。
 
 **选段里出现两次相同的原话**　例如两个处理分支都写了“占比 10%”。工具返回原标记和能够区分位置的候选原文，作者依据上下文重新选择。若整句也相同，可能没有候选。取证时，短选段内完整但未圈引文的首份拟答可以先作为工作笔记，工具回传整段，记录 `lookup=visible_passage`。工作笔记不计引文命中。定稿仍须单独提交可追溯的引句。分段、出处和语义核实分别承担不同职责。

@@ -17,7 +17,8 @@ def mock_llm_server():
 
 
 def test_blind_reading_coaching_recovers_version_text_without_disclosing_the_release():
-    from lib.contexts.workflows.api import propose_lead_coaching
+    from lib.contexts.workflows.api import propose_lead_coaching, source_goal_coaching
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation
 
     def review(key, answer, action):
@@ -47,10 +48,47 @@ def test_blind_reading_coaching_recovers_version_text_without_disclosing_the_rel
     works, = json.loads(messages[1]["content"])["works"]
     assert {work[0]["answer"] for work in works} == {"甲。乙。", "甲。"}
     assert all(work[0]["reasoning"] == "理由。" and work[0]["user"] == "写一项。" for work in works)
+    assert trial["reading_inputs"] == [dialogue_digest(["写一项。"])]
+    lesson = source_goal_coaching(recipe, trial, "待验证的经验")
+    assert lesson["turns"][0]["feedback"] != trial["turn"]["feedback"]
+    assert "写一项" not in str(lesson) and "待验证的经验" in str(lesson)
     assert not any(k in str(messages) for k in ("release", "repair", "不对新读者公开"))
     with pytest.raises(ValueError, match="blind_reading_requires_unaided_reading"):
         propose_lead_coaching(recipe, rows, thread.snapshot(), requests.append, blind_reading=True, audit_feedback="意见")
     assert len(requests) == 1
+
+
+def test_reading_calibration_pairs_first_manuscripts_and_separates_disputes_from_detection():
+    from lib.contexts.workflows.api import compare_reading_reviews
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+
+    def record(question, decision, reasoning="推导"):
+        payload = {"messages": [{"role": "user", "content": question},
+                                {"role": "assistant", "reasoning_content": reasoning, "content": "相同末答"}]}
+        observation = ({"status": "observed", "action": decision,
+                        "checkpoint": {"candidate_sha256": dialogue_digest(payload)}} if decision else
+                       {"status": "disputed", "checkpoint": {"request_sha256": "dispute"}})
+        return {"qa_contract": {"learning_goal": "document_reading"},
+                "status": "eligible" if decision else "quarantined",
+                "guided_review": {"target": "sft", "stop": "accepted" if decision else "review_disputed",
+                                  "attempts": [{"payload": payload, "observation": observation}]}}
+
+    old = [record("甲", "release"), record("乙", "release")]
+    new = [record("乙", "repair"), record("甲", "release")]
+    good, bad = [dialogue_digest(row["guided_review"]["attempts"][0]["payload"]) for row in old]
+    labels = {good: "PASS", bad: "REVISE_TEACHER"}
+    report = compare_reading_reviews(iter(old), iter(new), labels, reading_inputs=[dialogue_digest(["乙"])])
+    assert report["control"]["false_releases"] == report["improvements"] == report["reused_inputs"] == [bad]
+    assert report["recommendation"] == "keep_baseline" and bad in report["trial"]["exported"]
+    unresolved = compare_reading_reviews(old, [old[0], record("乙", None)], labels)
+    assert not unresolved["improvements"] and unresolved["trial"]["undecided"] == [bad]
+    invalid = record("甲", None)
+    invalid["guided_review"]["attempts"][0]["observation"] = {"status": "invalid", "request_sha256": "receipt"}
+    failed = compare_reading_reviews(old, [invalid, new[0]], labels)
+    assert failed["regressions"] == failed["trial"]["undecided"] == [good]
+    assert failed["recommendation"] == "keep_baseline"
+    with pytest.raises(ValueError, match="same cases"):
+        compare_reading_reviews(old, [old[0], record("乙", "repair", "换过的推导")], labels)
 
 
 def test_reading_history_keeps_decisions_and_edits_without_teaching_unpublished_memory():

@@ -1,5 +1,7 @@
 # 工作流规则
 
+`reading_calibration.compare_reading_reviews` 用首次受审的完整消息摘要配对同稿评审。区分放行、返修、未决和实际交付。外部标注须覆盖每份原稿，工具错误不算发现了内容错误。与声明的带教输入重合时保留基线。验证见 `tests/test_workflow_production_lead.py`。
+
 `reading_composition` 在起草和局部替换时共用冻结的原文定位规则。`goal_conversation.reading_contrasts` 从已保留的评审往来重建读者输入和各稿，按内容去重，排除评语和轮次标签。
 
 `goal_conversation` 用实际工具 ID 回传选区退回原因，标明是作者有异议还是编辑器拒绝写入。新版阅读任务的 `repaired` 只统计至少有一次正文变更的样本，仍可能未放行。

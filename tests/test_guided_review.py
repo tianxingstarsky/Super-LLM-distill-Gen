@@ -94,10 +94,11 @@ def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample()
         return grade(True, reason="用户要的是错例。"), {}, assistant
 
     assessment, _, details = decide_in_conversation(["grade"], payload, request, submit,
-        parse_guided_submission, "核对差异", {"score_threshold": .8})
+        parse_guided_submission, "核对算式", {"score_threshold": .8}, reading_question="核对交付")
     assert assessment["verdict"]["keep"] and details["review_dialogue"]["outcome"] == "reconsidered"
     previous, feedback = submitted[1]
     assert feedback["role"] == "tool" and feedback["tool_call_id"] == previous["tool_calls"][0]["id"]
+    assert json.loads(feedback["content"])["question"] == "核对算式"
     differences = json.loads(feedback["content"])["unresolved"]["calculator"]
     assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
 
@@ -977,6 +978,77 @@ def test_reading_peer_decision_names_one_subject_beside_its_supporting_evidence(
     assert "subject" in parameters["properties"]["watch"]["items"]["required"]
     assert raw["watch"][0]["references"] == ["R1.1"]
     assert raw["checks"][0]["claim"] == "A1.1" and details["original_submission"] == submitted
+
+
+@pytest.mark.parametrize("focus,note", [(True, ""), (True, "另有条件"), (False, "")])
+def test_reading_dispute_targets_an_unchecked_postscript_after_an_empty_watch_echo(
+        setup_guided, monkeypatch, focus, note):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
+    from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+
+    port, _, _, _ = setup_guided
+    port.recipe["production_lead"] = {"goal": {"conversation": freeze_conversation(None),
+        "verify_decision": "核对算式", "reading_composition": {"verify_decision": "核对交付"}}}
+    port.recipe["review_repair"]["score_threshold"] = .8
+    turns = review_document([{"role": "user", "content": "维护前必须断电。只交付一句操作顺序。"},
+        {"role": "assistant", "content": "先断电再检查。附注仅供复核。", "reasoning_content": "断电在检查之前。"}])
+    payload = {"submission_contract": "goal_review_v1", "reading_review_version": 2, "reading_edit_refs": 1,
+               "reading_check_targets": 1, "reading_check_carry": 1, "candidate": {"turns": turns}}
+    if focus:
+        payload["reading_focus"] = 1
+    decision = goal_example(grade(True), track_issues=True)
+    decision["watch"] = [{"concern": "附注是否超出交付范围？", "references": ["A1.2"],
+                          "impact": "resolved", "impact_note": note}]
+    correction = goal_example(grade(False, defect="@A1.2", retain="@A1.1"), track_issues=True)
+    correction["watch"] = [{"concern": "附注也是交付内容。", "references": ["A1.2"], "impact": "material"}]
+    replies = [{"assistant": {"role": "assistant", "content": "", "tool_calls": [
+        {"type": "function", "id": str(i), "function": {"name": "submit_guided_review", "arguments": json.dumps(d)}}]}}
+        for i, d in enumerate([decision, correction])]
+    submit = Mock(side_effect=replies)
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
+    parsed, _, details = request_guided_review(port, ["test"], "generation", payload,
+                                               {**port.recipe["guided_review"], "issue_tracking": 1})
+    assert parsed["action"] == "repair" and submit.call_count == 2
+    first, feedback, _ = details["leader_turns"]
+    assert json.loads(first["tool_calls"][0]["function"]["arguments"]) == decision
+    conflict = json.loads(feedback["content"])
+    assert conflict["question"] == ("核对交付" if focus else "核对算式")
+    if focus and not note:
+        assert details["review_dialogue"]["first_details"]["original_submission"] == decision
+        assert conflict["unresolved"]["reading_check_targets"][0]["one_of"] == ["A1.2"]
+    elif focus:
+        assert conflict["unresolved"]["submission"] == "invalid_goal_decision"
+        assert conflict["unresolved"]["fields_to_correct"] == [
+            # The legacy grade helper also sends a turn number outside the single-turn wire schema.
+            {"path": "$.checks[0]", "rule": "additionalProperties", "fields": ["premise", "inference", "claim", "test"]},
+            {"path": "$.watch[0]", "rule": "additionalProperties", "fields": ["concern", "references", "impact"]}]
+        assert note not in feedback["content"]
+    else:
+        assert conflict["unresolved"] == {"submission": "invalid_goal_decision"}
+
+
+def test_joint_reading_premise_keeps_all_user_lines_and_the_original_test():
+    from lib.contexts.review.infrastructure.review_evolution_request import _resolve_reading_turn
+    from lib.contexts.review.domain.guided_review import evidence_completion_schema
+    from lib.contexts.review.contracts import goal_example
+
+    turns = [{"user": {"U1.1": "代码在仓库甲。", "U1.2": "文档在仓库乙。"},
+              "reasoning": {"R1.1": "取两处才能配齐。"}, "answer": {"A1.1": "分别从甲乙获取。"}}]
+    check = {"premise": "U1.1、U1.2", "inference": "R1.1", "claim": "A1.1", "test": "两处证据合用。"}
+    raw = {**goal_example(grade(True), track_issues=True), "checks": [check]}
+    legacy = _resolve_reading_turn((raw, {}, {}), turns)[0]
+    assert evidence_completion_schema(legacy, turns, {"score_threshold": .8})["required"] == ["check_1_premise"]
+    resolved, audit, _ = _resolve_reading_turn((raw, {}, {}), turns, reading_focus=True)
+    assert evidence_completion_schema(resolved, turns, {"score_threshold": .8}) is None
+    assert resolved["checks"] == [{**check, "premise": ref} for ref in ("U1.1", "U1.2")]
+    assert audit["original_submission"] == raw and raw["checks"][0]["premise"] == "U1.1、U1.2"
+    assert audit["reading_premise_groups"] == [{"index": 0, "premises": ["U1.1", "U1.2"]}]
+    for invalid in ({"premise": "U1.1 U1.3"}, {"premise": "U1.1 或 U1.2"}, {"claim": "A1.9"}):
+        mixed = {**raw, "checks": [check, {**check, **invalid}]}
+        assert _resolve_reading_turn((mixed, {}, {}), turns, reading_focus=True)[0] == mixed
 
 
 def test_reading_wire_keeps_contradictory_fields_visible_to_the_submission_validator():

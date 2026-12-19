@@ -120,6 +120,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 if (payload.get("reading_editor_version") == 2 and reading.get("reference_editor")
                         and uses_review_tools(runtime.client(role, stage="review"))):
                     editor = reading["reference_editor"]
+                    if editor.get("reading_focus") == 1:
+                        payload["reading_focus"] = 1
                     payload["reading_edit_refs"] = 1
                     examples["reading_edit_refs"] = 1
                     examples["system"] = editor["review"]
