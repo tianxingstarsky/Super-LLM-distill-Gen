@@ -30,6 +30,43 @@ def test_reading_author_can_quote_verbatim_after_repair_without_copying_source_a
         reading_replacement("<q>[MASK]</q>", passage + "。", receipt)
 
 
+def test_quote_receipt_keeps_a_whole_caption_and_decodes_one_xml_layer_only_when_needed():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import (
+        compose_passages, index_passage, reading_replacement, reading_tool,
+    )
+
+    caption = "Table 7: Computation speed (sentences per second). Higher is better."
+    source = caption + "\n\nPredict when x > y."
+    legacy = dict(inline_quotes=1, source_sha256=dialogue_digest(source), segmenter="pysbd-0.3.4")
+    receipt = dict(legacy, quote_version=2)
+    _, catalog = index_passage(source, segmenter=legacy["segmenter"])
+    text = f"<q>{caption}</q> 条件是 <q>x &gt; y</q>。"
+    tool = reading_tool(drafting=False, indexed=True, author_version=7)
+    call = {"name": tool["function"]["name"], "arguments": json.dumps({"reasoning": text, "answer": "严格大于。"})}
+    excerpts = {}
+    body, _, used = compose_passages({"role": "assistant", "tool_calls": [{"function": call}]},
+                                    tool, source, catalog, indexed=True, inline_quotes=True,
+                                    excerpts=excerpts, quote_version=2)
+    assert body["reasoning"] == reading_replacement(text, source, receipt) == caption + " 条件是 x > y。"
+    assert used["reasoning"] == [1, 2, 3]
+    assert all(source[s["start"]:s["end"]] == s["text"] for s in excerpts.values())
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        reading_replacement(text, source, legacy)
+    for fragment in ("speed (sentences per second). Higher is better.", source, "x &amp;gt; y", "x &lt; y"):
+        with pytest.raises(ValueError):
+            reading_replacement(f"<q>{fragment}</q>", source, receipt)
+    literal = "x &gt; y 不是 x > y"
+    assert reading_replacement("<q>x &gt; y</q>", literal,
+                               dict(receipt, source_sha256=dialogue_digest(literal))) == "x &gt; y"
+    quoted = 'indirectly “see itself”'
+    marker = '<q>indirectly "see itself"</q>'
+    assert reading_replacement(marker, quoted, dict(receipt, source_sha256=dialogue_digest(quoted))) == quoted
+    ambiguous = quoted + " / " + quoted
+    with pytest.raises(ValueError, match="reading_ambiguous_anchor"):
+        reading_replacement(marker, ambiguous, dict(receipt, source_sha256=dialogue_digest(ambiguous)))
+
+
 def test_ambiguous_inline_quote_offers_only_verbatim_choices_the_author_can_resubmit():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement

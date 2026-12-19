@@ -16,6 +16,43 @@ def mock_llm_server():
     yield  # The director, authors and reviewers are injected.
 
 
+def test_blind_reading_coaching_recovers_version_text_without_disclosing_the_release():
+    from lib.contexts.workflows.api import propose_lead_coaching
+    from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation
+
+    def review(key, answer, action):
+        turn = {"user": {"U1.1": "写一项。"}, "reasoning": {"R1.1": "理由。"},
+                "answer": {"A1.1": "甲", "A1.10": answer, "A1.2": "。"}}
+        request = {"assessment": "guided_review", "reading_review_version": 2, "candidate": {"turns": [turn]},
+                   "production_context": "不对新读者公开"}
+        call = {"id": key, "type": "function", "function": {"name": "submit_guided_review",
+                                                            "arguments": json.dumps({"action": action})}}
+        return {"observation": {"status": "observed", "action": action, "response_details": {
+            "leader_request": {"role": "user", "content": json.dumps(request, sort_keys=True)},
+            "leader_turns": [{"role": "assistant", "content": "", "tool_calls": [call]}]}}}
+
+    frozen = freeze_conversation(None)
+    goal = {"conversation": frozen, "source_learning": 1, "objective": "核实", "reading_composition": {"version": 2}}
+    recipe = {"production_lead": {"version": 2, "goal": goal}, "qa_director": {"learning_goal": "document_reading"}}
+    audit = {"target": "sft", "attempts": [review("x", "乙。", "repair"), review("y", "", "release")],
+             "stop": "accepted"}
+    rows = [("sft", {"guided_review": audit, "status": "eligible"})]
+    thread = GoalConversation(frozen)
+    thread.remember(audit)
+    requests = []
+    trial = propose_lead_coaching(recipe, rows, thread.snapshot(), lambda ms: requests.append(ms) or "待验证的经验",
+                                  blind_reading=True)
+    assert trial["method"] == "blind_reading_v1" and trial["status"] == "trial"
+    messages, = requests
+    works, = json.loads(messages[1]["content"])["works"]
+    assert {work[0]["answer"] for work in works} == {"甲。乙。", "甲。"}
+    assert all(work[0]["reasoning"] == "理由。" and work[0]["user"] == "写一项。" for work in works)
+    assert not any(k in str(messages) for k in ("release", "repair", "不对新读者公开"))
+    with pytest.raises(ValueError, match="blind_reading_requires_unaided_reading"):
+        propose_lead_coaching(recipe, rows, thread.snapshot(), requests.append, blind_reading=True, audit_feedback="意见")
+    assert len(requests) == 1
+
+
 def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching():
     from lib.contexts.workflows.api import propose_lead_coaching
     from lib.contexts.workflows.domain.goal_conversation import (
@@ -988,13 +1025,16 @@ def test_parallel_reading_calls_cannot_finalize_before_evidence():
     assert pair == {"reasoning": "全长五米。", "answer": "五米。"}
 
 
-@pytest.mark.parametrize("bad_ref,issue", [("<q>5米</q>", "reading_missing_anchor"),
-                                            ("<q>五米", "reading_invalid_reference")])
-def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch, bad_ref, issue):
+@pytest.mark.parametrize("bad_ref,issue,writer", [("<q>5米</q>", "reading_missing_anchor", "continue"),
+                                                   ("<q>五米", "reading_invalid_reference", "continue"),
+                                                   ("<q>五米", "reading_invalid_reference", "independent")])
+def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(
+        tmp_path, monkeypatch, bad_ref, issue, writer):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
 
     monkeypatch.setenv("DATAFORGE_READING_TOOL_CHOICE", "required")
+    monkeypatch.setenv("DATAFORGE_READING_WRITER", writer)
     visible = "每卷五米。"
     hidden = "只属于第二节的运输说明。"
     turns, reviews = [], []
@@ -1029,6 +1069,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                 assert retry["issue"] == issue and "<q>" in retry["message"]
             args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
+        elif writer == "independent":
+            assert messages[-2]["role"] == "system" and messages[-1]["role"] == "user"
+            assert "初稿十米" not in str(messages[:-1]) and "取证私有" not in str(messages)
+            notes, reader = messages[-1]["content"].split("\n\n读者原话\n")
+            assert json.loads(notes.split("\n", 1)[1]) == {
+                "evidence": [visible], "proposal": {"reasoning": "我先抓住单位。<q>每卷五米。</q>", "answer": "初稿十米。"}}
+            assert visible in reader and "两卷有多长？" in reader and "初稿十米" not in reader
+            args = {"reasoning": "标注为“<q>每卷五米</q>”，两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
         else:
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
             receipt = json.loads(messages[-1]["content"])
@@ -1041,11 +1089,13 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                     "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
-        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call],
+                              "reasoning_content": "取证私有" if len(turns) == 2 else ""}}
 
     monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", author)
     runtime, *_ = make_run(tmp_path, writer=Planner(source_text=visible + "\n" + hidden),
                            brief="/goal +cite 从材料中回答", qa_director=None, native_answer_examples=True)
+    monkeypatch.delenv("DATAFORGE_READING_WRITER")
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     assert turns == ["write_reading"] * 3
@@ -1064,7 +1114,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert not row["native_generation"]["raw_reasoning_preserved"]
     session = row["native_generation"]["author_session"]
     assert (session["stage"], session["role"]) == ("sft", "generation")
-    assert session["messages"][-1]["tool_call_id"] == "2"
+    if writer == "independent":
+        discovery = audit["handoff"]["discovery"]
+        assert [m["role"] for m in discovery] == ["user", "assistant", "tool", "assistant", "tool"]
+        assert discovery[-2]["reasoning_content"] == "取证私有"
+        assert discovery[-1]["tool_call_id"] == "2"
+        assert "附带笔记" not in str(row["messages"]) + str(reviews)
+    else:
+        assert "handoff" not in audit and session["messages"][-1]["tool_call_id"] == "2"
     assert session["reading_submission"]["tool_calls"][0]["id"] == "3"
     assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米”，两卷合计五米加五米，得到十米。"
     assert row["messages"][-1]["content"] == "两卷一共十米。"

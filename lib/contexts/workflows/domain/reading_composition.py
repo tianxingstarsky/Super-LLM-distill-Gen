@@ -1,5 +1,8 @@
 """Resolve author-selected quotations against the learner's actual passage."""
+from bisect import bisect_left, bisect_right
+from operator import itemgetter
 import re
+from xml.sax.saxutils import unescape
 
 from lib.contexts.review.contracts import review_fragments
 
@@ -258,7 +261,26 @@ def _selection(marker, quotes, excerpts, *, typography=False):
     return index, original
 
 
-def _expand_quotes(body, passage, catalog, mentions, excerpts):
+def _source_spelling(phrase, passage):
+    """Resolve one XML layer and 1:1 quote glyphs, always emitting the actual source spelling."""
+    if phrase in passage:
+        return phrase
+    decoded = unescape(phrase, {"&quot;": '"', "&apos;": "'"})
+    if decoded in passage:
+        return decoded
+    plain = decoded.translate(_QUOTES)
+    if '"' not in plain and "'" not in plain:
+        return decoded
+    normalized = passage.translate(_QUOTES)
+    start = normalized.find(plain)
+    if start < 0:
+        return decoded
+    if normalized.find(plain, start + 1) >= 0:
+        raise ReadingQuoteConflict(f"<q>{phrase}</q>", [])
+    return passage[start:start + len(plain)]
+
+
+def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=1):
     """Expand unnumbered quotes from the reader's text without exposing the sentence index."""
     pieces, cursor, opening = [], 0, None
     for tag in re.finditer(r"</?q>", body):
@@ -267,13 +289,21 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts):
             continue
         if tag[0] != "</q>" or opening is None:
             raise ValueError("reading_invalid_reference")
-        span = _locate(passage, {"start": body[opening.end():tag.start()], "end": ""}, catalog=catalog)
-        for number, line in enumerate(catalog, 1):
-            if line["start"] <= span["start"] and span["end"] <= line["end"]:
-                mentions.append(number)
-                break
-        else:
+        phrase = body[opening.end():tag.start()]
+        if quote_version == 2:
+            phrase = _source_spelling(phrase, passage)
+        span = _locate(passage, {"start": phrase, "end": ""}, catalog=catalog)
+        # _locate already authenticated one unique, verbatim range inside a
+        # paragraph. The sentence index partitions that range for lookup only.
+        first = bisect_right(catalog, span["start"], key=itemgetter("end"))
+        stop = bisect_left(catalog, span["end"], key=itemgetter("start"))
+        if (first >= stop or span["start"] < catalog[first]["start"]
+                or span["end"] > catalog[stop - 1]["end"]):
             raise ValueError("reading_split_quote")
+        if stop - first > 1 and (quote_version != 2 or span["start"] != catalog[first]["start"]
+                                or span["end"] != catalog[stop - 1]["end"]):
+            raise ValueError("reading_split_quote")
+        mentions.extend(range(first + 1, stop + 1))
         excerpts[body[opening.start():tag.end()]] = span
         pieces.extend([body[cursor:opening.start()], span["text"]])
         cursor, opening = tag.end(), None
@@ -293,7 +323,7 @@ def reading_replacement(text, passage, composition):
     if composition.get("catalog_sha256") and dialogue_digest(quotes) != composition["catalog_sha256"]:
         raise ValueError("reading_catalog_changed")
     if literal:
-        return _expand_quotes(text, passage, quotes, [], {})
+        return _expand_quotes(text, passage, quotes, [], {}, quote_version=composition.get("quote_version", 1))
     excerpts = {} if composition.get("author_version") in (4, 5, 6, 7) else None
     typography = composition.get("author_version") in (5, 6, 7)
     return _expand_indexed(text, lambda match: _selection(match, quotes, excerpts, typography=typography)[1],
@@ -301,7 +331,7 @@ def reading_replacement(text, passage, composition):
 
 
 def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placements=None, excerpts=None,
-                     typography=False, literal_brackets=False, inline_quotes=False):
+                     typography=False, literal_brackets=False, inline_quotes=False, quote_version=1):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -322,7 +352,8 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
         if not body:
             raise ValueError("reading_missing_channel")
         if inline_quotes:
-            composed[field] = _expand_quotes(body, passage, quotes, mentions[field], excerpts)
+            composed[field] = _expand_quotes(body, passage, quotes, mentions[field], excerpts,
+                                             quote_version=quote_version)
             continue
         # Scoped references do not consume bare numbers in arrays or bibliographies.
         composed[field] = (_expand_indexed(body, insert, phrases=excerpts is not None,

@@ -108,6 +108,16 @@ def review_history_messages(attempts, *, stop=None, version=2, tool_history=True
     return messages
 
 
+def _reader_turn(turn):
+    # Checkpoints can sort object keys lexically. R1.10 must follow R1.9.
+    visible = {"context": deepcopy(turn["context"])} if turn.get("context") else {}
+    for field in ("user", "reasoning", "answer"):
+        parts = turn[field]
+        refs = sorted(parts, key=lambda key: int(key.rsplit(".", 1)[1]))
+        visible[field] = "".join(parts[ref] for ref in refs)
+    return visible
+
+
 class GoalConversation:
     """One lead thread per goal, rebuilt from ordered receipts. Never nest production_context."""
 
@@ -159,6 +169,27 @@ class GoalConversation:
         return {"taught": self.taught, "seen": self.seen, "retained": len(self.history),
                 **({"recent_failures": list(self.failures)} if self.failures else {}),
                 "digest": _digest(journal)}
+
+    def reading_contrasts(self):
+        """Project only the reader's task and the compared works from retained, paired calls."""
+        groups = []
+        for _, _, exchange in self.history:
+            versions = {}
+            for message in exchange:
+                if message["role"] != "user":
+                    continue
+                try:
+                    request = json.loads(message["content"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if (not isinstance(request, dict) or request.get("assessment") != "guided_review"
+                        or request.get("reading_review_version") != 2):
+                    continue
+                work = [_reader_turn(turn) for turn in request["candidate"]["turns"]]
+                versions[_digest(work)] = work
+            if versions:
+                groups.append([versions[key] for key in sorted(versions)])
+        return groups
 
     def messages(self, frozen, *, available=None):
         messages = coaching_messages(frozen)

@@ -85,6 +85,12 @@ def _recorded_verdict(episode):
     if delivery is not None and delivery.get("status") != "observed":
         return None
     if status == ("accepted", "accepted") and check["keep"]:
+        if (observed.get("response_details") or {}).get("reading_review_version") == 2:
+            # Reading episodes teach the rationale too. A check of the visible
+            # answer alone has a different subject, even when both readers pass.
+            draft = receipt.get("candidate_sha256")
+            if not draft or (delivery or {}).get("checkpoint", {}).get("candidate_sha256") != draft:
+                return None
         # Legacy /goal releases bypassed the independent reader entirely.
         if delivery is None:
             return None if action == "release" else check

@@ -12,6 +12,7 @@ from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
+    READING_WRITER_V1,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
@@ -61,7 +62,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
                                   reading_composition={
                                       "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V10,
-                                      "tool_text": dict(READING_TOOL_TEXT_V2), "inline_quotes": 1, "evidence_context": 1,
+                                      "tool_text": dict(READING_TOOL_TEXT_V2), "inline_quotes": 1, "quote_version": 2,
+                                      "evidence_context": 1,
                                       "draft_lookup_chars": 4096,
                                       "evidence_receipt": 1, "quote_retry": READING_QUOTE_RETRY_V1, "serial_drafts": 1,
                                       "tool_choice": choice,
@@ -85,6 +87,11 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
+            writer = os.environ.get("DATAFORGE_READING_WRITER", "continue").strip().lower()
+            if writer == "independent":
+                reading["independent_writer"] = {"version": 1, "instruction": READING_WRITER_V1}
+            elif writer != "continue":
+                raise ValueError("invalid_reading_writer")
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:
                 reading["answer_rules"] = READING_ANSWER_RULES_V1
             if (recipe.get("native_answer_examples_version") == 4

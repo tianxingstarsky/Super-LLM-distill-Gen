@@ -3,7 +3,9 @@ from copy import deepcopy
 import json
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
-from lib.prompts.workflow_goal_review import LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1
+from lib.prompts.workflow_goal_review import (
+    LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1, READING_COMPARISON_V1, READING_TRANSFER_V1,
+)
 from .edit_source_draft import EditSourceDraft
 from ..domain.goal_conversation import coaching_messages
 from ..domain.draft_calculations import calculator_context
@@ -11,7 +13,7 @@ from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_
 from ..domain.production_goal import supports_goal_plan
 
 
-def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_feedback=None):
+def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_feedback=None, blind_reading=False):
     """Distill one optional trial from ordered, authenticated production receipts."""
     policy = recipe["production_lead"]
     goal = policy.get("goal") or {}
@@ -26,19 +28,32 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
     thread = progress.conversation
     if not (thread.history or progress.edits) or thread.snapshot() != snapshot:
         raise ValueError("goal_conversation_receipts_mismatch")
-    messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *thread.messages(frozen)]
-    if progress.edits:
+    transfer = LEAD_TRANSFER_V1
+    if blind_reading:
+        if audit_feedback or not goal.get("reading_composition") or not goal.get("source_learning"):
+            raise ValueError("blind_reading_requires_unaided_reading")
+        works = thread.reading_contrasts()
+        if not works:
+            raise ValueError("missing_reading_contrasts")
+        transfer = READING_TRANSFER_V1
+        messages = [{"role": "system", "content": READING_COMPARISON_V1},
+                    {"role": "user", "content": json.dumps({"works": works}, ensure_ascii=False)}]
+    else:
+        messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *thread.messages(frozen)]
+    if progress.edits and not blind_reading:
         messages.append({"role": "user", "content": json.dumps(
             {"source_edit_observations": progress.edits}, ensure_ascii=False, sort_keys=True)})
     if audit_feedback:
         # Batch-specific evidence stays in the retrospective, never in future user turns.
         messages.append({"role": "user", "content": "交付后的核查意见，结合原记录重新判断。\n" + audit_feedback})
-    messages.append({"role": "user", "content": LEAD_TRANSFER_V1})
+    messages.append({"role": "user", "content": transfer})
     response = reflect(project_tool_ids(messages))
     if not isinstance(response, str) or not response.strip():
         raise ValueError("empty_lead_coaching")
     trial = {"version": 1, "status": "trial", "parent": frozen["digest"],
-             "turn": {"source": snapshot["digest"], "feedback": LEAD_TRANSFER_V1, "reflection": response}}
+             "turn": {"source": snapshot["digest"], "feedback": transfer, "reflection": response}}
+    if blind_reading:
+        trial["method"] = "blind_reading_v1"
     if goal.get("source_learning") == 1:
         trial["source_route"] = recipe["qa_director"]["learning_goal"]
     return trial

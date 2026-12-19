@@ -111,10 +111,9 @@ def test_review_projection_preserves_raw_record_and_never_fabricates_reasoning(t
     assert record_advisory_review_observation(runtime, "sft", row, app) is None
 
 
-def test_guided_learning_keeps_the_delivery_veto_with_its_own_draft(setup_guided, tmp_path):
+@pytest.fixture
+def guided_feedback(setup_guided, tmp_path):
     from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
-    from lib.contexts.review.application.review_candidate import ReviewCandidate
-    from lib.contexts.review.domain.goal_review import goal_example
     from lib.prompts.workflow_goal_review import REVIEW_GOAL_V1
 
     bank = google_reasoning_bank_application(root=tmp_path, user_key="fixture")
@@ -125,6 +124,15 @@ def test_guided_learning_keeps_the_delivery_veto_with_its_own_draft(setup_guided
     runtime.recipe["guided_review"].update(version=2, delivery="仅核对实际交付", delivery_version="answer-delivery/3")
     runtime.record_advisory_observation = lambda target, row: record_advisory_review_observation(
         runtime, target, row, bank.experience)
+    return bank, runtime, first, grades
+
+
+def test_guided_learning_keeps_the_delivery_veto_with_its_own_draft(guided_feedback, tmp_path):
+    from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
+    from lib.contexts.review.application.review_candidate import ReviewCandidate
+    from lib.contexts.review.domain.goal_review import goal_example
+
+    bank, runtime, first, grades = guided_feedback
     approve = {**goal_example(grade(True)), "action": "check"}
     defect = "正式答复漏了断电。"
     grades.extend([approve, {"checks": [{"turn": 1, "ok": False, "quote": "A1.1", "test": defect}],
@@ -153,6 +161,40 @@ def test_guided_learning_keeps_the_delivery_veto_with_its_own_draft(setup_guided
     assert bank.observed_outcome(legacy) == "failure"
     outcome = bank.learn("reasoning", legacy)
     assert outcome["reason"] == "verdict_without_evidence" and outcome["model_request_receipt"] == []
+
+
+def test_cited_reading_answer_check_cannot_approve_the_reasoning_for_learning(guided_feedback):
+    from lib.contexts.review.application.review_candidate import ReviewCandidate
+    from lib.contexts.review.domain.goal_review import goal_example
+    from test_generation_node_use_cases import ANSWER, TEXT
+
+    bank, runtime, first, grades = guided_feedback
+    runtime.recipe["reading_excerpt_policy_version"] = 1
+    runtime.recipe["qa_director"]["learning_goal"] = "document_reading"
+    runtime.recipe["production_lead"]["goal"]["reading_composition"] = {"version": 2, "review": "核对推导和答复。"}
+    first["qa_contract"].update(learning_goal="document_reading", visible_context=TEXT)
+    user = next(m for m in first["messages"] if m["role"] == "user")
+    user["content"] = TEXT + "\n" + user["content"]
+    # The answer was fixed, but the rationale still recommends the wrong order.
+    first["messages"][-1]["content"] = ANSWER
+    approve = {**goal_example(grade(True)), "action": "check"}
+    grades.extend([approve, {"checks": [{"turn": 1, "ok": True, "quote": "A1.1", "test": "答复先断电。"}],
+                              "anchor": "", "guidance": "", "retain": ""}])
+    row, = ReviewCandidate(runtime, runtime.recipe).execute({"target": "sft", "record": first})
+    assert row["status"] == "eligible"
+    stored = bank.experience.get_observation(row["experience_observation"]["id"])
+    assert bank.observed_outcome(stored) is None
+    record, = bank.experience.claim_observation_batch("reasoning")["records"]
+    assert record["review_observation"]["response_details"]["reading_review_version"] == 2
+    delivery = record["delivery_observation"]
+    assert delivery["passed"] and delivery["checkpoint"]["candidate_sha256"] != record["review"]["candidate_sha256"]
+    with pytest.raises(ValueError, match="no_observed_outcome"):
+        bank.learn("reasoning", record)
+    assert bank.observed_outcome({k: v for k, v in record.items() if k != "delivery_observation"}) is None
+    corrected = recorded_episode(record, "failure")
+    assert corrected["status"] == "fail" and approve["reason"] not in corrected["feedback"]
+    assert corrected["think_list"] == ["直接检查。"]
+    assert recorded_episode(record, "success")["assessment_source"]["kind"] == "user_label"
 
 
 @pytest.mark.parametrize(("action", "review_status"), [

@@ -1,5 +1,7 @@
 # 工作流规则
 
+`reading_composition` 在起草和局部替换时共用冻结的原文定位规则。`goal_conversation.reading_contrasts` 从已保留的评审往来重建读者输入和各稿，按内容去重，排除评语和轮次标签。
+
 `goal_conversation` 用实际工具 ID 回传选区退回原因，标明是作者有异议还是编辑器拒绝写入。新版阅读任务的 `repaired` 只统计至少有一次正文变更的样本，仍可能未放行。
 
 新任务冻结 `inline_quotes=1`。`reading_composition.py` 在未编号的可见原文内定位 `<q>原话</q>`。每条引文都须在选段中唯一、连续且在同一句内。发生歧义时，`ReadingQuoteConflict` 最多提供四种可逐字定位的扩选方式，由作者选择。没有圈选引文的工作笔记可触发取证，不能直接交付。验证见 `tests/test_passage_revision.py`。

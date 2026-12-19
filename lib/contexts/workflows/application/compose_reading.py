@@ -45,13 +45,26 @@ def reading_workshop(exercises, policy):
             proposal = {"role": "assistant", "content": "", "tool_calls": [call]}
             spans = {}
             _, _, mentions = compose_passages(proposal, tool, text, catalog, indexed=True, excerpts=spans,
-                                               inline_quotes=True)
+                                               inline_quotes=True, quote_version=policy.get("quote_version", 1))
             selected = {str(i): catalog[i - 1] for field in mentions.values() for i in field}
             receipt = (_evidence_receipt(policy, selected, spans, question, catalog) if phase == "draft"
                        else {"example": "final"})
             turns.extend([proposal, {"role": "tool", "tool_call_id": key,
                                      "content": json.dumps(receipt, ensure_ascii=False)}])
     return turns
+
+
+def _handoff(prefix, submission, receipt, instruction):
+    """Start a distinct writing session without elevating provisional content to system instructions."""
+    reader = prefix[-1]
+    if reader["role"] != "user":
+        raise ValueError("reading_writer_requires_reader_turn")
+    # Only the accepted tool arguments carry the original quote markers. Do
+    # not copy rejected sibling calls or an earlier author's private context.
+    proposal = json.loads(submission["tool_calls"][0]["function"]["arguments"])
+    notes = {"evidence": receipt["sentences"], "proposal": proposal}
+    content = "附带笔记（待核对）\n" + json.dumps(notes, ensure_ascii=False) + "\n\n读者原话\n" + reader["content"]
+    return [*prefix[:-1], {"role": "system", "content": instruction}, {**reader, "content": content}]
 
 
 def compose_reading(port, identity, task, guidance, passage, policy, *, question=None):
@@ -93,10 +106,14 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             question in before or question in after) else None
         if policy.get("inline_quotes") == 1:
             audit["inline_quotes"] = 1
+            if policy.get("quote_version") == 2:
+                audit["quote_version"] = 2
         else:
             message["content"] = before + numbered + after
         audit["passage_count"] = len(quotes)
         audit["quotes"] = {}
+    writer = policy.get("independent_writer")
+    prefix_size = len(thread)
     seen = set()
     details = {}
     # Two successful calls, with one shared opportunity to correct a tool argument.
@@ -152,7 +169,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                                                    placements=placements, excerpts=excerpts,
                                                    typography=author_version in (5, 6, 7),
                                                    literal_brackets=audit.get("literal_brackets") == 1,
-                                                   inline_quotes=audit.get("inline_quotes") == 1)
+                                                   inline_quotes=audit.get("inline_quotes") == 1,
+                                                   quote_version=audit.get("quote_version", 1))
         except ValueError as error:
             record["issue"] = str(error)
             feedback = {"issue": str(error), "message": (
@@ -228,4 +246,9 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 "issue": "reading_before_evidence", "accepted": False,
                 "next_submission": "final" if "draft" in audit else "draft",
             })})
+        if writer and drafting and "draft" in audit:
+            # The discovery dialogue stays intact for audit. Corrections and
+            # retries belong to the actual writer, not the discovery session.
+            audit["handoff"] = {"version": writer["version"], "discovery": thread[prefix_size - 1:]}
+            thread = _handoff(thread[:prefix_size], submission, feedback, writer["instruction"])
     return {"reasoning": "", "answer": ""}, details, audit
