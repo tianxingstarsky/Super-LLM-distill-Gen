@@ -13,7 +13,7 @@ from lib.prompts.answer_delivery import (
 )
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
-from .revision_issues import linked_selections
+from .revision_issues import linked_quote_confirmation, linked_selections
 from lib.prompts.workflow_guided_review import (
     GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
@@ -185,7 +185,8 @@ def _repair_fragments(raw, turns):
 
 
 def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False,
-                               resolve_anchor=False, evidence=None, facts="", label_sources=False):
+                               resolve_anchor=False, evidence=None, facts="", label_sources=False,
+                               confirm_related=False):
     """Ask for unresolved references only. A missing decision or test is not a citation error."""
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not turns:
         return None
@@ -226,6 +227,8 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair
         correction, = raw["correction"]
         turn = next((t for t in turns if t["turn"] == correction["turn"]), None)
         if turn:
+            if confirm_related and (ref := linked_quote_confirmation(turn, correction)):
+                fields["correction_related"] = {"type": "string", "enum": [ref, ""]}
             if resolve_anchor:
                 prior = [t["user"] for t in turns if t["turn"] <= turn["turn"]]
                 if not _anchor_source(correction["anchor"], ("".join(u.values()) for u in prior), evidence, facts):
@@ -256,6 +259,11 @@ def complete_evidence(raw, turns, schema, patch):
         raise ValueError("invalid_evidence_completion")
     completed = deepcopy(raw)
     for key, value in patch.items():
+        if key == "correction_related":
+            if not value:
+                raise ValueError("unconfirmed_related_quote")
+            completed["correction"][0]["also_repair"] = [value]
+            continue
         if key == "correction_anchor":
             correction, = completed["correction"]
             quote = next((t["user"][value] for t in turns

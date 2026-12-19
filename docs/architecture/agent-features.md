@@ -18,6 +18,8 @@
 
 原作者在同一会话里用 `revise_reading` 提交所有替换，也可解释分歧并暂存。程序核对原稿、修改范围和保留片段，再一起应用。复审会收到实际变动，原句完全未变的实质问题仍需回应。查看 `guided_review.attempts[].hint.related` 和 `revision.passage_edit.replacements` 可以对照修改，`primary` 对应主选区。正文更新后，草稿和原始证据的位置仍指向各自原件。旧任务继续按原配置恢复。
 
+**引文后的判断被分到下一句**　同一错误短语在推导和答复中各出现一次，评审选择的唯一关联句却没有该短语时，新建阅读任务会在原评审会话中用 `complete_review_evidence` 请求确认。原评审只能确认同栏含有该短语的句子或放弃。保留原委托和补证回执，放弃时不修改稿件。补证仅确定修改范围，仍须由作者提交并复审。
+
 **排查方法**　缺少引用或编号越界时，查看 `reading_composition.turns` 和作者当时可见的选段。工具纠错次数用尽时仍须交出扩写成稿，只有草稿的记录会隔离。若评审未能放行，查看 `guided_review.attempts` 下的 `observation.response_details.review_dialogue`，对照 `reading_issues` 与本稿的检查编号。完整的正确性仍需用独立题目和证据评估。
 
 目标模式的规划、写作、审核模板分别归 `workflow_goal_director.py`、`workflow_goal_author.py`、`workflow_goal_review.py`。目标解析与材料分配归工作流域 `domain/production_goal.py`，批次状态由 `LeadProduction` 管理。完整稿决策的工具合同归审核域 `domain/goal_review.py`，执行与交付核对见 `ReviewGuidedAnswer` 和 `guided_release_valid`。

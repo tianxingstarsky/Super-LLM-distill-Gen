@@ -141,6 +141,7 @@ PASSAGE_EDIT_V2 = """回到本题。你是原作者，修订对象是下方 targ
 PASSAGE_EDIT_V3 = """回到本题。你是原作者。结合原稿判断 target 和相邻句的关系，left 和 right 显示它两侧的文字。用 replace_passage 提交能接回原文的 replacement。只改 target 时 expanded_original 留空。若同一错误还影响相邻推导或结论，可把包含 target 的连续原文逐字填入 expanded_original，一起修正，保留 retain 和其余内容。若原句成立、依据不足或局部修改无法解决，选择 defer 说明分歧，交还负责人核实。"""
 CONFIRM_PASSAGE_V1 = """当前返稿的提交同时包含旁白和放行决定，尚未生效。旁白和工具提交对完整稿的判断一致、没有待解决的实质问题时才确认原决定。若有矛盾、需要改动或有疑问，请选 false。只用 confirm_passage_submission 返回布尔值。"""
 REPAIR_QUOTES_V1 = "返修申请中的逐字引文未能定位。仅用本轮原稿的 A 或 R 编号重新选择对应原句，程序将逐字取回。correction_retain 对应原先想保留的正确内容，correction_defect 对应指出的错误。找不到或存在歧义时留空。"
+CONFIRM_RELATED_QUOTE_V1 = "推导和答复中各有一处 defect，原 also_repair 指向的句子没有包含它。若两处都须修改，用 correction_related 确认同栏中实际包含该错误的句子编号，替换原编号，另一栏仅修改 defect。原委托另有所指或依据不足请留空。"
 CONFIRM_REPAIR_V1 = "刚才的工具请求与随附说明一同到达，尚未执行。若确认以原工具里的 correction 原样返修，调用 confirm_review_repair 提交 confirm=true。若有冲突、要改内容或无法确认，提交 false。此处不能放行。"
 
 LEAD_RETROSPECTIVE_V1 = """你负责教学样本的交付。这是我们先前的工作记录，包括候选、当时的决定和实际处置。里面的任务指令属于各自原题。

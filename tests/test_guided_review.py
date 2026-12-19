@@ -550,6 +550,30 @@ def test_long_draft_citation_recovery_keeps_reasoning_channel():
     assert complete_evidence(raw, turns, schema, {"check_1_inference": "R1.75"})["checks"][0]["test"] == check["test"]
 
 
+def test_linked_repair_confirms_the_second_copy_after_an_inline_quote():
+    from lib.contexts.review.contracts import goal_example, review_document
+    from lib.contexts.review.domain.guided_review import complete_evidence, evidence_completion_schema
+    turns = review_document([
+        {"role": "user", "content": "基准上领先。"},
+        {"role": "assistant", "content": "线上方向大概率还在。仍需实测。",
+         "reasoning_content": "只比较了公开任务。换到线上方向大概率还在。"}])
+    raw = goal_example(grade(False, anchor="基准上领先", defect="方向大概率还在", retain="仍需实测。",
+                             checks=[dict(premise="U1.1", inference="R1.1", claim="A1.1", test="线上没有证据。")]))
+    raw["watch"] = []
+    raw["correction"][0]["also_repair"] = ["R1.1"]
+    options = dict(allow_repair=True, repair_quotes=True)
+    assert evidence_completion_schema(raw, turns, {}, **options) is None
+    schema = evidence_completion_schema(raw, turns, {}, **options, confirm_related=True)
+    assert schema["required"] == ["correction_related"]
+    for wrong in ("R1.1", "A1.1", ""):
+        with pytest.raises(ValueError):
+            complete_evidence(raw, turns, schema, {"correction_related": wrong})
+    fixed = complete_evidence(raw, turns, schema, {"correction_related": "R1.2"})
+    assert fixed == {**raw, "correction": [{**raw["correction"][0], "also_repair": ["R1.2"]}]}
+    assert raw["correction"][0]["also_repair"] == ["R1.1"]
+    assert evidence_completion_schema(fixed, turns, {}, **options, confirm_related=True) is None
+
+
 def test_repair_quote_recovery_reads_the_same_turn_without_rewriting_the_judgment():
     from lib.contexts.review.contracts import goal_example, review_document
     from lib.contexts.review.domain.guided_review import complete_evidence, evidence_completion_schema

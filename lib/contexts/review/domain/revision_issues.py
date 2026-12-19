@@ -21,6 +21,23 @@ def linked_selections(document, correction):
     return related
 
 
+def linked_quote_confirmation(turn, correction):
+    """Ask about a mislocated second copy, never infer edit permission from proximity."""
+    related = correction.get("also_repair", [])
+    quote = correction["defect"]
+    if len(related) != 1 or not quote.strip() or not correction["retain"].strip():
+        return None
+    for field in ("answer", "reasoning"):
+        text = "".join(turn[field].values())
+        if text.count(quote) != 1 or text.strip() == quote.strip():
+            return None
+    sentences = next((turn[k] for k in ("answer", "reasoning") if related[0] in turn[k]), None)
+    if not sentences or quote in sentences[related[0]] or sentences[related[0]].strip() in quote:
+        return None
+    return next((ref for ref, text in sentences.items()
+                 if quote in text and correction["retain"] not in text), None)
+
+
 def unchanged_reading_issues(payload):
     """Carry unaddressed findings by exact text, not by a previous draft's line numbers."""
     if payload.get("linked_reading_repair") != 1:

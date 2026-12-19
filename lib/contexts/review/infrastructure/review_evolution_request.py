@@ -245,6 +245,8 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                     conversation["complete_reason"], reason_only=True, capture=capture)
             return _complete_evidence(runtime, call_key, role, messages, turn, payload["candidate"]["turns"],
                 allow_repair=recover, quote_note=conversation.get("repair_quotes"), capture=capture,
+                related_note=(goal.get("reading_composition") or {}).get("confirm_related")
+                if payload.get("linked_reading_repair") == 1 else None,
                 evidence=payload.get("source_evidence"))
         if exchange:
             note = runtime.recipe["production_lead"].get("complete_fields")
@@ -263,7 +265,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
 
 
 def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repair=False, quote_note=None,
-                       capture=None, evidence=None):
+                       capture=None, evidence=None, related_note=None):
     from ..domain.guided_review import complete_evidence, evidence_completion_schema
     raw, details, assistant = turn
     call_id = assistant["tool_calls"][0].get("id")
@@ -271,6 +273,7 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
         return turn
     schema = evidence_completion_schema(raw, turns, runtime.recipe["review_repair"],
         allow_repair=allow_repair, repair_quotes=bool(quote_note), resolve_anchor=bool(capture),
+        confirm_related=bool(related_note),
         label_sources=bool((runtime.recipe.get("production_lead") or {}).get("goal", {}).get("teacher_python")),
         evidence=evidence, facts=(runtime.recipe.get("open_qa") or {}).get("facts", ""))
     if not schema:
@@ -282,6 +285,8 @@ def _complete_evidence(runtime, key, role, messages, turn, turns, *, allow_repai
         note = ""
     if set(schema["required"]) & {"correction_retain", "correction_defect"}:
         note += ("\n" if note else "") + quote_note
+    if "correction_related" in schema["required"]:
+        note += ("\n" if note else "") + related_note
     if "correction_anchor" in schema["required"]:
         note += ("\n" if note else "") + "返修依据没有在用户原话或已知事实中定位。请核实原评语，选择支持该修改的用户原句 U 编号，找不到就留空。"
     tool = {"type": "function", "function": {"name": "complete_review_evidence", "description": note,
