@@ -112,3 +112,37 @@ def test_reading_never_exposes_a_private_lookup_even_if_one_is_supplied(draft):
     EditSourceDraft(turn, version=2).execute(draft, learning_goal="document_reading", lookup=lookup)
     assert [tool["function"]["name"] for tool in turn.call_args.args[1]] == ["edit_source_draft"]
     lookup.assert_not_called()
+
+
+def test_parallel_source_queries_return_to_the_same_turn_before_any_edit(draft):
+    query = decision("accept")
+    query["tool_calls"] = [
+        {"id": key, "type": "function", "function": {"name": "lookup_source",
+          "arguments": json.dumps({"query": key})}} for key in ("packing", "count")]
+    lookup = Mock(side_effect=lambda key: {"hits": [{"text": key}]})
+    # A concurrent decision cannot accept a draft before reading those results.
+    mixed = deepcopy(query)
+    mixed["tool_calls"].extend(decision("accept")["tool_calls"])
+    turn = Mock(side_effect=[query, mixed, decision("hold")])
+    outcome = EditSourceDraft(turn, version=2).execute(draft, learning_goal="knowledge_application", lookup=lookup)
+    thread = turn.call_args_list[1].args[0]
+    assert thread[-3] == query and [m["tool_call_id"] for m in thread[-2:]] == ["packing", "count"]
+    assert [json.loads(m["content"])["hits"][0]["text"] for m in thread[-2:]] == ["packing", "count"]
+    assert lookup.call_count == 2 and outcome["turns"] == 3
+    assert outcome["history"][-2]["reason"] == "source_edit_parallel_decision"
+    assert outcome["status"] == "hold" and outcome["messages"] == draft
+
+
+def test_stale_quote_reports_its_actual_context_and_rolls_back_the_other_channel(draft):
+    draft[-1]["reasoning_content"] = "核对每箱件数与整箱数量. 再算总数。"
+    turn = Mock(side_effect=[decision("submit",
+        dict(field="answer", old_text="54，共 54", new_text="56，共 56"),
+        dict(field="reasoning", old_text="核对每箱件数与整箱数量。再算", new_text="核对后，")),
+        decision("hold")])
+    proposal = EditSourceDraft(turn, version=2).execute(draft, learning_goal="document_reading")
+    invalid, held = proposal["history"]
+    conflict, = invalid["conflicts"]
+    assert conflict["edit"] == 2 and conflict["issue"] == "missing"
+    assert "数量. 再算" in turn.call_args.args[0][-1]["content"]
+    assert invalid["before"] == invalid["after"] == held["before"]
+    assert proposal["messages"] == draft

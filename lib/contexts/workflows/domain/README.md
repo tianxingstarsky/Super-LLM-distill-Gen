@@ -1,6 +1,6 @@
 # 工作流规则
 
-`teacher_readback.py` 定义主编工具协议，将推导和答复作为一组局部修改校验。`changed_passages` 按更新后的偏移合并相邻改动。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
+`teacher_readback.py` 定义主编工具协议，将推导和答复作为一组局部修改校验。`changed_passages` 按更新后的偏移合并相邻改动。原文定位失败时，`_quote_conflicts` 仅提供核对位置，重交后仍须逐字唯一匹配。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
 
 `passage_revision.py` 负责从当前回答选择局部编辑范围，复用 `knowledge_reasoning_editor.py` 的原子替换校验。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。
 

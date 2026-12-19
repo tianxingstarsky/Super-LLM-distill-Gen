@@ -287,6 +287,64 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
     assert "source_edit_observations" in str(reflection.call_args.args[0])
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_source_editor_observes_same_route_review_within_one_director_batch(tmp_path, monkeypatch, legacy):
+    from lib.bootstrap import workflow_execution
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLeadReviews
+    from test_separated_dialogue_generation import Questioner, Reviewer
+
+    if legacy:
+        freeze = workflow_execution.freeze_run_options
+
+        def previous_options(recipe, **options):
+            freeze(recipe, **options)
+            recipe["production_lead"]["goal"]["source_editor"].pop("ordered_feedback", None)
+
+        monkeypatch.setattr(workflow_execution, "freeze_run_options", previous_options)
+
+    questions = ["检修员应该怎样检查设备？", "办公室的盆栽如何养护？"]
+    edits = []
+
+    class Leader(DirectorResponder):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                self.plans.append(request)
+                return json.dumps({"tasks": [dict(index=i, question=q, goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 2]) for i, q in enumerate(questions, 1)]})
+            if request.get("assessment") == "guided_review":
+                return json.dumps(goal_example(grade(True)))
+            options["response_details"].update(api_format="chat", reasoning_content="先核对准备条件。")
+            return FIRST_ANSWER if questions[0] in messages[-1]["content"] else "每周检查盆土，干燥时再浇水。"
+
+    def editor(self, identity, messages, tools):
+        edits.append(json.loads(messages[-1]["content"].split("\n\n", 1)[0]))
+        args = dict(action="accept", reason="符合操作要求。", edits=[])
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": "check", "type": "function",
+            "function": {"name": "edit_source_draft", "arguments": json.dumps(args)}}]}
+
+    monkeypatch.setattr(CheckpointedLeadReviews, "source_edit_turn", editor)
+    writer = Leader()
+    sources = [tmp_path / "equipment.txt", tmp_path / "plants.txt"]
+    sources[0].write_text(writer.source_text, encoding="utf-8")
+    sources[1].write_text("每周检查盆土湿度。\n仅在盆土干燥时浇水。", encoding="utf-8")
+    output = tmp_path / "out"
+    run_id = engine.create_run(output, sources=sources, targets=["sft"], brief="/goal +edit 整理操作卡",
+        qa_director={"enabled": True, "batch_size": 2, "learning_goal": "knowledge_application"})
+    runtime = engine.Workflow(output, run_id, tmp_path, generator=writer, questioner=Questioner(), jev=Reviewer())
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert len(writer.plans) == 1 and engine.verify_artifacts(runtime.path)["counts"] == {"sft": 2}
+    first, second = edits
+    assert "prior_edit_observations" not in first and questions[0] not in str(second)
+    if legacy:
+        assert "prior_edit_observations" not in second
+    else:
+        observed, = second["prior_edit_observations"]["recent"]
+        assert observed["first_decision"] == "release" and observed["answer_check"] == "unknown"
+
+
 def test_source_edit_keeps_authorship_through_python_and_answer_only_repair(tmp_path, monkeypatch):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure import tutor_notebook

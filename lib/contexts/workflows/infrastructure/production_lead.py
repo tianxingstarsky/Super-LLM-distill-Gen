@@ -47,7 +47,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
                 raise ValueError("source_editor_requires_source_sft")
             policy["goal"]["source_editor"] = {"version": 2, "instruction": SOURCE_EDITOR_V2, "max_calls": 6,
-                                               "working_copy": SOURCE_WORKING_COPY_V2}
+                                               "working_copy": SOURCE_WORKING_COPY_V2, "ordered_feedback": 1}
             policy["goal"]["conversation"]["source_edit_feedback"] = 1
             if "teacher_python" in policy["goal"]:
                 policy["goal"]["teacher_python"]["working_copy"] = SOURCE_WORKING_COPY_V2

@@ -1483,10 +1483,12 @@ class WorkflowQADirector:
                 run_safely = getattr(self, "run_item_safely", None)
                 return run_safely(stage, unit, action) if callable(run_safely) else action(unit)
             return self.checkpoint(item_key, generate), cached
+
+        lead = getattr(self, "production_lead", None)
         ordered = {}
-        workers = self.recipe.get("concurrency", 1)
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(process, offset + index, unit): index for index, unit in enumerate(batch)}
+
+        def generate_group(indices, executor):
+            futures = {executor.submit(process, offset + index, batch[index]): index for index in indices}
             try:
                 for future in as_completed(futures):
                     ordered[futures[future]] = future.result()
@@ -1496,7 +1498,8 @@ class WorkflowQADirector:
                     future.cancel()
                 raise
             pending = []
-            for index, unit in enumerate(batch):
+            for index in indices:
+                unit = batch[index]
                 rows, cached = ordered[index]
                 metrics["cached"] += int(cached)
                 for row in rows:
@@ -1506,9 +1509,15 @@ class WorkflowQADirector:
                         row = {**self.rejected(unit, "duplicate_qa_contract"),
                                "qa_contract": unit["qa_contract"], "family_id": unit["family_id"]}
                     pending.append(attach_node_control_text(row, stage, self.recipe))
-            if lead := getattr(self, "production_lead", None):
-                pending = lead.supervise(stage, pending, executor)
-        results = iter(pending)
+            # Reviews switch the shared runtime stage only after all authors have finished.
+            return lead.supervise(stage, pending, executor) if lead else pending
+
+        groups = lead.author_groups(stage, batch) if lead else (range(len(batch)),)
+        completed = []
+        with ThreadPoolExecutor(max_workers=self.recipe.get("concurrency", 1)) as executor:
+            for indices in groups:
+                completed.extend(generate_group(indices, executor))
+        results = iter(completed)
         for index, unit in enumerate(batch):
             for _ in ordered[index][0]:
                 row = next(results)

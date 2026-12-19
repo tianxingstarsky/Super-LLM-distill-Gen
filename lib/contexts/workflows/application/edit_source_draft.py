@@ -29,7 +29,7 @@ def edit_native_pair(port, sample, prompt, reasoning, answer, learning_goal, evi
 
 
 def _apply(current, versions, reply, tool, version):
-    updated, step = source_edit_submission(current, reply, tool)
+    updated, step = source_edit_submission(current, reply, tool, locate_conflicts=version == 2)
     action = step["action"]
     feedback = "决定已记录。"
     if action == "edit":
@@ -39,6 +39,9 @@ def _apply(current, versions, reply, tool, version):
         else:
             fragments = changed_passages(current, updated, step["edits"])
             feedback = "已应用。改动处及相邻原文如下，其他部分未变。\n" + json.dumps(fragments, ensure_ascii=False)
+    elif action == "invalid":
+        feedback = ("整组未写入。下列序号从 1 开始，附近原文仅供定位。请核对后一起重交仍需要的改动。\n"
+                    + json.dumps(step["conflicts"], ensure_ascii=False))
     elif action == "view":
         feedback = _draft(current)
     elif action == "undo":
@@ -47,6 +50,21 @@ def _apply(current, versions, reply, tool, version):
         updated = versions.pop()
         feedback = "已恢复上一版。\n" + _draft(updated)
     return updated, step, feedback
+
+
+def _lookup_receipt(reply, tool, lookup, cache):
+    """Keep a receipt per call ID, even when the same query is served from memory."""
+    try:
+        query = source_lookup_query(reply, tool)
+    except ValueError as error:
+        return {"action": "invalid", "reason": str(error), "edits": []}, f"查询参数无效（{error}）。"
+    # Storage and authentication failures must not be mistaken for model mistakes.
+    if query not in cache:
+        cache[query] = lookup(query)
+    observation = cache[query]
+    step = {"action": "lookup", "query": query, "result_sha256": dialogue_digest(observation),
+            "edits": [], "matches": len(observation.get("hits", []))}
+    return step, json.dumps(observation, ensure_ascii=False, sort_keys=True)
 
 
 class EditSourceDraft:
@@ -96,31 +114,31 @@ class EditSourceDraft:
                 history.append({"action": "unsubmitted", "reason": reply["content"], "edits": [],
                                 "before": before, "after": before})
                 continue
-            if (not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
-                    or not calls[0].get("id") or reply.get("role") != "assistant"):
+            if (not isinstance(calls, list) or not calls or reply.get("role") != "assistant"
+                    or (self.version == 1 and len(calls) != 1)
+                    or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] for c in calls)
+                    or len({c["id"] for c in calls}) != len(calls)):
                 status = "invalid_submission"
                 break
-            function = calls[0].get("function")
-            query = None
-            try:
+            thread.append(deepcopy(reply))
+            for call in calls:
+                function = call.get("function")
                 if len(tools) > 1 and isinstance(function, dict) and function.get("name") == "lookup_source":
-                    query = source_lookup_query(reply, tools[1])
+                    step, receipt = _lookup_receipt({**reply, "tool_calls": [call]}, tools[1], lookup, lookups)
+                elif len(calls) > 1:
+                    # Parallel calls share one pre-edit snapshot. An edit cannot
+                    # depend on unread evidence or a sibling write in that turn.
+                    step = {"action": "invalid", "reason": "source_edit_parallel_decision", "edits": []}
+                    receipt = "稿件未改动。请先读完查证结果，再用一次编辑调用提交同一稿上的全部决定。"
                 else:
-                    current, step, feedback = _apply(current, versions, reply, tool, self.version)
-            except ValueError as error:
-                step = {"action": "invalid", "reason": str(error), "edits": []}
-                feedback = f"本次修改未生效（{error}）。请核对当前稿的唯一原文和工具参数。\n"
-                feedback += _draft(current) if self.version == 1 else "整组均未写入。如需查看当前全文可调用 view。"
-            if query is not None:
-                # Storage and authentication failures must not be mistaken for model mistakes.
-                if query not in lookups:
-                    lookups[query] = lookup(query)
-                observation = lookups[query]
-                step = {"action": "lookup", "query": query, "result_sha256": dialogue_digest(observation),
-                        "edits": [], "matches": len(observation.get("hits", []))}
-                feedback = json.dumps(observation, ensure_ascii=False, sort_keys=True)
-            thread.extend([deepcopy(reply), {"role": "tool", "tool_call_id": calls[0]["id"], "content": feedback}])
-            history.append({**step, "before": before, "after": dialogue_digest(current)})
+                    try:
+                        current, step, receipt = _apply(current, versions, reply, tool, self.version)
+                    except ValueError as error:
+                        step = {"action": "invalid", "reason": str(error), "edits": []}
+                        receipt = f"本次修改未生效（{error}）。请核对当前稿的唯一原文和工具参数。\n"
+                        receipt += _draft(current) if self.version == 1 else "整组均未写入。如需查看当前全文可调用 view。"
+                thread.append({"role": "tool", "tool_call_id": call["id"], "content": receipt})
+                history.append({**step, "before": before, "after": dialogue_digest(current)})
             if step["action"] in ("accept", "submit", "hold"):
                 status = "hold" if step["action"] == "hold" else "accept"
                 break

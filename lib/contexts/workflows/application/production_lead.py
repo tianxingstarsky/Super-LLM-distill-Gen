@@ -173,6 +173,25 @@ class LeadProduction:
         check = self.policy["checks"][trial["check"]] if trial else None
         return "\n".join(filter(None, (note, check))) or None
 
+    def author_groups(self, stage, batch):
+        """Review a route before its next edit, keeping independent assignments together in input order."""
+        editor = self.policy.get("goal", {}).get("source_editor", {})
+        if (stage != "sft" or editor.get("ordered_feedback") != 1
+                or not can_review_early(self.recipe, stage, self.active)):
+            yield range(len(batch))
+            return
+        start, routes = 0, set()
+        for index, unit in enumerate(batch):
+            route = (unit.get("qa_contract") or {}).get("learning_goal")
+            if route not in {"knowledge_application", "document_reading"}:
+                continue
+            if route in routes:
+                yield range(start, index)
+                start = index
+                routes.clear()
+            routes.add(route)
+        yield range(start, len(batch))
+
     def supervise(self, stage, rows, workers):
         """The director has already deduplicated a bounded group. Finish it before planning more."""
         if not can_review_early(self.recipe, stage, self.active):

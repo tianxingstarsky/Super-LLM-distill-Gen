@@ -1,5 +1,6 @@
 """Bind the author's post-notebook edits to the two channels of one turn."""
 from copy import deepcopy
+from difflib import SequenceMatcher
 
 from .authored_edits import edit_schema
 from .authored_submission import strict_tool_schema
@@ -40,12 +41,43 @@ def source_edit_tool(version=1):
             "reason": {"type": "string"}, "edits": edits}})}}
 
 
-def source_edit_submission(current, assistant, tool):
+def source_edit_submission(current, assistant, tool, *, locate_conflicts=False):
     proposal = read_edit_tool({**assistant, "content": ""}, tool["function"]["name"],
                               tool["function"]["parameters"])
     if (proposal["action"] in {"edit", "submit"}) != bool(proposal["edits"]) or not proposal["reason"].strip():
         raise ValueError("source_edit_inconsistent_decision")
-    return _replace_channels(current, proposal["edits"], allow_omissions=True), proposal
+    try:
+        return _replace_channels(current, proposal["edits"], allow_omissions=True), proposal
+    except ValueError as error:
+        if not locate_conflicts or str(error) not in (
+                "knowledge_reasoning_editor_stale_edit", "knowledge_reasoning_editor_ambiguous_edit"):
+            raise
+        return current, {"action": "invalid", "reason": str(error), "edits": [],
+                         "conflicts": _quote_conflicts(current, proposal["edits"])}
+
+
+def _quote_conflicts(current, edits):
+    """Offer read-only context for failed anchors. Never apply or guess a replacement."""
+    conflicts = []
+    for index, edit in enumerate(edits, 1):
+        text = current["reasoning_content" if edit["field"] == "reasoning" else "content"]
+        quote = edit["old_text"]
+        start = text.find(quote)
+        item = {"edit": index, "field": edit["field"]}
+        if start == -1:
+            item["issue"] = "missing"
+            # Bound the comparison even if a proposal quotes an entire long draft.
+            match = SequenceMatcher(None, text, quote[:160]).find_longest_match()
+            if match.size >= 8:
+                item["nearby"] = text[max(0, match.a - 64):match.a + match.size + 64]
+        else:
+            other = text.find(quote, start + 1)
+            if other == -1:
+                continue
+            item["issue"] = "ambiguous"
+            item["nearby"] = [text[max(0, pos - 64):pos + 96] for pos in (start, other)]
+        conflicts.append(item)
+    return conflicts
 
 
 def source_lookup_tool():
