@@ -13,9 +13,9 @@ class CheckpointedGenerationAdapter:
     def generation_source_messages(self, *args):
         return self._source_lookup.messages(*args)
 
-    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None):
+    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None, observe=None):
         return self._runtime.production_lead.edit_source_draft(
-            identity, messages, learning_goal=learning_goal, evidence=evidence, lookup=lookup)
+            identity, messages, learning_goal=learning_goal, evidence=evidence, lookup=lookup, observe=observe)
 
     def prepare_generation_context(self, context):
         from .reasoning_agent_adapter import CheckpointedReasoningAgent

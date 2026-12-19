@@ -41,9 +41,14 @@ def source_edit_tool(version=1):
             "reason": {"type": "string"}, "edits": edits}})}}
 
 
-def source_edit_submission(current, assistant, tool, *, locate_conflicts=False):
+def source_edit_submission(current, assistant, tool, *, locate_conflicts=False, confirm_applied=False):
     proposal = read_edit_tool({**assistant, "content": ""}, tool["function"]["name"],
                               tool["function"]["parameters"])
+    # A submit after a successful edit can explicitly refer to the current
+    # working copy. This never applies a patch or certifies its correctness.
+    if (confirm_applied and proposal["action"] == "submit" and not proposal["edits"]
+            and proposal["reason"].strip()):
+        return current, {**proposal, "action": "accept", "submitted_current": True}
     if (proposal["action"] in {"edit", "submit"}) != bool(proposal["edits"]) or not proposal["reason"].strip():
         raise ValueError("source_edit_inconsistent_decision")
     try:

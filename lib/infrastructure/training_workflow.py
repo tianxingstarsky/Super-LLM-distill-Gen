@@ -405,6 +405,10 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         and review_repair and review_repair["mode"] == "auto" and not repair_inputs else None)
     if preference_review_version:
         contrastive_enabled = True
+    # Same-task native regeneration scores the new answer and binds an
+    # accepted/rejected receipt. Its reviewer and package must agree on that contract.
+    review_advisory_policy_version = (1 if review_repair and review_repair["mode"] == "auto"
+        and not review_repair.get("native_regeneration") else None)
     node_prompt_templates = snapshot_node_prompts(node_prompts, recipe_version=recipe_version,
         preference_review_version=preference_review_version,
         preference_review_transport_version=preference_review_version,
@@ -412,7 +416,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         native_context_contract_version=native_context_contract_version,
         native_sft_review_evolution_version=native_sft_review_evolution_version,
         dialogue_style_context_version=dialogue_style_context_version,
-        review_advisory_policy_version=1 if review_repair and review_repair["mode"] == "auto" else None,
+        review_advisory_policy_version=review_advisory_policy_version,
         claim_review_schedule_version=1,
         native_feedback_guidance_version=7 if native_generation or node_generation.get("cot", {}).get("answer_mode") == "native_joint" else None,
         learner_context_review_version=1, claim_review_protocol_version=2, claim_review_format_feedback_version=2,
@@ -611,7 +615,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             native_context_contract_version=native_context_contract_version,
             native_sft_review_evolution_version=native_sft_review_evolution_version,
             dialogue_style_context_version=dialogue_style_context_version,
-            review_advisory_policy_version=1 if review_repair and review_repair["mode"] == "auto" else None,
+            review_advisory_policy_version=review_advisory_policy_version,
             claim_review_schedule_version=1,
             native_feedback_guidance_version=7 if native_generation or node_generation.get("cot", {}).get("answer_mode") == "native_joint" else None,
             learner_context_review_version=1, claim_review_protocol_version=2, claim_review_format_feedback_version=2,
@@ -678,7 +682,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "claim_review_focus_version": 1,
               "claim_review_condition_contract_version": 1,
               "claim_review_schedule_version": 1,
-              **({"review_advisory_policy_version": 1} if review_repair and review_repair["mode"] == "auto" else {}),
+              **({"review_advisory_policy_version": review_advisory_policy_version} if review_advisory_policy_version else {}),
               **({"native_sft_review_evolution_version": 1, "native_sft_observation_version": 1}
                  if native_sft_review_evolution_version == 1 else {}),
               **({"dialogue_episode_projection_version": 1} if "multiturn" in targets else {}),

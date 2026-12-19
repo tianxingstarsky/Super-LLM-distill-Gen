@@ -10,29 +10,33 @@ from ..domain.knowledge_reasoning_editor import (
 )
 
 
+def inspect_attribution(reasoning, answer, *, question, contract, learning_goal, stage, public_system_positions):
+    """Same local check for an author patch and for read-only editor feedback."""
+    if (stage not in {"sft", "multiturn"} or learning_goal != "knowledge_application"
+            or contract.get("visible_context") or contract.get("qa_type") not in (None, "closed_book")
+            or not reasoning or not answer):
+        return None, []
+    trigger, spans = knowledge_edit_scope(reasoning, question, contract, public_system_positions, answer=answer)
+    if not trigger:
+        return None, []
+    return {"version": 1, "stage": stage, "trigger": trigger, "reason": trigger,
+            "content_sha256": dialogue_digest([reasoning, answer]),
+            "semantic_status": "not_assessed", "status": "needs_review"}, spans
+
+
 class EditKnowledgeReasoning:
     def __init__(self, port: NativeAnswerPort):
         self.port = port
 
     def execute(self, row, *, learning_goal, stage, public_system_positions=(), check_only=False):
-        if stage not in {"sft", "multiturn"} or learning_goal != "knowledge_application":
-            return None
         contract = row.get("qa_contract") or {}
-        if contract.get("visible_context") or contract.get("qa_type") not in (None, "closed_book"):
-            return None
-        original, answer = row["reasoning"][0], row["answer"]
-        if not original or not answer:
-            return None
-        question = row["question"]
-        trigger, spans = knowledge_edit_scope(original, question, contract, public_system_positions, answer=answer)
-        if not trigger:
-            return None
-        identity = dialogue_digest([original, answer])
-        audit = {"version": 1, "stage": stage, "trigger": trigger, "content_sha256": identity,
-                 "semantic_status": "not_assessed", "status": "needs_review"}
-        if check_only:
-            # A submitted teacher edit must stand on its own without a second author request.
-            return {**audit, "reason": trigger}
+        original, answer = (row.get("reasoning") or [""])[0], row.get("answer", "")
+        question = row.get("question", [])
+        audit, spans = inspect_attribution(original, answer, question=question, contract=contract,
+            public_system_positions=public_system_positions, learning_goal=learning_goal, stage=stage)
+        if check_only or not audit:
+            return audit
+        trigger, identity = audit["trigger"], audit["content_sha256"]
         if not spans:
             return {**audit, "reason": trigger if trigger == "knowledge_answer_false_attribution"
                     else "knowledge_edit_no_safe_span"}

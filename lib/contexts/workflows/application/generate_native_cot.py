@@ -1,11 +1,12 @@
 """One provider thinking response owns both the rationale and the answer."""
 from copy import deepcopy
+from functools import lru_cache, partial
 
 from .generation_ports import NativeAnswerPort
 from ..domain.dialogue import without_source_reasoning, dialogue_digest as digest
 from ..domain.generation import qa_metadata
 from ..domain.native_answer_examples import draft_examples
-from ..domain.authored_task_contract import compile_task_contract, project_task_context, task_surface_receipt
+from ..domain.authored_task_contract import compile_task_contract, project_task_context
 from ..domain.cot_review_policy import cot_review_plan, SAMPLED_REVIEW_INSTRUCTION
 from ..domain.integrated_reflection import integrated_reflection, reflection_instruction
 from ..domain.review_guidance import review_guidance_message, authenticated_review_guidance_positions
@@ -13,12 +14,10 @@ from ..domain.dialogue_style_context import (
     authenticated_context_positions, context_message_provenance, context_system_message,
 )
 from ..domain.native_cot import (
-    NATIVE_EXECUTION_STATE, native_execution_state, native_instruction_leakage,
-    native_instruction_scope_evidence, NATIVE_CONTEXT_CONTRACT, native_context_contract,
+    NATIVE_EXECUTION_STATE, native_execution_state, NATIVE_CONTEXT_CONTRACT, native_context_contract,
 )
+from ..domain.native_text_checks import check_native_text, learner_view
 from lib.domain.workflow_quality import accepted, text_issue
-from lib.domain.training_surface import training_surface_issue
-from lib.domain.knowledge_voice import knowledge_voice_options
 
 
 class GenerateNativeCot:
@@ -189,6 +188,22 @@ class GenerateNativeCot:
             issues.append("native_reasoning_missing_or_invalid")
         if text_issue(answer):
             issues.append("native_answer_missing_or_invalid")
+        inspect = partial(check_native_text, prompt=prompt, task_contract=contract,
+            source=sample.get("source_context"), recipe=self.recipe, qa_contract=sample.get("qa_contract"),
+            public_positions=public_note_positions,
+            environment_version=execution_state["version"] if execution_state is not None else None)
+        teacher_edit = authored_edit is not None and "changes" in authored_edit["passage_edit"]
+        knowledge_check = None
+        if (not issues and (authored_edit is None or teacher_edit) and self.recipe.get("knowledge_edit_version") == 1
+                and self.stage in {"sft", "multiturn"} and context_contract
+                and context_contract.get("knowledge_application_voice")
+                and not previous and feedback_receipt is None):
+            from .edit_knowledge_reasoning import EditKnowledgeReasoning, inspect_attribution
+            knowledge_options = dict(learning_goal=context_contract["learning_goal"], stage=self.stage,
+                                     public_system_positions=public_note_positions)
+            knowledge_check = lru_cache(maxsize=1)(partial(inspect_attribution, question=prompt,
+                                                          contract=qa_contract, **knowledge_options))
+
         source_edit = None
         goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
         if (goal.get("source_editor") and self.stage == "sft" and draft and not issues
@@ -196,9 +211,30 @@ class GenerateNativeCot:
                 and not previous and feedback_receipt is None and authored_edit is None
                 and qa_contract.get("learning_goal") in {"document_reading", "knowledge_application"}):
             from .edit_source_draft import edit_native_pair
+            observe = None
+            evidence = (task.get("source") or {}).get("text", "")
+            if goal["source_editor"].get("local_observations") == 1:
+                # Cache only this candidate's latest pair. The final check uses
+                # exactly the same text, or recomputes if a later stage changed it.
+                inspect = lru_cache(maxsize=1)(inspect)
+
+                def observe(draft):
+                    pair = draft["reasoning_content"], draft["content"]
+                    findings = inspect(*pair).editor_findings()
+                    if knowledge_check:
+                        attribution, spans = knowledge_check(*pair)
+                        if attribution and not any(f["issue"] == attribution["reason"] for f in findings):
+                            findings.extend({"field": "reasoning", "issue": attribution["reason"],
+                                             "quote": pair[0][start:end]} for start, end in spans)
+                            if not spans:
+                                findings.append({"issue": attribution["reason"]})
+                    view = learner_view(prompt, details.get("author_session"), draft, evidence)
+                    if context_contract:
+                        view["teacher_source_visibility"] = context_contract["teacher_source_visibility"]
+                    return {"learner_view": view, "local_findings": findings}
             reasoning, answer, source_edit = edit_native_pair(
                 self.port, sample, prompt, reasoning, answer, qa_contract["learning_goal"],
-                (task.get("source") or {}).get("text", ""), goal["source_editor"])
+                evidence, goal["source_editor"], observe=observe)
             if source_edit["status"] != "accept":
                 issues.append("source_edit_" + source_edit["status"])
             elif text_issue(reasoning) or text_issue(answer):
@@ -206,19 +242,15 @@ class GenerateNativeCot:
         # Only the proposed training text is edited. The author's untouched
         # response stays bound to its own request and is never used as a verdict.
         edit = None
-        teacher_edit = authored_edit is not None and "changes" in authored_edit["passage_edit"]
-        if (not issues and (authored_edit is None or teacher_edit) and self.recipe.get("knowledge_edit_version") == 1
-                and self.stage in {"sft", "multiturn"} and context_contract
-                and context_contract.get("knowledge_application_voice")
-                and not previous and feedback_receipt is None):
-            from .edit_knowledge_reasoning import EditKnowledgeReasoning
-            original = {"id": sample["id"], "question": prompt, "answer": answer,
-                "reasoning": [reasoning], "qa_contract": qa_contract,
-                "native_generation": {"content_sha256": digest([reasoning, answer]),
-                                      "author_session": details.get("author_session")}}
-            edit = EditKnowledgeReasoning(self.port).execute(original,
-                learning_goal=context_contract["learning_goal"], stage=self.stage,
-                public_system_positions=public_note_positions, check_only=teacher_edit or source_edit is not None)
+        if not issues and knowledge_check:
+            if teacher_edit or source_edit is not None:
+                edit, _ = knowledge_check(reasoning, answer)
+            else:
+                original = {"id": sample["id"], "question": prompt, "answer": answer,
+                    "reasoning": [reasoning], "qa_contract": qa_contract,
+                    "native_generation": {"content_sha256": digest([reasoning, answer]),
+                                          "author_session": details.get("author_session")}}
+                edit = EditKnowledgeReasoning(self.port).execute(original, **knowledge_options)
             if edit is not None:
                 if edit["status"] == "edited":
                     edit["original_reasoning"] = reasoning
@@ -226,37 +258,16 @@ class GenerateNativeCot:
                     edit["derived_content_sha256"] = digest([reasoning, answer])
                 else:
                     issues.append(edit["reason"])
-        surface = training_surface_issue(reasoning, answer, visible_messages=prompt,
-            contract=sample.get("qa_contract"), protocol_version=self.recipe.get("training_surface_protocol_version", 2),
-            public_system_positions=public_note_positions,
-            **knowledge_voice_options(self.recipe, sample.get("qa_contract")))
+        checks = inspect(reasoning, answer)
+        surface = checks.surface
         if surface and (source_edit is None or surface not in issues):
             issues.append(surface)
-        environment_version = execution_state["version"] if execution_state is not None else None
-        scope_evidence = []
+        scope_evidence, leakage = checks.scope_evidence, checks.leakage
         if instruction_scope_version is not None:
-            scope_evidence = native_instruction_scope_evidence(reasoning, prompt,
-                scope_version=instruction_scope_version,
-                public_system_positions=public_note_positions,
-                environment_version=environment_version)
-            if execution_state is not None:
-                scope_evidence.extend(native_instruction_scope_evidence(answer, prompt,
-                    scope_version=instruction_scope_version,
-                    public_system_positions=public_note_positions,
-                    environment_version=environment_version, field="answer"))
-            leakage = [finding for finding in scope_evidence if finding["disposition"] == "block"]
             issues.extend(dict.fromkeys(finding["issue"] for finding in leakage))
-        else:
-            leakage = native_instruction_leakage(reasoning, prompt, environment_version=environment_version,
-                public_system_positions=public_note_positions)
-            if execution_state is not None:
-                leakage.extend(native_instruction_leakage(answer, prompt,
-                    environment_version=environment_version, field="answer",
-                    public_system_positions=public_note_positions))
-            if leakage:
-                issues.append("native_generation_instruction_leakage")
-        delivery = task_surface_receipt({"prompt": prompt, "source": sample.get("source_context")},
-            {"reasoning": reasoning, "answer": answer}, contract)
+        elif leakage:
+            issues.append("native_generation_instruction_leakage")
+        delivery = checks.delivery
         if not delivery["observable_passed"]:
             issues.append("cot_task_delivery_mismatch")
         plan = cot_review_plan(config, sample) or {

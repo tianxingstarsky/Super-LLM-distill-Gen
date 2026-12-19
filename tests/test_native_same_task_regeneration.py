@@ -1,6 +1,5 @@
 """Same-question native regeneration uses real SDK prefill and no paid service."""
 from copy import deepcopy
-from functools import wraps
 import hashlib
 
 import pytest
@@ -9,7 +8,9 @@ from lib.infrastructure.workflow_native_regeneration import regenerate_native_co
 from lib.domain.workflow_quality import canonical
 from lib.domain.review_repair import validate_review_repair
 from lib.infrastructure import training_workflow as engine
+from lib.infrastructure.training_workflow import create_run as create_current_run
 from lib.prompts import get, render
+from review_legacy_fixtures import legacy_scored_runs as native_legacy_review_runs  # noqa: F401
 from test_workflow_native_prefill import setup_workflow, PREFIX, ANSWER, TEXT
 from test_native_answer_visible_retry import controlled_sdk
 from test_workflow_styled_generation import run
@@ -18,39 +19,6 @@ from test_workflow_styled_generation import run
 @pytest.fixture(scope="session", autouse=True)
 def mock_llm_server():
     yield
-
-
-@pytest.fixture(autouse=True)
-def native_legacy_review_runs(monkeypatch):
-    """These historical probes use one aggregate review between prefix/style.
-
-    New inventory/adjudication behavior is exercised separately by
-    test_native_condition_pending_review; keep the old wire/call assertions.
-    """
-    create = engine.create_run
-    @wraps(create)
-    def historical(output, *args, **kwargs):
-        run_id = create(output, *args, **kwargs)
-        path = engine.run_path(output, run_id)
-        recipe = engine.read_json(path / "recipe.json")
-        recipe.update(review_context_protocol_version=1, training_surface_protocol_version=1)
-        for name in ("turn_review_protocol_version", "reasoning_revision_protocol_version", "reasoning_required",
-                     "claim_review_protocol_version", "claim_review_adversarial_protocol_version",
-                     "claim_review_condition_contract_version"):
-            recipe.pop(name, None)
-        for prompt_id, version in (("workflow.review_score", "1.6.0"), ("workflow.review_repair", "1.7.0")):
-            spec = get(prompt_id, version)
-            recipe["prompts"][prompt_id] = {"version": version, "sha256": engine.digest(spec.template)}
-            for templates in recipe.get("node_prompt_templates", {}).values():
-                if prompt_id in templates:
-                    templates[prompt_id] = render(spec)
-        recipe.get("node_prompt_templates", {}).get("review", {}).pop("workflow.review_reference", None)
-        engine.atomic_json(path / "recipe.json", recipe)
-        state = engine.read_json(path / "state.json")
-        state["recipe_hash"] = engine.digest(recipe)
-        engine.atomic_json(path / "state.json", state)
-        return run_id
-    monkeypatch.setattr(engine, "create_run", historical)
 
 
 def selected_parent(tmp_path, monkeypatch, *, missing=False):
@@ -208,12 +176,16 @@ def test_rejected_prefix_preserves_parent_only_in_private_history_not_current_bo
     assert len(sent) == 1 and row["review_repair"]["candidate_sha256"] is None
 
 
-def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_new_requests(tmp_path, monkeypatch):
+@pytest.mark.parametrize("current_child", [False, True], ids=["historical", "new"])
+def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_new_requests(
+        tmp_path, monkeypatch, current_child):
     import json
     import uuid
     from lib.io_utils import atomic_json
     from lib.infrastructure.human_revision import revision_evidence, verified_revision_parent
+    from test_consolidated_claim_review import response as grouped_response
     from test_review_repair_engine import NoCalls
+    from tests.test_workflow_production import model_request_data
 
     source = tmp_path / "maintenance.txt"
     source.write_text(TEXT, encoding="utf-8")
@@ -246,7 +218,10 @@ def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_
                "depth": 1, "ancestors": [{"run_id": parent_id, "candidate_id": record["id"]}],
                "native_regeneration": True, **revision_evidence(record, parent.recipe, parent.path)}
         items.append({"target": "cot", "record": record, "revision_context": ctx, "instruction": ctx["instruction"]})
-    child_id = engine.create_run(output, targets=["cot"], repair_inputs=items,
+    # Replay the same sealed parents with either the historical score fixture
+    # or an unmodified new child recipe, including its actual review template.
+    create_child = create_current_run if current_child else engine.create_run
+    child_id = create_child(output, targets=["cot"], repair_inputs=items,
         review_repair={"mode": "auto", "max_rounds": 1, "native_regeneration": True},
         package_review={"enabled": True, "mode": "all", "node": "jev"},
         node_generation={"cot": {"style": "default", "answer_mode": "native_prefill"}})
@@ -261,7 +236,15 @@ def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_
     controlled_sdk(client, sent, monkeypatch, ["success", "empty", "empty"])
     original_review = reviewer.chat
     prefix_count = []
+    grouped_template = render(get("workflow.review_score", "1.26.0"))
     def review(messages, **kwargs):
+        if grouped_template in messages[0]["content"]:
+            reviewer.calls.append(deepcopy(messages))
+            reviewer.usage["calls"] += 1
+            response = grouped_response(model_request_data(messages))
+            group, = response["groups"]
+            group["basis"]["evidence"][0]["quote"] = group["premises"][0]["quote"] = TEXT
+            return json.dumps(response)
         if "独立核验待作为原生API推理前缀" in messages[0]["content"]:
             prefix_count.append(1)
             if len(prefix_count) == 2:
@@ -271,6 +254,9 @@ def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_
         return original_review(messages, **kwargs)
     monkeypatch.setattr(reviewer, "chat", review)
     child = engine.Workflow(output, child_id, tmp_path, generator=client, jev=reviewer)
+    if current_child:
+        assert "review_advisory_policy_version" not in child.recipe
+        assert child.recipe["node_prompt_templates"]["review"]["workflow.review_score"] == grouped_template
     def interrupted(collections):
         raise OSError("offline_interruption_after_review")
     monkeypatch.setattr(child, "package", interrupted)
@@ -279,6 +265,9 @@ def test_authenticated_native_branch_packages_rejected_rows_and_resumes_without_
     before = [
         json.loads(line) for line in (child.path / "stage-results/review-cot.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["status"] for row in before] == ["eligible", "quarantined", "quarantined"]
+    if current_child:
+        assert before[0]["claim_review"]["status"] == "complete"
+        assert before[0]["review_repair"]["status"] == "accepted"
     assert [row.get("reason") for row in before[1:]] == [
         "native_regeneration_failed_after_prefix_review", "native_answer_missing_after_retry"]
     assert len(sent) == 6 and len(prefix_count) == 3

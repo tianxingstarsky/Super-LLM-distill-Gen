@@ -1,5 +1,7 @@
 # 工作流规则
 
+`native_text_checks.py` 复用原生推导与答复的交付检查。`learner_view` 在作者会话末尾与用户可见对话完全相符时才能统计额外示范。它只标出稿件里已经引用、与私有指令重合且不在对话或证据中的文字。重合仅供核实归属，不自动判错。行为验证见 `tests/test_source_draft_editing.py`。
+
 `teacher_readback.py` 定义主编工具协议，将推导和答复作为一组局部修改校验。`changed_passages` 按更新后的偏移合并相邻改动。原文定位失败时，`_quote_conflicts` 仅提供核对位置，重交后仍须逐字唯一匹配。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
 
 `passage_revision.py` 负责从当前回答选择局部编辑范围，复用 `knowledge_reasoning_editor.py` 的原子替换校验。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。

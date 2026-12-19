@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from lib.contexts.workflows.api import EditSourceDraft
+from lib.contexts.workflows.domain.native_text_checks import learner_view
 
 
 @pytest.fixture
@@ -26,6 +27,53 @@ def decision(action, *edits):
     return {"role": "assistant", "content": "", "reasoning_content": "对照验算结果。",
             "tool_calls": [{"id": action, "type": "function", "function": {
                 "name": "edit_source_draft", "arguments": json.dumps(arguments, ensure_ascii=False)}}]}
+
+
+def test_editor_sees_quote_origin_but_not_author_demonstrations_or_other_private_text():
+    prompt = [{"role": "user", "content": "请对比两种方法。"}]
+    session = {"messages": [
+        {"role": "system", "content": "仅供调度。遵守本次要求的格式。请对比两种方法。包含所有处理组。"},
+        {"role": "user", "content": "另一段练习"}, {"role": "assistant", "content": "示范"},
+        *prompt]}
+    answer = {"reasoning_content": '用户说“遵守本次要求的格式”和“请对比两种方法”。',
+              "content": '实验“包含所有处理组”。'}
+    assert learner_view(prompt, session, answer, "实验包含所有处理组。") == {
+        "user_turns": 1, "prior_assistant_turns": 0, "extra_author_user_turns": 1,
+        "draft_quotes_in_private_instructions": [{"field": "reasoning", "quote": "遵守本次要求的格式"}]}
+
+
+def test_submit_with_remaining_delivery_issue_can_continue_in_place(draft):
+    def observe(message):
+        findings = [{"issue": "private_instruction"}] if "后台" in message["reasoning_content"] else []
+        return {"local_findings": findings}
+
+    patch = decision("submit", dict(field="answer", old_text="54 件", new_text="56 件"))
+    fix = decision("submit", dict(field="reasoning", old_text="按后台要求作答。", new_text=""),
+                   dict(field="reasoning", old_text="54", new_text="56"),
+                   dict(field="answer", old_text="= 54", new_text="= 56"))
+    fix["tool_calls"][0]["id"] = "second"
+    turn = Mock(side_effect=[patch, fix])
+    proposal = EditSourceDraft(turn, version=2, max_calls=2).execute(
+        draft, learning_goal="document_reading", observe=observe)
+    thread = turn.call_args_list[1].args[0]
+    assert thread[-2] == patch and thread[-1]["tool_call_id"] == "submit"
+    assert "private_instruction" in thread[-1]["content"]
+    assert proposal["history"][0]["initial_check"]["issues"] == ["private_instruction"]
+    assert proposal["history"][0]["pending"] and proposal["history"][1]["local_issues"] == []
+    assert proposal["status"] == "accept" and proposal["turns"] == 2
+    assert proposal["messages"][-1]["content"] == "8 × 7 = 56，共 56 件。"
+    assert "后台" not in proposal["messages"][-1]["reasoning_content"]
+
+
+def test_empty_submit_only_confirms_a_checked_applied_revision(draft):
+    patch = decision("edit", dict(field="reasoning", old_text="按后台要求作答。", new_text=""))
+    turn = Mock(side_effect=[decision("submit"), patch, decision("view"), decision("submit")])
+    proposal = EditSourceDraft(turn, version=2).execute(
+        draft, learning_goal="document_reading", observe=lambda _: {"local_findings": []})
+    first, edited, viewed, confirmed = proposal["history"]
+    assert first["action"] == "invalid"
+    assert confirmed["submitted_current"] and confirmed["action"] == "accept"
+    assert confirmed["after"] == viewed["after"] == edited["after"] != first["after"]
 
 
 def test_editor_rechecks_both_channels_in_the_same_thread_without_old_reviews(draft):

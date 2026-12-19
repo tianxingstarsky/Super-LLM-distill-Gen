@@ -238,6 +238,9 @@ def test_source_editor_keeps_raw_draft_out_of_the_ordinary_grade_and_export(tmp_
     def turn(self, key, role, messages, tools, **options):
         assert options["model_stage"] == "review" and key[1] == "source_edit_v2"
         assert "teacher_evidence" in messages[1]["content"]
+        task = json.loads(messages[1]["content"].split("\n\n", 1)[0])
+        assert task["observations"]["learner_view"]["prior_assistant_turns"] == 0
+        assert task["observations"]["local_findings"] == []
         edits = [] if messages[-1]["role"] == "tool" else [
             dict(field="reasoning", old_text="检查前", new_text="检查包数前"),
             dict(field="answer", old_text="54", new_text="56")]

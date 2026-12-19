@@ -13,13 +13,16 @@ def _draft(message):
     return "【reasoning】\n" + message["reasoning_content"] + "\n\n【answer】\n" + message["content"]
 
 
-def edit_native_pair(port, sample, prompt, reasoning, answer, learning_goal, evidence, policy):
+def edit_native_pair(port, sample, prompt, reasoning, answer, learning_goal, evidence, policy, *, observe=None):
     """Return the proposed text for ordinary checks. Keep the unmodified author response in the audit."""
     original = {"role": "assistant", "reasoning_content": reasoning, "content": answer}
     private = learning_goal == "knowledge_application"
     lookup = port.source_edit_lookup(sample) if private and policy["version"] == 2 else None
+    options = {"lookup": lookup} if lookup else {}
+    if observe:
+        options["observe"] = observe
     proposal = port.edit_source_draft(sample["id"], [*prompt, original], learning_goal=learning_goal,
-                                      evidence=evidence if private else "", **({"lookup": lookup} if lookup else {}))
+                                      evidence=evidence if private else "", **options)
     last = proposal["messages"][-1]
     receipt = {"version": proposal["version"], "status": proposal["status"], "original": original,
                "history": proposal["history"], "thread_sha256": dialogue_digest(proposal["thread"])}
@@ -28,8 +31,9 @@ def edit_native_pair(port, sample, prompt, reasoning, answer, learning_goal, evi
     return last["reasoning_content"], last["content"], receipt
 
 
-def _apply(current, versions, reply, tool, version):
-    updated, step = source_edit_submission(current, reply, tool, locate_conflicts=version == 2)
+def _apply(current, versions, reply, tool, version, *, confirm_applied):
+    updated, step = source_edit_submission(current, reply, tool, locate_conflicts=version == 2,
+                                           confirm_applied=confirm_applied)
     action = step["action"]
     feedback = "决定已记录。"
     if action == "edit":
@@ -78,7 +82,8 @@ class EditSourceDraft:
         self.instruction = instruction or (SOURCE_EDITOR_V2 if version == 2 else SOURCE_EDITOR_V1)
         self.max_calls = max_calls
 
-    def execute(self, messages, *, learning_goal, evidence="", lookup=None, learning=None, feedback=None):
+    def execute(self, messages, *, learning_goal, evidence="", lookup=None, learning=None, feedback=None,
+                observe=None):
         if (learning_goal not in ("document_reading", "knowledge_application") or len(messages) < 2
                 or messages[-1].get("role") != "assistant"
                 or not all(isinstance(messages[-1].get(k), str) and messages[-1][k].strip()
@@ -90,6 +95,8 @@ class EditSourceDraft:
         task = {"learning_goal": learning_goal, "conversation": visible}
         if self.version == 2 and feedback:
             task["prior_edit_observations"] = feedback
+        if self.version == 2 and observe:
+            task["observations"] = observe(current)
         if learning_goal == "knowledge_application" and evidence:
             task["teacher_evidence"] = evidence.strip()
         thread = [{"role": "system", "content": self.instruction},
@@ -101,6 +108,8 @@ class EditSourceDraft:
         if self.version == 2 and learning:
             thread[1:1] = deepcopy(learning)
         history, versions, lookups = [], [], {}
+        initial = task.get("observations")
+        applied = None
         status = "exhausted"
         turns = 0
         for turns in range(1, self.max_calls + 1):
@@ -113,6 +122,7 @@ class EditSourceDraft:
                     "调度回执：收到了文字说明，尚未收到工具决定。请用 edit_source_draft 提交对当前稿的决定。"}])
                 history.append({"action": "unsubmitted", "reason": reply["content"], "edits": [],
                                 "before": before, "after": before})
+                applied = None
                 continue
             if (not isinstance(calls, list) or not calls or reply.get("role") != "assistant"
                     or (self.version == 1 and len(calls) != 1)
@@ -121,6 +131,7 @@ class EditSourceDraft:
                 status = "invalid_submission"
                 break
             thread.append(deepcopy(reply))
+            previous = current
             for call in calls:
                 function = call.get("function")
                 if len(tools) > 1 and isinstance(function, dict) and function.get("name") == "lookup_source":
@@ -132,16 +143,37 @@ class EditSourceDraft:
                     receipt = "稿件未改动。请先读完查证结果，再用一次编辑调用提交同一稿上的全部决定。"
                 else:
                     try:
-                        current, step, receipt = _apply(current, versions, reply, tool, self.version)
+                        current, step, receipt = _apply(current, versions, reply, tool, self.version,
+                                                        confirm_applied=applied == before)
                     except ValueError as error:
                         step = {"action": "invalid", "reason": str(error), "edits": []}
                         receipt = f"本次修改未生效（{error}）。请核对当前稿的唯一原文和工具参数。\n"
                         receipt += _draft(current) if self.version == 1 else "整组均未写入。如需查看当前全文可调用 view。"
+                if initial is not None and step["action"] in ("edit", "submit", "undo"):
+                    observations = observe(current)
+                    findings = observations["local_findings"]
+                    step["local_issues"] = list(dict.fromkeys(f["issue"] for f in findings))
+                    if step["action"] == "submit" and findings and turns < self.max_calls:
+                        # Keep the actual patch, its undo point and the original tool exchange.
+                        versions.append(previous)
+                        step["pending"] = True
+                        receipt = "已写入当前稿。交付检查仍有未解决项，可在本稿上继续修改。"
+                    receipt += "\n" + json.dumps(observations, ensure_ascii=False)
                 thread.append({"role": "tool", "tool_call_id": call["id"], "content": receipt})
-                history.append({**step, "before": before, "after": dialogue_digest(current)})
-            if step["action"] in ("accept", "submit", "hold"):
+                after = dialogue_digest(current)
+                if step["action"] not in ("view", "lookup"):
+                    applied = after if step["action"] == "edit" and step.get("local_issues") == [] else None
+                history.append({**step, "before": before, "after": after})
+            if step["action"] in ("accept", "submit", "hold") and not step.get("pending"):
                 status = "hold" if step["action"] == "hold" else "accept"
                 break
+        if initial is not None and history:
+            history[0]["initial_check"] = {
+                "sha256": dialogue_digest(initial),
+                "issues": list(dict.fromkeys(f["issue"] for f in initial["local_findings"])),
+                "overlapping_quotes": len(initial.get("learner_view", {}).get(
+                    "draft_quotes_in_private_instructions", [])),
+            }
         return {"version": self.version, "status": status, "history": history, "thread": thread,
                 **({"turns": turns, "learning": dialogue_digest([learning or [], task.get("prior_edit_observations")])}
                    if self.version == 2 else {}),

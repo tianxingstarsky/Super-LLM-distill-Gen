@@ -1,6 +1,6 @@
 # 版本化提示词
 
-`workflow_goal_review.SOURCE_EDITOR_V2` 用于文档与知识问答的[领导局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。新任务通过 `/goal +edit` 选择，独立于普通评审和作者指令。`SOURCE_WORKING_COPY_V2` 区分后续修订和作者原始响应，`SOURCE_EDITOR_V1` 保留给旧任务与历史回放。
+`workflow_goal_review.SOURCE_EDITOR_V3` 用于文档与知识问答的[领导局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。新任务通过 `/goal +edit` 选择，独立于普通评审和作者指令。V3 接收实际对话范围、作者额外示范的轮数和稿件检查结果。检查没有命中也需要主编核实论证。`SOURCE_WORKING_COPY_V2` 区分后续修订和作者原始响应，前两版主编提示词留给历史回放。
 
 论文问答的 `/goal` 新任务冻结 `GOAL_DIRECTOR_V3` 和 `SOURCE_REVIEW_V1`。启用原生示范时，`workflow_native_examples.py` 提供独立对话边界和知识应用练习。评审带教与作者经验分别选择，详见[论文问答经验迁移](../../docs/architecture/agent-scheduling.md#在论文阅读和知识问答之间分配任务)。
 

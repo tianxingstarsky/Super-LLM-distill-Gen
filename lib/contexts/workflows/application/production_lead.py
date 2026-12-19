@@ -76,7 +76,7 @@ class LeadProduction:
         self.progress = deepcopy(self.committed)
         self.pending = None
 
-    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None):
+    def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None, observe=None):
         """Keep this candidate's receipts in one conversation, separate from delivery reviews."""
         policy = self.policy["goal"]["source_editor"]
 
@@ -89,6 +89,8 @@ class LeadProduction:
             lessons = coaching_messages(frozen) if frozen["coaching"].get("source_route") in (
                 "mixed", learning_goal) else []
             options.update(learning=lessons, feedback=self.progress.edit_feedback(learning_goal), lookup=lookup)
+            if policy.get("local_observations") == 1:
+                options["observe"] = observe
         return EditSourceDraft(turn, instruction=policy["instruction"], max_calls=policy["max_calls"],
                                version=policy["version"]).execute(
             messages, learning_goal=learning_goal, evidence=evidence, **options)
