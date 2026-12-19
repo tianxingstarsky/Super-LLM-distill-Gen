@@ -136,6 +136,8 @@ class GenerateNativeCot:
         feedback_receipt = None
         review_guidance = None
         examples = None
+        goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
+        composition = None
         if authored_edit is not None:
             # Re-run the ordinary scope, leakage and delivery checks over the
             # assembled proposal. A patch receipt is never a release decision.
@@ -165,12 +167,18 @@ class GenerateNativeCot:
             request = {**task, "native_answer_examples": examples} if examples else task
             if guided_instruction:
                 request = {**request, "guided_instruction": guided_instruction}
-            response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
-                "generation", "workflow.cot_native_joint", request, instruction=guidance,
-                capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
-            details = getattr(response, "response_details", {})
-        # These fields are assembled by the transport, never parsed from LLM
-        # JSON. Missing native reasoning cannot be replaced by visible prose.
+            if (self.stage == "sft" and initial_author and routed_reading and not previous
+                    and goal.get("reading_composition")):
+                from .compose_reading import compose_reading
+                response, details, composition = compose_reading(
+                    self.port, sample["id"], request, guidance, excerpt, goal["reading_composition"])
+            else:
+                response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
+                    "generation", "workflow.cot_native_joint", request, instruction=guidance,
+                    capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
+                details = getattr(response, "response_details", {})
+        # The reading author submits explicit training text via tools. Ordinary
+        # native requests still require the provider's separate reasoning channel.
         reasoning, answer = response.get("reasoning", ""), response.get("answer", "")
         context_positions = authenticated_context_positions(prompt, self.recipe)
         context_provenance = context_message_provenance(prompt, self.recipe)
@@ -182,6 +190,8 @@ class GenerateNativeCot:
             if review_guidance is not None else ())
         public_note_positions = tuple(sorted(set(public_note_positions) | set(context_positions)))
         issues = []
+        if composition and composition["status"] != "composed":
+            issues.append("reading_composition_incomplete")
         if feedback_receipt is not None and feedback_receipt.get("status") != "completed":
             issues.append(feedback_receipt.get("issue") or "native_feedback_incomplete")
         if text_issue(reasoning):
@@ -205,7 +215,6 @@ class GenerateNativeCot:
                                                           contract=qa_contract, **knowledge_options))
 
         source_edit = None
-        goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
         if (goal.get("source_editor") and self.stage == "sft" and draft and not issues
                 and (initial_author or goal["source_editor"]["version"] == 1)
                 and not previous and feedback_receipt is None and authored_edit is None
@@ -325,6 +334,11 @@ class GenerateNativeCot:
                 **({"execution_state": deepcopy(execution_state)} if execution_state is not None else {}),
                 "history_status": "unchanged_not_assessed" if any(m.get("role") == "assistant" for m in prompt) else "no_assistant_history"},
             **qa_metadata(sample)}
+        if authored_edit is not None and details.get("reading_composition"):
+            composition = deepcopy(details["reading_composition"])
+        if composition is not None:
+            row["native_generation"].update(reading_composition=composition, raw_reasoning_preserved=False)
+            row["reasoning_origin"] = "reading_composition"
         if source_edit is not None:
             row["native_generation"]["source_edit"] = source_edit
             if reasoning != source_edit["original"]["reasoning_content"]:
@@ -351,7 +365,7 @@ class GenerateNativeCot:
         if routed_reading:
             row["provided_source_context"] = {"version": 1, "kind": "context_provided",
                 "scope": "learner_excerpt_only", "text_sha256": digest(excerpt), "text_chars": len(excerpt),
-                "semantic_support": "not_assessed", "model_selected_quotes": False,
+                "semantic_support": "not_assessed", "model_selected_quotes": bool(composition and composition.get("quotes")),
                 "visibility": "learner_visible"}
         from ..domain.generation_control import feedback_control_scope, generation_controls_metadata
         scope = feedback_control_scope(feedback_receipt) if feedback_receipt is not None else None

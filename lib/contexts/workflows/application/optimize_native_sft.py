@@ -20,6 +20,14 @@ from .native_generation import generate_native_turn
 
 def _restore_author_turn(messages, session, native, policy):
     """Keep a lead-edited working copy separate from the provider's own response."""
+    if submission := session.get("reading_submission"):
+        index = len(session["messages"])
+        pair = messages[index]
+        payload = {"current": {"reasoning": pair["reasoning_content"], "answer": pair["content"]}}
+        messages[index:index + 1] = [deepcopy(submission), {
+            "role": "tool", "tool_call_id": submission["tool_calls"][0]["id"],
+            "content": json.dumps(payload, ensure_ascii=False)}]
+        return
     receipt = native.get("source_edit") or {}
     if receipt.get("version") != 2:
         return
@@ -108,6 +116,7 @@ class OptimizeNativeSft:
                            "generation_control": author.get("generation_control"),
                            "answer_examples": native.get("answer_examples"),
                            "source_edit": native.get("source_edit"),
+                           "reading_composition": native.get("reading_composition"),
                            "reasoning_origin": author.get("reasoning_origin")}
         return edit
 

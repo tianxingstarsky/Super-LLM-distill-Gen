@@ -910,3 +910,122 @@ def test_visibility_defaults_only_for_unambiguous_closed_book_and_calculations_a
         {"role": "user", "content": "7+5=11？"}, {"role": "assistant", "content": "7+5=12", "reasoning_content": "3*8=9"},
         {"role": "tool", "content": "3+8=7"}, {"role": "user", "content": "再算一次"},
         {"role": "assistant", "content": "7+5=11"}]}) == [{"turn": 2, "equation": "7+5=11", "values": ["12", "11"]}]
+
+
+def _validated_reading_assignment(*, reading_evidence=True, **changes):
+    from lib.contexts.workflows.domain.production_goal import assign_goal_task
+    from lib.domain.source_line_ranges import number_source_material
+    from lib.domain.workflow_qa_director import validate_director_task
+
+    materials = [
+        number_source_material({"unit_id": "rules", "source_id": "manual",
+                                "text": "采购须知\n每卷五米。\n包装说明\n纸箱运输。\n仅可整卷采购。"}),
+        number_source_material({"unit_id": "extra", "source_id": "manual", "text": "补充条款\n允许加订。\n附表"}),
+        number_source_material({"unit_id": "other", "source_id": "catalog", "text": "可按米购买。"}),
+    ]
+    candidate = dict(id="a", source_line_material_id="rules", assigned_type="grounded", learning_goal="document_reading")
+    decision = dict(index=1, goal="核对采购规则", route="knowledge", question="还差六米，能加订几卷？",
+                    lines=[2, 2], support=[[5, 5], ["extra", 2, 2]])
+    task = assign_goal_task({**decision, **changes}, 1, candidate, materials, reading_evidence=reading_evidence)
+    return validate_director_task(task, expected_type="grounded", expected_id="a", learning_goal="document_reading",
+                                  source_materials=materials, source_text="\n\n".join(m["text"] for m in materials))
+
+
+def test_goal_reading_window_expands_visible_text_without_widening_evidence():
+    excerpts = _validated_reading_assignment()
+    assert excerpts["visible_context"] == "每卷五米。\n\n仅可整卷采购。\n\n允许加订。"
+    assert excerpts["evidence_quotes"] == ["每卷五米。", "仅可整卷采购。", "允许加订。"]
+    unit = _validated_reading_assignment(window="unit")
+    assert unit["visible_context"] == "采购须知\n每卷五米。\n包装说明\n纸箱运输。\n仅可整卷采购。\n\n允许加订。"
+    assert unit["evidence_quotes"] == excerpts["evidence_quotes"]
+    legacy = _validated_reading_assignment(window="unit", reading_evidence=False)
+    assert legacy["visible_context"] == "每卷五米。"
+    assert legacy["evidence_quotes"] == ["每卷五米。"]
+
+
+def test_goal_reading_rejects_other_documents_and_invalid_line_boundaries():
+    with pytest.raises(ValueError, match="^qa_director_evidence_not_in_source$"):
+        _validated_reading_assignment(support=[["other", 1, 1]])
+    with pytest.raises(ValueError, match="source_line_range_out_of_bounds"):
+        _validated_reading_assignment(support=[["extra", 2, 4]])
+    with pytest.raises(ValueError, match="qa_director_evidence_not_in_source_line_ranges"):
+        _validated_reading_assignment(window=[1, 4])
+    with pytest.raises(ValueError, match="source_line_range_out_of_bounds"):
+        _validated_reading_assignment(window=[1, 6])
+
+
+def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(tmp_path, monkeypatch):
+    from lib.contexts.review.contracts import goal_example
+    from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
+
+    visible = "每卷五米。"
+    hidden = "只属于第二节的运输说明。"
+    turns, reviews = [], []
+
+    class Planner(DirectorResponder):
+        def chat(self, messages, **options):
+            body = task_payload(messages) or {}
+            if body.get("goal_plan"):
+                return json.dumps({"tasks": [{"index": 1, "question": "两卷有多长？", "lines": [1, 1],
+                                              "goal": "计算总长度", "route": "knowledge"}]})
+            if body.get("assessment") == "guided_review":
+                reviews.append(body["candidate"])
+                return json.dumps(goal_example(grade(True)))
+            return super().chat(messages, **options)
+
+    def author(self, key, role, messages, tools, **options):
+        assert role == "generation" and options["model_stage"] == "sft" and options["strict"]
+        assert hidden not in str(messages) and visible in str(messages)
+        name = tools[0]["function"]["name"]
+        turns.append(name)
+        if len(turns) < 3:
+            args = {"quotes": [{"start": hidden if len(turns) == 1 else "每卷", "end": "五米。"}],
+                    "reasoning": "我先抓住单位。[[1]]", "answer": "初稿十米。"}
+        else:
+            assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
+            assert json.loads(messages[-1]["content"])["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
+            args = {"reasoning": "标注为“[[1]]”两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
+        call = {"id": str(len(turns)), "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)}}
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", author)
+    runtime, *_ = make_run(tmp_path, writer=Planner(source_text=visible + "\n" + hidden),
+                           brief="/goal +cite 从材料中回答", qa_director=None)
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert turns == ["draft_reading", "draft_reading", "finish_reading"]
+    row, = records(runtime.path)
+    audit = row["native_generation"]["reading_composition"]
+    assert audit["turns"][0]["issue"] == "reading_missing_anchor"
+    assert audit["quotes"] == [{"start": 0, "end": len(visible), "text": visible}]
+    assert row["reasoning_origin"] == "reading_composition"
+    assert row["provided_source_context"]["model_selected_quotes"]
+    assert not row["native_generation"]["raw_reasoning_preserved"]
+    session = row["native_generation"]["author_session"]
+    assert (session["stage"], session["role"]) == ("sft", "generation")
+    assert session["messages"][-1]["tool_call_id"] == "2"
+    assert session["reading_submission"]["tool_calls"][0]["id"] == "3"
+    assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米。”两卷合计五米加五米，得到十米。"
+    assert row["messages"][-1]["content"] == "两卷一共十米。"
+    assert reviews and all(t not in str(reviews) + str(row["messages"])
+                           for t in (hidden, "初稿十米", "[[1]]", "draft_reading"))
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
+def test_reading_rejects_ambiguous_or_disconnected_quote_and_unknown_reference():
+    from lib.contexts.workflows.domain.reading_composition import compose_passages, reading_tool
+
+    def compose(start, end, marker="[[1]]"):
+        tool = reading_tool(drafting=True)
+        arguments = {"reasoning": "对照" + marker, "answer": "甲组提高。", "quotes": [{"start": start, "end": end}]}
+        reply = {"role": "assistant", "tool_calls": [{"function": {"name": "draft_reading",
+                 "arguments": json.dumps(arguments)}}]}
+        return compose_passages(reply, tool, "甲组提高。乙组提高。\n\n丙组持平。")
+
+    with pytest.raises(ValueError, match="reading_ambiguous_end"):
+        compose("甲组", "提高。")
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        compose("甲组", "持平。")
+    with pytest.raises(ValueError, match="reading_unknown_quote"):
+        compose("甲组提高。", "", "[[2]]")

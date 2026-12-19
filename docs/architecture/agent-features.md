@@ -2,6 +2,16 @@
 
 [查看生产调度图和决策边界](agent-scheduling.md)
 
+### 用原文构建阅读问答
+
+导入文档，在任务目标中填入 `/goal +cite 根据论文设计中文阅读问答，让读者辨别哪些发现有对照支持`。目标需包含 SFT，作者模型需支持严格工具调用，节点使用联合生成与自动引导评审。省略指导员配置时采用文档阅读。已有混合配置按原比例分流，知识应用题沿用原路径。单独的多轮目标、无资料任务和只向作者展示问题的模式不适用。旧任务按已冻结的配置恢复。
+
+1. 指导员提出问题并选取证据。可把方法、对照和结果分开放入同一题，也可以扩大可见选段，让读者自己寻找依据。
+2. SFT 作者从可见原文起草推导和回答。调用 `draft_reading` 指明引文的插入点。程序按原文定位，返回展开后的草稿，作者在同一段对话内用 `finish_reading` 完成解释和答复。原话放在论证需要的位置，答复可以独立转述。
+3. 原有领导 Agent 对照用户可见文本、成稿和指令决定交付或返修。核查时要问，原文成立时，答复的结论有没有可能仍不成立。比如两组使用相同参数却得到不同结果，说明该参数不能单独解释差异，仍可能影响结果。
+
+定位成功只证明原句存在。检查 `native_generation.reading_composition` 可追溯草稿、引文、调用和扩写版本的摘要。局部返修改动另看 `passage_edit`。最终是否交付以评审和原有交付检查为准。工具中撰写的推导标为 `reading_composition`，与供应商原生推理分开。训练消息不包含草稿、定位编号和内部工具回执。
+
 目标模式的规划、写作、审核模板分别归 `workflow_goal_director.py`、`workflow_goal_author.py`、`workflow_goal_review.py`。目标解析与材料分配归工作流域 `domain/production_goal.py`，批次状态由 `LeadProduction` 管理。完整稿决策的工具合同归审核域 `domain/goal_review.py`，执行与交付核对见 `ReviewGuidedAnswer` 和 `guided_release_valid`。
 
 同稿评语有证据冲突时，审核域的 `domain/review_dialogue.py` 定位原文，`application/review_dialogue.py` 沿原会话追问，`infrastructure/review_evolution_request.py` 配对工具和收据。追问与补项提示归 `workflow_production_lead.py`。数学教师的同题追问归 `workflow_tutor_evidence.py` 和工作流域的 `application/tutor_evidence.py`，保留独立盲检边界。验证见 `tests/test_workflow_production_lead.py` 与 `tests/test_tutor_dialogue.py`。

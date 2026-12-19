@@ -154,6 +154,8 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         brief = recipe.get("brief", "")
         if goal:
             options = ["+python"] if goal.get("teacher_python") else []
+            if goal.get("reading_composition"):
+                options.append("+cite")
             if editor := goal.get("source_editor"):
                 options.append("+blind-edit" if editor.get("independent_basis") == 1 else "+edit")
             brief = " ".join(["/goal", *options, goal["objective"]])

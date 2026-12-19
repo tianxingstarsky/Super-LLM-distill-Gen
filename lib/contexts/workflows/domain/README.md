@@ -1,5 +1,7 @@
 # 工作流规则
 
+`production_goal.py` 把阅读题的证据行和读者可见范围分开。`lines` 是主证据，`support` 补充同一文件的其他证据行，`window` 可扩大主单元的可见范围。`reading_composition.py` 只在实际交付的选段内查找原文。起止锚点须明确，跨段需分引。偏移从零开始，右端不含。引文只展开一次，文档中的编号不会触发递归替换。验证见 `tests/test_workflow_production_lead.py`。
+
 `teacher_readback.py` 为可选的独立判断模式定义开稿与冲突重交。开稿依据只供编辑对照。重交按原序号恢复对应字段，缺号、重复和越界都不应用，合并后依旧校验全部改动。重叠区间两端都标为冲突。定位信息仅供核实，不能自动改稿。见 `tests/test_source_draft_editing.py`。
 
 `native_text_checks.py` 复用原生推导与答复的交付检查。`learner_view` 在作者会话末尾与用户可见对话完全相符时才能统计额外示范。它只标出稿件里已经引用、与私有指令重合且不在对话或证据中的文字。重合仅供核实归属，不自动判错。行为验证见 `tests/test_source_draft_editing.py`。

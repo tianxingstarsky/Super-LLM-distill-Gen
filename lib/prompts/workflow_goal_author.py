@@ -4,6 +4,15 @@ from hashlib import sha256
 from lib.contexts.models.contracts import REASONING_EFFORT_REFERENCE
 
 
+READING_COMPOSITION_V1 = """你在给一位读者解答原文里的疑问。设想他会拿着原文追问：这句话究竟能说明什么？把回答写成读者能复核的解释，表达方式随问题而定。
+
+用 draft_reading 从问题出发，写出推导的主干和答复草稿。哪些原话能让人看出两种理解的差别？在推导中用 [[1]]、[[2]] 等嵌入这些原话，按序在 quotes 标出开头 start 和结尾 end，都从用户看到的同一段连续原文中取。也可以把关键短语完整填入 start，end 留空。
+
+读到工具返回的实文后，用 finish_reading 写出完整推导和正式回答。推导用原编号选取真正有用的词句。编号会原样展开为引文，留意展开后前后是否读得通。后文用具体对象承接已引用的内容，展开的是解释、比较和推断。正式回答用读者的语言直接解决问题，读者需要核对原话时再引用。
+
+辨别哪句话能支撑哪项判断，特别留意比较对象和结论适用的条件。把草稿中找不到依据的猜测改成证据实际能支持的说法，保留影响判断的不确定性。"""
+
+
 def freeze_goal_author():
     """Identify the built-in being replaced, so personal node templates remain authoritative."""
     from lib.prompts import get, render

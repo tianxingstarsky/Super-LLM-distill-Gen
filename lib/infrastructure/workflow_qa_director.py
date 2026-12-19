@@ -1183,7 +1183,8 @@ class WorkflowQADirector:
                     elif inputs.get("goal_plan"):
                         from lib.contexts.workflows.domain.production_goal import assign_goal_task
                         tasks = [assign_goal_task(task, i, candidate, self._director_evidence_materials(candidate),
-                                                  allow_skip=adaptive)
+                                                  allow_skip=adaptive,
+                                                  reading_evidence=self.recipe["production_lead"]["goal"].get("reading_evidence") == 1)
                                  for i, (task, candidate) in enumerate(zip(tasks, inputs["candidates"]), 1)]
                     # A malformed (unhashable) id is output invalidity too.
                     if any(not isinstance(task.get("id"), str) for task in tasks):

@@ -13,6 +13,27 @@ class CheckpointedGenerationAdapter:
     def generation_source_messages(self, *args):
         return self._source_lookup.messages(*args)
 
+    def reading_messages(self, task, instruction):
+        from lib.bootstrap.workflow_requests import workflow_request_adapter
+        from lib.infrastructure import training_workflow
+        from ..domain.model_request import NodeModelRequest
+        request = NodeModelRequest(key=[], role="generation", prompt_id="workflow.cot_native_joint",
+                                   data=task, instruction=instruction, model_stage="sft", prompt_stage="sft")
+        client = self._runtime.client("generation", stage="sft")
+        return workflow_request_adapter(self._runtime, vars(training_workflow)).messages(client, request)
+
+    def reading_turn(self, key, messages, tools):
+        from .authored_edit_adapter import author_session
+        from .reasoning_agent_adapter import CheckpointedReasoningAgent
+        binding = self._runtime.recipe.get("node_models", {}).get("sft", {}).get("generation", {})
+        session = author_session(self._runtime.client("generation", stage="sft"), binding,
+                                 messages, tools, stage="sft", role="generation",
+                                 max_tokens=binding.get("max_output_tokens", 32768), temperature=0.7)
+        response = CheckpointedReasoningAgent(self._runtime).prepared_tool_turn(
+            [*key, session["author"]], "generation", messages, tools, model_stage="sft", strict=True,
+            capture_details=True, checkpoint_incomplete=True)
+        return {**response, "author_session": session}
+
     def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None, observe=None):
         return self._runtime.production_lead.edit_source_draft(
             identity, messages, learning_goal=learning_goal, evidence=evidence, lookup=lookup, observe=observe)

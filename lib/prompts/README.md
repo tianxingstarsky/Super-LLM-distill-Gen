@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`，草稿与扩写使用 `workflow_goal_author.READING_COMPOSITION_V1`，原有评审中追加 `workflow_goal_review.READING_COMPOSITION_REVIEW_V1`。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
+
 `workflow_goal_review.SOURCE_EDITOR_V4` 供 `/goal +blind-edit` 对照使用。主编在首次看到稿件前留下自己的判断，再打开同一题的推导与回答。判断与改稿回执仅留在编辑会话和审计中。适用范围与成本见[局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。
 
 `workflow_goal_review.SOURCE_EDITOR_V3` 用于文档与知识问答的[领导局部编辑](../contexts/workflows/application/README.md#文档与知识问答的局部编辑)。新任务通过 `/goal +edit` 选择，独立于普通评审和作者指令。V3 接收实际对话范围、作者额外示范的轮数和稿件检查结果。检查没有命中也需要主编核实论证。`SOURCE_WORKING_COPY_V2` 区分后续修订和作者原始响应，前两版主编提示词留给历史回放。
