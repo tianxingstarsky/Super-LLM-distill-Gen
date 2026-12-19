@@ -1,20 +1,44 @@
 """Resolve author-selected quotations against the learner's actual passage."""
 import re
 
+from lib.contexts.review.contracts import review_fragments
+
 from .authored_submission import strict_tool_schema
 from .knowledge_reasoning_editor import read_edit_tool
 
 
-def reading_tool(*, drafting):
+def index_passage(passage):
+    """Select by position, even if the same sentence occurs more than once."""
+    offset, numbered, catalog = 0, [], []
+    for part in review_fragments(passage):
+        if quote := part.strip():
+            start = offset + len(part) - len(part.lstrip())
+            catalog.append({"start": start, "end": start + len(quote), "text": quote})
+            numbered.append(f"[S{len(catalog)}] {quote}")
+        offset += len(part)
+    return "\n".join(numbered), catalog
+
+
+def reading_tool(*, drafting, indexed=False):
     text = {"type": "string"}
     fields = {"reasoning": text, "answer": text}
-    if drafting:
+    name = "draft_reading" if drafting else "finish_reading"
+    if indexed:
+        # Both submissions share one schema. The saved draft determines the phase.
+        name = "write_reading"
+        fields["reasoning"] = {"type": "string", "description":
+            "完整推导正文。用 [S1] 这样的标记嵌入原句，结合原话解释判断。"}
+        fields["answer"] = {"type": "string", "description": "对用户的直接回复。"}
+        description = "提交推导和答复草稿。" if drafting else "提交展开后的完整推导和正式答复。"
+    elif drafting:
         fields["quotes"] = {"type": "array", "items": {"type": "object",
                             "properties": {"start": text, "end": text}}}
+        description = "提交推导和回答草稿。quotes 中的开头和结尾须能逐字定位。推导用 [[1]] 等引入原句。"
+    else:
+        description = "提交展开后的推导和答复。推导用 [[1]] 等引用已核实的原句。"
     return {"type": "function", "function": {
-        "name": "draft_reading" if drafting else "finish_reading",
-        "description": ("提交推导和回答草稿。quotes 中的开头和结尾须能逐字定位。推导用 [[1]] 等引入原句。"
-                        if drafting else "提交展开后的推导和答复。推导用 [[1]] 等引用已核实的原句。"),
+        "name": name,
+        "description": description,
         "strict": True, "parameters": strict_tool_schema({"type": "object", "properties": fields})}}
 
 
@@ -42,7 +66,31 @@ def _locate(passage, anchor):
     return {"start": left, "end": right, "text": original}
 
 
-def compose_passages(reply, tool, passage, quotes=None):
+def _expand_indexed(body, resolve):
+    """A source tag may introduce an exact quotation already typed by the author."""
+    pieces, cursor = [], 0
+    for marker in re.finditer(r"\[S([0-9][^\[\]\n]*)\]", body):
+        if marker.start() < cursor:
+            continue
+        pieces.append(body[cursor:marker.start()])
+        original = resolve(marker)
+        cursor = marker.end()
+        start = cursor
+        while start < len(body) and body[start] in " \t":
+            start += 1
+        # Consume only a full verbatim echo, preserving any surrounding quotation marks.
+        # Advance past the source itself so a literal [S1] in it stays literal.
+        if body.startswith(original, start):
+            cursor = start + len(original)
+        elif start < len(body) and body[start] in "\"'“‘「『" and body.startswith(original, start + 1):
+            pieces.append(body[start])
+            cursor = start + 1 + len(original)
+        pieces.append(original)
+    pieces.append(body[cursor:])
+    return "".join(pieces)
+
+
+def compose_passages(reply, tool, passage, quotes=None, *, indexed=False):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
@@ -51,6 +99,8 @@ def compose_passages(reply, tool, passage, quotes=None):
     mentions = {"reasoning": [], "answer": []}
 
     def insert(match):
+        if not re.fullmatch(r"[0-9]+", match[1]):
+            raise ValueError("reading_invalid_reference")
         index = int(match[1])
         if not 1 <= index <= len(quotes):
             raise ValueError("reading_unknown_quote")
@@ -62,7 +112,9 @@ def compose_passages(reply, tool, passage, quotes=None):
         body = submission[field].strip()
         if not body:
             raise ValueError("reading_missing_channel")
-        composed[field] = re.sub(r"\[\[([0-9]+)\]\]", insert, body)
+        # Scoped references do not consume bare numbers in arrays or bibliographies.
+        composed[field] = (_expand_indexed(body, insert) if indexed
+                           else re.sub(r"\[\[([0-9]+)\]\]", insert, body))
     if not mentions["reasoning"]:
         raise ValueError("reading_unreferenced_reasoning")
     return composed, quotes, mentions

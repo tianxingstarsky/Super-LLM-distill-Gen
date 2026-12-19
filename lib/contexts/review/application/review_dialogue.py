@@ -7,6 +7,7 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
 from ..domain.review_dialogue import source_dispute
+from ..domain.revision_issues import unchecked_reading_issues
 
 
 def decide_in_conversation(key, payload, prepared, submit, parse, question, config):
@@ -34,6 +35,11 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
             except (KeyError, TypeError, ValueError) as error:
                 raise ModelJSONError(1) from error
             conflict = decision_conflict(assessment, config, payload)
+            if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
+                uncovered = unchecked_reading_issues(payload["candidate"]["turns"],
+                    raw.get("watch", []), assessment["checks"], receipt.get("reading_issues", ()))
+                if uncovered:
+                    conflict = {**(conflict or {}), "reading_issues": uncovered}
             location = source_dispute(payload, assessment)
             if location and (not receipt or (location == receipt.get("location")
                     and assessment["verdict"]["reason"] == receipt.get("reason"))):
@@ -71,6 +77,8 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
         call_key = ["review_dialogue", key, candidate_digest(turns)]
         receipt = {"version": 2, "first_key": key, "first_response": raw, "first_details": details,
                    "feedback": feedback, "continuation_key": call_key, "outcome": "incomplete"}
+        if isinstance(conflict, dict) and conflict.get("reading_issues"):
+            receipt["reading_issues"] = conflict["reading_issues"]
         if location:
             receipt.update(location=location, reason=assessment["verdict"]["reason"])
 

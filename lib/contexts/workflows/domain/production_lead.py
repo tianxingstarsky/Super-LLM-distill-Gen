@@ -141,6 +141,12 @@ class LeadProgress:
     def edit_feedback(self, route):
         return deepcopy((self.edits or {}).get(route))
 
+    def reading_attention(self):
+        """Carry a check to the next reading assignment only, never the prior manuscript."""
+        for episode in reversed(self.recent):
+            if episode.get("learning_goal") == "document_reading" and episode["target"] == "sft":
+                return deepcopy(episode.get("reading_attention"))
+
     def snapshot(self):
         state = {"version": self.version, "window": self.window,
                  "targets": deepcopy(self.targets), "trial": deepcopy(self.trial)}
@@ -195,6 +201,20 @@ class LeadProgress:
             counts["reviewed" if path else "unreviewed"] += 1
             counts["released"] += int(eligible and audit["stop"] == "accepted")
             counts["repaired"] += int(any(a.get("revision") for a in audit["attempts"]))
+            for attempt in audit["attempts"]:
+                observation = attempt["observation"]
+                details = observation.get("response_details") or {}
+                if details.get("reading_review_version") != 2:
+                    continue
+                dialogue = details.get("review_dialogue") or {}
+                watch = (observation.get("raw_response") or {}).get("watch", [])
+                if (dialogue.get("reading_issues") or any(item.get("impact") != "style" for item in watch)
+                        or observation.get("action") == "repair"):
+                    episode["reading_attention"] = {
+                        "source": observation["checkpoint"]["response_sha256"],
+                        "signal": "dispute" if dialogue.get("reading_issues") else "review_concern",
+                    }
+                    break
         if eligible and (signal := self._trial_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]

@@ -23,7 +23,7 @@ def partition_repair_memory(raw, *, all_actions=False, isolate_proposals=False):
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
-def goal_schema(checks, *, track_issues=False):
+def goal_schema(checks, *, track_issues=False, reading_impact=False):
     quality = review_evolution_schema()["properties"]
     verdict = quality["verdict"]["properties"]
     correction = {
@@ -50,6 +50,11 @@ def goal_schema(checks, *, track_issues=False):
             "properties": {"concern": {"type": "string"},
                            "references": {"type": "array", "items": {"type": "string"},
                                           "description": "相关原句编号，如 R1.3、A1.5。"}}}}
+        if reading_impact:
+            watch = fields["watch"]["items"]
+            watch["properties"]["impact"] = {"type": "string", "enum": ["style", "resolved", "material"],
+                "description": "style 仅表达偏好，resolved 已用原文排除疑点，material 会改变读者结论或实际做法。"}
+            watch["required"].append("impact")
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
@@ -86,7 +91,9 @@ def expand_goal_decision(raw, checks):
             if raw.get("action") == "repair" and "reason" not in raw:
                 raw = {**raw, "reason": correction.get("guidance")}
     tracked = isinstance(raw, dict) and "watch" in raw
-    if not Draft202012Validator(goal_schema(checks, track_issues=tracked)).is_valid(raw):
+    impact = tracked and isinstance(raw["watch"], list) and any(
+        isinstance(item, dict) and "impact" in item for item in raw["watch"])
+    if not Draft202012Validator(goal_schema(checks, track_issues=tracked, reading_impact=impact)).is_valid(raw):
         raise ValueError("invalid_goal_decision")
     repair = raw["action"] == "repair"
     if len(raw["correction"]) != int(repair):

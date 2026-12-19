@@ -69,16 +69,20 @@ def request_guided_review(runtime, key, role, payload, practice):
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
     tracking = goal and practice.get("issue_tracking") == 1
+    reading = tracking and payload.get("reading_review_version") == 2
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
 
     def parse(raw):
         if goal and not tracking and isinstance(raw, dict) and "watch" in raw:
             raise ValueError("invalid_goal_decision")
-        return parse_guided_submission(raw, goal=goal)
+        parsed = parse_guided_submission(raw, goal=goal)
+        if tracking and any(("impact" in issue) != reading for issue in raw.get("watch", [])):
+            raise ValueError("invalid_reading_impact")
+        return parsed
 
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
-        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking)
+        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading)
                 if goal else guided_schema(payload["candidate"]["turns"])),
         parse=parse)
 
@@ -129,7 +133,15 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None)
             assistant["reasoning_content"] = details["reasoning_content"]
         return raw, details, assistant
 
-    return review_in_context(key, payload, question, submit, parse)
+    assessment, raw, details = review_in_context(key, payload, question, submit, parse)
+    if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
+        # Text-only reviewers do not have the paired tool protocol for a follow-up.
+        from ..domain.revision_issues import unchecked_reading_issues
+        uncovered = unchecked_reading_issues(payload["candidate"]["turns"], raw.get("watch", []),
+                                             assessment["checks"])
+        if uncovered:
+            details = {**details, "review_dialogue": {"outcome": "unresolved", "reading_issues": uncovered}}
+    return assessment, raw, details
 
 
 def request_review_evolution(runtime, key, role, payload, *, examples=None):

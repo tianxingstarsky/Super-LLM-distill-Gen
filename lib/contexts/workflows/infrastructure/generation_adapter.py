@@ -13,6 +13,9 @@ class CheckpointedGenerationAdapter:
     def generation_source_messages(self, *args):
         return self._source_lookup.messages(*args)
 
+    def reading_attention(self):
+        return self._runtime.production_lead.progress.reading_attention()
+
     def reading_messages(self, task, instruction):
         from lib.bootstrap.workflow_requests import workflow_request_adapter
         from lib.infrastructure import training_workflow

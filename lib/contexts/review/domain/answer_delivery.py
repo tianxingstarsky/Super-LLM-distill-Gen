@@ -6,10 +6,13 @@ from lib.domain.workflow_quality import text_issue
 from .candidate_content import candidate_digest
 
 
+def review_fragments(text):
+    """Delimiters remain attached. Concatenating the values restores every character."""
+    return re.split(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])", text)
+
+
 def _numbered(text, prefix):
-    # Delimiters remain attached. Concatenating the values restores every character.
-    pieces = re.split(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])", text)
-    return {f"{prefix}.{i}": part for i, part in enumerate(pieces, 1)}
+    return {f"{prefix}.{i}": part for i, part in enumerate(review_fragments(text), 1)}
 
 
 def review_document(messages):

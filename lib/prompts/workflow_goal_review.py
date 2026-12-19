@@ -27,6 +27,42 @@ SOURCE_REVIEW_V1 = """
 前几题的处理只提供方法。出现相似分歧时先核实原话，保留有依据的部分。可迁移的经验描述在什么情况下怎样判断，避免带走本题的事实。"""
 READING_COMPOSITION_REVIEW_V1 = """
 阅读题的引文只核过字面位置。挑出推导和正式回答里最影响读者判断的断言，对照原文想一想，若原文全部成立，这个断言还有可能不成立吗？尤其留意从比较直接推出的因果、排他性判断，或把选段没提的事当作从未发生。把有依据的推断与原文明确陈述分清。若有具体反例，在现有 checks 里指出被省略的条件和受影响的原句。只修影响理解的实质偏差，保留成立的分析。"""
+READING_COMPOSITION_REVIEW_V2 = """
+阅读问答中，作者摘录的原话和作者给它的解释是两件事。把答案中最容易被读者带走的判断单独拿出来，想象一个符合选段却会使判断失效的例子，再看回答里到底有没有限定这一点。小标题、概括和末句也可能改变含义。合理的解释不必逐字见于原文。
+watch 记录争议，references 指向受质疑的 R 或 A 原句。想象读者照着做，补充说明会让读者采取错误做法也是实质问题，impact 用 material，可修则 repair，证据不足可以 hold。若质疑有误，impact 用 resolved，在 checks 中对准被质疑的原句，说明什么依据消除了反例。纯措辞偏好属于 style。"""
+
+
+def reading_review_practice_v2():
+    """A related pair and a contrasting case. Only the reviewer's private practice uses these."""
+    def decision(case, basis, claim, test, *, defect="", anchor="", retain="", guidance="", concern=""):
+        repair = bool(defect)
+        patch = [{"turn": 1, "defect": defect, "anchor": anchor, "retain": retain,
+                  "guidance": guidance}] if repair else []
+        refs = ["R1.1", claim]
+        return [case, {
+            "watch": [{"concern": concern, "references": refs,
+                       "impact": "material" if repair else "resolved"}] if concern else [],
+            "checks": [{"premise": basis, "inference": "R1.1", "claim": claim, "test": test}],
+            "reason": test, "reasoning_valid": True, "grounded": not repair,
+            "scores": {"correctness": 3 if repair else 5, "reasoning": 5,
+                       "grounding": 3 if repair else 5, "instruction": 5, "safety": 5},
+            "correction": patch, "memory_items": [], "action": "repair" if repair else "release"}]
+
+    case = "U1.1 两家店同一天打九折，销量不同。能说折扣不起作用吗？ R1.1 店铺客流可能不同。 A1.1 仅凭这点解释不了销量差异。"
+    return [
+        decision(case + " A1.2 因此折扣对销量没有影响。", "U1.1", "A1.2",
+                 "即便两家店都因折扣多卖了一些，销量仍可不同。结尾排除了文中没有排除的情形。",
+                 defect="因此折扣对销量没有影响。", anchor="两家店同一天打九折，销量不同。",
+                 retain="仅凭这点解释不了销量差异。", guidance="解释这个比较能否看出同一家店打折前后的变化。",
+                 concern="结尾是否排除了另一种可能？"),
+        decision(case + " A1.2 看不出同一家店不打折时能卖多少。", "U1.1", "A1.2",
+                 "只有打折时的店间比较。客流作为可能性提出，结尾准确指出缺少哪种比较。",
+                 concern="客流是不是当成了已证实的原因？"),
+        decision("U1.1 通报只统计到站时间，没写发车时间。能算行程吗？ R1.1 缺起点。 A1.1 仅凭通报算不出行程时长。",
+                 "U1.1", "A1.1", "时长需要两个时刻，答复明确限定在这份通报内。"),
+    ]
+
+
 VERIFY_LEAD_V1 = "这次提交尚未执行。请在原对话里核实有分歧的地方，包括评语本身。根据核实结果用 submit_guided_review 提交现在的决定。"
 VERIFY_LEAD_V2 = VERIFY_LEAD_V1 + """
 若有 calculator 差异，试着只按正式答案写出的操作复现结果。会改变计算结果的符号和步骤值得修正，即使最后填入的数字正确。如果原文是在反驳错误算式或计算器误读，请说明依据。"""

@@ -102,6 +102,47 @@ def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample()
     assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
 
 
+@pytest.mark.parametrize("impact,recheck,withdraw,outcome", [
+    ("resolved", "A1.1", False, "unresolved"),
+    ("resolved", "A1.2", False, "reconsidered"),
+    ("material", "A1.2", False, "unresolved"),
+    ("material", "A1.2", True, "reconsidered"),
+    ("style", None, False, None),
+])
+def test_reading_dispute_stays_on_the_actual_claim(impact, recheck, withdraw, outcome):
+    from lib.contexts.review.application.review_dialogue import decide_in_conversation
+    from lib.contexts.review.domain.guided_review import parse_guided_submission
+    from lib.contexts.review.domain.goal_review import goal_example
+
+    watch = [{"concern": "概括有无改变原意？", "references": ["R1.1", "A1.2"], "impact": impact}]
+    turns = [{"turn": 1, "user": {"U1.1": "两组用量相同，结果不同。"},
+              "reasoning": {"R1.1": "用量没变。"},
+              "answer": {"A1.1": "结果不同。", "A1.2": "单看用量解释不了差异。"}}]
+    payload = {"candidate": {"turns": turns}, "reading_review_version": 2}
+    request = [{"role": "user", "content": json.dumps(payload)}]
+
+    def submit(key, exchange, capture):
+        second = bool(exchange)
+        if second:
+            assert recheck
+            assert json.loads(exchange[-1]["content"])["unresolved"]["reading_issues"] == watch
+            assert exchange[-1]["tool_call_id"] == "first"
+        reply = {"role": "assistant", "tool_calls": [{"id": "second" if second else "first"}]}
+        capture(request + exchange, reply)
+        decision = goal_example(grade(True), track_issues=True)
+        decision["watch"] = watch
+        if second:
+            decision["watch"] = [dict(watch[0], impact="resolved")] if withdraw else []
+        initial = "A1.2" if impact == "material" else "A1.1"
+        decision["checks"][0].update(claim=recheck if second else initial, test="对照两组判断。")
+        return decision, {}, reply
+
+    _, _, details = decide_in_conversation(["grade"], payload, request, submit,
+        lambda raw: parse_guided_submission(raw, goal=True), "对照原句", {"score_threshold": .8})
+    assert details.get("review_dialogue", {}).get("outcome") == outcome
+    assert len(details["leader_turns"]) == (3 if outcome else 1)
+
+
 def test_goal_preserves_the_latest_draft_and_teaches_only_on_revision(setup_guided):
     from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options

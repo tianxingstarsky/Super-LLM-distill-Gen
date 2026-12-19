@@ -8,11 +8,14 @@ from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
-from lib.prompts.workflow_goal_author import PYTHON_CHECK_V2, READING_COMPOSITION_V1
+from lib.prompts.workflow_goal_author import (
+    PYTHON_CHECK_V2, READING_COMPOSITION_V2, READING_DRAFT_FEEDBACK_V2, READING_REUSE_FEEDBACK_V2,
+    READING_SCOPE_FEEDBACK_V2,
+)
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
-    READING_COMPOSITION_REVIEW_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    READING_COMPOSITION_REVIEW_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2, reading_review_practice_v2,
 )
 
 
@@ -49,8 +52,13 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                     or recipe["qa_director"]["learning_goal"] not in {"mixed", "document_reading"}):
                 raise ValueError("reading_composition_requires_reading_sft")
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
-                                  reading_composition={"version": 1, "instruction": READING_COMPOSITION_V1})
-            policy["goal"]["review"] += READING_COMPOSITION_REVIEW_V1
+                                  reading_composition={
+                                      "version": 2, "instruction": READING_COMPOSITION_V2,
+                                      "draft_feedback": READING_DRAFT_FEEDBACK_V2,
+                                      "reuse_feedback": READING_REUSE_FEEDBACK_V2,
+                                      "scope_feedback": READING_SCOPE_FEEDBACK_V2,
+                                      "review": READING_COMPOSITION_REVIEW_V2,
+                                      "practice": reading_review_practice_v2()})
         if source_editor:
             if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
                 raise ValueError("source_editor_requires_source_sft")

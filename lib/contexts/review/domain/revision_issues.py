@@ -7,6 +7,44 @@ def _locations(draft):
             for key, text in turn[field].items() if text.strip()}
 
 
+def unchecked_reading_issues(document, watch, checks, prior=()):
+    """Link a concern to the actual assertion, never to a neighbouring check on the same turn."""
+    locations = _locations(document)
+    checked = {item[key] for item in checks for key in ("claim", "inference")}
+    missing = []
+
+    def targets(issue):
+        refs = [ref for ref in issue["references"] if ref in locations]
+        return {ref for ref in refs if ref.startswith("A")} or {ref for ref in refs if ref.startswith("R")}
+
+    def covered(issue):
+        refs = issue["references"]
+        if issue.get("impact") == "style":
+            return True
+        if issue.get("impact") == "material":
+            return False
+        # A concern can cite a premise, a line of reasoning and the actual answer.
+        # In that case checking only the premise or reasoning cannot clear the answer.
+        return bool(checked.intersection(targets(issue)) and all(ref in locations for ref in refs))
+
+    for issue in watch:
+        if not covered(issue) and issue not in missing:
+            missing.append(issue)
+    for issue in prior:
+        # Reconsideration may retract a substantive concern, but quietly dropping it
+        # from the list is not a resolution. Only valid, same-draft locations carry.
+        refs = targets(issue)
+        if not refs or issue in missing:
+            continue
+        if issue.get("impact") == "material":
+            if not any(other.get("impact") == "resolved" and covered(other)
+                       and refs.intersection(other["references"], checked) for other in watch):
+                missing.append(issue)
+        elif not refs.intersection(checked):
+            missing.append(issue)
+    return missing
+
+
 def _linked_checks(decision, locations):
     """An edit can target just the answer while the check also implicates the reasoning."""
     for correction in decision["correction"]:

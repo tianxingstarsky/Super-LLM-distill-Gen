@@ -979,12 +979,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         name = tools[0]["function"]["name"]
         turns.append(name)
         if len(turns) < 3:
-            args = {"quotes": [{"start": hidden if len(turns) == 1 else "每卷", "end": "五米。"}],
-                    "reasoning": "我先抓住单位。[[1]]", "answer": "初稿十米。"}
+            assert "[S1] " + visible in messages[-1 if len(turns) == 1 else -3]["content"]
+            args = {"reasoning": "我先抓住单位。" + ("[S2]" if len(turns) == 1 else "[S1]"),
+                    "answer": "初稿十米。"}
         else:
             assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "2"
-            assert json.loads(messages[-1]["content"])["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
-            args = {"reasoning": "标注为“[[1]]”两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
+            receipt = json.loads(messages[-1]["content"])
+            assert receipt["quotes"] == {"[S1]": visible} and "draft" not in receipt
+            args = {"reasoning": "标注为“[S1]”两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
         call = {"id": str(len(turns)), "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
         return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
@@ -994,11 +996,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                            brief="/goal +cite 从材料中回答", qa_director=None)
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
-    assert turns == ["draft_reading", "draft_reading", "finish_reading"]
+    assert turns == ["write_reading"] * 3
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
-    assert audit["turns"][0]["issue"] == "reading_missing_anchor"
-    assert audit["quotes"] == [{"start": 0, "end": len(visible), "text": visible}]
+    assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
+    assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
+    assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
+    assert audit["turns"][0]["issue"] == "reading_unknown_quote"
+    assert audit["quotes"] == {"1": {"start": 0, "end": len(visible), "text": visible}}
     assert row["reasoning_origin"] == "reading_composition"
     assert row["provided_source_context"]["model_selected_quotes"]
     assert not row["native_generation"]["raw_reasoning_preserved"]
@@ -1009,7 +1014,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米。”两卷合计五米加五米，得到十米。"
     assert row["messages"][-1]["content"] == "两卷一共十米。"
     assert reviews and all(t not in str(reviews) + str(row["messages"])
-                           for t in (hidden, "初稿十米", "[[1]]", "draft_reading"))
+                           for t in (hidden, "初稿十米", "[S1]", "write_reading"))
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
@@ -1029,3 +1034,48 @@ def test_reading_rejects_ambiguous_or_disconnected_quote_and_unknown_reference()
         compose("甲组", "持平。")
     with pytest.raises(ValueError, match="reading_unknown_quote"):
         compose("甲组提高。", "", "[[2]]")
+
+
+def test_indexed_reading_preserves_repeated_source_and_literal_array_notation():
+    from lib.contexts.workflows.domain.reading_composition import compose_passages, index_passage, reading_tool
+
+    passage = "取值见表[2]。\n\n取值见表[2]。"
+    numbered, catalog = index_passage(passage)
+    assert numbered == "[S1] 取值见表[2]。\n[S2] 取值见表[2]。"
+    assert catalog[1]["start"] == passage.rindex("取值")
+    tool = reading_tool(drafting=False, indexed=True)
+    args = {"reasoning": "第二条写着：[S2]", "answer": "请查表[2]。"}
+    reply = {"role": "assistant", "tool_calls": [{"function": {
+        "name": "write_reading", "arguments": json.dumps(args)}}]}
+    pair, _, used = compose_passages(reply, tool, passage, catalog, indexed=True)
+    assert pair == {"reasoning": "第二条写着：取值见表[2]。", "answer": "请查表[2]。"}
+    assert used == {"reasoning": [2], "answer": []}
+
+    # Real authors sometimes type the full sentence after its marker as well.
+    passage = "取值见表[S1]。"
+    _, catalog = index_passage(passage)
+    args["reasoning"] = '「[S1] 取值见表[S1]。」再看 [S1] "取值见表[S1]。"'
+    args["answer"] = "另一版 [S1] 取值见表[3]。"
+    reply["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
+    pair, _, used = compose_passages(reply, tool, passage, catalog, indexed=True)
+    assert pair["reasoning"] == '「取值见表[S1]。」再看 "取值见表[S1]。"'
+    assert pair["answer"] == "另一版 取值见表[S1]。 取值见表[3]。"
+    assert used == {"reasoning": [1, 1], "answer": [1]}
+
+
+def test_reading_attention_expires_after_the_next_reading_and_does_not_copy_claims():
+    from lib.contexts.workflows.domain.production_lead import LeadProgress
+
+    progress = LeadProgress(objective="读懂资料", source_learning=True)
+    observation = {"status": "observed", "action": "release",
+                   "raw_response": {"watch": [{"impact": "resolved", "concern": "仅上题的原句"}]},
+                   "checkpoint": {"response_sha256": "a" * 64},
+                   "response_details": {"reading_review_version": 2}}
+    row = {"status": "eligible", "qa_contract": {"learning_goal": "document_reading"},
+           "guided_review": {"target": "sft", "stop": "accepted", "attempts": [{"observation": observation}]}}
+    progress.observe("sft", row)
+    progress.observe("sft", {"status": "quarantined", "qa_contract": {"learning_goal": "knowledge_application"}})
+    assert progress.reading_attention() == {"signal": "review_concern", "source": "a" * 64}
+    observation["raw_response"]["watch"][0]["impact"] = "style"
+    progress.observe("sft", row)
+    assert progress.reading_attention() is None

@@ -88,8 +88,9 @@ def guided_schema(turns=()):
     return schema
 
 
-def goal_review_schema(turns=(), *, track_issues=False):
-    return goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues)
+def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False):
+    return goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
+                       reading_impact=reading_impact)
 
 
 def parse_guided_submission(raw, *, goal=False):
