@@ -14,6 +14,10 @@
 
 **如何处理分歧**　新阅读任务把措辞建议、核实后排除的疑点、会影响读者判断或操作的问题分别记为 `style`、`resolved`、`material`。评审既提出实质问题又要求放行时，调度器复用同一评审对话核实一次。撤回实质意见需要指出对应原句和核实依据。无法解决的分歧留在审核记录里。涉及实质判断的经验只给后续阅读作者一个可选的核对角度，不直接转发旧题内容。并行开始的草稿不会等待同批评审。
 
+**如何同时改推导和答复**　新建的阅读任务启用 `linked_repair: 1`。例如，作者把“样本内观察”写成“永远成立”，答复和推导分别出现了这个断言。领导可以用 `defect` 圈出答复中的错误，用 `also_repair` 指定推导里也要改的原句编号，在 `retain` 标出仍然正确的独立结论。仅用于解释的背景放入 `watch`，不会因此获得修改权限。普通单处修订仍走原路径。
+
+原作者在同一会话里用 `revise_reading` 提交所有替换，也可解释分歧并暂存。程序核对原稿、修改范围和保留片段，再一起应用。复审会收到实际变动，原句完全未变的实质问题仍需回应。查看 `guided_review.attempts[].hint.related` 和 `revision.passage_edit.replacements` 可以对照修改，`primary` 对应主选区。正文更新后，草稿和原始证据的位置仍指向各自原件。旧任务继续按原配置恢复。
+
 **排查方法**　缺少引用或编号越界时，查看 `reading_composition.turns` 和作者当时可见的选段。工具纠错次数用尽时仍须交出扩写成稿，只有草稿的记录会隔离。若评审未能放行，查看 `guided_review.attempts` 下的 `observation.response_details.review_dialogue`，对照 `reading_issues` 与本稿的检查编号。完整的正确性仍需用独立题目和证据评估。
 
 目标模式的规划、写作、审核模板分别归 `workflow_goal_director.py`、`workflow_goal_author.py`、`workflow_goal_review.py`。目标解析与材料分配归工作流域 `domain/production_goal.py`，批次状态由 `LeadProduction` 管理。完整稿决策的工具合同归审核域 `domain/goal_review.py`，执行与交付核对见 `ReviewGuidedAnswer` 和 `guided_release_valid`。

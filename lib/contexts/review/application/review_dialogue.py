@@ -7,7 +7,7 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
 from ..domain.review_dialogue import source_dispute
-from ..domain.revision_issues import unchecked_reading_issues
+from ..domain.revision_issues import unchecked_reading_issues, unchanged_reading_issues
 
 
 def decide_in_conversation(key, payload, prepared, submit, parse, question, config):
@@ -36,8 +36,9 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                 raise ModelJSONError(1) from error
             conflict = decision_conflict(assessment, config, payload)
             if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
+                previous = unchanged_reading_issues(payload) + receipt.get("reading_issues", [])
                 uncovered = unchecked_reading_issues(payload["candidate"]["turns"],
-                    raw.get("watch", []), assessment["checks"], receipt.get("reading_issues", ()))
+                    raw.get("watch", []), assessment["checks"], previous)
                 if uncovered:
                     conflict = {**(conflict or {}), "reading_issues": uncovered}
             location = source_dispute(payload, assessment)

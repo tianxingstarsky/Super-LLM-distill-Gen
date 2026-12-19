@@ -8,7 +8,7 @@
 
 `teacher_readback.py` 定义主编工具协议，将推导和答复作为一组局部修改校验。`changed_passages` 按更新后的偏移合并相邻改动。原文定位失败时，`_quote_conflicts` 仅提供核对位置，重交后仍须逐字唯一匹配。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
 
-`passage_revision.py` 负责从当前回答选择局部编辑范围，复用 `knowledge_reasoning_editor.py` 的原子替换校验。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。
+`passage_revision.py` 负责从当前回答选择局部编辑范围。阅读任务的主选区和关联原句使用 `replace_channels` 与 `knowledge_reasoning_editor.py` 的原子替换校验。任一选区有歧义、重叠或覆盖整栏时不交付部分修改。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。验证见 `tests/test_passage_revision.py`。
 
 `goal_conversation.py` 冻结带教轮次，从领导的逐题决定和异常事件重建任务对话。新目标用 `tool_history=1` 启用 `review_history_messages`，同题返修与跨题恢复共用原始的领导请求、工具调用和回执。独立盲检只向领导提供核验结果。容量不足时按整题移出上下文，原收据仍可回查。已冻结的旧目标沿用原有历史与摘要。参见[连续带教](../../../../docs/architecture/agent-scheduling.md#在同一个目标里连续带教)。
 

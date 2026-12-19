@@ -1,5 +1,6 @@
 """Generate one same-task native replacement from a saved review observation."""
 from copy import deepcopy
+from functools import partial
 import json
 
 from lib.contexts.review.contracts import (
@@ -15,6 +16,7 @@ from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_t
 from ..domain.native_sft_optimization import native_sft_optimization_input
 from ..domain.passage_revision import apply_passage, passage_tool, prepare_passage
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
+from ..domain.reading_composition import reading_replacement
 from .native_generation import generate_native_turn
 
 
@@ -99,18 +101,27 @@ class OptimizeNativeSft:
         skill = goal["preservation"]
         allow_expansion = goal.get("conversation", {}).get("tool_history") == 1
         try:
-            channel, messages = prepare_passage(skill, session, current, hint)
+            reading = goal.get("reading_composition") or {}
+            channel, messages = prepare_passage(skill, session, current, hint,
+                                                linked_instruction=reading.get("linked_author"))
             _restore_author_turn(messages, session, native, goal.get("source_editor"))
-            tool = passage_tool(allow_expansion=allow_expansion)
-            turn = self.port.edit_passage([identity, skill["sha256"]], session, messages, tool)
-            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion)
+            tool = passage_tool(allow_expansion=allow_expansion, related=hint.get("related"))
+            instruction_id = (dialogue_digest(["linked_reading", reading["linked_repair"], reading["linked_author"]])
+                              if hint.get("related") else skill["sha256"])
+            turn = self.port.edit_passage([identity, instruction_id], session, messages, tool)
+            render = None
+            composition = native.get("reading_composition") or {}
+            if composition.get("version") == 2 and reading.get("linked_repair") == 1:
+                render = partial(reading_replacement, passage=author["qa_contract"]["visible_context"],
+                                 composition=composition)
+            edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render)
         except ValueError as error:
             return {"issue": "passage_revision_unavailable", "reason": str(error)}
         if edit.get("issue"):
             return edit
         if aside := turn["assistant"].get("content"):
             edit["author_note"] = aside
-        edit["passage_edit"]["skill"] = skill["sha256"]
+        edit["passage_edit"]["skill"] = instruction_id
         edit["details"] = {"author_session": session, "api_format": author.get("reasoning_api_format"),
                            "checkpoint": author.get("reasoning_call"),
                            "generation_control": author.get("generation_control"),

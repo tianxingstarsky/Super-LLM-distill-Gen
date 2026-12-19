@@ -7,6 +7,38 @@ def _locations(draft):
             for key, text in turn[field].items() if text.strip()}
 
 
+def linked_selections(document, correction):
+    """Only explicitly delegated sentences are writable. A watch item is not permission."""
+    locations = _locations(document)
+    related = {}
+    for ref in correction.get("also_repair", []):
+        turn, field, text = locations.get(ref, (None, None, None))
+        if turn != correction["turn"] or field not in ("answer", "reasoning") or ref in related:
+            raise ValueError("invalid_related_sentence")
+        if not correction["retain"].strip() or correction["retain"] in text:
+            raise ValueError("overlapping_related_sentence")
+        related[ref] = {"field": field, "text": text}
+    return related
+
+
+def unchanged_reading_issues(payload):
+    """Carry unaddressed findings by exact text, not by a previous draft's line numbers."""
+    if payload.get("linked_reading_repair") != 1:
+        return []
+    unresolved = []
+    for revision in payload.get("revisit", ()):
+        for issue in revision["questions"]:
+            if issue.get("impact") != "material":
+                continue
+            # A surviving assertion still merits a response even if its counterpart
+            # changed. Evidence cited for context can be vindicated without editing.
+            matches = [revision["evidence"].get(ref, {}).get("current_matches", [])
+                       for ref in issue["references"] if ref.startswith(("A", "R"))]
+            if any(matches):
+                unresolved.append({**issue, "references": [ref for group in matches for ref in group]})
+    return unresolved
+
+
 def unchecked_reading_issues(document, watch, checks, prior=()):
     """Link a concern to the actual assertion, never to a neighbouring check on the same turn."""
     locations = _locations(document)

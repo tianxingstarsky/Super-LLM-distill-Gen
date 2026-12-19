@@ -6,6 +6,7 @@ import re
 from .authored_submission import strict_tool_schema
 from .dialogue import dialogue_digest
 from .knowledge_reasoning_editor import omit_local_quotes, read_edit_tool, replace_local_passage
+from .teacher_readback import replace_channels
 
 
 def _passage_schema(allow_expansion):
@@ -19,14 +20,29 @@ def _passage_schema(allow_expansion):
             "additionalProperties": False}
 
 
-def passage_tool(*, allow_expansion=False):
+def passage_tool(*, allow_expansion=False, related=None):
+    if related:
+        fields = {"primary": {"type": "string"}, **{ref: {"type": "string"} for ref in related}}
+        schema = {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["replace", "defer"]},
+            "replacements": {"type": "object", "properties": fields},
+            "reason": {"type": "string"}}}
+        return {"type": "function", "function": {"name": "revise_reading", "strict": True,
+                "description": "一次提交 primary 和相关原句的替换正文，或说明分歧暂存整组。",
+                "parameters": strict_tool_schema(schema)}}
     return {"type": "function", "function": {"name": "replace_passage", "strict": True,
         "description": "修正已选定的一处原文，或交回本次委托。",
         "parameters": strict_tool_schema(_passage_schema(allow_expansion))}}
 
 
-def _selected_channel(current, quote):
+def _selected_channel(current, quote, related=None):
     channels = [key for key in ("content", "reasoning_content") if quote in current[key]]
+    if related:
+        # Identical wording in both fields is unambiguous if the reviewer
+        # explicitly selected one copy by ID for the second replacement.
+        claimed = {"content" if item["field"] == "answer" else "reasoning_content"
+                   for item in related.values() if quote in item["text"] or item["text"] in quote}
+        channels = [key for key in channels if key not in claimed]
     if not quote.strip() or len(channels) != 1:
         raise ValueError("passage_selection_ambiguous")
     channel, = channels
@@ -37,10 +53,10 @@ def _selected_channel(current, quote):
     return channel, position
 
 
-def prepare_passage(skill, session, current, hint):
+def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
     """All earlier decisions stay with the lead. This author sees only its own turn."""
     quote = hint["passage"]
-    channel, position = _selected_channel(current, quote)
+    channel, position = _selected_channel(current, quote, hint.get("related"))
     body = current[channel]
     selection = {"field": channel, "target": quote, "retain": hint["preserve"],
                  "source": hint["origin"], "anchor": hint["anchor"],
@@ -48,6 +64,13 @@ def prepare_passage(skill, session, current, hint):
     if hint.get("guidance"):
         selection["suggestion"] = hint["guidance"]
     messages = [*deepcopy(session["messages"]), deepcopy(current)]
+    if hint.get("related"):
+        if not linked_instruction:
+            raise ValueError("linked_reading_not_enabled")
+        selection["related"] = hint["related"]
+        messages.append({"role": "system", "content": linked_instruction + "\n" +
+                         json.dumps(selection, ensure_ascii=False)})
+        return channel, messages
     if skill["version"] == "preserve-correct-work/2":
         messages.append({"role": "system", "content": skill["body"]})
         for example, reply in skill["pairs"]:
@@ -96,7 +119,32 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
     return updated, receipt["edits"][0]
 
 
-def apply_passage(current, hint, channel, turn, *, allow_expansion=False):
+def apply_linked_passages(current, hint, replacements):
+    """Bind each replacement to its original field. No partial commit or global rewrite."""
+    primary, _ = _selected_channel(current, hint["passage"], hint["related"])
+    selections = {"primary": {"field": "answer" if primary == "content" else "reasoning",
+                              "text": hint["passage"]}, **hint["related"]}
+    if set(replacements) != set(selections):
+        raise ValueError("linked_passage_incomplete")
+    changes = [{"field": selection["field"], "old_text": selection["text"], "new_text": replacements[ref]}
+               for ref, selection in selections.items()]
+    retain = hint["preserve"]
+    for change in changes:
+        body = current["content" if change["field"] == "answer" else "reasoning_content"]
+        start = body.find(change["old_text"])
+        protected = body.find(retain, max(0, start - len(retain) + 1))
+        if 0 <= protected < start + len(change["old_text"]):
+            raise ValueError("passage_retained_text_changed")
+    updated = replace_channels(current, changes)
+    if not retain.strip() or not any(retain in current[k] and retain in updated[k]
+                                     for k in ("content", "reasoning_content")):
+        raise ValueError("passage_retained_text_changed")
+    field = "reasoning_content" if updated["reasoning_content"] != current["reasoning_content"] else "content"
+    return updated, {"field": field, "before": dialogue_digest(current), "after": dialogue_digest(updated),
+                     "replacements": replacements}
+
+
+def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None):
     details = turn.get("response_details") or {}
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
@@ -105,6 +153,16 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False):
     assistant = turn["assistant"]
     if not isinstance(assistant, dict) or not isinstance(assistant.get("content") or "", str):
         raise ValueError("passage_submission_invalid")
+    if related := hint.get("related"):
+        fn = passage_tool(related=related)["function"]
+        patch = read_edit_tool({**assistant, "content": ""}, fn["name"], fn["parameters"])
+        if patch["action"] == "defer":
+            return {"issue": "author_deferred", "reason": patch["reason"]}
+        replacements = patch["replacements"]
+        if render:
+            replacements = {ref: render(text) for ref, text in replacements.items()}
+        updated, receipt = apply_linked_passages(current, hint, replacements)
+        return {"reasoning": updated["reasoning_content"], "answer": updated["content"], "passage_edit": receipt}
     schema = _passage_schema(allow_expansion)
     # Keep the advertised tool closed. A local engine can append blank form
     # fields on receipt. They carry no edit and cannot supply a missing field.
@@ -113,6 +171,8 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False):
     if patch["action"] == "defer":
         return {"issue": "author_deferred", "reason": patch["reason"]}
     original = patch.get("expanded_original") or hint["passage"]
+    if render:
+        patch["replacement"] = render(patch["replacement"])
     omission = allow_expansion and patch["replacement"] == ""
     updated, change = apply_selected_passage(current, hint, channel, original, patch["replacement"],
                                               omit_duplicate=omission)

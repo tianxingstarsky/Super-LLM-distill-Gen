@@ -105,7 +105,11 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             if (reading.get("version") == 2 and target == "sft"
                     and (evidence or {}).get("source_kind") == "learner_visible_excerpt"):
                 payload["reading_review_version"] = 2
-                examples["system"] += reading["review"]
+                if reading.get("linked_repair") == 1 and tracking:
+                    payload["linked_reading_repair"] = 1
+                    examples["system"] = reading["review"]
+                else:
+                    examples["system"] += reading["review"]
                 if examples["pairs"] and not guided.get("custom"):
                     examples["pairs"] = reading["practice"]
             payload["submission_contract"] = "goal_review_v1"
@@ -203,6 +207,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         runtime.check_cancel()
         if payload.get("reading_review_version") == 2:
             details = {**details, "reading_review_version": 2}
+            if payload.get("linked_reading_repair") == 1:
+                details["linked_reading_repair"] = 1
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}

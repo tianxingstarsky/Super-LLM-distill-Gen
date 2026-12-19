@@ -102,6 +102,25 @@ def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample()
     assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
 
 
+def test_unresolved_reading_issue_follows_the_sentence_after_an_unrelated_answer_edit():
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.domain.revision_issues import (
+        revisit_issues, unchanged_reading_issues, unchecked_reading_issues,
+    )
+    before = {"role": "assistant", "reasoning_content": "一组观察。它必然有效。", "content": "总是有效。"}
+    after = {**before, "content": "这组有效。", "reasoning_content": "另有假设。一组观察。它必然有效。"}
+    concern = {"references": ["R1.2", "A1.1"], "impact": "material", "concern": "由个例推出必然？"}
+    revision = {"draft": review_document([before]), "decision": {"watch": [concern], "correction": [],
+                "reason": "检查范围。"}}
+    current = review_document([after])
+    prior = unchanged_reading_issues({"linked_reading_repair": 1, "revisit": revisit_issues([revision], current)})
+    assert prior == [{**concern, "references": ["R1.3"]}]
+    checks = [{"claim": "A1.1", "inference": "R1.2"}]
+    assert unchecked_reading_issues(current, [], checks, prior) == prior
+    checks[0]["inference"] = "R1.3"
+    assert not unchecked_reading_issues(current, [{**prior[0], "impact": "resolved"}], checks, prior)
+
+
 @pytest.mark.parametrize("impact,recheck,withdraw,outcome", [
     ("resolved", "A1.1", False, "unresolved"),
     ("resolved", "A1.2", False, "reconsidered"),

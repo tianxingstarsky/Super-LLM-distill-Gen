@@ -23,7 +23,7 @@ def partition_repair_memory(raw, *, all_actions=False, isolate_proposals=False):
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
-def goal_schema(checks, *, track_issues=False, reading_impact=False):
+def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repair=False):
     quality = review_evolution_schema()["properties"]
     verdict = quality["verdict"]["properties"]
     correction = {
@@ -33,6 +33,9 @@ def goal_schema(checks, *, track_issues=False, reading_impact=False):
         "retain": {"type": "string", "description": "逐字引用正确片段，无则留空。"},
         "guidance": {"type": "string", "description": "用依据或反例引导作者修正。"},
     }
+    if linked_repair:
+        correction["also_repair"] = {"type": "array", "items": {"type": "string"},
+            "description": "除 defect 以外，应由作者同时修正的完整原句编号（R 或 A）。没有则空数组。"}
     fields = {
         "action": {"type": "string", "enum": ["release", "check", "repair", "hold"]},
         "reason": verdict["reason"],
@@ -83,8 +86,12 @@ def expand_goal_decision(raw, checks):
     if isinstance(raw, dict) and isinstance(raw.get("correction"), list) and len(raw["correction"]) == 1:
         correction = raw["correction"][0]
         if isinstance(correction, dict):
-            if correction.get("reasoning") == "":
-                correction = {k: v for k, v in correction.items() if k != "reasoning"}
+            placeholders = {k for k in ("reasoning", "defect_note") if correction.get(k) == ""}
+            # Some local engines encode this blank annotation as JSON null.
+            if "defect_note" in correction and correction["defect_note"] is None:
+                placeholders.add("defect_note")
+            if placeholders:
+                correction = {k: v for k, v in correction.items() if k not in placeholders}
                 raw = {**raw, "correction": [correction]}
             # For a correction the original explanation can serve both uses.
             # Never infer approval, create a new explanation or waive grounding.
@@ -93,7 +100,10 @@ def expand_goal_decision(raw, checks):
     tracked = isinstance(raw, dict) and "watch" in raw
     impact = tracked and isinstance(raw["watch"], list) and any(
         isinstance(item, dict) and "impact" in item for item in raw["watch"])
-    if not Draft202012Validator(goal_schema(checks, track_issues=tracked, reading_impact=impact)).is_valid(raw):
+    linked = tracked and isinstance(raw.get("correction"), list) and any(
+        isinstance(item, dict) and "also_repair" in item for item in raw["correction"])
+    if not Draft202012Validator(goal_schema(checks, track_issues=tracked, reading_impact=impact,
+                                            linked_repair=linked)).is_valid(raw):
         raise ValueError("invalid_goal_decision")
     repair = raw["action"] == "repair"
     if len(raw["correction"]) != int(repair):

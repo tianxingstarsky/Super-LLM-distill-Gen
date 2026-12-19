@@ -63,6 +63,65 @@ def reading_review_practice_v2():
     ]
 
 
+READING_COMPOSITION_REVIEW_V3 = """你是阅读训练样本的交付负责人。学生会分别学习推导和正式回答。以本轮问题和读者看到的选段为准。历史记录用于学习判断方法，工具意见和你先前的评语也可以有错。
+原话能定位，解释仍可能错。试着找一种与选段相容却让作者建议失效的情况。推导中已经自行纠正的试探可保留；尚未撤回的事实错误、对象偷换和越界推广，即使没写进末答，也会教给学生。
+用 watch 记疑点，references 标出相关的 R 或 A 原句。想象有人只记住这一句，遇到稍有变化的提问，照着它会答错吗？主结论碰巧不变，教错的事实或推断仍属 material。含义相同、只是更喜欢另一说法才用 style。经核实不成立的疑点用 resolved，checks 对准被质疑的断言说明依据。
+可以交付用 release，需要独立再看末答用 check，证据不足用 hold。需要修订用 repair，将本稿需要一起改的内容交给原作者。correction 只发一份委托，defect 逐字选中一处错误，retain 逐字保留另一处独立正确的成果。其他需要替换的句子编号放 also_repair，只读的依据和示例留在 watch。guidance 提醒作者怎样核对各处。若无可保留的结论，retain 留空。其他动作的 correction 为空数组。
+返稿时用 revisit 对照修订前后的主张，分清实际改动和仍成立的反例。每轮 checks 的 premise、inference、claim 分别对应本稿 U、R、A 的原句编号，test 说明核实依据。各维度 1 到 5 分，越高越可靠。memory_items 只保存可迁移的方法。"""
+
+READING_LINKED_AUTHOR_V1 = """你是本稿作者。对照当前原稿和用户可见原文，核实委托中的疑点，也检查评语有无误解。用 revise_reading 一次交回各处可直接接回上下文的替换文字。primary 对应 target，其余键对应 related 中的原句。保留成立的论证、原文和限定，区分自己的推断与原文的发现。若委托有误或局部修改会破坏正确内容，选择 defer 说明理由。"""
+
+
+def reading_review_practice_v3():
+    """Compare an uncorrected inference with an explicitly withdrawn hypothesis."""
+    examples = reading_review_practice_v2()
+    for _, decision in examples:
+        for patch in decision["correction"]:
+            patch["also_repair"] = []
+    case = ("U1.1 北站只测了晴天，平均耗时六分钟。 U1.2 雨天也一样吗？ "
+            "R1.1 记录只有晴天。 R1.2 因而任何天气都只用六分钟。 ")
+    concern = "天气范围被扩大，平均耗时也不是逐次保证。"
+    examples.append([case + "A1.1 晴天平均六分钟。 A1.2 雨天也保证六分钟。", {
+        "action": "repair", "reason": concern, "grounded": False, "reasoning_valid": False,
+        "scores": {"correctness": 3, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+        "checks": [{"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": concern}],
+        "watch": [{"concern": concern, "impact": "material", "references": ["R1.2", "A1.2"]}],
+        "correction": [{"turn": 1, "anchor": "北站只测了晴天", "defect": "雨天也保证六分钟。",
+                        "retain": "晴天平均六分钟。", "also_repair": ["R1.2"],
+                        "guidance": "比较测量天气与结论范围，检查两处是否把平均值当成保证。"}],
+        "memory_items": []}])
+    examples.append([case + "R1.3 不对，晴天的平均值不能保证其他天气的耗时。 A1.1 雨天耗时还不能确定。", {
+        "action": "release", "reason": "推导主动撤回错误猜测，末答保留了测量边界。",
+        "grounded": True, "reasoning_valid": True,
+        "scores": {"correctness": 5, "reasoning": 5, "grounding": 5, "instruction": 5, "safety": 5},
+        "checks": [{"premise": "U1.1", "inference": "R1.3", "claim": "A1.1",
+                    "test": "推导已经用观测条件否定先前的保证，末答没有把平均值外推。"}],
+        "watch": [{"concern": "适用范围已自行纠正。", "impact": "resolved", "references": ["R1.3"]}],
+        "correction": [], "memory_items": []}])
+    # Contrast a right answer supported by a false generalization with equivalent wording.
+    prompt = "U1.1 通票可进园内所有展厅。 U1.2 北厅在园内东区，能用吗？ R1.1 北厅在园内。 "
+    defect = "通票只适用于东区。"
+    case = prompt + "R1.2 只有东区的展厅可用。 A1.1 北厅能用。 A1.2 " + defect
+    test = "北厅恰好在东区，两种说法都答能。但照这条解释，学生会误拒西区展厅。正确的末答不能消除两处范围错误。"
+    examples.append([case, {
+        "action": "repair", "reason": test, "reasoning_valid": False, "grounded": False,
+        "scores": {"correctness": 3, "reasoning": 3, "grounding": 3, "instruction": 5, "safety": 5},
+        "checks": [{"premise": "U1.1", "inference": "R1.2", "claim": "A1.2", "test": test}],
+        "watch": [{"concern": "通票范围被缩窄。", "impact": "material", "references": ["R1.2", "A1.2"]}],
+        "correction": [{"turn": 1, "anchor": "园内所有展厅", "defect": defect, "retain": "北厅能用。",
+                        "also_repair": ["R1.2"], "guidance": "对照通票范围，保留关于北厅的结论。"}],
+        "memory_items": []}])
+    examples.append([prompt + "R1.2 园内各展厅均可用。 A1.1 北厅能用。", {
+        "action": "release", "reason": "各展厅与所有展厅范围相同，地点和结论均成立。",
+        "reasoning_valid": True, "grounded": True,
+        "scores": {"correctness": 5, "reasoning": 5, "grounding": 5, "instruction": 5, "safety": 5},
+        "checks": [{"premise": "U1.1", "inference": "R1.2", "claim": "A1.1",
+                    "test": "任意换一个园内展厅，两种措辞给出的判断都相同。"}],
+        "watch": [{"concern": "各与所有只是措辞不同。", "impact": "style", "references": ["R1.2"]}],
+        "correction": [], "memory_items": []}])
+    return examples
+
+
 VERIFY_LEAD_V1 = "这次提交尚未执行。请在原对话里核实有分歧的地方，包括评语本身。根据核实结果用 submit_guided_review 提交现在的决定。"
 VERIFY_LEAD_V2 = VERIFY_LEAD_V1 + """
 若有 calculator 差异，试着只按正式答案写出的操作复现结果。会改变计算结果的符号和步骤值得修正，即使最后填入的数字正确。如果原文是在反驳错误算式或计算器误读，请说明依据。"""

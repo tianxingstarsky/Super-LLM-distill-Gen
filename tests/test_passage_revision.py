@@ -15,6 +15,62 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+def test_linked_reading_correction_is_atomic_and_replays_only_delegated_text():
+    from lib.contexts.review.domain.guided_review import next_hint, parse_guided_submission
+    from lib.prompts.workflow_goal_review import reading_review_practice_v3
+    raw = next(decision for case, decision in reading_review_practice_v3()
+               if "北站" in case and decision["action"] == "repair")
+    raw["correction"][0]["defect_note"] = ""
+    observation = {**parse_guided_submission(raw, goal=True), "raw_response": raw,
+                   "response_details": {"linked_reading_repair": 1}}
+    before = {"role": "assistant", "reasoning_content": "记录只有晴天。因而任何天气都只用六分钟。",
+              "content": "晴天平均六分钟。雨天也保证六分钟。"}
+    payload = {"messages": [{"role": "user", "content": "北站只测了晴天，平均耗时六分钟。雨天也一样吗？"}, before]}
+    hint = next_hint("sft", payload, observation, {})
+    hint["passage"] = observation["focus"]["defect"]
+    assert set(hint["related"]) == {"R1.2"}
+    patch = {"action": "replace", "reason": "",
+             "replacements": {"primary": "雨天耗时未知。", "R1.2": "不能外推到雨天。"}}
+    fn = {"name": "revise_reading", "arguments": json.dumps(patch)}
+    turn = {"assistant": {"role": "assistant", "tool_calls": [{"function": fn}]}}
+    edited = apply_passage(before, hint, "content", turn)
+    after = {"role": "assistant", "reasoning_content": "记录只有晴天。不能外推到雨天。",
+             "content": "晴天平均六分钟。雨天耗时未知。"}
+    attempt = {"hint": hint, "observation": observation, "payload": payload, "revision": edited}
+    assert edited["passage_edit"]["field"] == "reasoning_content"
+    assert _matches_passage_receipt(attempt, before, after)
+    assert not _matches_passage_receipt(attempt, before, {**after, "reasoning_content": before["reasoning_content"]})
+    del patch["replacements"]["R1.2"]
+    fn["arguments"] = json.dumps(patch)
+    with pytest.raises(ValueError, match="invalid_schema"):
+        apply_passage(before, hint, "content", turn)
+    raw["correction"][0]["defect_note"] = None
+    assert parse_guided_submission(raw, goal=True)["focus"] == observation["focus"]
+    raw["correction"][0]["defect_note"] = "替换整篇"
+    with pytest.raises(ValueError, match="invalid_goal_decision"):
+        parse_guided_submission(raw, goal=True)
+
+
+def test_same_claim_in_both_fields_is_disambiguated_by_authorized_reference():
+    from functools import partial
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+    current = {**BEFORE, "reasoning_content": "按题意统计。" + TARGET}
+    hint = {**HINT, "related": {"R1.2": {"field": "reasoning", "text": TARGET}}}
+    source = "三面为红。其他面是白色。"
+    render = partial(reading_replacement, passage=source, composition={"source_sha256": dialogue_digest(source)})
+    patch = {"action": "replace", "reason": "", "replacements": {"primary": "共有3个红面。", "R1.2": "题中说“[S1]”"}}
+    fn = {"name": "revise_reading", "arguments": json.dumps(patch)}
+    turn = {"assistant": {"role": "assistant", "tool_calls": [{"function": fn}]}}
+    edited = apply_passage(current, hint, "content", turn, render=render)
+    assert edited["reasoning"] == "按题意统计。题中说“三面为红。”"
+    assert edited["answer"] == current["content"].replace(TARGET, "共有3个红面。")
+    patch["replacements"]["R1.2"] = "[S99]"
+    fn["arguments"] = json.dumps(patch)
+    with pytest.raises(ValueError, match="reading_unknown_quote"):
+        apply_passage(current, hint, "content", turn, render=render)
+
+
 def proposed_edit(original):
     patch = {"action": "replace", "reason": "", "expanded_original": original,
              "replacement": "共有3个红面。其中2个在红红卡上，概率为2/3。"}

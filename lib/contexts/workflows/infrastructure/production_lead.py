@@ -15,7 +15,8 @@ from lib.prompts.workflow_goal_author import (
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
     PASSAGE_EDIT_V3, REVIEW_GOAL_V7, REVIEW_GOAL_V9, SOURCE_EDITOR_V3, SOURCE_EDITOR_V4, SOURCE_REVIEW_V1,
-    READING_COMPOSITION_REVIEW_V2, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2, reading_review_practice_v2,
+    READING_COMPOSITION_REVIEW_V3, READING_LINKED_AUTHOR_V1, SOURCE_WORKING_COPY_V2, VERIFY_LEAD_V2,
+    reading_review_practice_v3,
 )
 
 
@@ -57,8 +58,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "draft_feedback": READING_DRAFT_FEEDBACK_V2,
                                       "reuse_feedback": READING_REUSE_FEEDBACK_V2,
                                       "scope_feedback": READING_SCOPE_FEEDBACK_V2,
-                                      "review": READING_COMPOSITION_REVIEW_V2,
-                                      "practice": reading_review_practice_v2()})
+                                      "review": READING_COMPOSITION_REVIEW_V3,
+                                      "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V1,
+                                      "practice": reading_review_practice_v3()})
         if source_editor:
             if not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]:
                 raise ValueError("source_editor_requires_source_sft")

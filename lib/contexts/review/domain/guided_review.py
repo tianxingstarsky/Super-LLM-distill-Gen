@@ -7,12 +7,13 @@ from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
-from lib.contexts.workflows.contracts import apply_selected_passage
+from lib.contexts.workflows.contracts import apply_linked_passages, apply_selected_passage
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
+from .revision_issues import linked_selections
 from lib.prompts.workflow_guided_review import (
     GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
@@ -88,9 +89,9 @@ def guided_schema(turns=()):
     return schema
 
 
-def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False):
+def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False):
     return goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
-                       reading_impact=reading_impact)
+                       reading_impact=reading_impact, linked_repair=linked_repair)
 
 
 def parse_guided_submission(raw, *, goal=False):
@@ -316,6 +317,11 @@ def next_hint(target, row, observation, evidence, *, facts=""):
         return None
     hint = {"turn": focus["turn"], "index": index, "origin": origin, "anchor": anchor,
             "preserve": focus["retain"]}
+    corrections = observation.get("raw_response", {}).get("correction")
+    if corrections and corrections[0].get("also_repair"):
+        if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
+            return None
+        hint["related"] = linked_selections(review_document(messages), corrections[0])
     if index != positions[-1]:
         # Free-form feedback may quote later turns. Only forward authenticated
         # excerpts available to this author at the time of the original answer.
@@ -340,11 +346,24 @@ def _matches_passage_receipt(attempt, before, after):
     edit = attempt["revision"]["passage_edit"]
     field = edit["field"]
     focus = attempt["observation"]["focus"]
-    old, new = edit["change"]["old_text"], edit["change"]["new_text"]
     hint = attempt["hint"]
-    if (field not in ("content", "reasoning_content") or not old.strip()
+    if (field not in ("content", "reasoning_content")
             or hint["passage"] != focus["defect"] or hint["preserve"] != focus["retain"]
             or edit["before"] != digest(before) or edit["after"] != digest(after)):
+        return False
+    observation = attempt["observation"]
+    corrections = observation.get("raw_response", {}).get("correction")
+    if corrections and corrections[0].get("also_repair"):
+        if (observation.get("response_details", {}).get("linked_reading_repair") != 1
+                or linked_selections(review_document(attempt["payload"]["messages"]), corrections[0])
+                != hint.get("related")):
+            return False
+        replay, receipt = apply_linked_passages(before, hint, edit["replacements"])
+        return replay == after and receipt == {k: v for k, v in edit.items() if k != "skill"}
+    if "related" in hint or "replacements" in edit:
+        return False
+    old, new = edit["change"]["old_text"], edit["change"]["new_text"]
+    if not old.strip():
         return False
     if "expanded_from" in edit:
         if edit["expanded_from"] != focus["defect"] or old == focus["defect"]:

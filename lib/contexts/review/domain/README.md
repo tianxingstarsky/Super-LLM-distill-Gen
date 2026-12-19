@@ -1,5 +1,7 @@
 # 审核规则
 
+阅读联动返修由 `revision_issues.linked_selections` 解析同轮的额外 R/A 原句。复审时，`unchanged_reading_issues` 以原句重新定位仍未处理的实质疑点。导出验证从历史委托和受审原稿重建选区，重放两个字段的修改并核对交付内容。验证见 `tests/test_passage_revision.py` 和 `tests/test_guided_review.py`。
+
 阅读评审 V2 的 `revision_issues.unchecked_reading_issues` 在同稿中对齐疑点与核查。涉及正式答复时，仅核查相邻推导不足以解除疑点。实质分歧需有针对同一断言的明确核实，不能靠清空列表消失。纯措辞建议不触发额外调用。验证见 `tests/test_guided_review.py`。
 
 新目标启用 `issue_tracking=1` 后，领导可在 `watch` 记录多个疑点，一次只委托一处具体修订。`revision_issues.py` 从同题历史重建 `revisit`，在返稿里按轮次、字段和原文找回旧引文，同时带回与修订点关联的检查。编号只在各自稿件内有效。原文仍在可能是旧评语有误，找不到原文也可能只是换了说法。领导在原对话中结合推导和正式答案决定下一步。疑点随请求与原始工具提交存档，训练消息不包含这些记录。回归见 `tests/test_guided_review.py`。

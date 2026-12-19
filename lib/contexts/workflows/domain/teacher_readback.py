@@ -81,7 +81,7 @@ def source_edit_submission(current, assistant, tool, *, locate_conflicts=False, 
     if (proposal["action"] in {"edit", "submit"}) != bool(proposal["edits"]) or not proposal["reason"].strip():
         raise ValueError("source_edit_inconsistent_decision")
     try:
-        return _replace_channels(current, proposal["edits"], allow_omissions=True), proposal
+        return replace_channels(current, proposal["edits"], allow_omissions=True), proposal
     except ValueError as error:
         overlap = keep_conflicts and str(error) == "knowledge_reasoning_editor_overlapping_edits"
         if not locate_conflicts or (not overlap and str(error) not in (
@@ -185,7 +185,8 @@ def changed_passages(previous, current, edits, *, radius=96):
     return result
 
 
-def _replace_channels(current, edits, *, allow_omissions=False):
+def replace_channels(current, edits, *, allow_omissions=False):
+    """Validate all edits against the original two fields before returning a new turn."""
     updated = deepcopy(current)
     for field, key in (("reasoning", "reasoning_content"), ("answer", "content")):
         changes = [{"old_text": e["old_text"], "new_text": e["new_text"]}
@@ -199,7 +200,7 @@ def teacher_submission(current, assistant, tool):
     """All replacements succeed together. A non-edit never rewrites a channel."""
     proposal = read_edit_tool({**assistant, "content": ""}, tool["function"]["name"],
                               tool["function"]["parameters"])
-    updated = _replace_channels(current, proposal["edits"])
+    updated = replace_channels(current, proposal["edits"])
     receipt = {"status": "proposed" if proposal["edits"] else "unchanged",
                "notes": proposal["notes"], "changes": proposal["edits"],
                "before": dialogue_digest(current), "after": dialogue_digest(updated)}

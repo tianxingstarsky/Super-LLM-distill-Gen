@@ -70,6 +70,7 @@ def request_guided_review(runtime, key, role, payload, practice):
     goal = payload.get("submission_contract") == "goal_review_v1"
     tracking = goal and practice.get("issue_tracking") == 1
     reading = tracking and payload.get("reading_review_version") == 2
+    linked = reading and payload.get("linked_reading_repair") == 1
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
 
     def parse(raw):
@@ -78,11 +79,17 @@ def request_guided_review(runtime, key, role, payload, practice):
         parsed = parse_guided_submission(raw, goal=goal)
         if tracking and any(("impact" in issue) != reading for issue in raw.get("watch", [])):
             raise ValueError("invalid_reading_impact")
+        if goal and not linked and any("also_repair" in patch for patch in raw["correction"]):
+            raise ValueError("unexpected_linked_repair")
+        if linked and raw["action"] == "repair":
+            from ..domain.revision_issues import linked_selections
+            linked_selections(payload["candidate"]["turns"], raw["correction"][0])
         return parsed
 
     return _guided_check(runtime, key, role, payload, system, practice=practice,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
-        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading)
+        schema=(goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
+                                   linked_repair=linked)
                 if goal else guided_schema(payload["candidate"]["turns"])),
         parse=parse)
 
@@ -136,9 +143,9 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None)
     assessment, raw, details = review_in_context(key, payload, question, submit, parse)
     if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
         # Text-only reviewers do not have the paired tool protocol for a follow-up.
-        from ..domain.revision_issues import unchecked_reading_issues
+        from ..domain.revision_issues import unchecked_reading_issues, unchanged_reading_issues
         uncovered = unchecked_reading_issues(payload["candidate"]["turns"], raw.get("watch", []),
-                                             assessment["checks"])
+                                             assessment["checks"], unchanged_reading_issues(payload))
         if uncovered:
             details = {**details, "review_dialogue": {"outcome": "unresolved", "reading_issues": uncovered}}
     return assessment, raw, details

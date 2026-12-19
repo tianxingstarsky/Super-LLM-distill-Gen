@@ -4,6 +4,7 @@ import re
 from lib.contexts.review.contracts import review_fragments
 
 from .authored_submission import strict_tool_schema
+from .dialogue import dialogue_digest
 from .knowledge_reasoning_editor import read_edit_tool
 
 
@@ -90,6 +91,25 @@ def _expand_indexed(body, resolve):
     return "".join(pieces)
 
 
+def _quote_index(match, quotes):
+    if not re.fullmatch(r"[0-9]+", match[1]):
+        raise ValueError("reading_invalid_reference")
+    index = int(match[1])
+    if not 1 <= index <= len(quotes):
+        raise ValueError("reading_unknown_quote")
+    return index
+
+
+def reading_replacement(text, passage, composition):
+    """A returning author can use the same source IDs as the initial submission."""
+    if "[S" not in text:
+        return text
+    if dialogue_digest(passage) != composition["source_sha256"]:
+        raise ValueError("reading_source_changed")
+    _, quotes = index_passage(passage)
+    return _expand_indexed(text, lambda match: quotes[_quote_index(match, quotes) - 1]["text"])
+
+
 def compose_passages(reply, tool, passage, quotes=None, *, indexed=False):
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
@@ -99,11 +119,7 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False):
     mentions = {"reasoning": [], "answer": []}
 
     def insert(match):
-        if not re.fullmatch(r"[0-9]+", match[1]):
-            raise ValueError("reading_invalid_reference")
-        index = int(match[1])
-        if not 1 <= index <= len(quotes):
-            raise ValueError("reading_unknown_quote")
+        index = _quote_index(match, quotes)
         mentions[field].append(index)
         return quotes[index - 1]["text"]
 
