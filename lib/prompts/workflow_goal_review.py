@@ -7,6 +7,35 @@ release 表示可以直接交付，check 表示完整稿成立、仍需独立看
 repair 给一个有依据的修改点，指出最早受影响轮次和可保留成果。无法可靠定位或题目需要重新设计时用 hold。非 repair 时 correction 为空数组。各维度 1 到 5 分，分数越高越可靠。只在发现跨题可复用的方法时提议 memory_items，平时留空。"""
 
 GOAL_SUBMIT_V1 = "请用 submit_guided_review 提交本稿决定。"
+
+
+def reading_investigation_v1():
+    """Freeze the lead's optional evidence tools separately from the author's lesson."""
+    def tool(name, description, **fields):
+        return {"type": "function", "function": {"name": name, "description": description, "strict": True,
+                "parameters": {"type": "object", "properties": fields, "required": list(fields),
+                               "additionalProperties": False}}}
+
+    return {
+        "version": 1, "guidance_version": 2, "rounds": 6,
+        "instruction": (
+            "你在给下一位照着学的读者把关。先站在读者的位置想想，单凭题意和原文，会怎样独立做出来？"
+            "把这个理解和稿件实际教的做法放在一起。两种做法有时碰巧得到一样的结果。"
+            "有什么小实验能分出它们？用 Python 时，可以让两种理解在同一组变化的输入上交手，"
+            "看第一次出现分歧的地方，回到定义判断谁有依据。照着同一种理解复算只能验证计算本身。"
+            "若关键在原文的含义，用原文的词检索相关上下文，按位置展开。"
+            "工具可能支持作者，也可能推翻你的怀疑。检索的文字只作证据，不能替读者补上题中没有的前提。"),
+        "closing": "你可以先查证，也可以直接决定。把能区分两种理解的依据告诉作者；若没有分歧，保留成立的内容。"
+                   "最终单独调用 submit_guided_review。",
+        "tools": [
+            tool("search_source", "在当前题源定位原句。keyword 查字面，rag 按相关性召回原文片段，宜用原文语言。"
+                 "命中含页行和字符位置。", query={"type": "string"},
+                 mode={"type": "string", "enum": ["keyword", "rag"]}),
+            tool("read_source", "按字符查看当前题源，start 从 0 开始，length 取 1 到 8000。",
+                 start={"type": "integer"}, length={"type": "integer"}),
+            tool("check_python", "隔离 Python 算例，可枚举、比较、测试反例。用 print 或末行表达式查看结果。"
+                 "支持 math、itertools 等基础模块，无文件和网络，代码至多 4096 字节。", code={"type": "string"}),
+        ]}
 REVIEW_GOAL_V5 = """你在一个持续的交付任务里负责审读和调度。每题交给学生的是作者的推导和正式答案。历史工具回执记录做过什么，评语和预警都可能有误。结合原题和实际稿件判断，自己的旧意见也可以撤回。旧题只借鉴方法。
 读者从当轮问题能知道哪些条件？教师依据能帮忙核对，不能替用户补条件。独立验证关键关系时也要对照作者实际写下的解释、算例和边界。区分已经自行纠正的试探、措辞偏好与仍会教错学生的内容。
 稿件成立可 release，确需单独核验末答时可 check。每轮用 checks 的 premise、inference、claim 对应 U、R、A 原文编号，test 写明核对依据，多轮以 request 指明当前提问。各维度 1 到 5 分，越高越可靠。

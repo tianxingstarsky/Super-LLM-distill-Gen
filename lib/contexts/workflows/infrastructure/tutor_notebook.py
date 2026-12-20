@@ -6,6 +6,7 @@ from importlib.metadata import distribution
 
 
 _VERSION = "1.7.0"
+NOTEBOOK_ENGINE = f"monty/{_VERSION}"
 _MODULES = {"math", "itertools", "statistics", "decimal", "collections", "functools"}
 _LIMITS = {
     "max_feed_duration_secs": 0.5,
@@ -15,6 +16,10 @@ _LIMITS = {
 }
 _OS_POLICY = {"datetime": datetime(2000, 1, 1), "sleep": "zero", "random_start": {"seed": 0}}
 _UNAVAILABLE = "Local math notebook unavailable. Install requirements-tutor.txt."
+
+
+class NotebookUnavailable(ValueError):
+    """The isolated worker could not be loaded or did not return a response."""
 
 
 def _cell(code: str) -> str:
@@ -51,9 +56,9 @@ def make_notebook() -> Callable[[str], str]:
         runtime = distribution("pydantic-monty-runtime")
         binary = next(f.locate() for f in runtime.files or () if f.name in {"monty", "monty.exe"})
         if monty.__version__ != _VERSION or runtime.version != _VERSION or not binary.is_file():
-            raise ValueError(_UNAVAILABLE)
+            raise NotebookUnavailable(_UNAVAILABLE)
     except (ImportError, OSError, StopIteration) as error:
-        raise ValueError(_UNAVAILABLE) from error
+        raise NotebookUnavailable(_UNAVAILABLE) from error
 
     def run(code: str) -> str:
         cell = _cell(code)
@@ -65,7 +70,7 @@ def make_notebook() -> Callable[[str], str]:
         except (monty.MontySyntaxError, monty.MontyRuntimeError) as error:
             raise ValueError(error.display("type-msg")[:240]) from error
         except (monty.MontyError, OSError) as error:
-            raise ValueError("Local notebook worker unavailable or interrupted") from error
+            raise NotebookUnavailable("Local notebook worker unavailable or interrupted") from error
         if not output.output.strip():
             raise ValueError("Print a value or end the cell with an expression")
         return output.output.rstrip("\n")

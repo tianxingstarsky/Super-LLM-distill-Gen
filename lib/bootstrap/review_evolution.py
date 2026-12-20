@@ -6,6 +6,35 @@ def review_evolution_tool_transport(runtime):
     return CheckpointedReasoningAgent(runtime)
 
 
+def make_review_source(text):
+    from lib.contexts.documents.api import ReviewSource
+    return ReviewSource(text)
+
+
+def reading_source_text(runtime, row, excerpt):
+    from lib.contexts.workflows.infrastructure.reading_library import reading_source_text
+    return reading_source_text(runtime, row, excerpt)
+
+
+def run_review_python(code: str) -> dict:
+    """Bind one review observation to the exact cell in the original tool call."""
+    from hashlib import sha256
+    from lib.contexts.workflows.infrastructure.tutor_notebook import (
+        NOTEBOOK_ENGINE, NotebookUnavailable, make_notebook,
+    )
+
+    receipt = {"engine": NOTEBOOK_ENGINE}
+    try:
+        if isinstance(code, str):
+            receipt["code_sha256"] = sha256(code.encode("utf-8")).hexdigest()
+        output = make_notebook()(code)
+    except NotebookUnavailable as error:
+        return {**receipt, "status": "unavailable", "error": str(error)}
+    except ValueError as error:
+        return {**receipt, "status": "failed", "error": str(error)}
+    return {**receipt, "status": "executed", "output": output}
+
+
 def record_review_memory(runtime, target, original, observation):
     """Archive the same-call general proposal without loading or calling a model."""
     from copy import deepcopy

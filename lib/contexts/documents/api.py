@@ -1,4 +1,4 @@
-"""Public corpus preparation and its source/result contracts.
+"""Public corpus preparation and local document lookup.
 
 PrepareDocumentCorpus reads through DocumentTextPort, preserves supported
 document structure and builds corpus records. DocumentSource identifies an
@@ -8,3 +8,4 @@ Parser choice belongs to bootstrap and infrastructure, not this API module.
 from .application.prepare_corpus import PrepareDocumentCorpus
 from .application.ports import DocumentTextPort
 from .domain.corpus import CorpusBuildResult, DocumentSource
+from .domain.review_source import ReviewSource

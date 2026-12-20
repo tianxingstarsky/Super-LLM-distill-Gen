@@ -38,6 +38,8 @@
 
 `review_evolution.py` 为原生 SFT 的一次评审装配既有严格工具传输，以及同次经验提案的追加保存和本地索引。它不调用 Google 提炼入口；通用提案与任务临时指令分别留痕，当前派生回答可用候选增量，冻结配方与全局采用版本不热改。
 
+阅读评审通过 `review_evolution.reading_source_text` 取[本任务冻结的资料](../contexts/workflows/infrastructure/README.md)，`make_review_source` 仅在这份文本内检索和定位。`run_review_python` 每次使用独立的 Monty 进程，记录代码摘要和运行反馈。可选依赖见 `requirements-tutor.txt`。未安装或进程中断时返回 `unavailable`，不会在宿主解释器执行代码。验证见 `tests/test_review_python.py`。
+
 `dialogue_style_context_catalog` 返回可冻结的初始交流风格目录，不启动模型。具体正文归 prompts，类型与认证归 workflows domain；目录按直接表达、情境叙述、探索讨论、协作推进和情绪交流组织，与知识领域无关。
 
 `contextual_reasoning_memory` 以这些风格的简短说明检索已采用的原生推理经验，在创建时冻结完整目录和来源收据。它只用本地嵌入，不学习、不激活版本、不调用生成模型；未选目录不会进入本轮作者请求。

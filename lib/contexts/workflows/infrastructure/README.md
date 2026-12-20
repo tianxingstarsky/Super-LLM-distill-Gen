@@ -8,6 +8,10 @@
 
 `reference_editor` 和写作示范一样在新建任务时冻结。支持工具的默认阅读评审可以选择原句或精确片段。领导复盘提案和试用中的带教内容不算独立验收证据。
 
+新建 `/goal +cite` 任务并选择 `DATAFORGE_READING_WRITER=adaptive` 时，`reading_library.freeze_reading_library` 为 `reference_editor.investigation` 第 1 版绑定资料。可在创建前将 `DATAFORGE_READING_LIBRARY` 指向本地目录，按原始来源文件的 SHA-256 值放置 `<来源摘要>.txt`。请确认附件确实对应该来源，使用 UTF-8 或 GB18030 文本，每份最多 50 MiB。任务按附件内容摘要保留一份副本，配方仅记录摘要映射。恢复任务时不读取映射目录。
+
+`reading_source_text` 只为当前候选查找原文。优先核对附件副本，未绑定附件时读取已冻结的同来源 TXT 或 Markdown。其他格式只取经过认证的资料包中的同源文本块，文档集合还需匹配同一条记录。缺少可用资料时仅返回题目节选，已绑定的快照或资料包损坏则报错。见 `tests/test_reading_library.py`。
+
 新建 `/goal +cite` 任务时同时冻结写作示范、引文邻句、工作笔记取证范围和返修反馈方式。已有任务使用保存的策略。相关选项与排查见[阅读问答](../../../../docs/architecture/agent-features.md#用原文构建阅读问答)。
 
 `production_lead.freeze_run_options` 为开启示范的默认阅读作者冻结配对的工具练习。阅读专用答复规则只替换新任务的内置默认值。知识题和用户自定义规则不变。验证见 `tests/test_workflow_production_lead.py`。

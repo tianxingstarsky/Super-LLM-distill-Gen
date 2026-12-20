@@ -82,3 +82,45 @@ def test_stale_composition_is_not_offered_for_restore(edited_reading):
     grades.append(goal_example(grade(True), track_issues=True))
     port.review_once("sft", first, port.evidence(first), "guided_review_v1")
     assert "draft_changes" not in json.loads(port.submissions[0][1][-1]["content"])
+
+
+def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading, monkeypatch):
+    from types import SimpleNamespace
+    from lib.bootstrap import review_evolution
+
+    port, first, _, _ = edited_reading
+    receipt = {"status": "executed", "output": "3"}
+    calls = []
+    code = "print(1 + 2)"
+    monkeypatch.setattr(review_evolution, "run_review_python", lambda code: calls.append(code) or receipt)
+    decision = goal_example(grade(True), track_issues=True)
+    decision["checks"] = [dict(premise="U1.2", inference="R1.2", claim="A1.1", test="核对原文。")]
+    steps = iter([
+        [("search_source", {"query": "断电", "mode": "rag"}), ("check_python", {"code": code})],
+        [("read_source", {"start": 0, "length": 300})],
+        [("submit_guided_review", decision)],
+    ])
+    packets = []
+
+    def send(key, role, messages, tools, **kwargs):
+        assert kwargs["strict"] and kwargs["model_stage"] == "review"
+        assert {t["function"]["name"] for t in tools} == {
+            "search_source", "read_source", "check_python", "submit_guided_review"}
+        packets.append(messages)
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"tool-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(next(steps))]}}
+
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=send))
+    observation = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    turns = observation["response_details"]["leader_turns"]
+    assert [t["role"] for t in turns] == ["assistant", "tool", "tool", "assistant", "tool", "assistant"]
+    assert json.loads(turns[1]["content"])["hits"][0]["text"] in TEXT
+    assert json.loads(turns[2]["content"]) == receipt
+    assert json.loads(turns[4]["content"])["text"] == TEXT
+    assert turns[0]["tool_calls"][0]["id"] == turns[3]["tool_calls"][0]["id"]
+    # Wire ids are scoped without rewriting the provider's original receipts.
+    sent = packets[-1]
+    assert sent[-2]["tool_calls"][0]["id"] == sent[-1]["tool_call_id"] != sent[-4]["tool_call_id"]
+    assert observation["raw_response"] == decision and calls == [code]

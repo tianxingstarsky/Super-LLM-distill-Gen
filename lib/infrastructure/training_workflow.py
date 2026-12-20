@@ -883,10 +883,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if memory_selection:
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
-    from lib.bootstrap.workflow_execution import freeze_run_options
+    from lib.bootstrap.workflow_execution import freeze_reading_library, freeze_run_options
     freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching,
                        teacher_python=teacher_python, source_editor=source_editor,
                        reading_composition=reading_composition, reading_author_trial=reading_author_trial)
+    freeze_reading_library(recipe, path)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,

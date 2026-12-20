@@ -6,6 +6,7 @@ from lib.contexts.workflows.infrastructure.execution_runtime import (
 )
 from lib.contexts.workflows.application.production_lead import LeadProduction
 from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLeadReviews, freeze_run_options
+from lib.contexts.workflows.infrastructure.reading_library import freeze_reading_library
 
 
 def production_lead(runtime):

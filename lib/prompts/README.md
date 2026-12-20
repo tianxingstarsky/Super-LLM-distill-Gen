@@ -1,5 +1,7 @@
 # 版本化提示词
 
+`workflow_goal_review.reading_investigation_v1` 在新建自适应阅读任务时冻结查证工具、轮次和第 2 版引导。让领导比较独立理解和作者做法，按需自行取证。旧任务仍使用原配方，观察不会注入作者的初稿对话。验证见 `tests/test_reading_restore.py`。
+
 阅读经验试用由 `workflow_goal_review.READING_PRACTICE_V2`、`reading_practice_tool_v2` 和 `reading_practice_dialogue_v2` 配套。仅把新的教学情境和能定位的局部改动交给试验组。复盘中的 `finding`、原来的评语和旧题保存在本次审计记录里。适用范围和试验入口见[领导试用](../contexts/workflows/application/README.md#用一处改动教领导判断阅读稿)。
 
 带有逐稿抽查意见的阅读复盘使用 `workflow_goal_review.READING_FEEDBACK_V1`，让领导核实意见与原判断，允许保留正确结论。后续任务使用 `READING_LESSON_RECALL_V1` 和选中的方法摘录。原稿与抽查意见留在复盘记录。使用和验证见[工作流用例](../contexts/workflows/application/README.md#用已核实的阅读反馈复盘)。

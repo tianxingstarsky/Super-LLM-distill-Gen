@@ -64,6 +64,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 runtime.recipe.get("dialogue_review_examples") if target == "multiturn" else None)
     dialogue_tool = pair_tool = False
     draft_changes = None
+    investigation = None
     if ((not guided and target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
             or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
         tools_enabled = uses_review_tools(runtime.client(role, stage="review"))
@@ -126,6 +127,19 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["reading_edit_refs"] = 1
                     examples["reading_edit_refs"] = 1
                     examples["system"] = editor["review"]
+                    policy = editor.get("investigation") or {}
+                    if policy.get("version") == 1 and goal.get("conversation", {}).get("tool_history"):
+                        from lib.bootstrap.review_evolution import make_review_source, reading_source_text, run_review_python
+                        from ..application.reading_investigation import ReadingInvestigation
+                        excerpt = evidence["teacher_evidence"]
+                        text = reading_source_text(runtime, row, excerpt)
+                        source = make_review_source(text)
+                        investigation = ReadingInvestigation(policy, source, run_review_python, runtime.checkpoint,
+                                                            runtime.check_cancel)
+                        examples["system"] += "\n" + policy["instruction"]
+                        examples["closing"] = policy["closing"]
+                        payload["source_access"] = {"scope": "excerpt" if text == excerpt else "document",
+                                                    "characters": len(text), "source_sha256": source.source_sha256}
                     if (not prior_attempts and editor.get("draft_review")
                             and reading.get("draft_editor", {}).get("version") == 4):
                         from ..domain.reading_restore import reading_draft_changes
@@ -186,6 +200,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
+    if investigation:
+        identity["investigation"] = {k: v for k, v in policy.items() if k != "library"}
     if draft_changes:
         identity["draft_changes_sha256"] = digest(draft_changes)
     if examples:
@@ -220,7 +236,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 parsed, raw, details = request_answer_delivery(runtime, key, role, payload, examples)
             elif guided:
                 from .review_evolution_request import request_guided_review
-                parsed, raw, details = request_guided_review(runtime, key, role, payload, examples)
+                parsed, raw, details = request_guided_review(runtime, key, role, payload, examples,
+                                                            investigation=investigation)
             elif pair_tool:
                 from .review_evolution_request import request_preference_review
                 raw, details = request_preference_review(runtime, key, role, payload)

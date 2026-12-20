@@ -65,7 +65,7 @@ def request_answer_delivery(runtime, key, role, payload, practice):
         parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed))
 
 
-def request_guided_review(runtime, key, role, payload, practice):
+def request_guided_review(runtime, key, role, payload, practice, *, investigation=None):
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
     tracking = goal and practice.get("issue_tracking") == 1
@@ -101,7 +101,7 @@ def request_guided_review(runtime, key, role, payload, practice):
             "可以对照一处错误和一处正确表述。test 说明具体差异、反例或核查结果。")
         fields["watch"]["items"]["properties"]["impact"]["description"] = (
             "material 包括违反读者明确要求或无依据的断言。style 是读者未要求的个人表达偏好。resolved 已有依据排除。")
-    return _guided_check(runtime, key, role, payload, system, practice=practice,
+    return _guided_check(runtime, key, role, payload, system, practice=practice, investigation=investigation,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
         schema=schema, parse=parse)
 
@@ -137,7 +137,8 @@ def uses_review_tools(client):
             and callable(getattr(client, "tool_turn", None)))
 
 
-def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None):
+def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None,
+                  investigation=None):
     client = runtime.client(role, stage="review")
     if uses_review_tools(client):
         tool = {"type": "function", "function": {"name": name, "strict": True,
@@ -152,13 +153,14 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
                 if previous:
                     current = {k: v for k, v in body.items() if k != "prior_revisions"}
                     prepared[-1]["content"] = json.dumps(current, ensure_ascii=False, separators=(",", ":"))
-                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, [tool],
+                available = [tool, *investigation.tools] if investigation else [tool]
+                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, available,
                     **({"prior_attempts": previous} if previous else {}))
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
                         {"role": "user", "content": canonical(payload)}]
         return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True,
-                                   payload=payload, parse=parse)
+                                   payload=payload, parse=parse, investigation=investigation)
     instruction = system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema)
     return request_json_review(runtime, key, role, payload, parse, instruction=instruction)
 
@@ -358,7 +360,8 @@ def _resolve_reading_turn(turn, document, *, reading_focus=False):
                        **({"reading_selection": selection} if selection else {})}, assistant)
 
 
-def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None):
+def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None,
+                        investigation=None):
     from lib.contexts.workflows.contracts import apply_open_qa
     name = tool["function"]["name"]
     prepared = apply_open_qa(getattr(runtime, "recipe", {}).get("open_qa"), "reviewer", prepared, submission=name)
@@ -373,6 +376,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         messages = [*prepared, *exchange]
         revisions = (payload or {}).get("prior_revisions")
         turn = _tool_turn(runtime, call_key, role, messages, wire_tool, retain_incomplete, capture=capture,
+                          investigation=investigation if capture else None,
                           require_tool=bool(guided_goal and payload.get("linked_reading_repair")
                               and (goal.get("reading_composition") or {}).get("tool_choice") == "required"),
                           edited=bool(revisions and revisions[-1].get("applied_edit")))
@@ -525,15 +529,21 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
 
 
 def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None,
-               require_tool=False):
+               require_tool=False, investigation=None):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
-    try:
-        wire = project_tool_ids(prepared) if capture else prepared
-        response = review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, [tool],
+
+    def request(messages, tools):
+        wire = project_tool_ids(messages) if capture else messages
+        return review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, tools,
             model_stage="review", strict=True, capture_details=True,
-            **({"require_tool": True} if require_tool else {}),
+            **({"require_tool": True} if require_tool and len(tools) == 1 else {}),
             **({"checkpoint_incomplete": True} if retain_incomplete else {}))
+    try:
+        if investigation:
+            prepared, response = investigation.consult(prepared, tool, request, capture)
+        else:
+            response = request(prepared, [tool])
     except ValueError as error:
         details = getattr(error, "response_details", {})
         if str(error) != "invalid_model_tool_arguments" or not details.get("incomplete_response"):

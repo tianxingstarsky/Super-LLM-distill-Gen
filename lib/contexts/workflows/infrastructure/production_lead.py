@@ -25,6 +25,7 @@ from lib.prompts.workflow_goal_review import (
     VERIFY_LEAD_V2, VERIFY_READING_V1,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
     READING_COMPOSITION_REVIEW_V10, READING_DRAFT_REVIEW_V1, READING_EDITOR_LESSON_V4, reading_review_practice_v7,
+    reading_investigation_v1,
 )
 
 
@@ -110,6 +111,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
                                draft_feedback=text["message"], quote_version=3)
                 reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
+                reading["reference_editor"]["investigation"] = reading_investigation_v1()
                 reading["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),
                                            **{key: text[key] for key in ("message", "retry", "uncited", "pending", "verify")}}
             elif writer != "continue":
