@@ -67,6 +67,22 @@ def test_quote_receipt_keeps_a_whole_caption_and_decodes_one_xml_layer_only_when
         reading_replacement(marker, ambiguous, dict(receipt, source_sha256=dialogue_digest(ambiguous)))
 
 
+def test_reading_table_refers_back_to_a_complete_number_in_an_already_quoted_row():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement
+
+    row = "InferSent | 137 | 1876"
+    source = row + "\nSBERT-base | 44 | 1378"
+    text = f"<q>{row}</q>，CPU 为 <q>137</q>"
+    receipt = dict(inline_quotes=1, source_sha256=dialogue_digest(source), quote_version=3)
+    assert reading_replacement(text, source, receipt) == row + "，CPU 为 137"
+    for fragment, passage, version in [(text, source, 2), ("<q>137</q>", source, 3),
+                                        (text, source + "\nOther | 137 | 3", 3)]:
+        with pytest.raises(ReadingQuoteConflict):
+            reading_replacement(fragment, passage, dict(receipt, source_sha256=dialogue_digest(passage),
+                                                         quote_version=version))
+
+
 def test_ambiguous_inline_quote_offers_only_verbatim_choices_the_author_can_resubmit():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement

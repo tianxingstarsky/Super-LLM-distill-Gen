@@ -8,12 +8,13 @@ from ..application.compose_reading import reading_workshop
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from ..domain.reading_calibration import author_edit_example
+from ..domain.reading_draft import draft_edit_tool
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
-    READING_EDIT_TRANSFER_V1, READING_WRITER_V3, READING_WRITER_TOOL_V2,
+    READING_DRAFT_EDIT_V3, READING_EDIT_TRANSFER_V1, READING_WRITER_V3, READING_WRITER_TOOL_V2,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
@@ -103,6 +104,11 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             if writer == "independent":
                 reading["independent_writer"] = {"version": 3, "instruction": READING_WRITER_V3,
                                                  "tool_text": dict(READING_WRITER_TOOL_V2)}
+            elif writer == "adaptive":
+                text = READING_DRAFT_EDIT_V3
+                reading["quote_version"] = 3
+                reading["draft_editor"] = {"version": 3, "tool": draft_edit_tool(text),
+                                           **{key: text[key] for key in ("message", "retry", "uncited", "pending")}}
             elif writer != "continue":
                 raise ValueError("invalid_reading_writer")
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:

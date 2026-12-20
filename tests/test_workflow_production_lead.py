@@ -1274,6 +1274,7 @@ def test_parallel_reading_calls_cannot_finalize_before_evidence():
 
 @pytest.mark.parametrize("bad_ref,issue,writer", [("<q>5米</q>", "reading_missing_anchor", "continue"),
                                                    ("<q>五米", "reading_invalid_reference", "continue"),
+                                                   ("<q>五米", "reading_invalid_reference", "adaptive"),
                                                    ("<q>五米", "reading_invalid_reference", "independent")])
 def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(
         tmp_path, monkeypatch, bad_ref, issue, writer):
@@ -1321,6 +1322,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                 assert retry["issue"] == issue and "<q>" in retry["message"]
             args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
+        elif writer == "adaptive":
+            receipt = json.loads(messages[-1]["content"])
+            assert receipt["draft"] == {"R1": "我先抓住单位。", "R2": "<q>每卷五米。</q>", "A1": "初稿十米。"}
+            assert name == receipt["next_submission"] == "finish_reading"
+            args = {"reader_check": "试读发现缺少算式。", "edits": [
+                {"target": "R2", "action": "append", "text": "两卷合计五米加五米，得到十米。"},
+                {"target": "A1", "action": "replace", "text": "两卷一共十米。"},
+            ]}
         elif writer == "independent":
             assert [m["role"] for m in messages[-3:]] == ["user", "assistant", "tool"]
             assert "先用 write_reading 试答" not in str(messages) and "提交定稿" in messages[0]["content"]
@@ -1360,7 +1369,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     monkeypatch.delenv("DATAFORGE_READING_WRITER")
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
-    assert turns == ["write_reading"] * 3
+    assert turns == ["write_reading"] * 2 + ["finish_reading" if writer == "adaptive" else "write_reading"]
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
     if options:
@@ -1371,7 +1380,11 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         assert "finish_example" not in audit
     assert audit["author_version"] == 7
     assert audit["practice_sha256"] and "example_0" not in str(row["messages"]) + str(reviews)
-    assert audit["turns"][-1]["excerpts"]["<q>每卷五米</q>"] == {"start": 0, "end": 4, "text": "每卷五米"}
+    quote = visible if writer == "adaptive" else "每卷五米"
+    if writer == "adaptive":
+        assert audit["turns"][-1]["reader_check"] == "试读发现缺少算式。"
+        assert "试读发现" not in str(reviews) + str(row["messages"])
+    assert audit["turns"][-1]["excerpts"][f"<q>{quote}</q>"] == {"start": 0, "end": len(quote), "text": quote}
     assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
     assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
     assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
@@ -1394,10 +1407,11 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     else:
         assert "handoff" not in audit and session["messages"][-1]["tool_call_id"] == "2"
     assert session["reading_submission"]["tool_calls"][0]["id"] == "3"
-    assert row["messages"][-1]["reasoning_content"] == "标注为“每卷五米”，两卷合计五米加五米，得到十米。"
+    prefix = "我先抓住单位。每卷五米。" if writer == "adaptive" else "标注为“每卷五米”，"
+    assert row["messages"][-1]["reasoning_content"] == prefix + "两卷合计五米加五米，得到十米。"
     assert row["messages"][-1]["content"] == "两卷一共十米。"
     assert reviews and all(t not in str(reviews) + str(row["messages"])
-                           for t in (hidden, "初稿十米", "[S1]", "[S1|", "write_reading"))
+                           for t in (hidden, "初稿十米", "[S1]", "[S1|", "write_reading", "finish_reading"))
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
@@ -1480,6 +1494,59 @@ def test_reading_lookup_retains_unmarked_notes_but_only_credits_a_cited_final():
     trial["practice"]["replacement"] = "改过的例子"
     with pytest.raises(ValueError, match="reading_practice_changed"):
         freeze_run_options(recipe, **options)
+
+
+def test_reading_author_keeps_finished_table_while_adding_the_missing_citation(monkeypatch):
+    from lib.contexts.workflows.application.compose_reading import compose_reading
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    monkeypatch.setenv("DATAFORGE_READING_WRITER", "adaptive")
+    recipe = {"review_repair": {"mode": "auto"}, "targets": ["sft"], "sources": ["page"],
+              "qa_director": {"learning_goal": "document_reading"}}
+    freeze_run_options(recipe, objective="摘录表格", reading_composition=True)
+    policy = recipe["production_lead"]["goal"]["reading_composition"]
+    source = "东门每小时通过五人。"
+    table = "|入口|人/小时|\n|---|---|\n|东门|5|"
+
+    class Author:
+        def reading_attention(self):
+            return None
+
+        def reading_messages(self, task, instruction):
+            return [{"role": "user", "content": source}]
+
+        def reading_turn(self, key, messages, tools):
+            if key[-1] == 0:
+                args = {"reasoning": "按小时统计。", "answer": "整理成表。"}
+            elif key[-1] == 1:
+                args = {"reader_check": "尚未成表。", "edits": [{"target": "A1", "action": "replace", "text": table}]}
+            else:
+                receipt = json.loads(messages[-1]["content"])
+                assert receipt["issue"] == "reading_unreferenced_reasoning"
+                assert "".join(receipt["draft"].values()) == "按小时统计。" + table
+                args = {"reader_check": "保留表格，补依据。", "edits": [
+                    {"target": "R1", "action": "append", "text": "<q>每小时通过五人</q>。"}]}
+            call = {"id": str(key[-1]), "type": "function",
+                    "function": {"name": tools[0]["function"]["name"], "arguments": json.dumps(args)}}
+            return {"assistant": {"role": "assistant", "tool_calls": [call]}, "author_session": {}}
+
+    pair, _, audit = compose_reading(Author(), "id", {}, "", source, policy)
+    assert pair == {"reasoning": "按小时统计。每小时通过五人。", "answer": table}
+    assert audit["draft"]["answer"] == "整理成表。"
+    assert audit["turns"][1]["pending_sha256"] == audit["turns"][2]["base_sha256"]
+
+
+def test_reading_edit_keeps_full_quotations_and_rejects_conflicting_selections():
+    from lib.contexts.workflows.domain.reading_draft import draft_fragments, revise_draft
+
+    draft = {"reasoning": "<q>早班开门。晚班关门。</q>一天两班。", "answer": "两班。\n\n见表。"}
+    parts = draft_fragments(draft)
+    assert parts["R1"] == draft["reasoning"]
+    change = {"target": "A1", "action": "replace", "text": "共两班。"}
+    with pytest.raises(ValueError, match="reading_edit_invalid_selection"):
+        revise_draft(parts, [change, change])
+    assert revise_draft(parts, []) == draft
+    assert revise_draft(parts, [change])["answer"] == "共两班。\n\n见表。"
 
 
 def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventing_a_tool_turn():

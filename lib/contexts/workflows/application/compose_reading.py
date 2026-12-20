@@ -3,9 +3,12 @@ from copy import deepcopy
 import json
 
 from ..domain.dialogue import dialogue_digest
+from ..domain.knowledge_reasoning_editor import read_edit_tool
 from ..domain.reading_composition import (
     ReadingPhraseError, ReadingQuoteConflict, UnmarkedReadingDraft, compose_passages, index_passage, reading_tool,
+    render_passages,
 )
+from ..domain.reading_draft import draft_fragments, revise_draft
 
 
 def _evidence_receipt(policy, quotes, excerpts, question, catalog):
@@ -112,13 +115,15 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             question in before or question in after) else None
         if policy.get("inline_quotes") == 1:
             audit["inline_quotes"] = 1
-            if policy.get("quote_version") == 2:
-                audit["quote_version"] = 2
+            if policy.get("quote_version") in (2, 3):
+                audit["quote_version"] = policy["quote_version"]
         else:
             message["content"] = before + numbered + after
         audit["passage_count"] = len(quotes)
         audit["quotes"] = {}
     writer = policy.get("independent_writer")
+    editor = policy.get("draft_editor")
+    parts = None
     prefix_size = len(thread)
     seen = set()
     details = {}
@@ -129,8 +134,10 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             # No turn left to finish even if the next draft succeeds.
             break
         tool_text = writer.get("tool_text") if writer and not drafting else None
-        tool = reading_tool(drafting=drafting, indexed=indexed, author_version=author_version,
-                            tool_text=tool_text or policy.get("tool_text"))
+        editing = editor and not drafting
+        tool = editor["tool"] if editing else reading_tool(
+            drafting=drafting, indexed=indexed, author_version=author_version,
+            tool_text=tool_text or policy.get("tool_text"))
         response = port.reading_turn([identity, f"reading_composition_v{version}", turn], deepcopy(thread), [tool])
         reply = response["assistant"]
         details = response.get("response_details") or {}
@@ -145,7 +152,7 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 and not details.get("incomplete_response") and details.get("finish_reason") in (None, "stop")):
             # Plain prose is a real assistant turn. There is no tool id to acknowledge.
             record["issue"] = "reading_missing_submission"
-            thread.extend([reply, {"role": "system", "content": policy["resubmit"]}])
+            thread.extend([reply, {"role": "system", "content": editor["retry"] if editing else policy["resubmit"]}])
             continue
         if (details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls")
                 or not isinstance(calls, list) or not calls or not all(isinstance(c, dict) for c in calls)):
@@ -172,16 +179,23 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         try:
             placements = {} if drafting and policy.get("preview_insertions") else None
             excerpts = {} if author_version in (4, 5, 6, 7) else None
-            pair, located, usage = compose_passages(submission, tool, passage, quotes, indexed=indexed,
-                                                   placements=placements, excerpts=excerpts,
-                                                   typography=author_version in (5, 6, 7),
-                                                   literal_brackets=audit.get("literal_brackets") == 1,
-                                                   inline_quotes=audit.get("inline_quotes") == 1,
-                                                   quote_version=audit.get("quote_version", 1))
+            marked = read_edit_tool(submission, record["tool"], tool["function"]["parameters"])
+            if editing:
+                record["base_sha256"] = dialogue_digest(parts)
+                if "reader_check" in marked:
+                    record["reader_check"] = marked["reader_check"]
+                record["edits"] = marked["edits"]
+                marked = revise_draft(parts, marked["edits"])
+            pair, located, usage = render_passages(marked, passage, quotes, indexed=indexed,
+                                                 placements=placements, excerpts=excerpts,
+                                                 typography=author_version in (5, 6, 7),
+                                                 literal_brackets=audit.get("literal_brackets") == 1,
+                                                 inline_quotes=audit.get("inline_quotes") == 1,
+                                                 quote_version=audit.get("quote_version", 1))
         except ValueError as error:
             record["issue"] = str(error)
             feedback = {"issue": str(error), "message": (
-                policy["quote_retry"] if audit.get("inline_quotes") == 1 else
+                editor["retry"] if editing else policy["quote_retry"] if audit.get("inline_quotes") == 1 else
                 "片段没有在指定句中唯一定位。对照原文字词和标点，或直接用整句编号引用。"
                 if isinstance(error, ReadingPhraseError) else
                 f"没有写入。请提交 reasoning 和 answer 两个正文。推导里用选段中的标记嵌入原句，可用标记为 [S1] 到 [S{len(quotes)}]。"
@@ -192,6 +206,11 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 feedback.update(marker=error.marker, sentence=error.sentence, original=error.original)
             if isinstance(error, ReadingQuoteConflict) and policy.get("evidence_context") == 1:
                 feedback.update(marker=error.marker, alternatives=error.alternatives)
+            if editing and editor["version"] >= 2 and isinstance(error, UnmarkedReadingDraft):
+                # Both channels were written successfully. Keep them as working text only.
+                parts = draft_fragments(error.notes)
+                record["pending_sha256"] = dialogue_digest(parts)
+                feedback.update(draft=parts, message=editor["pending"] + "\n" + editor["uncited"])
             if (isinstance(error, UnmarkedReadingDraft) and drafting and policy.get("evidence_context") == 1
                     and 0 < len(passage) <= policy.get("draft_lookup_chars", 0) and quotes):
                 # Return the actual short passage. No spans are credited to the notes.
@@ -246,6 +265,17 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 if author_version == 5:
                     notes.append(policy["finish"])
                 feedback["message"] = "\n".join(notes)
+        if drafting and "draft" in audit and editor:
+            parts = draft_fragments(marked)
+            audit["draft_editor"] = {"version": editor["version"], "draft_sha256": dialogue_digest(parts)}
+            if editor["version"] >= 2:
+                message = editor["message"]
+                if feedback.get("selection") == "unmarked_draft":
+                    message += "\n" + editor["uncited"]
+                feedback = {"draft": parts, **feedback, "next_submission": editor["tool"]["function"]["name"]}
+                feedback["message"] = message
+            else:
+                feedback.update(draft=parts, message=editor["message"], next_submission="edit_reading")
         if drafting and "draft" in audit and (lesson := policy.get("finish_example")):
             # Match on learner-visible turns, never the author's private examples or formatting.
             reader = dialogue_digest([m["content"] for m in task["prompt"] if m["role"] == "user"])

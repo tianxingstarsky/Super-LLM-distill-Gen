@@ -12,7 +12,9 @@
 
 `goal_conversation` 用实际工具 ID 回传选区退回原因，标明是作者有异议还是编辑器拒绝写入。新版阅读任务的 `repaired` 只统计至少有一次正文变更的样本，仍可能未放行。
 
-新任务冻结 `inline_quotes=1`。`reading_composition.py` 在未编号的可见原文内定位 `<q>原话</q>`。每条引文须唯一且连续，跨句仅在 `quote_version=2` 下允许同段的多个完整句子。发生歧义时，`ReadingQuoteConflict` 最多提供四种可逐字定位的扩选方式，由作者选择。没有圈选引文的工作笔记可触发取证，不能直接交付。验证见 `tests/test_passage_revision.py`。
+新任务冻结 `inline_quotes=1`。`reading_composition.py` 在未编号的可见原文内定位 `<q>原话</q>`。每条引文须唯一且连续，`quote_version=2` 起允许同段的多个完整句子。发生歧义时，`ReadingQuoteConflict` 最多提供四种可逐字定位的扩选方式，由作者选择。没有圈选引文的工作笔记可触发取证，不能直接交付。验证见 `tests/test_passage_revision.py`。
+
+可选的作者局部定稿由 `reading_draft.py` 按草稿中的编号合并，不拆开引文。合并后交回 `render_passages` 定位。此模式冻结 `quote_version=3`。作者已引用表格行，再引用其中的整数时，较长数字中的子串不算另一个完整数值。要求原文中这个整数只有一处完整匹配、占据整个单元格，且有已核实的引文覆盖。两处相同的整数仍然退回作者。验证另见 `tests/test_workflow_production_lead.py`。
 
 `GoalConversation.messages` 只在跨题阅读历史中隔离候选经验和评审内部推理，同题复核继续使用原始记录。`passage_revision` 遇到关联返修原样交回或重复相邻保护句时，把可唯一定位的冲突一次交还领导，修改要么全部生效，要么保留原稿。
 

@@ -280,6 +280,26 @@ def _source_spelling(phrase, passage):
     return passage[start:start + len(plain)]
 
 
+def _quoted_integer(passage, phrase, evidence):
+    """Confirm a repeated digit string only as a unique whole value in a row already quoted."""
+    if not phrase.isdecimal():
+        return None
+    matches = re.finditer(r"(?<!\d)" + re.escape(phrase) + r"(?!\d)", passage)
+    match = next(matches, None)
+    if not match or next(matches, None):
+        return None
+    left, right = match.span()
+    row_start = passage.rfind("\n", 0, left) + 1
+    row_end = passage.find("\n", right)
+    row_end = len(passage) if row_end == -1 else row_end
+    before, after = passage[row_start:left].strip(), passage[right:row_end].strip()
+    if (before and not before.endswith("|")) or (after and not after.startswith("|")):
+        return None
+    if (before or after) and any(s["start"] <= left and right <= s["end"] for s in evidence):
+        return {"start": left, "end": right, "text": phrase}
+    return None
+
+
 def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=1):
     """Expand unnumbered quotes from the reader's text without exposing the sentence index."""
     pieces, cursor, opening = [], 0, None
@@ -290,9 +310,14 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=
         if tag[0] != "</q>" or opening is None:
             raise ValueError("reading_invalid_reference")
         phrase = body[opening.end():tag.start()]
-        if quote_version == 2:
+        if quote_version >= 2:
             phrase = _source_spelling(phrase, passage)
-        span = _locate(passage, {"start": phrase, "end": ""}, catalog=catalog)
+        try:
+            span = _locate(passage, {"start": phrase, "end": ""}, catalog=catalog)
+        except ReadingQuoteConflict:
+            span = _quoted_integer(passage, phrase, excerpts.values()) if quote_version >= 3 else None
+            if not span:
+                raise
         # _locate already authenticated one unique, verbatim range inside a
         # paragraph. The sentence index partitions that range for lookup only.
         first = bisect_right(catalog, span["start"], key=itemgetter("end"))
@@ -300,7 +325,7 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=
         if (first >= stop or span["start"] < catalog[first]["start"]
                 or span["end"] > catalog[stop - 1]["end"]):
             raise ValueError("reading_split_quote")
-        if stop - first > 1 and (quote_version != 2 or span["start"] != catalog[first]["start"]
+        if stop - first > 1 and (quote_version < 2 or span["start"] != catalog[first]["start"]
                                 or span["end"] != catalog[stop - 1]["end"]):
             raise ValueError("reading_split_quote")
         mentions.extend(range(first + 1, stop + 1))
@@ -335,6 +360,14 @@ def compose_passages(reply, tool, passage, quotes=None, *, indexed=False, placem
     """Substitute only registered references, once, without reparsing the original words."""
     fn = tool["function"]
     submission = read_edit_tool(reply, fn["name"], fn["parameters"])
+    return render_passages(submission, passage, quotes, indexed=indexed, placements=placements, excerpts=excerpts,
+                           typography=typography, literal_brackets=literal_brackets, inline_quotes=inline_quotes,
+                           quote_version=quote_version)
+
+
+def render_passages(submission, passage, quotes=None, *, indexed=False, placements=None, excerpts=None,
+                    typography=False, literal_brackets=False, inline_quotes=False, quote_version=1):
+    """Use identical quotation and channel checks for full submissions and assembled edits."""
     if quotes is None:
         quotes = [_locate(passage, anchor) for anchor in submission["quotes"]]
     mentions = {"reasoning": [], "answer": []}
