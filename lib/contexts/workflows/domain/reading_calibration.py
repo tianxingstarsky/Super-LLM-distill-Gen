@@ -1,11 +1,35 @@
 """Compare decisions on identical manuscripts and optional independent final labels."""
 from collections.abc import Mapping
+import json
 
 from lib.contexts.datasets.contracts import without_control_text_metadata
+from lib.prompts.workflow_goal_review import reading_practice_dialogue_v2
 
 from .dialogue import dialogue_digest
+from .knowledge_reasoning_editor import read_edit_tool
 from .targets import training_record
 from .tutor_comparison_decisions import compare_decisions
+
+
+def read_practice(response, schema, findings):
+    """Teach a grounded edit, never the retrospective or the previously disputed verdict."""
+    details = response.get("response_details") or {}
+    if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
+        raise ValueError("incomplete_reading_practice")
+    practice = read_edit_tool(response.get("assistant"), schema["name"], schema["parameters"])
+    if not practice["finding"].strip():
+        raise ValueError("missing_reading_finding")
+    if practice["action"] == "abstain":
+        return practice, None
+    draft, defect = practice["draft"], practice["defect"]
+    if (not all(value.strip() for value in practice.values()) or practice["anchor"] not in practice["situation"]
+            or defect not in draft or draft.find(defect) != draft.rfind(defect)
+            or not draft.replace(defect, "").strip() or practice["replacement"].strip() == defect.strip()):
+        raise ValueError("unbound_reading_practice")
+    exchange = reading_practice_dialogue_v2(practice)
+    if any(note in message for note in (findings or {}).values() for message in exchange):
+        raise ValueError("reading_practice_copied_feedback")
+    return practice, exchange
 
 
 def _final_digest(row):
@@ -50,7 +74,7 @@ def _compare_finals(labels, final_labels, deliveries):
             "regressions": regressions, "undecided": undecided}
 
 
-def _decisions(rows):
+def _decisions(rows, *, seed=None):
     for row in rows:
         audit = row.get("guided_review") or {}
         if (audit.get("target") != "sft" or not audit.get("attempts")
@@ -64,6 +88,14 @@ def _decisions(rows):
         stamp = observed.get("checkpoint", {}).get("candidate_sha256")
         if (stamp is not None or observed.get("status") == "observed") and stamp != digest:
             raise ValueError("reading_calibration_candidate_changed")
+        if seed is not None:
+            # A practice trial starts each manuscript in a fresh conversation.
+            # An imported verdict from another lesson cannot count as a trial.
+            request = observed.get("response_details", {}).get("leader_request", {})
+            packet = json.loads(request.get("content", "{}"))
+            context = packet.get("production_context", {}).get("goal", {}).get("conversation", {})
+            if context.get("digest") != dialogue_digest([seed]) or context.get("seen") != 0:
+                raise ValueError("reading_calibration_conversation_mismatch")
         users = [m["content"] for m in first["payload"]["messages"] if m["role"] == "user"]
         action = observed.get("action") if observed.get("status") == "observed" else None
         decision = {"release": "PASS", "repair": "REVISE_TEACHER"}.get(action)
@@ -95,6 +127,10 @@ def compare_reading_reviews(control, trial, labels, *, reading_inputs=(), final_
                 exported[key] = _final_digest(released) if final_labels is not None else None
         predictions.append(decisions)
         deliveries.append(exported)
+    return summarize_reading_reviews(labels, predictions, deliveries, revisited, final_labels)
+
+
+def summarize_reading_reviews(labels, predictions, deliveries, revisited, final_labels):
     comparison = compare_decisions(labels, *predictions)
 
     def metrics(decisions, exported):
@@ -112,3 +148,25 @@ def compare_reading_reviews(control, trial, labels, *, reading_inputs=(), final_
         if final["undecided"] or final["regressions"] or not final["improvements"]:
             report["recommendation"] = "keep_baseline"
     return report
+
+
+def practice_control(rows, labels, parent, reading_inputs):
+    """Preflight a control cohort without holding manuscripts or starting trial calls."""
+    baseline, delivered, known = {}, {}, set(reading_inputs)
+    for key, question, decision, released in _decisions(rows, seed=parent):
+        if key in baseline or question in known:
+            raise ValueError("reading_practice_reused_case")
+        baseline[key] = decision
+        if released is not None:
+            delivered[key] = _final_digest(released)
+    if (set(labels) != baseline.keys() or set(labels.values()) != {"PASS", "REVISE_TEACHER"}
+            or None in baseline.values()):
+        raise ValueError("reading_practice_requires_balanced_control")
+    return baseline, delivered
+
+
+def practice_verdict(row, key, seed):
+    (observed, _, decision, released), = _decisions((row,), seed=seed)
+    if observed != key:
+        raise ValueError("reading_practice_draft_mismatch")
+    return decision, _final_digest(released) if released is not None else None

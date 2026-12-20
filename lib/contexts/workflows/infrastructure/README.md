@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`CheckpointedLeadReviews.committed_rows` 按生产轮次、目标和行顺序读取已核验的收据。`reading_practice_turn` 复用评审节点绑定、共享并发和严格工具请求检查点。批次复盘使用独立的请求键，结束后恢复原阶段。使用和验证见[领导试用](../application/README.md#用一处改动教领导判断阅读稿)。
+
 `production_lead.freeze_run_options` 在创建阅读任务时冻结作者会话模式和引文版本。`google_reasoning_bank` 核对阅读交付时检查的候选摘要，只有答案被检查时不把整份推导记为正向经验。
 
 阅读任务默认沿用原作者会话。显式选择 `DATAFORGE_READING_WRITER=independent` 时冻结独立定稿 V3 的提示词、工具说明及启用的示范。跨题历史、核查补交和关联返修的行为分别由 `case_history`、`reading_check_carry`、`linked_scope_return` 固定，恢复旧任务不补写新选项。

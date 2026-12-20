@@ -19,6 +19,7 @@ _OPERATION = re.compile(
     r"|\\(?:[dt]?frac|binom)|(?:comb|C|floor|ceil)\(\d+,")
 _BOLD = re.compile(r"(?<![\d)*])\*\*([^*\n]+)\*\*(?!\*)")
 _DECIMAL = re.compile(r"[+-]?\d*\.(\d+)(\\?%)?$")
+_NEGATED = re.compile(r"[ \t]*并?不成立(?=[ \t]*(?:[，。；！,.;!\r\n]|\Z))")
 
 
 def _value(term):
@@ -102,7 +103,7 @@ def _operands(terms, before, after):
     return values
 
 
-def _numeric_checks(text):
+def _numeric_checks(text, version):
     for start, raw, before, after in _numeric_runs(text):
         terms = _SIGN.split(raw)
         signs = list(_SIGN.finditer(raw))
@@ -130,6 +131,12 @@ def _numeric_checks(text):
                 status = "approximate" if second is not None and first is not None else "unresolved"
             if text[b:b + 2] == "**" and "**" in text[a:b]:
                 b += 2
+            # A direct denial applies to a whole comparison, never one link of a chain.
+            if version == 2 and len(signs) == 1 and status in ("match", "mismatch"):
+                denial = _NEGATED.match(text, b)
+                if denial:
+                    b = denial.end()
+                    status = "mismatch" if status == "match" else "match"
             yield {"span": [a, b], "equation": text[a:b], "status": status,
                    "values": [str(x) if x is not None else None for x in (first, second)]}
             compared.update((i, i + 1))
@@ -147,7 +154,7 @@ def _numeric_checks(text):
                        "values": [str(value)] if value is not None else []}
 
 
-def draft_calculations(turns):
+def draft_calculations(turns, *, version=1):
     """Yield each comparison or standalone calculation with its original R/A references."""
     for turn in turns:
         for channel in ("reasoning", "answer"):
@@ -155,8 +162,8 @@ def draft_calculations(turns):
             refs = list(parts)
             ends = list(accumulate(map(len, parts.values())))
             text = "".join(parts.values())
-            for scan in (_numeric_checks, clock_checks):
-                for finding in scan(text):
+            for checks in (_numeric_checks(text, version), clock_checks(text)):
+                for finding in checks:
                     start, stop = finding["span"]
                     first = finding.get("basis_span", [start])[0]
                     yield {**finding, "turn": turn["turn"], "channel": channel,
@@ -177,11 +184,11 @@ def _difference(finding):
             "same_day_delta_minutes": finding["same_day_delta_minutes"]}
 
 
-def calculator_context(turns):
+def calculator_context(turns, *, version=1):
     """Keep the model input proportional to discrepancies, not to all correct arithmetic."""
     counts = Counter()
     differences = []
-    for finding in draft_calculations(turns):
+    for finding in draft_calculations(turns, version=version):
         counts[finding["status"]] += 1
         if finding["status"] == "mismatch":
             differences.append(_difference(finding))

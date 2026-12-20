@@ -40,7 +40,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
     policy = freeze_production_lead(recipe)
     if objective:
         policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V7,
-                          "issue_tracking": 1, "calculator": 1,
+                          "issue_tracking": 1, "calculator": 2,
                           "verify_decision": VERIFY_LEAD_V2,
                           "preservation": freeze_preservation_skill()}
         if teacher_python or os.getenv("DATAFORGE_GOAL_PYTHON") == "1":
@@ -156,19 +156,40 @@ class CheckpointedLeadReviews:
         self.runtime = runtime
         self.input_size = input_size
 
+    def committed_rows(self):
+        """Read authenticated rounds in production order, including rejected drafts."""
+        from .production_storage import ProductionCollections
+        directory = self.runtime.path / "production"
+        for receipt in self.runtime._production_receipts(directory):
+            for target in self.runtime.recipe["targets"]:
+                for row in ProductionCollections(directory, [receipt], target):
+                    yield target, row
+
+    def reading_practice_turn(self, snapshot, messages, tools):
+        previous = self.runtime.stage
+        try:
+            self.runtime.stage = "review"
+            return self._lead_tool_turn(["production_lead", "reading_practice_v2", snapshot["digest"]],
+                                        messages, tools, required=True)
+        finally:
+            self.runtime.stage = previous
+
     def source_edit_turn(self, identity, messages, tools):
+        version = self.runtime.recipe["production_lead"]["goal"]["source_editor"]["version"]
+        return self._lead_tool_turn(["production_lead", f"source_edit_v{version}", identity],
+                                    messages, tools)["assistant"]
+
+    def _lead_tool_turn(self, key, messages, tools, *, required=False):
         from .reasoning_agent_adapter import CheckpointedReasoningAgent
         recipe = self.runtime.recipe
         role = "jev" if recipe.get("package_review", {}).get("enabled") else "generation"
         binding = recipe.get("node_models", {}).get("review", {}).get(role, {})
         options = {"max_tokens": binding.get("max_output_tokens") or 32768,
                    "temperature": recipe.get("workflow_sampling", {}).get("temperature", 1.)}
-        version = recipe["production_lead"]["goal"]["source_editor"]["version"]
-        response = CheckpointedReasoningAgent(self.runtime).prepared_tool_turn(
-            ["production_lead", f"source_edit_v{version}", identity], role, messages, tools,
+        return CheckpointedReasoningAgent(self.runtime).prepared_tool_turn(
+            key, role, messages, tools,
             model_stage="review", strict=True, capture_details=True, checkpoint_incomplete=True,
-            request_options=options)
-        return response["assistant"]
+            request_options=options, **({"require_tool": True} if required else {}))
 
     def history_capacity(self, client, role, prepared, tools):
         window = getattr(client, "context_window_tokens", None)

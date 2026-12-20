@@ -1,5 +1,7 @@
 # 版本化提示词
 
+阅读经验试用由 `workflow_goal_review.READING_PRACTICE_V2`、`reading_practice_tool_v2` 和 `reading_practice_dialogue_v2` 配套。仅把新的教学情境和能定位的局部改动交给试验组。复盘中的 `finding`、原来的评语和旧题保存在本次审计记录里。适用范围和试验入口见[领导试用](../contexts/workflows/application/README.md#用一处改动教领导判断阅读稿)。
+
 带有逐稿抽查意见的阅读复盘使用 `workflow_goal_review.READING_FEEDBACK_V1`，让领导核实意见与原判断，允许保留正确结论。后续任务使用 `READING_LESSON_RECALL_V1` 和选中的方法摘录。原稿与抽查意见留在复盘记录。使用和验证见[工作流用例](../contexts/workflows/application/README.md#用已核实的阅读反馈复盘)。
 
 `workflow_goal_author.READING_WRITER_V3` 与 `READING_WRITER_TOOL_V2` 用于可选的独立阅读定稿。独立会话只演示定稿，取证调用保留助手身份。`workflow_goal_review` 的 `READING_COMPARISON_V1` 和 `READING_TRANSFER_V1` 分别用于匿名对照复盘和迁移候选经验。启用范围见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。

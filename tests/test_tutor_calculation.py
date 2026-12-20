@@ -16,6 +16,26 @@ def test_draft_calculator_distinguishes_comparisons_running_totals_and_partial_e
     assert checks[-1]["status"] == "computed" and checks[-1]["values"] == ["4/7"]
 
 
+def test_draft_calculator_checks_explicit_denials_in_both_channels_only_for_new_goals():
+    from lib.contexts.workflows.domain.draft_calculations import calculator_context
+
+    turns = [{"turn": 1, "reasoning": {"R1.3": "界为 7+2=9，9>9 不成立，应返回“无答案”。"},
+              "answer": {"A1.5": "9 > 9 不成立，按规则应返回“无答案”。"}}]
+    assert [d["equation"] for d in calculator_context(turns)["differences"]] == ["9>9", "9 > 9"]
+    assert calculator_context(turns, version=2) == {"counts": {"match": 3}, "differences": []}
+
+
+def test_draft_calculator_preserves_false_denials_and_unrelated_errors():
+    from lib.contexts.workflows.domain.draft_calculations import calculator_context
+
+    turns = [{"turn": 1, "reasoning": {}, "answer": {
+        "A1.1": "4 > 3 不成立。4 < 3 成立。",
+        "A1.2": "2+3=5并不成立。6 < 5 < 4 不成立。7 < 3，不成立的是另一项。"}}]
+    differences = calculator_context(turns, version=2)["differences"]
+    assert [d["equation"] for d in differences] == [
+        "4 > 3 不成立", "4 < 3", "2+3=5并不成立", "6 < 5", "5 < 4", "7 < 3"]
+
+
 def test_teacher_checks_numeric_relations_inside_the_full_delivery():
     text = (r"$\gcd(144,35)=9$ ✓. Check the boundary: if $n = -1$, then $5n+3 = -2 < -10$. "
             r"$$\sum a_k\;\approx\; 0.2500+0.2727+0.0303+0.0030+0.0056+0.000002 = \boxed{1}$$")

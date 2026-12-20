@@ -40,7 +40,7 @@
 
 新建 `/goal +cite` 任务冻结 `reading_composition.attention_version=2`。经局部修订、复审放行且交付内容有变化的阅读题，只向下一次阅读起草传递核对方向，用原评审响应的 SHA-256 追溯来源。知识题、多轮和 CoT 投影不消耗这条提醒。按顺序记录下一份阅读 SFT 时更新提醒，已起草但未进入评审的失败稿也会使旧提醒失效。并行起草沿用各自开始时的进度。恢复时从已提交记录重建，旧配方仍从最近四条评审中查找。验证见 `tests/test_workflow_production_lead.py`。
 
-新建 `/goal` 的 `calculator=1` 在首稿与每次返稿调用 `draft_calculations.py`。输入为 `review_document` 的逐轮原文。用 `draft_calculations(turns)` 取得每项原文位置、R/A 编号、计算值和状态。普通算式和 TeX 共用教学计算器的有界有理数运算，`clock_calculations.py` 另核对时刻加减和表格中相邻两行的显式分钟变化。不会执行稿件中的代码。
+新建 `/goal` 的 `calculator=2` 在首稿与每次返稿调用 `draft_calculations.py`。输入为 `review_document` 的逐轮原文。单个可判定的比较式紧接“不成立”或“并不成立”时按整句判断；不据此反转连等式或未解析的比较。既有任务沿用 V1。用 `draft_calculations(turns, version=2)` 取得每项原文位置、R/A 编号、计算值和状态。普通算式和 TeX 共用教学计算器的有界有理数运算，`clock_calculations.py` 另核对时刻加减和表格中相邻两行的显式分钟变化。不会执行稿件中的代码。
 
 `calculator_context` 把统计与差异发给本次完整稿的领导，独立末答核验和训练消息不带这些内容。相等、不等、舍入、近似、仅求值、歧义、未解析分开计数。算式中的反例和试算仍需回看上下文。符号推导、跨单位换算、没有写成算式的口头断言不能据此判定。旧任务继续使用原有正文预警。回归见 `tests/test_tutor_calculation.py` 和 `tests/test_workflow_production_lead.py`。
 

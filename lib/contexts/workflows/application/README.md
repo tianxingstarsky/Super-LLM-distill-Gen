@@ -1,5 +1,25 @@
 # 工作流用例
 
+### 用一处改动教领导判断阅读稿
+
+`lead_coaching.py` 负责跨任务复盘与候选试用。`production_lead.py` 负责当前生产任务的调度。两者共享已核验的评审对话，试用不会替换当前任务的经验。
+
+在完成一批纯文档阅读 SFT 后，宿主可显式调用现有领导的 `reading_practice`。等本批工作结束、收据写入后再调用，避免与运行中的阶段共用状态。示例假设 `runtime` 仍绑定原任务和可用的评审模型。
+
+```python
+from lib.contexts.workflows.api import screen_reading_practice
+
+snapshot = runtime.state["production_lead"]["goal"]["conversation"]
+practice = runtime.production_lead.reading_practice(snapshot)
+report = screen_reading_practice(practice, control_rows, labels, review_trial)
+```
+
+1. 默认匿名复盘。若有具体版本的核读意见，可传下节的 `reading_findings`，在历史评审之后核实。复盘使用一次严格工具请求。相同请求恢复时使用原检查点。也可以向 `propose_reading_practice` 提供已经核验的流式记录和宿主的 `submit(messages, tools)`。保留完整返回值、原始请求和实际消耗。
+2. `abstained` 表示没有提议。遇到 `unbound_reading_practice`，核对新练习的原句、选区是否唯一及修改后是否仍保留原文。复盘说明仅作审计。程序从题面、拟答、依据、待改句和替换文字构建新问答。可定位只证明改动可执行，语义仍要检验。
+3. `control_rows` 按希望试用的顺序提供原配置的受审 SFT 记录，每份均来自一个独立的初始对话。`labels` 是独立核读首稿的决定，须覆盖合格与需返修两种情况。用包含推导的完整受审稿摘要作键。学习输入与试题有重合、基线未决或混入其他对话时，先核实记录。只有完全相同的用户消息能靠摘要识别。
+4. 由宿主提供 `review_trial(digest, goal_coaching)`，按摘要取回相同原稿，在隔离任务创建时传入候选 `goal_coaching`，复用作者记录并重新评审。返回本次完整 SFT 行。不能把已带旧评审决定的行直接送审，否则会命中旧决定。保持原文、问题、模型和采样条件相同，单独核验各自的请求回执和产物。
+5. 出现原来判对而现在判错、未决或独立确认的末稿退化时，停止后续派发。`stopped` 的 `remaining` 不计入通过或失败。全组比较时，改动过的末稿默认待核。可用 `final_labels` 和已保存的试用行离线重算。`evaluate_further` 只表示值得扩大验证。程序不写入默认配置，未启用试验的任务没有新增模型调用。
+
 ### 用已核实的阅读反馈复盘
 
 从同一次生产的收据按顺序读取记录，传给 `propose_lead_coaching`。有抽查意见时可用 `reading_findings={受审稿摘要: 意见}` 指向某一版 SFT 推导和回答。没有独立意见、需要先屏蔽原判时可用 `blind_reading=True`。两种输入互斥。普通复盘仍支持批次级 `audit_feedback`。

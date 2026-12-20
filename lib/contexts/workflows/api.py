@@ -9,7 +9,9 @@ editions; it does not automatically change a running or frozen recipe.
 These exports are application interfaces, not a second execution engine.
 """
 from .application.runs import WorkflowRunApplication
-from .application.production_lead import propose_lead_coaching, source_goal_coaching
+from .application.lead_coaching import (
+    propose_lead_coaching, propose_reading_practice, screen_reading_practice, source_goal_coaching,
+)
 from .domain.reading_calibration import compare_reading_reviews
 from .application.edit_source_draft import EditSourceDraft
 from .application.ports import WorkflowRunPort

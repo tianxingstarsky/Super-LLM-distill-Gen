@@ -130,6 +130,77 @@ def test_reading_feedback_follows_only_its_reviewed_version_and_stays_out_of_lat
     assert len(requests) == 1
 
 
+def test_reading_practice_teaches_an_edit_and_stops_dispatch_at_the_first_regression():
+    from lib.contexts.review.contracts import review_document
+    from lib.contexts.workflows.api import propose_reading_practice, screen_reading_practice
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation
+
+    frozen = freeze_conversation({"turns": [], "author_note": "保留读者的单位。"})
+    goal = {"conversation": frozen, "source_learning": 1, "objective": "核实", "reading_composition": {"version": 2}}
+    recipe = {"production_lead": {"version": 2, "goal": goal}, "qa_director": {"learning_goal": "document_reading"}}
+    source = _reading_review_record("旧题", "release")
+    thread = GoalConversation(frozen)
+    audit = source["guided_review"]
+    call = {"id": "receipt", "type": "function", "function": {"name": "submit_guided_review", "arguments": "{}"}}
+    request = {"assessment": "guided_review", "reading_review_version": 2,
+               "candidate": {"turns": review_document(source["messages"])}}
+    audit["attempts"][0]["observation"]["response_details"] = {
+        "leader_request": {"role": "user", "content": json.dumps(request)},
+        "leader_turns": [{"role": "assistant", "content": "", "tool_calls": [call]}]}
+    thread.remember(audit)
+    practice = dict(finding="旧题的核查", action="propose", situation="门票按姓名登记，有人重名。",
+                    anchor="有人重名", draft="请登记姓名。同名就是同一人。", defect="同名就是同一人。",
+                    replacement="同名时核对票号。")
+
+    def submit(messages, tools):
+        assert "旧题" in str(messages) and "release" not in str(messages)
+        function = {"name": tools[0]["function"]["name"], "arguments": json.dumps(practice)}
+        return {"assistant": {"role": "assistant", "tool_calls": [{"function": function}]}}
+
+    def propose():
+        return propose_reading_practice(recipe, iter([("sft", source)]), thread.snapshot(), submit)
+
+    trial = propose()
+    taught = trial["goal_coaching"]
+    assert "旧题" not in str(taught) and "同名时核对票号" in str(taught)
+    assert taught["author_note"] == frozen["coaching"]["author_note"] and not frozen["coaching"]["turns"]
+
+    def reviewed(question, decision, config):
+        row = _reading_review_record(question, decision)
+        snapshot = GoalConversation(config).snapshot()
+        message = {"production_context": {"goal": {"conversation": snapshot}}}
+        row["guided_review"]["attempts"][0]["observation"]["response_details"] = {
+            "leader_request": {"role": "user", "content": json.dumps(message)}}
+        return row
+
+    baseline = [reviewed("新题甲", "release", frozen), reviewed("新题乙", "repair", frozen)]
+    first, second = [dialogue_digest(row["guided_review"]["attempts"][0]["payload"]) for row in baseline]
+    labels = {first: "PASS", second: "REVISE_TEACHER"}
+    seen = []
+
+    def compare(key, coaching):
+        seen.append(key)
+        return reviewed("新题甲", "repair", freeze_conversation(coaching))
+
+    report = screen_reading_practice(trial, iter(baseline), labels, compare)
+    assert report["status"] == "stopped" and report["remaining"] == 1 and seen == [first]
+    with pytest.raises(ValueError, match="reading_calibration_conversation_mismatch"):
+        screen_reading_practice(trial, baseline, labels, lambda *_: baseline[0])
+    def unchanged(key, coaching):
+        return reviewed("新题甲" if key == first else "新题乙",
+                        "release" if key == first else "repair", freeze_conversation(coaching))
+
+    report = screen_reading_practice(trial, baseline, labels, unchanged)
+    assert report["status"] == "compared" and report["recommendation"] == "keep_baseline"
+    assert report["final"]["undecided"] == [second]
+    practice["defect"] = "作者没有写过的句子"
+    with pytest.raises(ValueError, match="unbound_reading_practice"):
+        propose()
+    practice["action"] = "abstain"
+    assert "goal_coaching" not in propose()
+
+
 def test_reading_calibration_pairs_first_manuscripts_and_separates_disputes_from_detection():
     from lib.contexts.workflows.api import compare_reading_reviews
     from lib.contexts.workflows.domain.dialogue import dialogue_digest

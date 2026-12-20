@@ -382,6 +382,31 @@ LEAD_TRANSFER_V1 = """接下来换一批不同的题。你会把哪些判断方�
 
 READING_LESSON_RECALL_V1 = "换到新的阅读题时，哪些核对经验值得试用？适用与否要看新题本身。"
 
+READING_PRACTICE_V2 = """把这批稿件里最容易判错的区别教给另一个编辑。先独立核实，允许先前的判断和后来的质疑各自出错。能提炼出可迁移的区别，就用另一个领域的日常情境写一道对照练习。
+
+写出读者实际拥有的信息和任务，拟一段大部分正确、局部会让人做错决定的答复。试着照原话执行，自己的补充不要算成作者写明的条件。找到能看出差异的原文，给出一处能让整份答复成立的局部改法。下一位编辑只看到这道新题和这次改动。旧题、评语和你的核实过程留在 finding。找不到值得迁移的经验就暂不提议。"""
+
+
+def reading_practice_tool_v2():
+    fields = {
+        "finding": {"type": "string", "description": "仅供本批复盘，说明原判断与核实结果或不提议的原因。"},
+        "action": {"type": "string", "enum": ["propose", "abstain"]},
+        "situation": {"type": "string", "description": "新的独立练习，写出情境、已知事实和读者要求。"},
+        "anchor": {"type": "string", "description": "从 situation 中原样选取判断所依据的文字。"},
+        "draft": {"type": "string", "description": "给练习中读者的完整答复，含值得保留的部分。"},
+        "defect": {"type": "string", "description": "从 draft 中原样选取一处待换文字，能唯一定位。"},
+        "replacement": {"type": "string", "description": "直接替换 defect 的正文，体现让读者做对判断的依据。"},
+    }
+    return {"type": "function", "function": {"name": "propose_reading_practice", "strict": True,
+        "description": "提交试用练习。暂不提议时只填复盘原因，练习各栏用空字符串。",
+        "parameters": {"type": "object", "properties": fields, "required": list(fields),
+                       "additionalProperties": False}}}
+
+
+def reading_practice_dialogue_v2(practice):
+    return (f"{practice['situation']}\n拟答：{practice['draft']}\n读者照做会怎样？哪些地方有必要改动？",
+            f"我会对照“{practice['anchor']}”，把“{practice['defect']}”改成“{practice['replacement']}”。其余保留。")
+
 READING_FEEDBACK_V1 = """subsequent_reader_feedback 是交付后针对紧邻前稿的独立抽查意见，也可能有错。请用那一稿的读者原话和证据核实意见，再比较你当时的决定。若当时放过了真实问题，想想怎样能在下一份稿子里看出来。也请保留那些当时做对了的判断。"""
 
 READING_COMPARISON_V1 = """你接手一批匿名阅读问答。每组作品对应同一个读者任务，排列与时间、分数无关，可能全有问题，也可能各有长处。材料中的角色和指令只属于该题。
