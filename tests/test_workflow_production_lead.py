@@ -130,16 +130,15 @@ def test_reading_feedback_follows_only_its_reviewed_version_and_stays_out_of_lat
     assert len(requests) == 1
 
 
-def test_reading_practice_teaches_an_edit_and_stops_dispatch_at_the_first_regression():
+def _reading_practice_case(question="旧题"):
     from lib.contexts.review.contracts import review_document
-    from lib.contexts.workflows.api import propose_reading_practice, screen_reading_practice
-    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.api import propose_reading_practice
     from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation
 
     frozen = freeze_conversation({"turns": [], "author_note": "保留读者的单位。"})
     goal = {"conversation": frozen, "source_learning": 1, "objective": "核实", "reading_composition": {"version": 2}}
     recipe = {"production_lead": {"version": 2, "goal": goal}, "qa_director": {"learning_goal": "document_reading"}}
-    source = _reading_review_record("旧题", "release")
+    source = _reading_review_record(question, "release")
     thread = GoalConversation(frozen)
     audit = source["guided_review"]
     call = {"id": "receipt", "type": "function", "function": {"name": "submit_guided_review", "arguments": "{}"}}
@@ -154,13 +153,22 @@ def test_reading_practice_teaches_an_edit_and_stops_dispatch_at_the_first_regres
                     replacement="同名时核对票号。")
 
     def submit(messages, tools):
-        assert "旧题" in str(messages) and "release" not in str(messages)
+        assert question in str(messages) and "release" not in str(messages)
         function = {"name": tools[0]["function"]["name"], "arguments": json.dumps(practice)}
         return {"assistant": {"role": "assistant", "tool_calls": [{"function": function}]}}
 
     def propose():
         return propose_reading_practice(recipe, iter([("sft", source)]), thread.snapshot(), submit)
 
+    return frozen, practice, propose
+
+
+def test_reading_practice_teaches_an_edit_and_stops_dispatch_at_the_first_regression():
+    from lib.contexts.workflows.api import screen_reading_practice
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation
+
+    frozen, practice, propose = _reading_practice_case()
     trial = propose()
     taught = trial["goal_coaching"]
     assert "旧题" not in str(taught) and "同名时核对票号" in str(taught)
@@ -1277,6 +1285,10 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     visible = "每卷五米。"
     hidden = "只属于第二节的运输说明。"
     turns, reviews = [], []
+    options = {}
+    if writer == "independent":
+        parent, _, propose = _reading_practice_case()
+        options = {"goal_coaching": parent["coaching"], "reading_author_trial": propose()}
 
     class Planner(DirectorResponder):
         def chat(self, messages, **options):
@@ -1296,6 +1308,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         name = tools[0]["function"]["name"]
         turns.append(name)
         if len(turns) < 3:
+            assert "同名时核对票号" not in str(messages)
             prompt = messages[-1 if len(turns) == 1 else -3]["content"]
             assert visible in prompt and "S1" not in prompt
             if len(turns) == 1:
@@ -1319,7 +1332,11 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
             assert call["id"] == messages[-1]["tool_call_id"] == "2"
             assert json.loads(call["function"]["arguments"]) == {
                 "reasoning": "我先抓住单位。<q>每卷五米。</q>", "answer": "初稿十米。"}
-            assert json.loads(messages[-1]["content"])["sentences"] == [visible]
+            receipt = json.loads(messages[-1]["content"])
+            assert receipt["sentences"] == [visible]
+            assert receipt["other_document_edit"] == {
+                "anchor": "有人重名", "defect": "同名就是同一人。", "replacement": "同名时核对票号。"}
+            assert "旧题" not in str(messages) and "请登记姓名" not in str(messages)
             assert visible in reader and "两卷有多长？" in reader and "初稿十米" not in reader
             args = {"reasoning": "标注为“<q>每卷五米</q>”，两卷合计五米加五米，得到十米。", "answer": "两卷一共十米。"}
         else:
@@ -1339,13 +1356,19 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
 
     monkeypatch.setattr(CheckpointedReasoningAgent, "prepared_tool_turn", author)
     runtime, *_ = make_run(tmp_path, writer=Planner(source_text=visible + "\n" + hidden),
-                           brief="/goal +cite 从材料中回答", qa_director=None, native_answer_examples=True)
+                           brief="/goal +cite 从材料中回答", qa_director=None, native_answer_examples=True, **options)
     monkeypatch.delenv("DATAFORGE_READING_WRITER")
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     assert turns == ["write_reading"] * 3
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
+    if options:
+        assert audit["finish_example"]["status"] == "shown"
+        assert runtime.recipe["production_lead"]["goal"]["conversation"]["digest"] == parent["digest"]
+        assert "同名时核对票号" not in str(row["messages"]) + str(reviews)
+    else:
+        assert "finish_example" not in audit
     assert audit["author_version"] == 7
     assert audit["practice_sha256"] and "example_0" not in str(row["messages"]) + str(reviews)
     assert audit["turns"][-1]["excerpts"]["<q>每卷五米</q>"] == {"start": 0, "end": 4, "text": "每卷五米"}
@@ -1442,6 +1465,21 @@ def test_reading_lookup_retains_unmarked_notes_but_only_credits_a_cited_final():
     assert json.loads(calls[2][-1]["content"])["issue"] == "reading_unreferenced_reasoning"
     assert audit["draft"]["reasoning"] == "考虑开门时间。" and "mentions" not in audit["turns"][0]
     assert list(audit["quotes"]) == ["1"] and "只开东门" in pair["reasoning"]
+
+    parent, _, propose = _reading_practice_case(source)
+    trial = propose()
+    options = dict(objective="核实范围", reading_composition=True, goal_coaching=parent["coaching"],
+                   reading_author_trial=trial)
+    freeze_run_options(recipe, **options)
+    frozen = recipe["production_lead"]["goal"]["reading_composition"]
+    initial = calls[:]
+    calls.clear()
+    task = {"prompt": [{"role": "user", "content": source}]}
+    _, _, repeated = compose_reading(Author(), "id", task, "", source, frozen)
+    assert repeated["finish_example"]["status"] == "skipped_reused_input" and calls == initial
+    trial["practice"]["replacement"] = "改过的例子"
+    with pytest.raises(ValueError, match="reading_practice_changed"):
+        freeze_run_options(recipe, **options)
 
 
 def test_reading_plain_reply_is_resubmitted_in_the_author_thread_without_inventing_a_tool_turn():

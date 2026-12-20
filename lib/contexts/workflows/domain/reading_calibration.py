@@ -6,6 +6,7 @@ from lib.contexts.datasets.contracts import without_control_text_metadata
 from lib.prompts.workflow_goal_review import reading_practice_dialogue_v2
 
 from .dialogue import dialogue_digest
+from .goal_conversation import freeze_conversation
 from .knowledge_reasoning_editor import read_edit_tool
 from .targets import training_record
 from .tutor_comparison_decisions import compare_decisions
@@ -30,6 +31,29 @@ def read_practice(response, schema, findings):
     if any(note in message for note in (findings or {}).values() for message in exchange):
         raise ValueError("reading_practice_copied_feedback")
     return practice, exchange
+
+
+def author_edit_example(trial, parent):
+    """Bind one transferable edit to the original lead, without installing the reviewer dialogue."""
+    if (not isinstance(trial, dict) or trial.get("method") != "reading_practice_v2"
+            or trial.get("status") != "trial" or trial.get("source_route") != "document_reading"
+            or trial.get("parent") != parent["digest"]):
+        raise ValueError("invalid_reading_author_trial")
+    coaching = trial.get("goal_coaching")
+    edit = trial.get("practice")
+    fields = ("situation", "draft", "anchor", "defect", "replacement")
+    if (not coaching or freeze_conversation(coaching)["digest"] != trial.get("candidate")
+            or coaching.get("source_route") != "document_reading" or not coaching.get("reading_inputs")
+            or not coaching["turns"] or coaching["turns"][:-1] != parent["coaching"]["turns"]
+            or not isinstance(edit, dict) or edit.get("action") != "propose"
+            or not all(isinstance(edit.get(k), str) and edit[k].strip() for k in fields)):
+        raise ValueError("reading_practice_changed")
+    question, reply = reading_practice_dialogue_v2(edit)
+    if coaching["turns"][-1] != {"source": trial.get("source"), "feedback": question, "reflection": reply}:
+        raise ValueError("reading_practice_changed")
+    return {"candidate": trial["candidate"], "source": trial["source"],
+            "reading_inputs": list(coaching["reading_inputs"]),
+            "example": {key: edit[key] for key in ("anchor", "defect", "replacement")}}
 
 
 def _final_digest(row):

@@ -7,12 +7,13 @@ import os
 from ..application.compose_reading import reading_workshop
 from ..domain.production_lead import freeze_production_lead
 from ..domain.production_goal import freeze_goal
+from ..domain.reading_calibration import author_edit_example
 from ..domain.native_answer_examples import use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
-    READING_WRITER_V3, READING_WRITER_TOOL_V2,
+    READING_EDIT_TRANSFER_V1, READING_WRITER_V3, READING_WRITER_TOOL_V2,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
@@ -36,7 +37,11 @@ def freeze_preservation_skill():
 
 
 def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_python=False, source_editor=False,
-                       reading_composition=False):
+                       reading_composition=False, reading_author_trial=None):
+    if reading_author_trial is not None and (
+            not objective or not reading_composition
+            or (recipe.get("qa_director") or {}).get("learning_goal") != "document_reading"):
+        raise ValueError("reading_author_trial_requires_document_reading")
     policy = freeze_production_lead(recipe)
     if objective:
         policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V7,
@@ -91,6 +96,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
+            if reading_author_trial is not None:
+                example = author_edit_example(reading_author_trial, policy["goal"]["conversation"])
+                reading["finish_example"] = {**example, "version": 1, "guidance": READING_EDIT_TRANSFER_V1}
             writer = os.environ.get("DATAFORGE_READING_WRITER", "continue").strip().lower()
             if writer == "independent":
                 reading["independent_writer"] = {"version": 3, "instruction": READING_WRITER_V3,

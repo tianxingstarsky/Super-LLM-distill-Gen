@@ -246,6 +246,16 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 if author_version == 5:
                     notes.append(policy["finish"])
                 feedback["message"] = "\n".join(notes)
+        if drafting and "draft" in audit and (lesson := policy.get("finish_example")):
+            # Match on learner-visible turns, never the author's private examples or formatting.
+            reader = dialogue_digest([m["content"] for m in task["prompt"] if m["role"] == "user"])
+            reused = reader in lesson["reading_inputs"]
+            audit["finish_example"] = {"version": lesson["version"], "candidate": lesson["candidate"],
+                                       "source": lesson["source"],
+                                       "status": "skipped_reused_input" if reused else "shown"}
+            if not reused:
+                feedback = {"other_document_edit": lesson["example"], **feedback}
+                feedback["message"] = lesson["guidance"] + "\n" + feedback["message"]
         evidence = {"role": "tool", "tool_call_id": ids[0], "content": json.dumps(feedback, ensure_ascii=False)}
         thread.append(evidence)
         for premature in ids[1:]:

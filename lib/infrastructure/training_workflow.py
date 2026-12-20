@@ -210,7 +210,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
-               knowledge_edit=False, open_qa_facts=None, goal_coaching=None):
+               knowledge_edit=False, open_qa_facts=None, goal_coaching=None, reading_author_trial=None):
     if type(knowledge_edit) is not bool:
         raise ValueError("invalid_knowledge_edit")
     if type(native_answer_examples) is not bool:
@@ -886,7 +886,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     from lib.bootstrap.workflow_execution import freeze_run_options
     freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching,
                        teacher_python=teacher_python, source_editor=source_editor,
-                       reading_composition=reading_composition)
+                       reading_composition=reading_composition, reading_author_trial=reading_author_trial)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),
                 "status": "queued", "recipe_hash": digest(recipe), "targets": targets, "attempt": 0,

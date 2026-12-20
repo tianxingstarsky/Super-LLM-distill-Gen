@@ -1,5 +1,24 @@
 # 工作流用例
 
+### 让作者试用改稿经验
+
+下节生成的 `practice` 有两种不同用途。试评审时固定待审稿，变更评审经验。试作者时固定草稿和原评审，让作者在写定稿时看到另一篇里的局部改动。两项试验分开跑，候选默认不启用。
+
+在原批次结束后，用新任务试验。沿用原批次的 `goal_coaching`，将完整的试用收据作为 `reading_author_trial` 传给 `create_run`。适用于纯文档阅读 SFT 的 `/goal +cite`。下例中的 `options` 是新任务原有的创建参数。
+
+```python
+if practice["status"] == "trial":
+    parent = runtime.recipe["production_lead"]["goal"]["conversation"]
+    trial_options = dict(options, goal_coaching=parent["coaching"], reading_author_trial=practice)
+    trial_id = create_run(output, **trial_options)
+```
+
+创建时核对原经验、候选摘要和复盘中的实际改动。若提示 `invalid_reading_author_trial`，检查是否使用了原配置和有提议的收据。若提示 `reading_practice_changed`，回到原收据核对来源及选区，不要手改摘要。
+
+作者取到原文后才会在工具回执的 `other_document_edit` 看到异题原句、待改用语和替换文字。原评语和诊断留在复盘记录里。引导由 `workflow_goal_author.READING_EDIT_TRANSFER_V1` 提供。查看 `native_generation.reading_composition.finish_example` 可区分已提供的 `shown` 和读者消息与学习输入完全相同的 `skipped_reused_input`。改写过的同题需要另行核对。出现前者只表示已向作者提供示例，不代表模型采用或交付合格。
+
+对照时保留首次写稿请求和响应摘要、可见原文、问题及采样配置，比较作者交给领导前的两份成稿。分开记录工具提交失败、推导有误和答复有误。两份成稿内容可能不同，不能代入要求受审正文完全相同的 `screen_reading_practice`。继续沿用原交付检查，尤其注意举例、额外枚举与无依据的确定性断言。验证见 `tests/test_workflow_production_lead.py`。
+
 ### 用一处改动教领导判断阅读稿
 
 `lead_coaching.py` 负责跨任务复盘与候选试用。`production_lead.py` 负责当前生产任务的调度。两者共享已核验的评审对话，试用不会替换当前任务的经验。
