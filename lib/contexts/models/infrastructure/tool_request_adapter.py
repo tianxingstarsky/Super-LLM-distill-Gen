@@ -18,8 +18,13 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
             raise ValueError("invalid_model_request_attempts")
         if type(temperature) not in (int, float) or not math.isfinite(temperature):
             raise ValueError("invalid_model_temperature")
-        forced = (tool_choice == "required" and strict and self.client.api_format == "chat"
-                  and isinstance(tools, list) and len(tools) == 1)
+        # Only a caller which can dispatch every offered tool may opt into a menu.
+        # Existing single-function submissions keep their original binding.
+        menu = tool_choice == "required_any"
+        forced = (strict and self.client.api_format == "chat" and isinstance(tools, list)
+                  and (menu and len(tools) > 1 or tool_choice == "required" and len(tools) == 1))
+        if menu and forced:
+            tool_choice = "required"
         if not isinstance(tool_choice, str) or (tool_choice not in {"auto", "none"} and not forced):
             raise ValueError("invalid_model_tool_choice")
         tools = (self.runtime._tools(tools, allow_empty=True)

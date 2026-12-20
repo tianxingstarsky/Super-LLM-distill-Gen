@@ -10,7 +10,7 @@ from ..domain.answer_delivery import delivery_feedback
 from ..domain.reading_restore import restore_reading_draft
 from ..domain.guided_review import (
     admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
-    same_assignment, unchanged_task,
+    draft_was_revised, resolved_author_objection, same_assignment, unchanged_task,
 )
 
 
@@ -69,7 +69,8 @@ class ReviewGuidedAnswer:
                 **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
                 **({"prior_attempts": history} if carry else {}))
             reassign = bool(history and history[-1].get("scope_return"))
-            passed = not reassign and passes(observed, self.config, payload)
+            passed = passes(observed, self.config, payload) and (
+                not reassign or resolved_author_objection(history[-1], observed, payload))
             entry = {"payload": payload, "observation": observed}
             history.append(entry)
             feedback = observed
@@ -99,7 +100,7 @@ class ReviewGuidedAnswer:
             if action == "hold":
                 stop = "goal_held"
                 break
-            if reassign and action != "repair":
+            if reassign and not passed and action != "repair":
                 stop = "scope_unresolved"
                 break
             if (passed or not observed["verdict"]["keep"]) and receipt.get("grade") != "B":
@@ -181,6 +182,10 @@ class ReviewGuidedAnswer:
                 note = (goal.get("reading_composition") or {}).get("scope_return")
                 if (not updated and target == "sft" and note and step + 1 < self.config["guided_rounds"]
                         and not any(a.get("scope_return") for a in history) and returned_reading_scope(entry)):
+                    editor = goal["reading_composition"].get("reference_editor") or {}
+                    if editor.get("scope_review") == 2 and stop == "author_deferred":
+                        entry["scope_review"] = 2
+                        note = editor["objection"]
                     entry["scope_return"] = note
                     continue
                 break
@@ -212,7 +217,7 @@ class ReviewGuidedAnswer:
             row["native_sft_review_evolution"] = {
                 "version": 2, "candidate_sha256": digest(payload), "archive_sha256": digest(archive),
                 "first_draft_candidate_sha256": digest(archive["payload"]),
-                "action": ("revised" if step else "accepted") if passed else "not_optimized",
+                "action": ("revised" if draft_was_revised(history) else "accepted") if passed else "not_optimized",
                 "issue": None if passed else stop}
         return [row]
 

@@ -1,5 +1,7 @@
 # 模型配置与请求适配
 
+严格 Chat 工具请求中，单项提交沿用 `required`。调用方能够处理所有候选工具时可用内部选项 `required_any`，适配器在校验工具集合后以标准 `tool_choice=required` 发包。可用 `tests/test_strict_authored_submission.py` 检查实际发包与重复工具名拒绝行为。
+
 文本、流式及工具请求在实际参数映射后，将 canonical 思考档位与供应商实际选择保存到可信 `response_details.generation_control`。收据只说明这次请求的配置；正文 JSON 同名字段不能覆盖它，工具或评审请求也不自动成为样本标签。未选 canonical 协议的旧请求不增加字段。
 
 `tool_request_adapter.py` 允许无工具的 `tool_choice="none"` 非严格最终响应，复用请求、结算与原生推理保留路径；线上省略空 `tools` 和 `tool_choice`。普通工具选择与严格工具提交仍要求有效工具，不以虚构工具实现 system 提醒重答。

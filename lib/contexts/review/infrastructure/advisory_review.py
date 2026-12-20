@@ -127,6 +127,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["reading_edit_refs"] = 1
                     examples["reading_edit_refs"] = 1
                     examples["system"] = editor["review"]
+                    if editor.get("direct_edit") == 1:
+                        examples["direct_edit"] = 1
+                        examples["admission"] = {"instruction": editor["grading"]}
                     policy = editor.get("investigation") or {}
                     if policy.get("version") == 1 and goal.get("conversation", {}).get("tool_history"):
                         from lib.bootstrap.review_evolution import make_review_source, reading_source_text, run_review_python
@@ -174,7 +177,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     **({"author_observation": note}
                        if (note := entry.get("revision", {}).get("author_observation")) else {}),
                 } for entry in prior_attempts]
-        if admission := guided.get("admission"):
+        if admission := examples.get("admission"):
             # Apply after the lead has selected its task-specific rubric, never to the blind answer reader.
             examples = {**examples, "system": examples["system"] + "\n" + admission["instruction"]}
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
@@ -291,7 +294,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if (conversation or (investigation and investigation.reading)
+        if (conversation or investigation
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):

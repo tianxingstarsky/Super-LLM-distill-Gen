@@ -14,7 +14,7 @@ from lib.prompts.answer_delivery import (
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
 from .reading_restore import restore_reading_draft
-from .revision_issues import linked_quote_confirmation, linked_selections
+from .revision_issues import linked_quote_confirmation, linked_selections, unchecked_reading_issues
 from lib.prompts.workflow_guided_review import (
     GRADED_ADMISSION_V1, GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
@@ -93,9 +93,10 @@ def guided_schema(turns=()):
 
 
 def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False,
-                       reading_check_targets=False, reading_edit_refs=False, draft_changes=()):
+                       reading_check_targets=False, reading_edit_refs=False, draft_changes=(), direct_edit=False):
     schema = goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
-                         reading_impact=reading_impact, linked_repair=linked_repair, restore=bool(draft_changes))
+                         reading_impact=reading_impact, linked_repair=linked_repair,
+                         restore=bool(draft_changes), direct_edit=direct_edit)
     if draft_changes:
         schema["properties"]["restore"]["items"]["enum"] = sorted(draft_changes)
     if reading_impact and reading_check_targets:
@@ -361,7 +362,12 @@ def complete_evidence(raw, turns, schema, patch):
             quote = _repair_fragments(raw, turns).get(value)
             if not quote:
                 raise ValueError("ungrounded_repair_quote")
-            completed["correction"][0][key.removeprefix("correction_")] = quote
+            correction, = completed["correction"]
+            # A recovered sentence locates the issue for the author. It does not
+            # authorize applying the old fragment's replacement to that sentence.
+            if key == "correction_defect" and correction.get("replacement") and quote != correction["defect"]:
+                correction["replacement"] = ""
+            correction[key.removeprefix("correction_")] = quote
             continue
         _, index, field = key.split("_")
         completed["checks"][int(index) - 1][field] = value
@@ -423,6 +429,9 @@ def next_hint(target, row, observation, evidence, *, facts=""):
         if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
             return None
         hint["related"] = linked_selections(review_document(messages), corrections[0])
+    elif (corrections and corrections[0].get("replacement") and target == "sft"
+          and observation.get("response_details", {}).get("linked_reading_repair") == 1):
+        hint["lead_replacement"] = corrections[0]["replacement"]
     if index != positions[-1]:
         # Free-form feedback may quote later turns. Only forward authenticated
         # excerpts available to this author at the time of the original answer.
@@ -459,6 +468,32 @@ def returned_reading_scope(attempt):
                 and revision["reason"] == "passage_retained_text_changed"))
 
 
+def resolved_author_objection(earlier, observed, payload):
+    """A grounded retraction may preserve this same draft. An objection alone never approves it."""
+    if (earlier.get("scope_review") != 2 or earlier["revision"].get("issue") != "author_deferred"
+            or observed.get("action") != "release" or earlier["payload"] != payload
+            or not returned_reading_scope(earlier)):
+        return False
+    ordered = earlier["observation"]["raw_response"]
+    correction, = ordered["correction"]
+    document = review_document(payload["messages"])
+    focus = correction["defect"]
+    locations = [ref for turn in document for field in ("reasoning", "answer")
+                 for ref, quote in turn[field].items() if focus in quote]
+    if len(locations) != 1:
+        return False
+    prior = [{"impact": "material", "references": [ref]}
+             for ref in [*locations, *correction.get("also_repair", [])]]
+    prior.extend(item for item in ordered.get("watch", []) if item.get("impact") == "material")
+    reply = observed["raw_response"]
+    return not unchecked_reading_issues(document, reply.get("watch", []), reply["checks"], prior)
+
+
+def draft_was_revised(history):
+    """Returning an untouched draft to its editor is not an applied revision."""
+    return any(not attempt.get("scope_return") for attempt in history[:-1])
+
+
 def same_assignment(first, second):
     return all(first.get(k) == second.get(k) for k in ("passage", "primary_field", "related", "preserve", "index"))
 
@@ -491,6 +526,9 @@ def _matches_passage_receipt(attempt, before, after):
     if "related" in hint or "replacements" in edit:
         return False
     old, new = edit["change"]["old_text"], edit["change"]["new_text"]
+    if edit.get("editor") == "lead" and (
+            not corrections or corrections[0].get("replacement") != new or hint.get("lead_replacement") != new):
+        return False
     if not old.strip():
         return False
     if "expanded_from" in edit:
@@ -542,7 +580,7 @@ def guided_release_valid(row, payload, config):
             lineage = row["native_sft_review_evolution"]
             if (lineage["version"] != 2 or lineage["candidate_sha256"] != digest(payload)
                     or lineage["archive_sha256"] != audit["archive_sha256"]
-                    or lineage["action"] != ("revised" if len(history) > 1 else "accepted")
+                    or lineage["action"] != ("revised" if draft_was_revised(history) else "accepted")
                     or row["messages"][:-1] != archive["record"]["messages"][:-1]):
                 return False
         if (audit["stop"] != "accepted" or row["status"] != "eligible" or receipt["status"] != "accepted"
@@ -585,10 +623,13 @@ def guided_release_valid(row, payload, config):
                     returns += 1
                     if (returns > 1 or not goal or audit["target"] != "sft"
                             or not returned_reading_scope(earlier) or earlier["payload"] != attempt["payload"]
-                            or parsed["action"] != "repair" or "passage" not in attempt["hint"]
-                            or same_assignment(earlier["hint"], attempt["hint"])
                             or earlier["hint"]["passage"] != earlier["observation"]["focus"]["defect"]
                             or earlier["hint"]["preserve"] != earlier["observation"]["focus"]["retain"]):
+                        return False
+                    if parsed["action"] == "repair":
+                        if "passage" not in attempt["hint"] or same_assignment(earlier["hint"], attempt["hint"]):
+                            return False
+                    elif not resolved_author_objection(earlier, obs, attempt["payload"]):
                         return False
                     continue
                 position = earlier["hint"]["index"]
@@ -632,7 +673,7 @@ def guided_review_summary(records):
                 counts = summary.setdefault("admitted_by_grade", {"S": 0, "A": 0, "B": 0})
                 counts[grade] += 1
             if grade != "B":
-                summary["first_pass" if len(audit["attempts"]) == 1 else "revised_pass"] += 1
+                summary["revised_pass" if draft_was_revised(audit["attempts"]) else "first_pass"] += 1
         else:
             summary["held"] += 1
             reasons = summary["stop_reasons"]

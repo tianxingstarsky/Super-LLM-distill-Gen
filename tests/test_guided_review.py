@@ -395,6 +395,34 @@ def test_reading_author_objection_returns_to_editor_without_releasing_unchanged_
     assert port.optimize_native_sft.call_count == 1 and not grades
 
 
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_lead_can_retract_an_objection_only_on_the_disputed_passage(setup_guided, withdrawn):
+    from lib.contexts.review.contracts import goal_example, guided_release_valid
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+
+    port, first, grades, _ = setup_guided
+    cfg = port.recipe["review_repair"]
+    cfg.update(paired_answers=True, goal_review=1, admission_version=1, score_threshold=.8)
+    port.recipe.update(targets=["sft"], sources=["page"], qa_director={"learning_goal": "document_reading"})
+    port.recipe["guided_review"].update(version=2, admission={"version": 1})
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    first["messages"][-1].update(content=ANSWER, reasoning_content=REASONING)
+    port.evidence.return_value = {"source_kind": "learner_visible_excerpt", "teacher_evidence": TEXT}
+    port.optimize_native_sft = Mock(return_value={"issue": "author_deferred", "reason": "节选未列出设备编号。"})
+    dispute = goal_example(grade(False, defect=ANSWER, retain=REASONING,
+                                  reason="回答应注明设备编号。"), track_issues=True)
+    dispute.update(watch=[], checks=[dict(premise="U1.1", inference="R1.1", claim="A1.1", test="设备编号未注明。")])
+    inspect = goal_example(grade(True, reason="原话仅要求说明操作顺序，编号不在所给文字内。"), track_issues=True)
+    if withdrawn:
+        inspect["watch"] = [dict(impact="resolved", references=["A1.1"], concern="原话不要求注明编号。")]
+    grades.extend([dispute, inspect])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not grades and final["messages"] == first["messages"]
+    assert final["guided_review"]["stop"] == ("accepted" if withdrawn else "scope_unresolved")
+    assert guided_release_valid(final, port.payload("sft", final), cfg) is withdrawn
+    assert final["native_sft_review_evolution"]["action"] != "revised"
+
+
 def test_replacement_needs_own_approval_and_authenticates_preference_source(setup_guided):
     port, first, grades, author = setup_guided
     grades.extend([grade(False), grade(True)])
@@ -829,6 +857,15 @@ def test_repair_quote_recovery_reads_the_same_turn_without_rewriting_the_judgmen
             complete_evidence(raw, turns, schema, {"correction_retain": wrong})
     fixed = complete_evidence(raw, turns, schema, {"correction_retain": "A1.2"})
     assert fixed == {**raw, "correction": [{**raw["correction"][0], "retain": "乙实际支付650−425=225。"}]}
+
+    # A punctuation-only patch for a missing clause would erase the whole sentence.
+    fixed["watch"] = []
+    fixed["correction"][0].update(defect="，见前稿。", also_repair=[], replacement="。")
+    schema = evidence_completion_schema(fixed, turns, {}, allow_repair=True, repair_quotes=True)
+    relocated = complete_evidence(fixed, turns, schema, {"correction_defect": "A1.1"})
+    assert relocated["correction"][0]["defect"] == turns[0]["answer"]["A1.1"]
+    assert relocated["correction"][0]["replacement"] == ""
+    assert fixed["correction"][0]["replacement"] == "。"
 
 
 @pytest.mark.parametrize("case", ["complete", "echo", "changed_id", "overwrite", "unresolved", "abstain", "no_test", "no_action", "low_score",

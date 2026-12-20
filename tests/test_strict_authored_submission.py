@@ -86,7 +86,7 @@ def test_wire_strict_stream_is_scoped_and_preserves_full_native_and_authored_out
         client.client.close()
 
 
-def test_required_choice_reaches_the_wire_only_for_one_strict_chat_tool():
+def test_strict_chat_preserves_single_binding_and_supports_explicit_tool_menu():
     captured = []
 
     def handle(request):
@@ -100,7 +100,11 @@ def test_required_choice_reaches_the_wire_only_for_one_strict_chat_tool():
         with pytest.raises(ValueError, match="invalid_model_tool_choice"):
             client.tool_turn(history, tools * 2, tool_choice="required", strict=True)
         client.tool_turn(history, tools, tool_choice="required", strict=True)
-        assert [request["tool_choice"] for request in captured] == ["required"]
+        alternate = deepcopy(tools[0])
+        alternate["function"]["name"] = "consult_source"
+        client.tool_turn(history, [*tools, alternate], tool_choice="required_any", strict=True)
+        assert [request["tool_choice"] for request in captured] == ["required", "required"]
+        assert len(captured[-1]["tools"]) == 2
     finally:
         client.client.close()
 

@@ -130,6 +130,34 @@ def test_restore_keeps_the_improved_answer_and_rechecks_the_full_draft(edited_re
     assert not guided_release_valid(final, port.payload("sft", final), config)
 
 
+def test_graded_reading_lead_repairs_one_claim_directly_and_checks_the_revision(edited_reading):
+    port, first, grades, author = edited_reading
+    port.recipe["review_repair"].update(admission_version=1, score_threshold=.8)
+    port.recipe["guided_review"]["admission"] = {"version": 1}
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    reason = "断电是操作要求，违规不必然导致烧毁。"
+    replace = "违规操作会带来风险，但不能断定一定烧毁设备。"
+    repair = goal_example(grade(False, reason=reason), track_issues=True)
+    repair.update(action="repair", watch=[dict(impact="material", references=["R1.3"], concern=reason)],
+                  correction=[dict(turn=1, anchor="@U1.2", defect="@R1.3",
+                  retain="@R1.2", guidance=reason, replacement=replace, also_repair=[])],
+                  checks=[dict(premise="U1.2", inference="R1.3", claim="A1.1", test=reason)])
+    del repair["reason"]
+    release = goal_example(grade(True), track_issues=True)
+    release.update(restore=[], watch=[dict(impact="resolved", references=["A1.1"], concern="顺序与原文相符。")],
+                   checks=[dict(premise="U1.2", inference="R1.3", claim="A1.1",
+                                           test="保留断电顺序，风险提示已修正。")])
+    release["checks"] = json.dumps(release["checks"])
+    grades.extend([repair, release])
+    initial_calls = len(author.calls)
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not port.reading_packets and len(port.submissions) == 2 and len(author.calls) == initial_calls
+    assert final["messages"][-1]["reasoning_content"].endswith("检查线路前要先断电。" + replace)
+    assert final["answer"] == ANSWER
+    assert final["guided_review"]["attempts"][0]["revision"]["passage_edit"]["editor"] == "lead"
+    assert guided_release_valid(final, port.payload("sft", final), port.recipe["review_repair"])
+
+
 def test_stale_composition_is_not_offered_for_restore(edited_reading):
     port, first, grades, _ = edited_reading
     first["native_generation"]["reading_composition"]["content_sha256"] = "0" * 64

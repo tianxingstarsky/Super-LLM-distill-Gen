@@ -23,7 +23,8 @@ def partition_repair_memory(raw, *, all_actions=False, isolate_proposals=False):
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
-def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repair=False, restore=False):
+def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repair=False, restore=False,
+                direct_edit=False):
     quality = review_evolution_schema()["properties"]
     verdict = quality["verdict"]["properties"]
     correction = {
@@ -34,6 +35,9 @@ def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repa
         "guidance": {"type": "string", "description": "用依据或反例引导作者修正。"},
     }
     if linked_repair:
+        if direct_edit:
+            correction["replacement"] = {"type": "string",
+                "description": "单处修正可直接给 defect 的替换正文。交给作者或涉及多处时填空字符串。"}
         correction["also_repair"] = {"type": "array", "items": {"type": "string"},
             "description": "除 defect 以外，应由作者同时修正的完整原句编号（R 或 A）。没有则空数组。"}
     fields = {
@@ -107,8 +111,9 @@ def expand_goal_decision(raw, checks):
     linked = tracked and isinstance(raw.get("correction"), list) and any(
         isinstance(item, dict) and "also_repair" in item for item in raw["correction"])
     restore = tracked and "restore" in raw
+    direct_edit = linked and any(isinstance(item, dict) and "replacement" in item for item in raw["correction"])
     if not Draft202012Validator(goal_schema(checks, track_issues=tracked, reading_impact=impact,
-                                            linked_repair=linked, restore=restore)).is_valid(raw):
+                                            linked_repair=linked, restore=restore, direct_edit=direct_edit)).is_valid(raw):
         raise ValueError("invalid_goal_decision")
     if restore and ((raw["action"] == "restore") != bool(raw["restore"])
                     or len(set(raw["restore"])) != len(raw["restore"])):

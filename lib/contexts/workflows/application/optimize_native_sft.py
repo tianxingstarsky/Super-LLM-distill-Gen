@@ -14,7 +14,9 @@ from ..domain.generation import directed_sft_instruction
 from ..domain.generation_control import generation_controls_metadata
 from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
 from ..domain.native_sft_optimization import native_sft_optimization_input
-from ..domain.passage_revision import LinkedPassageScopeConflict, apply_passage, passage_tool, prepare_passage
+from ..domain.passage_revision import (
+    LinkedPassageScopeConflict, apply_passage, apply_selected_passage, passage_tool, prepare_passage,
+)
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from ..domain.reading_composition import reading_replacement
 from .native_generation import generate_native_turn
@@ -104,6 +106,13 @@ class OptimizeNativeSft:
             reading = goal.get("reading_composition") or {}
             channel, messages = prepare_passage(skill, session, current, hint,
                                                 linked_instruction=reading.get("linked_author"))
+            replacement = hint.get("lead_replacement")
+            if replacement and reading.get("reference_editor", {}).get("direct_edit") == 1:
+                updated, change = apply_selected_passage(current, hint, channel, hint["passage"], replacement)
+                return {"reasoning": updated["reasoning_content"], "answer": updated["content"],
+                        "passage_edit": {"editor": "lead", "field": channel, "change": change,
+                                         "before": dialogue_digest(current), "after": dialogue_digest(updated)},
+                        "details": _edit_details(author, session)}
             _restore_author_turn(messages, session, native, goal.get("source_editor"))
             flat = reading.get("linked_format") == 2
             tool = passage_tool(allow_expansion=allow_expansion, related=hint.get("related"), flat=flat)
@@ -171,7 +180,8 @@ class OptimizeNativeSft:
                 row["tools"] = deepcopy(original["tools"])
             if edit:
                 row["parent_id"] = observation["current_id"]
-                if restored and edit["passage_edit"]["field"] == "reasoning_content":
+                if ((restored or edit["passage_edit"].get("editor") == "lead")
+                        and edit["passage_edit"]["field"] == "reasoning_content"):
                     row["reasoning_origin"] = "lead_passage_edit"
                 if row.get("status") != "eligible":
                     return {"issue": row.get("reason"), "failed_revision": row, "passage_edit": edit["passage_edit"]}

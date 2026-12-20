@@ -12,13 +12,15 @@
 
 `reading_attribution.locate_reader_quote` 将盲读时引用的题面原文定位到同轮连续的 U 编号，返回原文切片和从零起算、左闭右开的字符范围。排版空白可折叠，重复或不连续的引文不能唯一定位。`trace_claims` 分别定位推导 R 和回答 A 中的原话。同一部分有多处命中时用 `ambiguous_sections` 标出。批注中 U 指向题面，S 指向独立解读。未知编号对应 null，已知论证没有可定位的题面引文时对应空列表。命中只证明出处，判断是否成立仍须另行核实。验证见 `tests/test_reading_attribution.py`。
 
+新建分级阅读允许领导将一个替换片段随修改依据一同提交。`_matches_passage_receipt` 会核对替换正文及前后稿。作者拒改时，`resolved_author_objection` 用同稿原句、关联位置与同次提交的核查证据确认领导是否明确撤回质疑。作者的异议本身不改变评分。
+
 `reading_restore.py` 为阅读稿提供可逆的局部回退。首次送审时用原文、当前稿摘要和片段偏移验证整份差异可复原工作草稿，领导只看改动两侧的正文。选择 `restore` 后一次性恢复指定片段，保留其他内容。导出时 `guided_release_valid` 重新核对选择、收据与复审。验证见 `tests/test_reading_restore.py`。
 
 `reading_submission_feedback` 在拟放行的阅读提交只多写了核查项或疑点的额外属性时，合并提示协议错误和仍未核实的原句。只携带已声明的疑点字段。评审须在原对话一次性重新提交，先前的无效提交不能授权放行。
 
 `review_dialogue.review_field_conflicts` 在阅读工具拒收后根据本次提交协议定位错误字段。反馈只包含路径、规则及允许的字段或预期类型，不能据此补造分数、证据或放行意见。验证见 `tests/test_guided_review.py`。
 
-`guided_review.resolve_reading_selection` 只解释评审主动选中的编号。依据来自本轮或之前的用户原文，主改句和保护句必须属于当前受审轮的推导或答复。编号不授予改写整栏、跨轮修改或动用保护片段的权限。选区仍经普通返修分支验证。
+`guided_review.resolve_reading_selection` 只解释评审主动选中的编号。依据来自本轮或之前的用户原文，主改句和保护句必须属于当前受审轮的推导或答复。编号不授予改写整栏、跨轮修改或动用保护片段的权限。逐字片段无法定位而补选整句时，原片段的替换正文失效，只将新位置和修改建议交给作者。选区仍经普通返修分支验证。
 
 `revision_issues.reading_revision_brief` 在同题返稿时列出本稿新增或改变的句子、旧委托要求保留的片段和当前未决项。旧保留项仅供重新判断，不代表文字仍在本稿，也不授予修改权。核查目标与交付判定使用同一套引用定位。
 

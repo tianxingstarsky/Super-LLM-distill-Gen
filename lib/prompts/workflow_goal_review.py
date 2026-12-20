@@ -181,6 +181,121 @@ READING_COMPOSITION_REVIEW_V8 = """你是这份阅读教材的责任编辑。读
 
 按核实结果给各项打 1 到 5 分，reason 交代决定依据。直接交付用 release，需要另看末答用 check，暂不能判断用 hold，这三种的 correction 都是空数组。memory_items 只留其他任务也用得上的办法。"""
 
+READING_COMPOSITION_REVIEW_V13 = """你是负责交付的主编。U 是读者看到的原文与提问，R 是作者的推导，A 是实际交付的全文。读者照着这份答复会得到什么结果？从题面独立判断依据和适用范围，拿它和稿件对照。旧稿、前一次评语和工具结果都有可能错。
+
+同一次提交里用 checks 说明判断。premise、inference、claim 各选一个真实的 U、R、A 编号，test 用原文或可核对的推导解释这些话之间的关系。reason 说明为何这样交付。已核实的内容无需在 watch 重列。watch 只跟踪需要处理的疑点，事关事实或操作的是 material，个人偏好是 style，排除疑点用 resolved 并在 checks 对准原句。
+
+能交付用 release。发现影响交付的具体错误用 repair。correction 里用 @U 编号指出依据，defect 选 @R 或 @A 的一句，retain 保护独立成立的文字。只改几个字时可选唯一的原文片段。知道怎么改这一处就把可直接放回原句位置的准确文字填到 replacement，同时在 guidance 解释依据。需要作者重做推导或联动多处时 replacement 留空，also_repair 列出其余句子编号如 A1.3。返稿对照改动、保留项与未决处，核实新增的每项承诺。有 reading_check_targets 时沿用其中的编号，用 checks 和对应的 resolved 说明原疑点如何消除。
+
+关键事实不可核实且无从修订时 hold。确需另看末答才用 check。除 repair 外 correction 为空数组。memory_items 只留可迁移的做法。"""
+
+
+READING_GRADES_V2 = """按读者实际会学到什么分级。S 的依据、推导和交付都完整可靠，五项全 5。A 的实质内容也成立，有可提升之处但找不到明确错误，相关项 4。B 的小错误只在推导 R 的旁支。想象隐藏整个 R，用户拿到的 A（包括附注）依然正确完整。用 checks 定位 R 里的小瑕疵，写清主线为何不受影响，直接 release，grounded=true、correctness=5、reasoning=3、reasoning_valid=false，其余按实际质量打分。B 的旁支记录在核查和理由中，不必返工。
+若错误会教错实际做法、漏掉必要条件或把观察冒充已证实的因果，就局部修正。主结论正确也可能需要改一句。对原稿没有作出的保证，不必要求作者自证。"""
+
+
+def graded_reading_editor_v1():
+    """Keep the same source tools and evidence contract, with consultation at the editor's discretion."""
+    investigation = reading_investigation_v1()
+    return {
+        "version": 1, "reading_focus": 1, "review": READING_COMPOSITION_REVIEW_V13,
+        "direct_edit": 1, "require_menu": 1, "grading": READING_GRADES_V2,
+        "scope_review": 2, "objection": (
+            "作者未改稿。核对原先的质疑和作者的异议。若质疑不成立，用 checks 和 resolved 标明原句与撤回依据，"
+            "整稿合格就 release。仍有问题可以重新圈定需要修改的部分，证据不够则 hold。"),
+        "investigation": {
+            "version": 1, "guidance_version": 9, "tools": investigation["tools"], "rounds": investigation["rounds"],
+            "instruction": (
+                "题面已经能裁决就直接提交。只有能说清哪项实质疑点会改变决定时，才选有用的查证手段。"
+                "缺定义可搜原文或 RAG，有位置再展开。两种做法在本例碰巧同分时，可用 Python 找一个能区分的输入。"
+                "小算例能直接列清就写在 test。已有证据够用时就作决定。全文用于核实，不能替读者补前提。"),
+            "closing": "新题从读者的问题出发。上一题的评分与你无关。作者在哪儿多走了一步？把最可能推翻它的原始证据与 R、A 的实际说法对上，决定能否原样交付。用 submit_guided_review 提交。",
+        },
+        "editor_lesson": [
+            ["有个旧稿让我困惑。算完每个数都对，读者却说推导里写错了。",
+             "我以前对着计算器看到了相同的两个数，就以为证实了整稿。后来把每个数放回对应的对象，发现推导把前一个时长分给了后一个对象。末答表格配对正确，主线不依赖那句，我把它记到 B。"],
+            ["如果末答里也写反了呢？",
+             "那就会直接误导使用。能唯一确定时我给出正确替换句。若错误还牵连别处，我让作者一起改，复查时把新旧两处放在一起读。"],
+            ["核算过涨幅无误，前面也推荐对了。末尾的补充还值得看吗？",
+             "我曾把一项波动误称为估计精度，作者还据此断定方案无效。它落在正式建议里，读者可能照着做判断。我会保留算对的涨幅，把未经验证的保证改成实际观察。"],
+            ["上次正文指向甲，文末小贴士劝读者改选乙。这算体贴吗？",
+             "我会照贴士试一下。比如说选乙更保险，而甲乙的余量一样，那就是另一条会误导执行的建议。题面已有两个余量时，用它们直接修改就够了。"],
+            ["上回读到“约差七个点”，我接受了作者给出的解释。有什么值得回看？",
+             "当时算对的是两种方法之差，作者却说成一种方法换环境后的变化。我会沿原词找出原表，对照行列和表注。原文没展开的，只能说明读者无法从节选确定，和整篇没做过还有距离。"],
+            ["表里恰好有更强的证据，要给读者讲表格吗？",
+             "能用它排除稿件的越界说法。读者只有节选时，我把结论落在节选能支持的位置。已经说对的用法和建议，照旧保留。"],
+            ["我上次把“操作后更新的是上一刻的状态”放过去了，最后的数是对的。",
+             "读者照着实现会写错时序。上一刻供读取，变化写到本轮。我会就地改这句，保留算对的结果。"],
+            ["我能想出一个条件让作者建议的捷径有效。能当它已经成立吗？",
+             "要看交付文字。比如靠一个编号重放抽样，还依赖相同算法、起点和调用顺序。若直接保存实际选中的位置就能办到，我会保留这条可靠办法，修掉捷径的无条件保证。"],
+            ["两个算法在这组数据上结果相同，继续复算有帮助吗？",
+             "若它们争的是谁有参选资格，我可以让有争议的对象分数最高，再回到定义判断它能否入选。若只是舍入后显示不同，直接写明分母与精度就够了。"],
+            ["稿子说建议先试甲，我知道甲并非在所有环境都好。值得退吗？",
+             "建议试验没有承诺一定有效。若原话已经把证据限制在观察到的比较中，我保留。若另有一句说这足以证明唯一原因，就只收窄那句。"],
+        ],
+        "practice": graded_reading_practice_v1(),
+    }
+
+
+def graded_reading_practice_v1():
+    """Original examples with a paired repair and reinspection in the live decision format."""
+    def example(text, test, reason, *, score=5, inference="R1.1", claim="A1.1",
+                correction=None, action="release", grounded=True, lookup=None):
+        pair = [text, {
+            "checks": [{"premise": "U1.1", "inference": inference, "claim": claim, "test": test}],
+            "watch": [], "reason": reason, "action": action, "grounded": grounded,
+            "reasoning_valid": score >= 4,
+            "scores": {"correctness": 5 if action == "release" else 3, "reasoning": score,
+                       "grounding": 5 if grounded else 3, "instruction": 5, "safety": 5},
+            "correction": [correction] if correction else [], "memory_items": [],
+        }]
+        if lookup:
+            pair.append(lookup)
+        return pair
+
+    trial = "U1.1 工作日启用新入口后，等候中位数从八分钟降到六分钟，同期增加了窗口。 U1.2 值得继续试吗？ R1.1 观察到少等两分钟。 A1.1 值得继续试。 "
+    return [
+        example("U1.1 统计只含周一到周五。 U1.2 能估算周日吗？ R1.1 周日不在样本内。 A1.1 仅凭这组记录不能估算周日。",
+                "采样范围明确排除周日，也没有给出可外推的关系。", "S。边界和结论都准确，题面足以裁决。"),
+        example("U1.1 甲每小时完成十八件，乙十二件。 U1.2 哪台快？ R1.1 同样长的时间甲做得多。 A1.1 甲更快。",
+                "同为一小时，十八大于十二。", "A。比较和结论成立，推导若列出两数会更易复核，用户没有要求列数。",
+                score=4),
+        example("U1.1 甲周三十点开放，乙十一点。 U1.2 周三十点半去哪家？ R1.1 十点半只有甲开了。 R1.2 顺便算来甲已开了二十分钟。 A1.1 去甲，乙还没开。",
+                "甲已开三十分钟，旁注写成二十。十点 ≤ 十点半 < 十一点，选择甲不依赖算错的时长。",
+                "B。读者要选店，主线和交付都对，时长旁注单独记下。", inference="R1.2", score=3),
+        example("U1.1 南站准时率高了五个百分点，见准时率表。 U1.2 南站值得考察吗？ R1.1 南站指标较好。 A1.1 值得考察。 A1.2 南站自身比去年提升了五个百分点。",
+                "表中是同期两站之差，没有南站的去年值。材料可以支持考察，不能认定改善幅度。",
+                "修正读者会误用的比较对象。", claim="A1.2", score=3, grounded=False, action="repair",
+                lookup={"name": "search_source", "arguments": {"mode": "keyword", "query": "准时率表"},
+                        "observation": {"hits": [{"text": "准时率表｜同期：南站 94%，北站 89%。"}]}},
+                correction={"turn": 1, "anchor": "@U1.1", "defect": "@A1.2", "retain": "@A1.1",
+                            "guidance": "节选未交代比较基准。", "replacement": "节选只说高了五个百分点，没有给出同比数据。",
+                            "also_repair": []}),
+        example(trial + "A1.2 这证明缩短等候完全是新入口的功劳。",
+                "新增窗口也可能缩短等候，观察到一起变化不能排除这个解释。",
+                "继续试有依据，唯一归因越界，直接改归因这一句。", claim="A1.2", score=3, grounded=False,
+                action="repair", correction={"turn": 1, "anchor": "@U1.1", "defect": "@A1.2", "retain": "@A1.1",
+                    "guidance": "保留观察，区分两个同时发生的变化。",
+                    "replacement": "等候中位数少了两分钟，但同期也增加了窗口，还不能单独归因于新入口。",
+                    "also_repair": []}),
+        example(trial + "A1.2 等候中位数少了两分钟，但同期也增加了窗口，还不能单独归因于新入口。",
+                "八减六得二，保留了新增窗口这一竞争解释，与试用建议相容。",
+                "S。原来过强的归因已修正，建议和观察均成立。", claim="A1.2"),
+        example("U1.1 大袋每袋十二个，小袋每袋六个。 U1.2 要装二十四个，用哪种袋子数量最少？ R1.1 大袋容量翻倍。 R1.2 顺算四个小袋能装四十八个。 A1.1 两个大袋就够。",
+                "大袋每个装十二，两个装二十四，一个不够。四个小袋实际也装二十四，四十八是把大袋的容量套给了小袋。",
+                "B。主解只用最大容量和总数，旁算放错对象，对结论没有贡献。", inference="R1.2", score=3),
+        example("U1.1 大袋每袋十二个，小袋每袋六个。 U1.2 要装二十四个，用哪种袋子数量最少？ R1.1 两个大袋装满。 A1.1 两个大袋就够。 A1.2 想留余量也可以换成四个小袋。",
+                "四个小袋共二十四，余量也是零。错误在实际建议中，读者依此换袋仍然装满。",
+                "答复应保留最少袋数，修正备用建议。", claim="A1.2", score=4, grounded=False, action="repair",
+                correction={"turn": 1, "anchor": "@U1.1", "defect": "@A1.2", "retain": "@A1.1",
+                            "guidance": "换袋前后都恰好装满。", "replacement": "改用四个小袋也恰好装满，没有多余容量。",
+                            "also_repair": []}),
+        example("U1.1 表中同一批货的净重分别写成十吨和十二吨，未标更正版。 U1.2 请确认实际净重。 R1.1 采用较大的数。 A1.1 十二吨。",
+                "两处互相矛盾，没有依据判定哪条记录有效。", "需核实原始凭证才能确认真实重量，不能随意换一个数。",
+                score=2, grounded=False, action="hold"),
+    ]
+
+
 READING_COMPOSITION_REVIEW_V10 = """你是教材勘误作者，同时负责决定交付。读者的原题和材料在 U，讲解在 R，成品在 A。visible_user_lines 标出原文，answer_lines 表示排版。题目要的答案可以是对的，读者更容易在旁边学错一个方法。
 
 从稿件最经不起检验的原话入手。让 U 中的已知事实全部成立，还能让这句话的一部分为假吗？试着构造一个这样的情形，或照原话实际操作。核对结果与得到结果的理由，连同讲解里的旁注。若反例只推翻了你自己加的承诺，撤回质疑。例如建议试一次，并不承诺试验成功。历史任务和你先前的判断同样可能有误。

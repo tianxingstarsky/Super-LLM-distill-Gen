@@ -25,7 +25,7 @@ from lib.prompts.workflow_goal_review import (
     VERIFY_LEAD_V2, VERIFY_READING_V1,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
     READING_COMPOSITION_REVIEW_V10, READING_DRAFT_REVIEW_V1, READING_EDITOR_LESSON_V4, reading_review_practice_v7,
-    reading_investigation_v1,
+    graded_reading_editor_v1, reading_investigation_v1,
 )
 
 
@@ -99,6 +99,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
+            graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
+            if graded:
+                reading["reference_editor"] = graded_reading_editor_v1()
             if reading_author_trial is not None:
                 example = author_edit_example(reading_author_trial, policy["goal"]["conversation"])
                 reading["finish_example"] = {**example, "version": 1, "guidance": READING_EDIT_TRANSFER_V1}
@@ -111,7 +114,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
                                draft_feedback=text["message"], quote_version=3)
                 reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
-                reading["reference_editor"]["investigation"] = reading_investigation_v1()
+                if not graded:
+                    reading["reference_editor"]["investigation"] = reading_investigation_v1()
                 reading["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),
                                            **{key: text[key] for key in ("message", "retry", "uncited", "pending", "verify")}}
             elif writer != "continue":

@@ -83,9 +83,9 @@ class CheckpointedReasoningAgent:
         if strict:
             call_key.append("strict_tools_v1")
         if require_tool:
-            if not strict or len(tools) != 1:
+            if not strict or not tools:
                 raise ValueError("invalid_required_tool_request")
-            call_key.append("required_tool_v1")
+            call_key.append("required_tool_v1" if len(tools) == 1 else "required_menu_v1")
         if checkpoint_incomplete:
             call_key.append("retain_incomplete_submission_v1")
         if request_options is not None or capture_details:
@@ -134,7 +134,7 @@ class CheckpointedReasoningAgent:
                             **(request_options if request_options is not None else
                                {"max_tokens": binding.get("max_output_tokens", 32768)}),
                             **({"recover_arguments": True} if recover_arguments else {}),
-                            **({"tool_choice": "required"} if require_tool else
+                            **({"tool_choice": "required" if len(tools) == 1 else "required_any"} if require_tool else
                                {"tool_choice": "none"} if final and not strict else {}),
                             **({"strict": True, "retries": 1} if strict else {}),
                             **({"response_details": details} if capture_details else {}),

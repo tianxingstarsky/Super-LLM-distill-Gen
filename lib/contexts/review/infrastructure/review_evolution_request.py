@@ -71,6 +71,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     tracking = goal and practice.get("issue_tracking") == 1
     reading = tracking and payload.get("reading_review_version") == 2
     linked = reading and payload.get("linked_reading_repair") == 1
+    direct_edit = linked and practice.get("direct_edit") == 1
     draft_changes = payload.get("draft_changes", {})
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
 
@@ -82,6 +83,8 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
             raise ValueError("invalid_reading_impact")
         if goal and not linked and any("also_repair" in patch for patch in raw["correction"]):
             raise ValueError("unexpected_linked_repair")
+        if goal and not direct_edit and any("replacement" in patch for patch in raw["correction"]):
+            raise ValueError("unexpected_direct_edit")
         if "restore" in raw and (not draft_changes or any(ref not in draft_changes for ref in raw["restore"])):
             raise ValueError("unknown_draft_change")
         if linked and raw["action"] == "repair":
@@ -92,7 +95,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     schema = (goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
                                  linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
                                  reading_edit_refs=linked and payload.get("reading_edit_refs") == 1,
-                                 draft_changes=draft_changes)
+                                 draft_changes=draft_changes, direct_edit=direct_edit)
               if goal else guided_schema(payload["candidate"]["turns"]))
     if linked and payload.get("reading_focus") == 1:
         fields = schema["properties"]
@@ -256,8 +259,15 @@ def _practice_messages(system, examples, name):
         for question, reply in examples.get("preservation_pairs", ()):
             prepared.extend([{"role": "user", "content": question},
                              {"role": "assistant", "content": reply, "reasoning_content": ""}])
-        for index, (question, judgment) in enumerate(examples["pairs"]):
+        for index, (question, judgment, *consultations) in enumerate(examples["pairs"]):
             prepared.append({"role": "user", "content": question})
+            for step, lookup in enumerate(consultations):
+                call_id = f"practice_lookup_{index}_{step}"
+                prepared.append({"role": "assistant", "content": "", "tool_calls": [{
+                    "type": "function", "id": call_id, "function": {
+                        "name": lookup["name"], "arguments": canonical(lookup["arguments"])}}]})
+                prepared.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": canonical({"practice": True, **lookup["observation"]})})
             if examples["version"] == 1 and isinstance(judgment, str):
                 prepared.append({"role": "assistant", "content": judgment, "reasoning_content": ""})
                 continue
@@ -372,6 +382,32 @@ def _resolve_reading_turn(turn, document, *, reading_focus=False):
                        **({"reading_selection": selection} if selection else {})}, assistant)
 
 
+def _graded_reading_fields(turn, properties):
+    """Decode only explicit values. Keep the wire receipt and revalidate every claim as usual."""
+    raw, details, assistant = turn
+    if not isinstance(raw, dict):
+        return turn
+    decision = raw.copy()
+    if isinstance(raw.get("checks"), str):
+        try:
+            checks = json.loads(raw["checks"])
+        except (ValueError, RecursionError):
+            checks = None
+        if isinstance(checks, list):
+            decision["checks"] = checks
+    if raw.get("restore") == [] and raw.get("action") != "restore" and "restore" not in properties:
+        del decision["restore"]
+    patches = raw.get("correction")
+    if (raw.get("action") == "repair" and not {"reason", "reasoning"}.intersection(raw)
+            and isinstance(patches, list) and len(patches) == 1
+            and isinstance(patches[0], dict) and patches[0].get("guidance")):
+        decision["reason"] = patches[0]["guidance"]
+        details = {**details, "reason_source": "correction.guidance"}
+    if decision == raw:
+        return turn
+    return decision, {"original_submission": raw, **details}, assistant
+
+
 def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete=False, payload=None, parse=None,
                         investigation=None):
     from lib.contexts.workflows.contracts import apply_open_qa
@@ -400,6 +436,9 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
                 turn = (turn[0], turn[1], exchange[-1])
             recover = conversation.get("version") == 2
             references = payload.get("reading_edit_refs") == 1
+            editor = (goal.get("reading_composition") or {}).get("reference_editor", {})
+            if references and recover and editor.get("direct_edit") == 1:
+                turn = _graded_reading_fields(turn, tool["function"]["parameters"]["properties"])
             if subject or references:
                 turn = _restore_watch_references(turn, shared_history=references)
             if references:
@@ -548,9 +587,12 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
 
     def request(messages, tools):
         wire = project_tool_ids(messages) if capture else messages
+        goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
+        editor = (goal.get("reading_composition") or {}).get("reference_editor") or {}
+        menu = investigation and editor.get("require_menu") == 1
         return review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, tools,
             model_stage="review", strict=True, capture_details=True,
-            **({"require_tool": True} if require_tool and len(tools) == 1 else {}),
+            **({"require_tool": True} if require_tool and (len(tools) == 1 or menu) else {}),
             **({"checkpoint_incomplete": True} if retain_incomplete else {}))
     try:
         if investigation:

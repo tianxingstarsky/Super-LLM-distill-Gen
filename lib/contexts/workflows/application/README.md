@@ -2,6 +2,8 @@
 
 ### 按片段定稿
 
+分级评审可给单处修订附上替换正文。已有作者会话、可定位的原句和保留范围通过核对后，`OptimizeNativeSft` 复用局部替换写入草案，收据标明 `editor=lead`。回到同一评审对话核对整稿后才能决定是否入库。多处联动或未给替换文字时仍交给作者。回放用 `tests/test_reading_restore.py` 验证。
+
 在创建新 `/goal +cite` 任务的进程中设置 `DATAFORGE_READING_WRITER=adaptive`。只影响文档阅读题，允许同时试用下节的异题示例。清除变量或设回 `continue` 后，新任务恢复原流程。已冻结的任务沿用原配置。
 
 `compose_reading` 在原作者会话中返回取证结果和草稿。推导用 R 编号，回答用 A 编号，同一引文不跨编号。作者调用 `finish_reading`，用空 `edits` 保留整稿，用 `replace` 修正选中片段，或用 `append` 在原句后接着写。一次提交可以同时改两处。未选中的文字由程序保留。所有编号都指向本轮同一份稿件。
