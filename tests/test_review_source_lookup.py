@@ -23,6 +23,18 @@ def test_keyword_matches_pdf_whitespace_and_returns_unmodified_page_with_offsets
     assert adjacent["end"] == adjacent["total_characters"] == len(text)
 
 
+def test_citation_requires_a_unique_exact_span_even_when_retrieval_succeeds():
+    source = ReviewSource("首段。\fB 组\n有提升。\fB 组没有提升。")
+    location = source.citation("B 组 有提升。")
+    assert location["pages"] == [2] and location["text"] == "B 组\n有提升。"
+    assert source.citation("B 组") == {"ok": False, "issue": "ambiguous_quote"}
+    assert source.citation("B 组提升。") == {"ok": False, "issue": "quote_not_found"}
+    long_source = ReviewSource("甲" + " " * 8000 + "乙")
+    location = long_source.citation("甲 乙")
+    assert location["ok"] and location["end"] == 8002 and "text" not in location
+    assert not long_source.read(0, 8002)["ok"]
+
+
 def test_rag_ranks_noncontiguous_terms_within_one_document_and_preserves_line_breaks():
     page = "记录了降水。\nThe measure-\nments used a gauge."
     text = "也记录了降水。\f" + page + "\f仪器未校准。\fOther measurements."

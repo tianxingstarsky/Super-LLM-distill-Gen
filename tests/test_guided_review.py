@@ -75,7 +75,8 @@ def setup_guided(monkeypatch):
     return port, first, grades, author
 
 
-def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample():
+@pytest.mark.parametrize("with_contrast", [False, True])
+def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample(with_contrast):
     from lib.contexts.review.application.review_dialogue import decide_in_conversation
     from lib.contexts.review.domain.guided_review import parse_guided_submission, review_document
     from lib.contexts.workflows.domain.draft_calculations import calculator_context
@@ -93,12 +94,18 @@ def test_goal_reconciles_visible_arithmetic_once_and_can_keep_a_counterexample()
         capture(request + exchange, assistant)
         return grade(True, reason="用户要的是错例。"), {}, assistant
 
+    contrast = [{"claim": 1, "quote": "错例", "probe": "题目要求展示一个错误等式。"}]
+    investigation = SimpleNamespace(contrasts=contrast, probe_followup="同时核实对照。") if with_contrast else None
     assessment, _, details = decide_in_conversation(["grade"], payload, request, submit,
-        parse_guided_submission, "核对算式", {"score_threshold": .8}, reading_question="核对交付")
+        parse_guided_submission, "核对算式", {"score_threshold": .8}, reading_question="核对交付",
+        investigation=investigation)
     assert assessment["verdict"]["keep"] and details["review_dialogue"]["outcome"] == "reconsidered"
     previous, feedback = submitted[1]
     assert feedback["role"] == "tool" and feedback["tool_call_id"] == previous["tool_calls"][0]["id"]
-    assert json.loads(feedback["content"])["question"] == "核对算式"
+    note = json.loads(feedback["content"])
+    assert note["question"] == ("核对算式\n同时核实对照。" if with_contrast else "核对算式")
+    assert note["unresolved"].get("contrasts") == (contrast if with_contrast else None)
+    assert len(submitted) == 2
     differences = json.loads(feedback["content"])["unresolved"]["calculator"]
     assert [d["equation"] for d in differences] == ["3+4=8", "4+5=8"]
 

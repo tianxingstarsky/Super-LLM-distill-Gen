@@ -211,6 +211,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if prior_attempts:
             identity["revision_trace"] = digest([a["observation"].get("response_details", {}).get("leader_turns")
                                                  for a in prior_attempts])
+            if investigation and investigation.reading:
+                identity["reading_trace"] = digest([a["observation"].get("response_details", {}).get("reading_basis_history")
+                                                    for a in prior_attempts])
             examples = {**examples, "leader_attempts": prior_attempts}
     if pair:
         identity.update(preference_review_version=1, candidate_id=row["id"],
@@ -226,6 +229,12 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     request_hash = digest(identity if len(identity) > 1 else payload)
     key = ["single_pass_advisory_review", target, request_hash]
     observation_key = ["single_pass_advisory_observation", target, request_hash]
+
+    def failure_details(error, retain):
+        details = deepcopy(getattr(error, "response_details", None) or {}) if retain else {}
+        if investigation and investigation.history:
+            details["reading_basis_history"] = deepcopy(investigation.history)
+        return {"response_details": details} if details else {}
 
     def observe():
         runtime.check_cancel()
@@ -259,16 +268,16 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         except (ModelJSONError, ModelOutputLimitError, ModelStreamError) as error:
             return {"status": "invalid", "error": _safe_error(error, "advisory_response_invalid"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
-                    **({"response_details": deepcopy(error.response_details)}
-                       if (guided or evolving or dialogue_tool or pair_tool or dialogue) and getattr(error, "response_details", None) else {})}
+                    **failure_details(error, guided or evolving or dialogue_tool or pair_tool or dialogue)}
         except (ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
             return {"status": "unavailable", "error": _safe_error(error, "advisory_request_unavailable"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
-                    **({"response_details": deepcopy(error.response_details)}
-                       if dialogue and getattr(error, "response_details", None) else {})}
+                    **failure_details(error, dialogue or investigation)}
         runtime.check_cancel()
         if payload.get("reading_review_version") == 2:
             details = {**details, "reading_review_version": 2}
+            if investigation and investigation.history:
+                details["reading_basis_history"] = investigation.history
             if payload.get("reading_editor_version") == 2:
                 details["reading_editor_version"] = 2
             if payload.get("linked_reading_repair") == 1:
@@ -279,7 +288,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if (conversation or details.get("reason_source") == "checks.test" or details.get("empty_correction")
+        if (conversation or (investigation and investigation.reading)
+                or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):
             checkpoint.update(kind="review_observation", key=deepcopy(observation_key),

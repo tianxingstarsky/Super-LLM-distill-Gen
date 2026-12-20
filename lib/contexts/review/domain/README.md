@@ -1,5 +1,7 @@
 # 审核规则
 
+`reading_attribution.locate_reader_quote` 将盲读时引用的题面原文定位到同轮连续的 U 编号，返回原文切片和从零起算、左闭右开的字符范围。排版空白可折叠，重复或不连续的引文不能唯一定位。`trace_claims` 分别定位推导 R 和回答 A 中的原话。同一部分有多处命中时用 `ambiguous_sections` 标出。批注中 U 指向题面，S 指向独立解读。未知编号对应 null，已知论证没有可定位的题面引文时对应空列表。命中只证明出处，判断是否成立仍须另行核实。验证见 `tests/test_reading_attribution.py`。
+
 `reading_restore.py` 为阅读稿提供可逆的局部回退。首次送审时用原文、当前稿摘要和片段偏移验证整份差异可复原工作草稿，领导只看改动两侧的正文。选择 `restore` 后一次性恢复指定片段，保留其他内容。导出时 `guided_release_valid` 重新核对选择、收据与复审。验证见 `tests/test_reading_restore.py`。
 
 `reading_submission_feedback` 在拟放行的阅读提交只多写了核查项或疑点的额外属性时，合并提示协议错误和仍未核实的原句。只携带已声明的疑点字段。评审须在原对话一次性重新提交，先前的无效提交不能授权放行。

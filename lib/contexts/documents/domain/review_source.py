@@ -37,7 +37,9 @@ class ReviewSource:
         if (type(start) is not int or type(length) is not int
                 or not 0 <= start < len(self._text) or not 1 <= length <= _MAX_READ):
             return {"ok": False, "issue": "invalid_review_source_range"}
-        end = min(len(self._text), start + length)
+        return self._span(start, min(len(self._text), start + length))
+
+    def _span(self, start, end):
         text = self._text[start:end]
         return {"ok": True, "start": start, "end": end, "text": text,
                 "source_sha256": self.source_sha256, "text_sha256": sha256(text.encode()).hexdigest(),
@@ -54,6 +56,22 @@ class ReviewSource:
         return {"ok": True, "mode": mode, "source_sha256": self.source_sha256,
                 "method": "case_insensitive_phrase" if mode == "keyword" else "coverage_weighted_tfidf_cosine",
                 "hits": hits[:limit], "more_hits": len(hits) > limit}
+
+    def citation(self, quote: str) -> dict:
+        """Only a unique verbatim passage can identify a location; ranking is not attribution."""
+        if not quote.strip():
+            return {"ok": False, "issue": "empty_quote"}
+        pattern = re.compile(r"\s+".join(map(re.escape, quote.split())))
+        match = pattern.search(self._text)
+        if not match:
+            return {"ok": False, "issue": "quote_not_found"}
+        if pattern.search(self._text, match.start() + 1):
+            return {"ok": False, "issue": "ambiguous_quote"}
+        citation = self._span(*match.span())
+        if len(citation["text"]) > _MAX_READ:
+            del citation["text"]
+            citation["text_omitted"] = "read_source_in_slices"
+        return citation
 
     def _keyword(self, query):
         # Bound whitespace expansion to keep even the longest phrase readable.

@@ -1,15 +1,29 @@
 """Review the author's actual edits, then inspect the assembled draft before release."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from lib.bootstrap import review_evolution
 from lib.contexts.review.application.review_candidate import ReviewCandidate
 from lib.contexts.review.contracts import goal_example, guided_release_valid
 from lib.contexts.workflows.application.generate_directed_sft import GenerateDirectedSft
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
+from lib.contexts.workflows.domain.goal_conversation import review_history_messages
 from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
 from test_generation_node_use_cases import ANSWER, TEXT, directed_source
 from test_guided_review import grade, mock_llm_server, setup_guided
+
+
+def reading_basis():
+    return {"statements": [{"quotes": ["设备维护前必须断电"], "kind": "explicit",
+                            "derivation": "维护前说明断电应在检查之前。", "conclusion": "先断电。"}]}
+
+
+def annotations():
+    return {"claims": [{"quote": "否则一定会烧毁设备。", "sources": ["S1"],
+                        "derivation": "操作顺序没有说明事故必然发生。",
+                        "probe": "违反规程也可能没有烧毁设备。", "finding": "unsupported"}]}
 
 
 @pytest.fixture
@@ -41,6 +55,23 @@ def edited_reading(setup_guided, monkeypatch):
     author.reading_turn = reading_turn
     first, = GenerateDirectedSft(author, port.recipe).execute(unit)
     assert first["status"] == "eligible"
+    downstream = review_evolution.review_evolution_tool_transport(port)
+    port.reading_packets = []
+
+    def send(key, role, messages, tools, **kwargs):
+        name = tools[0]["function"]["name"]
+        if name not in {"record_reading_basis", "trace_reading_claims"}:
+            reply = downstream.prepared_tool_turn(key, role, messages, tools, **kwargs)
+            reply["assistant"]["tool_calls"][0]["id"] = f"verdict-{len(port.submissions)}"
+            return reply
+        port.reading_packets.append((messages, tools))
+        arguments = reading_basis() if name == "record_reading_basis" else annotations()
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": name, "type": "function", "function": {
+                "name": name, "arguments": json.dumps(arguments)}}]}}
+
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=send))
     return port, first, grades, author
 
 
@@ -60,6 +91,29 @@ def test_restore_keeps_the_improved_answer_and_rechecks_the_full_draft(edited_re
     final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
 
     initial, recheck = [json.loads(turns[-1]["content"]) for _, turns in port.submissions]
+    (blind, tools), (annotation, _) = port.reading_packets
+    assert [m["role"] for m in blind] == ["system", "user"]
+    assert json.loads(blind[-1]["content"]) == {"assessment": "independent_reading",
+        "user": initial["candidate"]["turns"][0]["user"], "source_access": initial["source_access"]}
+    assert after not in json.dumps([blind, tools], ensure_ascii=False)
+    assert "submit_guided_review" not in str(tools)
+    assert "draft_changes" not in str(annotation)
+    receipt = annotation[-2]
+    assert receipt["role"] == "tool" and receipt["tool_call_id"] == "record_reading_basis"
+    location = json.loads(receipt["content"])["citations"][0]["locations"][0]["reader"]
+    assert location["ok"] and location["quote"] == "设备维护前必须断电"
+    trace = json.loads(port.submissions[0][1][-2]["content"])["annotations"][0]
+    assert trace["locations"][0]["refs"] == ["R1.3"] and trace["premises"]["S1"] == location["refs"]
+    assert json.loads(port.submissions[0][1][-2]["content"])["contrasts"] == [
+        {"claim": 1, "probe": annotations()["claims"][0]["probe"]}]
+    for attempt in final["guided_review"]["attempts"]:
+        receipt = attempt["observation"]["checkpoint"]
+        assert receipt["kind"] == "review_observation"
+        assert receipt["checkpoint_sha256"] == dialogue_digest(receipt["key"])
+    attempts = final["guided_review"]["attempts"][:1]
+    annotated = port.submissions[0][1][-2]["content"]
+    assert annotated in [t.get("content") for t in review_history_messages(attempts)]
+    assert annotated not in [t.get("content") for t in review_history_messages(attempts, stop="accepted")]
     assert initial["draft_changes"]["R2"]["before"] == before
     assert initial["draft_changes"]["R2"]["after"] == after
     assert initial["draft_changes"]["A1"]["after"] == ANSWER
@@ -84,11 +138,10 @@ def test_stale_composition_is_not_offered_for_restore(edited_reading):
     assert "draft_changes" not in json.loads(port.submissions[0][1][-1]["content"])
 
 
-def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading, monkeypatch):
-    from types import SimpleNamespace
-    from lib.bootstrap import review_evolution
-
+@pytest.mark.parametrize("choice", ["auto", "required"])
+def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading, monkeypatch, choice):
     port, first, _, _ = edited_reading
+    port.recipe["production_lead"]["goal"]["reading_composition"]["tool_choice"] = choice
     receipt = {"status": "executed", "output": "3"}
     calls = []
     code = "print(1 + 2)"
@@ -97,24 +150,45 @@ def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading
     decision["checks"] = [dict(premise="U1.2", inference="R1.2", claim="A1.1", test="核对原文。")]
     steps = iter([
         [("search_source", {"query": "断电", "mode": "rag"}), ("check_python", {"code": code})],
+        [("record_reading_basis", {"statements": [*reading_basis()["statements"], {
+            "quotes": [], "kind": "uncertain", "conclusion": "是否烧毁未知。"}]})],
+        [("amend_reading_basis", {"S2": {"quotes": [], "kind": "uncertain",
+                                        "derivation": "操作要求未说明后果。", "conclusion": "是否烧毁未知。"}})],
         [("read_source", {"start": 0, "length": 300})],
+        [("trace_reading_claims", annotations())],
         [("submit_guided_review", decision)],
     ])
     packets = []
 
     def send(key, role, messages, tools, **kwargs):
         assert kwargs["strict"] and kwargs["model_stage"] == "review"
-        assert {t["function"]["name"] for t in tools} == {
-            "search_source", "read_source", "check_python", "submit_guided_review"}
+        assert kwargs.get("require_tool", False) == (choice == "required" and len(tools) == 1)
+        if len(packets) == 2:
+            assert set(tools[0]["function"]["parameters"]["properties"]) == {"S2"}
+            assert json.loads(messages[-1]["content"])["invalid_items"].keys() == {"S2"}
+            assert "烧毁设备" not in str(messages)
+        elif len(packets) == 3:
+            assert json.loads(messages[-2]["content"])["amended"] == ["S2"]
+            assert tools[0]["function"]["name"] == "trace_reading_claims"
+            assert "read_source" in {t["function"]["name"] for t in tools}
+        elif len(packets) == 4:
+            assert json.loads(messages[-1]["content"])["text"] == TEXT
+            assert tools[0]["function"]["name"] == "trace_reading_claims"
+        else:
+            submission = "record_reading_basis" if len(packets) < 2 else "submit_guided_review"
+            assert {t["function"]["name"] for t in tools} == {"search_source", "read_source", "check_python", submission}
         packets.append(messages)
-        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+        return {"assistant": {"role": "assistant", "content": "登记证据。" if len(packets) == 2 else "", "tool_calls": [
             {"id": f"tool-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
             for i, (name, args) in enumerate(next(steps))]}}
 
     monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
                         lambda runtime: SimpleNamespace(prepared_tool_turn=send))
     observation = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
-    turns = observation["response_details"]["leader_turns"]
+    basis = observation["response_details"]["reading_basis_history"]
+    assert [t["role"] for t in basis] == ["user", "assistant", "tool", "tool", "assistant", "tool",
+                                          "assistant", "tool", "user", "assistant", "tool", "assistant", "tool"]
+    turns = basis[1:4] + basis[9:11] + observation["response_details"]["leader_turns"]
     assert [t["role"] for t in turns] == ["assistant", "tool", "tool", "assistant", "tool", "assistant"]
     assert json.loads(turns[1]["content"])["hits"][0]["text"] in TEXT
     assert json.loads(turns[2]["content"]) == receipt
@@ -122,5 +196,7 @@ def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading
     assert turns[0]["tool_calls"][0]["id"] == turns[3]["tool_calls"][0]["id"]
     # Wire ids are scoped without rewriting the provider's original receipts.
     sent = packets[-1]
-    assert sent[-2]["tool_calls"][0]["id"] == sent[-1]["tool_call_id"] != sent[-4]["tool_call_id"]
+    ids = [c["id"] for m in sent for c in m.get("tool_calls", [])]
+    assert sent[-3]["tool_calls"][0]["id"] == sent[-2]["tool_call_id"]
+    assert len(ids) == len(set(ids))
     assert observation["raw_response"] == decision and calls == [code]

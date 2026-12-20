@@ -3,12 +3,44 @@ import json
 
 from jsonschema import Draft202012Validator
 
+from lib.contexts.models.contracts import ModelJSONError
 from ..domain.candidate_content import candidate_digest
+from ..domain.reading_attribution import locate_reader_quote, trace_claims
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _invalid(details):
+    invalid = ModelJSONError(1)
+    invalid.response_details = details
+    return invalid
+
+
+def _statement_errors(schema, statements):
+    validator = Draft202012Validator(schema)
+    errors = {}
+    for i, statement in enumerate(statements, 1):
+        issues = [e.message for e in validator.iter_errors(statement)]
+        if not issues:
+            issues = [field for field in ("derivation", "conclusion") if not statement[field].strip()]
+        if issues:
+            errors[f"S{i}"] = issues
+    return errors
 
 
 class ReadingInvestigation:
     def __init__(self, policy, source, python, checkpoint, check_cancel):
         self.tools = policy["tools"]
+        self.reading = policy.get("independent_reading") or {}
+        self.repair_note = policy.get("basis_repair")
+        self.alignment = policy.get("alignment")
+        self.probe = policy.get("alignment_probe")
+        self.probe_review = policy.get("probe_review")
+        self.probe_followup = policy.get("probe_followup")
+        self.contrasts = []
+        self.history = []
         self.remaining = policy["rounds"]
         self.source = source
         self.python = python
@@ -17,13 +49,95 @@ class ReadingInvestigation:
         self.schemas = {t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                         for t in self.tools}
 
-    def _observe(self, call):
+    def establish_basis(self, payload, ask):
+        """Start from a positive projection. No candidate, schema refs, coaching or old verdicts."""
+        turn, = payload["candidate"]["turns"]
+        lines = turn["user"]
+        packet = {"assessment": "independent_reading", "user": lines, "source_access": payload["source_access"]}
+        request = [{"role": "system", "content": self.reading["instruction"]},
+                   {"role": "user", "content": _encode(packet)}]
+        tool = self.reading["tool"]
+
+        key = ["independent_reading_v1", candidate_digest([packet, self.reading, self.tools, self.remaining])]
+        basis, details, assistant = ask(key, request, tool, self._capture, consult=True)
+        call_id = assistant["tool_calls"][0].get("id")
+        schema = tool["function"]["parameters"]
+        statements = basis.get("statements") if isinstance(basis, dict) else None
+        if not call_id or not isinstance(statements, list) or not statements or set(basis) != {"statements"}:
+            raise _invalid(details)
+        item = schema["properties"]["statements"]["items"]
+        amendment = {}
+        if self.repair_note and (errors := _statement_errors(item, statements)):
+            amendment, details, call_id = self._amend(request[0], call_id, item, errors, ask)
+            basis = {"statements": [amendment.get(f"S{i}", s) for i, s in enumerate(statements, 1)]}
+        if (not call_id or not Draft202012Validator(schema).is_valid(basis)
+                or any(not s["derivation"].strip() or not s["conclusion"].strip() for s in basis["statements"])):
+            raise _invalid(details)
+        locations = []
+        for index, statement in enumerate(basis["statements"], 1):
+            sources = []
+            for quote in statement["quotes"]:
+                source = {"reader": locate_reader_quote(lines, quote)}
+                if packet["source_access"]["scope"] == "document":
+                    source["document"] = self.source.citation(quote)
+                sources.append(source)
+            locations.append({"statement": index, "locations": sources})
+        self._receipt(call_id, {"citations": locations, **({"amended": list(amendment)} if amendment else {})})
+        if self.alignment:
+            self._align(request[0], turn, locations, ask)
+        return self.history
+
+    def _align(self, system, turn, citations, ask):
+        """Reveal only the text under review, without the author's edits or proposed verdict."""
+        packet = {"assessment": "manuscript_alignment", "statement_ids": [f'S{c["statement"]}' for c in citations],
+                  "manuscript": {k: turn[k] for k in ("reasoning", "answer")}}
+        if self.probe:
+            packet["assignment"] = self.probe
+        draft = {"role": "user", "content": _encode(packet)}
+        key = ["trace_reading_claims_v1", candidate_digest([self.history, draft])]
+        raw, details, reply = ask(key, [system, *self.history, draft], self.alignment, self._capture,
+                                  consult=bool(self.probe))
+        call_id = reply["tool_calls"][0].get("id")
+        if (not call_id or not Draft202012Validator(self.alignment["function"]["parameters"]).is_valid(raw)
+                or not raw["claims"] or any(not c["quote"].strip() or not c["derivation"].strip() for c in raw["claims"])):
+            raise _invalid(details)
+        notes = trace_claims(turn, raw["claims"], citations)
+        receipt = {"annotations": notes}
+        if self.probe_review:
+            probes = [{"claim": i, "probe": c["probe"]} for i, c in enumerate(raw["claims"], 1)
+                      if c.get("probe", "").strip()]
+            if probes:
+                receipt.update(contrasts=probes, question=self.probe_review)
+                if self.probe_followup:
+                    self.contrasts = [{**p, "quote": raw["claims"][p["claim"] - 1]["quote"]} for p in probes]
+        self._receipt(call_id, receipt)
+
+    def _receipt(self, call_id, value):
+        self.history.append({"role": "tool", "tool_call_id": call_id, "content": _encode(value)})
+
+    def _amend(self, system, call_id, item, errors, ask):
+        """Correct only malformed statements before the author or the verdict becomes visible."""
+        self._receipt(call_id, {"invalid_items": errors})
+        schema = {"type": "object", "properties": dict.fromkeys(errors, item),
+                  "required": list(errors), "additionalProperties": False}
+        tool = {"type": "function", "function": {"name": "amend_reading_basis", "strict": True,
+                "description": self.repair_note, "parameters": schema}}
+        key = ["reading_basis_amend_v1", candidate_digest(self.history)]
+        patch, details, reply = ask(key, [system, *self.history], tool, self._capture)
+        if not Draft202012Validator(schema).is_valid(patch):
+            raise _invalid(details)
+        return patch, details, reply["tool_calls"][0].get("id")
+
+    def _capture(self, messages, reply):
+        self.history = [*messages[1:], reply]
+
+    def _observation_text(self, call):
         name = call["function"]["name"]
         if name not in self.schemas:
-            return {"ok": False, "issue": "Submit the decision separately after reading the observations."}
+            return _encode({"ok": False, "issue": "Submit the decision separately after reading the observations."})
         args = json.loads(call["function"]["arguments"])
         if not self.schemas[name].is_valid(args):
-            return {"ok": False, "issue": "Invalid arguments", "expected": self.schemas[name].schema}
+            return _encode({"ok": False, "issue": "Invalid arguments", "expected": self.schemas[name].schema})
 
         def execute():
             if name == "search_source":
@@ -35,8 +149,12 @@ class ReadingInvestigation:
             raise ValueError("unknown_review_observation")
 
         self.check_cancel()
-        key = ["reading_observation_v1", self.source.source_sha256, name, candidate_digest(args)]
-        return self.checkpoint(key, execute)
+        identity = [self.source.source_sha256, name, candidate_digest(args)]
+        if self.reading:
+            # Canonical storage reorders dictionaries. Preserve the exact tool message
+            # so replay matches the next model request's checkpoint and cached prefix.
+            return self.checkpoint(["reading_observation_text_v1", *identity], lambda: _encode(execute()))
+        return _encode(self.checkpoint(["reading_observation_v1", *identity], execute))
 
     def consult(self, messages, decision, request, capture):
         """Pair every call before the next turn. Never treat an observation as a verdict."""
@@ -48,7 +166,7 @@ class ReadingInvestigation:
                 return messages, response
             self.remaining -= 1
             replies = [{"role": "tool", "tool_call_id": call["id"],
-                        "content": json.dumps(self._observe(call), ensure_ascii=False, separators=(",", ":"))}
+                        "content": self._observation_text(call)}
                        for call in calls]
             messages = [*messages, assistant, *replies]
             capture(messages[:-1], messages[-1])

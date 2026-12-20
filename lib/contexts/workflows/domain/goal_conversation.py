@@ -108,6 +108,10 @@ def review_history_messages(attempts, *, stop=None, version=2, tool_history=True
             continue
         # Intermediate tool receipts are already paired. Only the last submission awaited
         # the workflow outcome when this request was checkpointed.
+        # The blind solution is case-local. Replay the paired calls on a revision,
+        # but never teach the next reader a previous case's independent solution.
+        if stop is None and details.get("reading_basis_history"):
+            messages.extend(deepcopy(details["reading_basis_history"]))
         messages.append(deepcopy(details["leader_request"]))
         messages.extend(deepcopy(turns))
         messages.append({"role": "tool", "tool_call_id": calls[0]["id"], "content": _encode(outcome)})

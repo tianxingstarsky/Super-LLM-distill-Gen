@@ -13,7 +13,7 @@ from ..domain.revision_issues import (
 
 
 def decide_in_conversation(key, payload, prepared, submit, parse, question, config, *,
-                           reading_question=None, reading_schema=None):
+                           reading_question=None, reading_schema=None, investigation=None):
     """Return a conflict to the author of the decision, with the original call and receipt."""
     from ..domain.guided_review import decision_conflict
 
@@ -85,6 +85,11 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
         # Preserve the original calculator guidance only when that is the
         # discrepancy returned to the editor, not merely a feature of the run.
         followup = reading_question if reading_question and not conflict.get("calculator") else question
+        # Attach the reader's own counterexamples to an already requested clarification.
+        # They are not a conflict by themselves and cannot force another request.
+        if investigation and investigation.contrasts:
+            conflict = {**conflict, "contrasts": investigation.contrasts}
+            followup += "\n" + investigation.probe_followup
         note = canonical({"question": followup, "unresolved": conflict})
         calls = turns[-1].get("tool_calls") or []
         feedback = [{"role": "tool", "tool_call_id": call["id"], "content": note} for call in calls]

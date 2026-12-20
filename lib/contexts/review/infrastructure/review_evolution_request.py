@@ -144,18 +144,30 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
         tool = {"type": "function", "function": {"name": name, "strict": True,
             "description": description, "parameters": schema}}
         if practice:
+            previous = practice.get("leader_attempts")
+            basis = []
+            if investigation and investigation.reading.get("version") == 1 and not previous:
+                goal = runtime.recipe["production_lead"]["goal"]
+                required = (goal.get("reading_composition") or {}).get("tool_choice") == "required"
+
+                def read(blind_key, messages, basis_tool, capture, *, consult=False):
+                    return _tool_turn(runtime, blind_key, role, messages, basis_tool, True, capture=capture,
+                                      require_tool=required, investigation=investigation if consult else None)
+
+                basis = investigation.establish_basis(payload, read)
             prepared = _practice_messages(_review_system(runtime, system, payload), {**practice, "opening": ""}, name)
             body = _reading_wire(payload) if payload.get("reading_editor_version") == 2 else payload
             prepared.append({"role": "user", "content": json.dumps(body, ensure_ascii=False, separators=(",", ":"))})
             if payload.get("submission_contract") == "goal_review_v1" and (lead := getattr(runtime, "production_lead", None)):
                 # Place prior exchanges before the closing tool instruction and current draft.
-                previous = practice.get("leader_attempts")
                 if previous:
                     current = {k: v for k, v in body.items() if k != "prior_revisions"}
                     prepared[-1]["content"] = json.dumps(current, ensure_ascii=False, separators=(",", ":"))
                 available = [tool, *investigation.tools] if investigation else [tool]
-                prepared[-2:-2] = lead.review_dialogue(client, role, prepared, available,
+                with_basis = [*prepared[:-1], *basis, prepared[-1]]
+                prepared[-2:-2] = lead.review_dialogue(client, role, with_basis, available,
                     **({"prior_attempts": previous} if previous else {}))
+            prepared[-1:-1] = basis
         else:
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
                         {"role": "user", "content": canonical(payload)}]
@@ -435,7 +447,8 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
         return decide_in_conversation(key, payload, prepared, submit, parse, goal["verify_decision"],
                                       runtime.recipe["review_repair"],
                                       reading_question=reading.get("verify_decision") if reading_focus else None,
-                                      reading_schema=tool["function"]["parameters"] if reading_focus else None)
+                                      reading_schema=tool["function"]["parameters"] if reading_focus else None,
+                                      investigation=investigation)
     if parse is None:
         raw, details, _ = submit(key, ())
         return raw, details
@@ -564,7 +577,10 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         confirm = None
         # Confirmation cannot supply a missing decision, a score or a check.
         # Legacy tasks only support confirming requests to repair.
-        if (aside and name not in {"confirm_review_repair", "confirm_passage_submission"}
+        # A reader's observation carries no decision. Keep the assistant's
+        # accompanying text on the wire, but only index validated tool arguments.
+        if (aside and name not in {"confirm_review_repair", "confirm_passage_submission",
+                                   "record_reading_basis", "amend_reading_basis", "trace_reading_claims"}
                 and not (goal and _consistent_note(aside, name, raw))):
             from jsonschema import Draft202012Validator
             if edited and isinstance(raw, dict) and raw.get("action") == "release":
