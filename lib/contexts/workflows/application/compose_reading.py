@@ -8,7 +8,7 @@ from ..domain.reading_composition import (
     ReadingPhraseError, ReadingQuoteConflict, UnmarkedReadingDraft, compose_passages, index_passage, reading_tool,
     render_passages,
 )
-from ..domain.reading_draft import draft_fragments, revise_draft
+from ..domain.reading_draft import draft_changes, draft_fragments, edit_fragments, join_fragments, visible_fragments
 
 
 def _evidence_receipt(policy, quotes, excerpts, question, catalog):
@@ -29,6 +29,33 @@ def _evidence_receipt(policy, quotes, excerpts, question, catalog):
     if question:
         receipt["question"] = question
     return dict(receipt, next_submission="final", message=policy["draft_feedback"])
+
+
+def _edit_receipt(editor, parts, evidence, *, previous=None):
+    message = editor["verify" if previous is not None else "message"]
+    if previous is not None:
+        evidence = {**evidence, "changed": [k for k in parts if parts[k] != previous[k]]}
+    if evidence.get("selection") == "unmarked_draft":
+        message += "\n" + editor["uncited"]
+    return {"draft": parts, **evidence, "next_submission": editor["tool"]["function"]["name"], "message": message}
+
+
+def _edit_practice(turns, example, key, editor, parts):
+    for phase in ("edit", "verify"):
+        observation, changes = example[phase]
+        edits = [dict(target=k, action=action, text=text) for k, action, text in changes]
+        submission = {"reader_check": observation, "edits": edits}
+        call_id = f"{key}_{phase}"
+        call = {"id": call_id, "type": "function", "function": {"name": editor["tool"]["function"]["name"],
+                "arguments": json.dumps(submission, ensure_ascii=False)}}
+        receipt = {"example": "final"}
+        if phase == "edit" and edits:
+            changed = edit_fragments(parts, edits)
+            receipt = _edit_receipt(editor, changed, {}, previous=parts)
+        turns.extend([{"role": "assistant", "content": "", "tool_calls": [call]},
+                      {"role": "tool", "tool_call_id": call_id, "content": json.dumps(receipt, ensure_ascii=False)}])
+        if not edits:
+            break
 
 
 def reading_workshop(exercises, policy, *, final_only=False):
@@ -52,8 +79,15 @@ def reading_workshop(exercises, policy, *, final_only=False):
             selected = {str(i): catalog[i - 1] for field in mentions.values() for i in field}
             receipt = (_evidence_receipt(policy, selected, spans, question, catalog) if phase == "draft"
                        else {"example": "final"})
+            if "edit" in example:
+                editor = policy["draft_editor"]
+                parts = draft_fragments({"reasoning": reasoning, "answer": answer})
+                receipt = _edit_receipt(editor, parts, receipt)
             turns.extend([proposal, {"role": "tool", "tool_call_id": key,
                                      "content": json.dumps(receipt, ensure_ascii=False)}])
+            if "edit" in example:
+                _edit_practice(turns, example, key, editor, parts)
+                break
     return turns
 
 
@@ -123,12 +157,14 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         audit["quotes"] = {}
     writer = policy.get("independent_writer")
     editor = policy.get("draft_editor")
-    parts = None
+    parts = original = None
+    verify_changes = bool(editor and editor.get("verify"))
+    verifying = False
     prefix_size = len(thread)
     seen = set()
     details = {}
-    # Two successful calls, with one shared opportunity to correct a tool argument.
-    for turn in range(3):
+    # A changed proposal gets one read-back in the same session. Keep the existing shared retry.
+    for turn in range(3 + int(verify_changes)):
         drafting = "draft" not in audit
         if turn == 2 and drafting and author_version == 7:
             # No turn left to finish even if the next draft succeeds.
@@ -145,7 +181,7 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         record = {"tool": tool["function"]["name"], "request_sha256": dialogue_digest(thread),
                   "response_sha256": dialogue_digest(reply)}
         if indexed:
-            record["phase"] = "draft" if drafting else "finish"
+            record["phase"] = "draft" if drafting else "verify" if verifying else "finish"
         audit["turns"].append(record)
         if (policy.get("resubmit") and not calls and reply.get("role") == "assistant"
                 and isinstance(reply.get("content"), str) and reply["content"].strip()
@@ -185,7 +221,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 if "reader_check" in marked:
                     record["reader_check"] = marked["reader_check"]
                 record["edits"] = marked["edits"]
-                marked = revise_draft(parts, marked["edits"])
+                proposed = edit_fragments(parts, marked["edits"])
+                marked = join_fragments(proposed)
             pair, located, usage = render_passages(marked, passage, quotes, indexed=indexed,
                                                  placements=placements, excerpts=excerpts,
                                                  typography=author_version in (5, 6, 7),
@@ -208,7 +245,7 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 feedback.update(marker=error.marker, alternatives=error.alternatives)
             if editing and editor["version"] >= 2 and isinstance(error, UnmarkedReadingDraft):
                 # Both channels were written successfully. Keep them as working text only.
-                parts = draft_fragments(error.notes)
+                parts = proposed if verify_changes else draft_fragments(error.notes)
                 record["pending_sha256"] = dialogue_digest(parts)
                 feedback.update(draft=parts, message=editor["pending"] + "\n" + editor["uncited"])
             if (isinstance(error, UnmarkedReadingDraft) and drafting and policy.get("evidence_context") == 1
@@ -225,6 +262,19 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             if indexed:
                 for index in usage["reasoning"] + usage["answer"]:
                     audit["quotes"][str(index)] = located[index - 1]
+            if editing and verify_changes:
+                current = visible_fragments(proposed, excerpts)
+                changes = draft_changes(original, current, pair)
+                if changes and not verifying:
+                    record["proposal"] = pair
+                    record["changes"] = changes
+                    feedback = _edit_receipt(editor, proposed, {}, previous=parts)
+                    thread.append({"role": "tool", "tool_call_id": ids[0],
+                                   "content": json.dumps(feedback, ensure_ascii=False)})
+                    parts = proposed
+                    verifying = True
+                    continue
+                audit["draft_changes"] = changes
             if not drafting:
                 if author_version == 5:
                     record["challenge"] = pair.pop("challenge")
@@ -268,12 +318,10 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
         if drafting and "draft" in audit and editor:
             parts = draft_fragments(marked)
             audit["draft_editor"] = {"version": editor["version"], "draft_sha256": dialogue_digest(parts)}
+            if verify_changes:
+                original = visible_fragments(parts, excerpts)
             if editor["version"] >= 2:
-                message = editor["message"]
-                if feedback.get("selection") == "unmarked_draft":
-                    message += "\n" + editor["uncited"]
-                feedback = {"draft": parts, **feedback, "next_submission": editor["tool"]["function"]["name"]}
-                feedback["message"] = message
+                feedback = _edit_receipt(editor, parts, feedback)
             else:
                 feedback.update(draft=parts, message=editor["message"], next_submission="edit_reading")
         if drafting and "draft" in audit and (lesson := policy.get("finish_example")):

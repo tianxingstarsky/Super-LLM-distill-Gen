@@ -23,7 +23,7 @@ def partition_repair_memory(raw, *, all_actions=False, isolate_proposals=False):
     return ({**raw, "memory_items": kept} if withheld else raw), withheld
 
 
-def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repair=False):
+def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repair=False, restore=False):
     quality = review_evolution_schema()["properties"]
     verdict = quality["verdict"]["properties"]
     correction = {
@@ -47,6 +47,10 @@ def goal_schema(checks, *, track_issues=False, reading_impact=False, linked_repa
                        "required": list(correction), "additionalProperties": False}},
         "memory_items": quality["memory_proposal"]["properties"]["memory_items"],
     }
+    if restore:
+        fields["action"]["enum"].append("restore")
+        fields["restore"] = {"type": "array", "items": {"type": "string"},
+                             "description": "只在 restore 时选择 draft_changes 中要恢复原文的片段键。其余填 []。"}
     if track_issues:
         fields["watch"] = {"type": "array", "description": "本稿发现的疑点，无则留空数组。", "items": {
             "type": "object", "additionalProperties": False, "required": ["concern", "references"],
@@ -102,9 +106,13 @@ def expand_goal_decision(raw, checks):
         isinstance(item, dict) and "impact" in item for item in raw["watch"])
     linked = tracked and isinstance(raw.get("correction"), list) and any(
         isinstance(item, dict) and "also_repair" in item for item in raw["correction"])
+    restore = tracked and "restore" in raw
     if not Draft202012Validator(goal_schema(checks, track_issues=tracked, reading_impact=impact,
-                                            linked_repair=linked)).is_valid(raw):
+                                            linked_repair=linked, restore=restore)).is_valid(raw):
         raise ValueError("invalid_goal_decision")
+    if restore and ((raw["action"] == "restore") != bool(raw["restore"])
+                    or len(set(raw["restore"])) != len(raw["restore"])):
+        raise ValueError("invalid_draft_restore")
     repair = raw["action"] == "repair"
     if len(raw["correction"]) != int(repair):
         raise ValueError("invalid_goal_correction")

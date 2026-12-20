@@ -132,13 +132,7 @@ class OptimizeNativeSft:
         if aside := turn["assistant"].get("content"):
             edit["author_note"] = aside
         edit["passage_edit"]["skill"] = instruction_id
-        edit["details"] = {"author_session": session, "api_format": author.get("reasoning_api_format"),
-                           "checkpoint": author.get("reasoning_call"),
-                           "generation_control": author.get("generation_control"),
-                           "answer_examples": native.get("answer_examples"),
-                           "source_edit": native.get("source_edit"),
-                           "reading_composition": native.get("reading_composition"),
-                           "reasoning_origin": author.get("reasoning_origin")}
+        edit["details"] = _edit_details(author, session)
         return edit
 
     def execute(self, original, evidence, observation, memory_receipt):
@@ -151,7 +145,12 @@ class OptimizeNativeSft:
         def generate_once():
             try:
                 edit = None
-                if hint := observation.get("passage_hint"):
+                if restored := observation.get("draft_restore"):
+                    # The selected text is already authored. Reuse the generation checks
+                    # and the actual tool session without asking the writer to copy it.
+                    native = original["native_generation"]
+                    edit = {**restored, "details": _edit_details(original, native.get("author_session"))}
+                elif hint := observation.get("passage_hint"):
                     edit = self._edit_passage(identity, original, observation["current_message"], hint)
                     if edit.get("issue"):
                         return edit
@@ -172,6 +171,8 @@ class OptimizeNativeSft:
                 row["tools"] = deepcopy(original["tools"])
             if edit:
                 row["parent_id"] = observation["current_id"]
+                if restored and edit["passage_edit"]["field"] == "reasoning_content":
+                    row["reasoning_origin"] = "lead_passage_edit"
                 if row.get("status") != "eligible":
                     return {"issue": row.get("reason"), "failed_revision": row, "passage_edit": edit["passage_edit"]}
             current = native_sft_optimization_input(row, self.recipe, evidence)
@@ -259,6 +260,15 @@ def _replace_dialogue_turn(row, turn, native):
     row.pop("generation_controls", None)
     row.update(generation_controls_metadata((t["end_message_index"], t) for t in row["turn_reviews"]))
     return audit
+
+
+def _edit_details(author, session):
+    native = author["native_generation"]
+    return {"author_session": session, "api_format": author.get("reasoning_api_format"),
+            "checkpoint": author.get("reasoning_call"), "generation_control": author.get("generation_control"),
+            "answer_examples": native.get("answer_examples"), "source_edit": native.get("source_edit"),
+            "reading_composition": native.get("reading_composition"),
+            "reasoning_origin": author.get("reasoning_origin")}
 
 
 def _edit_receipt(edit):

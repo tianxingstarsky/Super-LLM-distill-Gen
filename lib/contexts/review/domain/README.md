@@ -1,5 +1,7 @@
 # 审核规则
 
+`reading_restore.py` 为阅读稿提供可逆的局部回退。首次送审时用原文、当前稿摘要和片段偏移验证整份差异可复原工作草稿，领导只看改动两侧的正文。选择 `restore` 后一次性恢复指定片段，保留其他内容。导出时 `guided_release_valid` 重新核对选择、收据与复审。验证见 `tests/test_reading_restore.py`。
+
 `reading_submission_feedback` 在拟放行的阅读提交只多写了核查项或疑点的额外属性时，合并提示协议错误和仍未核实的原句。只携带已声明的疑点字段。评审须在原对话一次性重新提交，先前的无效提交不能授权放行。
 
 `review_dialogue.review_field_conflicts` 在阅读工具拒收后根据本次提交协议定位错误字段。反馈只包含路径、规则及允许的字段或预期类型，不能据此补造分数、证据或放行意见。验证见 `tests/test_guided_review.py`。

@@ -108,6 +108,10 @@ READING_COMPOSITION_REVIEW_V10 = """你是教材勘误作者，同时负责决�
 
 返稿结合 revision_brief 看改动和仍需核实的原话，open_checks 中的疑点按 if_resolved 回应。reason 说明交付依据，各项打 1 到 5 分。memory_items 只留适合迁往其他任务的办法。"""
 
+READING_DRAFT_REVIEW_V1 = """draft_changes 列出作者定稿时改过的片段，before 是原稿，after 已写入当前稿。对照读者的原文和要求，判断改动有没有补足推导、丢掉条件或引入新的断言。保留有依据的改进。
+
+若原片段成立、改后反而有误，且接回原文就能修好，选 restore，在 restore 中列出要回退的片段键（如 R2、A1），correction 留空。讲清依据，接回后再审整稿。两版都有问题时照常 repair。其他决定的 restore 留空。"""
+
 READING_EDITOR_LESSON_V3 = (
     ("读者用这份说明得到了正确的结果，为什么还要看附带解释？",
      "我会看看他学到的办法下次还能不能用。若照着解释会排除一个其实允许的选项，这次恰好没选它也得修。"),

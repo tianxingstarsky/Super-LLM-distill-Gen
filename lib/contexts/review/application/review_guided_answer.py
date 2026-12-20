@@ -7,6 +7,7 @@ from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
+from ..domain.reading_restore import restore_reading_draft
 from ..domain.guided_review import (
     answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope, same_assignment, unchanged_task,
 )
@@ -115,8 +116,17 @@ class ReviewGuidedAnswer:
             if step == self.config["guided_rounds"]:
                 stop = "round_limit"
                 break
-            hint = next_hint(target, current, feedback, allowed,
-                             facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
+            restore = None
+            if action == "restore":
+                if target == "sft" and not step:
+                    restore = restore_reading_draft(current, payload["messages"][-1], observed)
+                if not restore:
+                    stop = "reading_draft_change_mismatch"
+                    break
+                hint = {"turn": len(indices), "index": indices[-1], "restore": restore["passage_edit"]["restore"]}
+            else:
+                hint = next_hint(target, current, feedback, allowed,
+                                 facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
             if not hint:
                 stop = "unsubstantiated_guidance"
                 break
@@ -135,14 +145,17 @@ class ReviewGuidedAnswer:
                 break
             entry["hint"] = hint
             hints.append(hint)
-            support = [a["hint"] for a in history if not a.get("scope_return")
+            support = [a["hint"] for a in history if not a.get("scope_return") and "restore" not in a["hint"]
                        and a["hint"]["index"] == hint["index"]]
             instruction = self.recipe["guided_review"]["author"] + "\n" + (
                 revision_context(support) if paired else canonical(support))
             try:
                 if target == "sft":
                     signal = {"guided_instruction": instruction, "review_sha256": digest(entry.get("delivery", observed))}
-                    if "passage" in hint:
+                    if restore:
+                        signal["draft_restore"] = restore
+                        signal["current_id"] = current["id"]
+                    elif "passage" in hint:
                         signal["passage_hint"] = hint
                         signal["current_message"] = current["messages"][hint["index"]]
                         signal["current_id"] = current["id"]

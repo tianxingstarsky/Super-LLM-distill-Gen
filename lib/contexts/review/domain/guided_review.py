@@ -13,6 +13,7 @@ from lib.prompts.answer_delivery import (
 )
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
+from .reading_restore import restore_reading_draft
 from .revision_issues import linked_quote_confirmation, linked_selections
 from lib.prompts.workflow_guided_review import (
     GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
@@ -90,9 +91,11 @@ def guided_schema(turns=()):
 
 
 def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, linked_repair=False,
-                       reading_check_targets=False, reading_edit_refs=False):
+                       reading_check_targets=False, reading_edit_refs=False, draft_changes=()):
     schema = goal_schema(guided_schema(turns)["properties"]["checks"], track_issues=track_issues,
-                         reading_impact=reading_impact, linked_repair=linked_repair)
+                         reading_impact=reading_impact, linked_repair=linked_repair, restore=bool(draft_changes))
+    if draft_changes:
+        schema["properties"]["restore"]["items"]["enum"] = sorted(draft_changes)
     if reading_impact and reading_check_targets:
         fields = schema["properties"]
         fields["watch"]["items"]["properties"]["impact"]["description"] = (
@@ -540,6 +543,9 @@ def guided_release_valid(row, payload, config):
             if goal and parsed["action"] == "release":
                 if not accepted_draft or "delivery" in attempt or i != len(history)-1:
                     return False
+            elif goal and parsed["action"] == "restore":
+                if i or audit["target"] != "sft" or "delivery" in attempt or len(history) < 2:
+                    return False
             elif paired and accepted_draft:
                 delivery = attempt["delivery"]
                 visible = formal_answer_record(attempt["payload"])
@@ -571,7 +577,16 @@ def guided_release_valid(row, payload, config):
                         or previous[position]["role"] != "assistant" or current[position]["role"] != "assistant"
                         or previous[:position] != current[:position] or previous[position+1:] != current[position+1:]):
                     return False
-                if ("passage" in earlier["hint"] or "passage_edit" in earlier.get("revision", {})) and (
+                if goal and earlier["observation"]["action"] == "restore":
+                    decision = earlier["observation"]
+                    hint = {"turn": len(answer_positions(previous)), "index": len(previous)-1,
+                            "restore": decision["raw_response"]["restore"]}
+                    restored = restore_reading_draft(archive["record"], previous[position], decision)
+                    if (not restored or earlier["hint"] != hint
+                            or restored["passage_edit"] != earlier["revision"]["passage_edit"]
+                            or restored["passage_edit"]["after"] != digest(current[position])):
+                        return False
+                elif ("passage" in earlier["hint"] or "passage_edit" in earlier.get("revision", {})) and (
                         not _matches_passage_receipt(earlier, previous[position], current[position])):
                     return False
         return True

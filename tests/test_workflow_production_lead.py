@@ -1316,19 +1316,32 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                 demos = [m for m in messages if m.get("tool_calls")]
                 assert [m["tool_calls"][0]["id"] for m in demos] == [
                     m["tool_call_id"] for m in messages if m["role"] == "tool"]
-                assert demos and all(m["tool_calls"][0]["function"]["name"] == name for m in demos)
+                demonstrated = {m["tool_calls"][0]["function"]["name"] for m in demos}
+                if writer == "adaptive":
+                    assert demonstrated == {"write_reading", "finish_reading"}
+                    assert "独立成稿" not in str(messages) and "第二次提交完整解答" not in str(tools)
+                    assert "finish_reading" in messages[0]["content"]
+                else:
+                    assert demonstrated == {name}
             if len(turns) == 2:
                 retry = json.loads(messages[-1]["content"])
                 assert retry["issue"] == issue and "<q>" in retry["message"]
             args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
+        elif writer == "adaptive" and len(turns) == 4:
+            receipt = json.loads(messages[-1]["content"])
+            assert receipt["changed"] == ["R2", "A1"]
+            assert receipt["draft"]["A1"] == "两卷一共十米，五卷也是。"
+            assert "五米加五米" in receipt["draft"]["R2"]
+            args = {"reader_check": "后半句和算式不相容。", "edits": [
+                {"target": "A1", "action": "replace", "text": "两卷一共十米。"}]}
         elif writer == "adaptive":
             receipt = json.loads(messages[-1]["content"])
             assert receipt["draft"] == {"R1": "我先抓住单位。", "R2": "<q>每卷五米。</q>", "A1": "初稿十米。"}
             assert name == receipt["next_submission"] == "finish_reading"
             args = {"reader_check": "试读发现缺少算式。", "edits": [
                 {"target": "R2", "action": "append", "text": "两卷合计五米加五米，得到十米。"},
-                {"target": "A1", "action": "replace", "text": "两卷一共十米。"},
+                {"target": "A1", "action": "replace", "text": "两卷一共十米，五卷也是。"},
             ]}
         elif writer == "independent":
             assert [m["role"] for m in messages[-3:]] == ["user", "assistant", "tool"]
@@ -1369,7 +1382,7 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     monkeypatch.delenv("DATAFORGE_READING_WRITER")
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
-    assert turns == ["write_reading"] * 2 + ["finish_reading" if writer == "adaptive" else "write_reading"]
+    assert turns == ["write_reading"] * 2 + (["finish_reading"] * 2 if writer == "adaptive" else ["write_reading"])
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
     if options:
@@ -1382,10 +1395,14 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert audit["practice_sha256"] and "example_0" not in str(row["messages"]) + str(reviews)
     quote = visible if writer == "adaptive" else "每卷五米"
     if writer == "adaptive":
-        assert audit["turns"][-1]["reader_check"] == "试读发现缺少算式。"
-        assert "试读发现" not in str(reviews) + str(row["messages"])
+        assert audit["turns"][-2]["reader_check"] == "试读发现缺少算式。"
+        assert audit["turns"][-1]["reader_check"] == "后半句和算式不相容。"
+        assert audit["draft_changes"]["A1"] == dict(field="answer", before="初稿十米。",
+                                                      after="两卷一共十米。", start=0, end=7)
+        assert "试读发现" not in str(reviews) + str(row["messages"]) and "五卷" not in str(row["messages"])
     assert audit["turns"][-1]["excerpts"][f"<q>{quote}</q>"] == {"start": 0, "end": len(quote), "text": quote}
-    assert [turn["phase"] for turn in audit["turns"]] == ["draft", "draft", "finish"]
+    phases = ["draft", "draft", "finish"] + (["verify"] if writer == "adaptive" else [])
+    assert [turn["phase"] for turn in audit["turns"]] == phases
     assert audit["draft"]["reasoning"] == "我先抓住单位。每卷五米。"
     assert row["guided_review"]["attempts"][0]["observation"]["response_details"]["reading_review_version"] == 2
     assert audit["turns"][0]["issue"] == issue
@@ -1405,8 +1422,8 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
         assert discovery[-1]["tool_call_id"] == "2"
         assert "附带笔记" not in str(row["messages"]) + str(reviews)
     else:
-        assert "handoff" not in audit and session["messages"][-1]["tool_call_id"] == "2"
-    assert session["reading_submission"]["tool_calls"][0]["id"] == "3"
+        assert "handoff" not in audit and session["messages"][-1]["tool_call_id"] == str(len(turns) - 1)
+    assert session["reading_submission"]["tool_calls"][0]["id"] == str(len(turns))
     prefix = "我先抓住单位。每卷五米。" if writer == "adaptive" else "标注为“每卷五米”，"
     assert row["messages"][-1]["reasoning_content"] == prefix + "两卷合计五米加五米，得到十米。"
     assert row["messages"][-1]["content"] == "两卷一共十米。"
@@ -1520,6 +1537,10 @@ def test_reading_author_keeps_finished_table_while_adding_the_missing_citation(m
                 args = {"reasoning": "按小时统计。", "answer": "整理成表。"}
             elif key[-1] == 1:
                 args = {"reader_check": "尚未成表。", "edits": [{"target": "A1", "action": "replace", "text": table}]}
+            elif key[-1] == 3:
+                receipt = json.loads(messages[-1]["content"])
+                assert receipt["draft"]["A1"] == table
+                args = {"reader_check": "表格和引文一致。", "edits": []}
             else:
                 receipt = json.loads(messages[-1]["content"])
                 assert receipt["issue"] == "reading_unreferenced_reasoning"
@@ -1533,6 +1554,8 @@ def test_reading_author_keeps_finished_table_while_adding_the_missing_citation(m
     pair, _, audit = compose_reading(Author(), "id", {}, "", source, policy)
     assert pair == {"reasoning": "按小时统计。每小时通过五人。", "answer": table}
     assert audit["draft"]["answer"] == "整理成表。"
+    assert audit["draft_changes"]["A1"]["before"] == "整理成表。"
+    assert audit["draft_changes"]["A1"]["after"] == table
     assert audit["turns"][1]["pending_sha256"] == audit["turns"][2]["base_sha256"]
 
 

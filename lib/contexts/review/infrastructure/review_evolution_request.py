@@ -71,6 +71,7 @@ def request_guided_review(runtime, key, role, payload, practice):
     tracking = goal and practice.get("issue_tracking") == 1
     reading = tracking and payload.get("reading_review_version") == 2
     linked = reading and payload.get("linked_reading_repair") == 1
+    draft_changes = payload.get("draft_changes", {})
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
 
     def parse(raw):
@@ -81,6 +82,8 @@ def request_guided_review(runtime, key, role, payload, practice):
             raise ValueError("invalid_reading_impact")
         if goal and not linked and any("also_repair" in patch for patch in raw["correction"]):
             raise ValueError("unexpected_linked_repair")
+        if "restore" in raw and (not draft_changes or any(ref not in draft_changes for ref in raw["restore"])):
+            raise ValueError("unknown_draft_change")
         if linked and raw["action"] == "repair":
             from ..domain.revision_issues import linked_selections
             linked_selections(payload["candidate"]["turns"], raw["correction"][0])
@@ -88,7 +91,8 @@ def request_guided_review(runtime, key, role, payload, practice):
 
     schema = (goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
                                  linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
-                                 reading_edit_refs=linked and payload.get("reading_edit_refs") == 1)
+                                 reading_edit_refs=linked and payload.get("reading_edit_refs") == 1,
+                                 draft_changes=draft_changes)
               if goal else guided_schema(payload["candidate"]["turns"]))
     if linked and payload.get("reading_focus") == 1:
         fields = schema["properties"]

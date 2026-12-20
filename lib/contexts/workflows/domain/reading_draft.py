@@ -1,4 +1,6 @@
 """Apply an author's sparse edits to a marked draft before rendering quotations."""
+import re
+
 from lib.contexts.review.contracts import review_fragments
 
 from .authored_submission import strict_tool_schema
@@ -34,7 +36,7 @@ def draft_fragments(marked):
     return parts
 
 
-def revise_draft(parts, edits):
+def edit_fragments(parts, edits):
     """Resolve every selection against the same draft. A rejected proposal changes nothing."""
     changes = {}
     for edit in edits:
@@ -51,5 +53,36 @@ def revise_draft(parts, edits):
             changes[key] = original[:end] + text + original[end:]
         else:
             changes[key] = original[:start] + text.strip() + original[end:]
-    return {field: "".join(changes.get(k, v) for k, v in parts.items() if k.startswith(prefix))
+    return {**parts, **changes}
+
+
+def join_fragments(parts):
+    return {field: "".join(v for k, v in parts.items() if k.startswith(prefix))
             for field, prefix in (("reasoning", "R"), ("answer", "A"))}
+
+
+def revise_draft(parts, edits):
+    return join_fragments(edit_fragments(parts, edits))
+
+
+def visible_fragments(parts, excerpts):
+    """Project the already authenticated spellings, retaining the original edit boundaries."""
+    def expand(match):
+        return excerpts[match[0]]["text"]
+    return {k: re.sub(r"<q>.*?</q>", expand, v, flags=re.S) for k, v in parts.items()}
+
+
+def draft_changes(original, current, pair):
+    """Address changed passages in the final, unmarked teaching text, even after multiple edits."""
+    if join_fragments(current) != pair:
+        raise ValueError("reading_fragment_mismatch")
+    changes = {}
+    offsets = {"reasoning": 0, "answer": 0}
+    for key, after in current.items():
+        field = "reasoning" if key.startswith("R") else "answer"
+        start = offsets[field]
+        offsets[field] += len(after)
+        if original[key] != after:
+            changes[key] = {"field": field, "before": original[key], "after": after,
+                            "start": start, "end": offsets[field]}
+    return changes

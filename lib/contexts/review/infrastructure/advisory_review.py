@@ -63,6 +63,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     examples = (runtime.recipe.get("native_review_examples") if evolving else
                 runtime.recipe.get("dialogue_review_examples") if target == "multiturn" else None)
     dialogue_tool = pair_tool = False
+    draft_changes = None
     if ((not guided and target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
             or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
         tools_enabled = uses_review_tools(runtime.client(role, stage="review"))
@@ -125,6 +126,14 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["reading_edit_refs"] = 1
                     examples["reading_edit_refs"] = 1
                     examples["system"] = editor["review"]
+                    if (not prior_attempts and editor.get("draft_review")
+                            and reading.get("draft_editor", {}).get("version") == 4):
+                        from ..domain.reading_restore import reading_draft_changes
+                        if draft_changes := reading_draft_changes(row, candidate["messages"][-1]):
+                            payload["draft_changes"] = {
+                                ref: {"before": change["before"], "after": change["after"]}
+                                for ref, change in draft_changes.items()}
+                            examples["system"] += "\n" + editor["draft_review"]
                 if examples["pairs"] and not guided.get("custom"):
                     examples["pairs"] = editor["practice"]
                     if editor.get("editor_lesson"):
@@ -177,6 +186,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
+    if draft_changes:
+        identity["draft_changes_sha256"] = digest(draft_changes)
     if examples:
         identity["review_examples"] = examples
     if goal and not delivery and goal.get("verify_decision"):
@@ -245,6 +256,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 details["reading_editor_version"] = 2
             if payload.get("linked_reading_repair") == 1:
                 details["linked_reading_repair"] = 1
+            if draft_changes:
+                details["draft_changes_sha256"] = identity["draft_changes_sha256"]
         checkpoint = {"stage": runtime.stage, "key": deepcopy(key),
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}

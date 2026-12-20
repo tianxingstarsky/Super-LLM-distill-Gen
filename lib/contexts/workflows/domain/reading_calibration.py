@@ -122,7 +122,7 @@ def _decisions(rows, *, seed=None):
                 raise ValueError("reading_calibration_conversation_mismatch")
         users = [m["content"] for m in first["payload"]["messages"] if m["role"] == "user"]
         action = observed.get("action") if observed.get("status") == "observed" else None
-        decision = {"release": "PASS", "repair": "REVISE_TEACHER"}.get(action)
+        decision = {"release": "PASS", "repair": "REVISE_TEACHER", "restore": "REVISE_TEACHER"}.get(action)
         # Quarantine, abstention and a tool failure do not establish that the defect was found.
         exported = row["status"] == "eligible" and audit["stop"] == "accepted"
         yield digest, dialogue_digest(users), decision, row if exported else None

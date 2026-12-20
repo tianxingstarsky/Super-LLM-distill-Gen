@@ -14,7 +14,8 @@ from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
-    READING_DRAFT_EDIT_V3, READING_EDIT_TRANSFER_V1, READING_WRITER_V3, READING_WRITER_TOOL_V2,
+    READING_COMPOSITION_V11, READING_DRAFT_EDIT_V4, READING_DRAFT_TOOL_V1, READING_EDIT_PRACTICE_V1,
+    READING_EDIT_TRANSFER_V1, READING_WRITER_V3, READING_WRITER_TOOL_V2,
 )
 from lib.prompts.workflow_goal_director import GOAL_DIRECTOR_V3, GOAL_DIRECTOR_V4
 from lib.prompts.workflow_goal_review import (
@@ -23,7 +24,7 @@ from lib.prompts.workflow_goal_review import (
     READING_AUTHOR_OBSERVATION_V1, READING_SCOPE_RETURN_V1, READING_WATCH_SUBJECT_V1, SOURCE_WORKING_COPY_V2,
     VERIFY_LEAD_V2, VERIFY_READING_V1,
     CONFIRM_RELATED_QUOTE_V1, reading_review_practice_v6,
-    READING_COMPOSITION_REVIEW_V10, READING_EDITOR_LESSON_V4, reading_review_practice_v7,
+    READING_COMPOSITION_REVIEW_V10, READING_DRAFT_REVIEW_V1, READING_EDITOR_LESSON_V4, reading_review_practice_v7,
 )
 
 
@@ -105,19 +106,22 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 reading["independent_writer"] = {"version": 3, "instruction": READING_WRITER_V3,
                                                  "tool_text": dict(READING_WRITER_TOOL_V2)}
             elif writer == "adaptive":
-                text = READING_DRAFT_EDIT_V3
-                reading["quote_version"] = 3
-                reading["draft_editor"] = {"version": 3, "tool": draft_edit_tool(text),
-                                           **{key: text[key] for key in ("message", "retry", "uncited", "pending")}}
+                text = READING_DRAFT_EDIT_V4
+                reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
+                               draft_feedback=text["message"], quote_version=3)
+                reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
+                reading["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),
+                                           **{key: text[key] for key in ("message", "retry", "uncited", "pending", "verify")}}
             elif writer != "continue":
                 raise ValueError("invalid_reading_writer")
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:
                 reading["answer_rules"] = READING_ANSWER_RULES_V1
             if (recipe.get("native_answer_examples_version") == 4
                     and "sft" in recipe["native_answer_example_stages"]):
+                exercises = READING_EDIT_PRACTICE_V1 if writer == "adaptive" else READING_WORKSHOP_V2
                 reading["author_practice"] = {
                     "opening": READING_WORKSHOP_OPENING_V1,
-                    "turns": [*reading_workshop(READING_WORKSHOP_V2, reading),
+                    "turns": [*reading_workshop(exercises, reading),
                               {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
                 }
                 if writer == "independent":
