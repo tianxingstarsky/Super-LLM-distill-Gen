@@ -67,6 +67,30 @@ def test_quote_receipt_keeps_a_whole_caption_and_decodes_one_xml_layer_only_when
         reading_replacement(marker, ambiguous, dict(receipt, source_sha256=dialogue_digest(ambiguous)))
 
 
+def test_reading_quote_recovers_only_the_original_continuous_lines():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+
+    sentence = "On CPU, InferSent is about 65% faster than\r\nSBERT."
+    marker = "<q>On CPU, InferSent is about 65% faster than SBERT.</q>"
+
+    def read(text, reference=marker, version=4):
+        return reading_replacement(reference, text, dict(inline_quotes=1, quote_version=version,
+                                                          source_sha256=dialogue_digest(text)))
+
+    assert read("Table 7\n" + sentence) == sentence
+    with pytest.raises(ValueError, match="reading_missing_anchor"):
+        read(sentence, version=3)
+    with pytest.raises(ValueError, match="reading_ambiguous_anchor"):
+        read(sentence + "\n" + sentence.replace("\r\n", "\n"))
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        read(sentence, marker.replace("SBERT.", "SBERT"))
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        read(sentence.replace("\r\n", "\n\n"), marker.replace("than ", "than  "))
+    with pytest.raises(ValueError, match="reading_missing_anchor"):
+        read(sentence, marker.replace("65%", "56%"))
+
+
 def test_reading_table_refers_back_to_a_complete_number_in_an_already_quoted_row():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement

@@ -115,7 +115,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             elif writer == "adaptive":
                 text = READING_DRAFT_EDIT_V4
                 reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
-                               draft_feedback=text["message"], quote_version=3)
+                               draft_feedback=text["message"], quote_version=4)
                 if not reading["reference_editor"].get("commands"):
                     reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
                 else:

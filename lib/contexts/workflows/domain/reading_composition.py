@@ -280,6 +280,21 @@ def _source_spelling(phrase, passage):
     return passage[start:start + len(plain)]
 
 
+def _restore_line_breaks(phrase, passage):
+    """Find a continuous quote whose line breaks were typed as single spaces."""
+    if phrase in passage or " " not in phrase or "\n" not in passage:
+        return phrase
+    # Only a space may stand for an LF or CRLF. Preserve punctuation, column
+    # spacing, word breaks and the original offsets for the existing span checks.
+    pattern = re.compile(r"(?: |\r?\n)".join(re.escape(word) for word in phrase.split(" ")))
+    match = pattern.search(passage)
+    if not match:
+        return phrase
+    if pattern.search(passage, match.start() + 1):
+        raise ReadingQuoteConflict(f"<q>{phrase}</q>", [])
+    return match.group()
+
+
 def _quoted_integer(passage, phrase, evidence):
     """Confirm a repeated digit string only as a unique whole value in a row already quoted."""
     if not phrase.isdecimal():
@@ -312,6 +327,8 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=
         phrase = body[opening.end():tag.start()]
         if quote_version >= 2:
             phrase = _source_spelling(phrase, passage)
+        if quote_version >= 4:
+            phrase = _restore_line_breaks(phrase, passage)
         try:
             span = _locate(passage, {"start": phrase, "end": ""}, catalog=catalog)
         except ReadingQuoteConflict:
