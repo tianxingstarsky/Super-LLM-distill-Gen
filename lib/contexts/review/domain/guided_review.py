@@ -13,7 +13,7 @@ from lib.prompts.answer_delivery import (
 )
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
-from .reading_restore import restore_reading_draft
+from .reading_restore import restore_reading_draft, undo_editor_revision
 from .revision_issues import linked_quote_confirmation, linked_selections, unchecked_reading_issues
 from lib.prompts.workflow_guided_review import (
     GRADED_ADMISSION_V1, GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
@@ -131,11 +131,22 @@ def parse_guided_submission(raw, *, goal=False):
     if type(focus["turn"]) is not int or focus["turn"] < 0 or any(
             not isinstance(focus[k], str) or "\x00" in focus[k] for k in _FIELDS[1:]):
         raise ValueError("invalid_guided_focus")
-    if not isinstance(raw["checks"], list):
+    checks = _parse_checks(raw["checks"])
+    parsed = parse_review_evolution_submission({k: v for k, v in raw.items() if k not in focus and k != "checks"})
+    return {**parsed, "focus": focus, "checks": checks}
+
+
+def parse_editor_submission(raw):
+    from .reading_commands import editor_assessment
+    return editor_assessment(raw, _parse_checks(raw["checks"]))
+
+
+def _parse_checks(items):
+    if not isinstance(items, list):
         raise ValueError("invalid_guided_checks")
     checks = []
     fields = {"premise", "inference", "claim", "test"}
-    for item in raw["checks"]:
+    for item in items:
         if (not isinstance(item, dict) or set(item) - {"turn", "request"} != fields
                 or any(text_issue(item[k]) for k in fields)):
             raise ValueError("invalid_guided_checks")
@@ -151,12 +162,16 @@ def parse_guided_submission(raw, *, goal=False):
         if "turn" in item and (type(item["turn"]) is not int or item["turn"] != turn):
             raise ValueError("contradictory_guided_turn")
         checks.append({**item, "turn": turn})
-    parsed = parse_review_evolution_submission({k: v for k, v in raw.items() if k not in focus and k != "checks"})
-    return {**parsed, "focus": focus, "checks": checks}
+    return checks
 
 
 def admission_grade(check, config):
     """Interpret one reviewer vote. Grounding, issue tracking and final delivery still apply."""
+    if "editor_command" in check:
+        if (config.get("reading_admission_version") == 1 and check["editor_command"] == "admit"
+                and check["keep"] and check["grade"] in ("S", "A", "B")):
+            return check["grade"]
+        return None
     scores = check["scores"]
     threshold = config["score_threshold"]
     if accepted(check) and min(scores.values()) / 5 >= threshold:
@@ -188,6 +203,8 @@ def decision_conflict(assessment, config, payload):
     if not verdict["keep"]:
         return None
     if not admission_grade(verdict, config):
+        if "editor_command" in verdict:
+            return {"action": assessment["action"], "issue": "explicit_admission_required"}
         # Report the actual conflict rather than echoing the whole assessment.
         minimum = max(4, ceil(5 * config["score_threshold"]))
         return {"action": assessment["action"], "minimum_per_dimension": minimum,
@@ -541,6 +558,12 @@ def _matches_passage_receipt(attempt, before, after):
     return bool(focus["retain"].strip()) and replay == after
 
 
+def review_score(verdict):
+    if not verdict or "editor_command" in verdict:
+        return None
+    return min(verdict["scores"].values()) / 5
+
+
 def guided_release_valid(row, payload, config):
     """An export must agree with the final inspected body and the full correction history."""
     try:
@@ -557,7 +580,7 @@ def guided_release_valid(row, payload, config):
                 or receipt["mode"] != "auto" or receipt["node"] != "review" or receipt["assessment"] != "guided_review"
                 or receipt["observation_sha256"] != digest(observed)
                 or receipt["review_status"] != ("accepted_with_caveat" if grade == "B" else "accepted")
-                or receipt["score"] != min(observed["verdict"]["scores"].values()) / 5
+                or receipt["score"] != review_score(observed["verdict"])
                 or receipt["candidate_sha256"] != digest(payload) or receipt["config_sha256"] != digest(config)
                 or audit["archive_sha256"] != digest(archive) or not 1 <= len(history) <= config["guided_rounds"] + 1
                 or receipt["attempts"] != len(history) - 1 or audit["target"] not in ("sft", "multiturn")
@@ -591,7 +614,19 @@ def guided_release_valid(row, payload, config):
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
             goal = config.get("goal_review") == 1
-            parsed = parse_guided_submission(obs["raw_response"], goal=goal)
+            if (config.get("reading_admission_version") == 1 and audit["target"] == "sft"
+                    and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading"):
+                from .reading_commands import matches_editor_call
+                turns = review_document(attempt["payload"]["messages"])
+                restore = ["previous"] if i else (
+                    (archive["record"].get("native_generation") or {}).get("reading_composition") or {}
+                ).get("draft_changes", {})
+                if not matches_editor_call(obs["raw_response"], obs["response_details"], turns,
+                                           guided_schema(turns)["properties"]["checks"], restore):
+                    return False
+                parsed = parse_editor_submission(obs["raw_response"])
+            else:
+                parsed = parse_guided_submission(obs["raw_response"], goal=goal)
             if (obs["status"] != "observed" or obs["checkpoint"]["response_sha256"] != digest(obs["raw_response"])
                     or obs["checkpoint"]["candidate_sha256"] != digest(attempt["payload"])
                     or any(obs[k] != v for k, v in parsed.items())):
@@ -603,7 +638,8 @@ def guided_release_valid(row, payload, config):
                 if not accepted_draft or "delivery" in attempt or i != len(history)-1:
                     return False
             elif goal and parsed["action"] == "restore":
-                if i or audit["target"] != "sft" or "delivery" in attempt or len(history) < 2:
+                if ((i and obs["raw_response"].get("command") != "rollback") or audit["target"] != "sft"
+                        or "delivery" in attempt or i == len(history) - 1):
                     return False
             elif paired and accepted_draft:
                 delivery = attempt["delivery"]
@@ -643,12 +679,14 @@ def guided_release_valid(row, payload, config):
                     decision = earlier["observation"]
                     hint = {"turn": len(answer_positions(previous)), "index": len(previous)-1,
                             "restore": decision["raw_response"]["restore"]}
-                    restored = restore_reading_draft(archive["record"], previous[position], decision)
+                    restored = (undo_editor_revision(history[i-2], previous[position], decision) if i > 1
+                                else restore_reading_draft(archive["record"], previous[position], decision))
                     if (not restored or earlier["hint"] != hint
                             or restored["passage_edit"] != earlier["revision"]["passage_edit"]
                             or restored["passage_edit"]["after"] != digest(current[position])):
                         return False
-                elif ("passage" in earlier["hint"] or "passage_edit" in earlier.get("revision", {})) and (
+                elif ("editor_command" in parsed["verdict"] or "passage" in earlier["hint"]
+                      or "passage_edit" in earlier.get("revision", {})) and (
                         not _matches_passage_receipt(earlier, previous[position], current[position])):
                     return False
         return True

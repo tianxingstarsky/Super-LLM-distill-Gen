@@ -46,8 +46,15 @@ class ReadingInvestigation:
         self.python = python
         self.checkpoint = checkpoint
         self.check_cancel = check_cancel
+        self.lessons = []
         self.schemas = {t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                         for t in self.tools}
+
+    def enable_editor(self, tools, payload):
+        self.tools = [*self.tools, *tools]
+        self.schemas.update({t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
+                             for t in tools})
+        self.editor_payload = payload
 
     def establish_basis(self, payload, ask):
         """Start from a positive projection. No candidate, schema refs, coaching or old verdicts."""
@@ -139,6 +146,21 @@ class ReadingInvestigation:
         if not self.schemas[name].is_valid(args):
             return _encode({"ok": False, "issue": "Invalid arguments", "expected": self.schemas[name].schema})
 
+        if name == "compare_revision":
+            revisions = self.editor_payload.get("prior_revisions")
+            if revisions:
+                prior = revisions[-1]
+                return _encode({"before": prior["draft"], "after": self.editor_payload["candidate"]["turns"],
+                                "edit": prior.get("applied_edit"), "author": prior.get("author_observation")})
+            return _encode({"draft_changes": self.editor_payload.get("draft_changes", {})})
+        if name == "learn":
+            lesson = args["lesson"].strip()
+            if not lesson or "\x00" in lesson:
+                return _encode({"ok": False, "issue": "empty_lesson"})
+            if lesson not in self.lessons:
+                self.lessons.append(lesson)
+            return _encode({"status": "proposed", "adopted": False})
+
         def execute():
             if name == "search_source":
                 return self.source.search(**args)
@@ -158,8 +180,9 @@ class ReadingInvestigation:
 
     def consult(self, messages, decision, request, capture):
         """Pair every call before the next turn. Never treat an observation as a verdict."""
+        actions = decision if isinstance(decision, list) else [decision]
         while self.remaining:
-            response = request(messages, [decision, *self.tools])
+            response = request(messages, [*actions, *self.tools])
             assistant = response["assistant"]
             calls = assistant.get("tool_calls", [])
             if not any(c["function"]["name"] in self.schemas for c in calls):
@@ -170,4 +193,4 @@ class ReadingInvestigation:
                        for call in calls]
             messages = [*messages, assistant, *replies]
             capture(messages[:-1], messages[-1])
-        return messages, request(messages, [decision])
+        return messages, request(messages, actions)

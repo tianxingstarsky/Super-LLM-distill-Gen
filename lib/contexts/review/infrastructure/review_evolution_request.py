@@ -12,6 +12,7 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
+from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids
 from ..domain.preference_comparison import comparison_submission_schema
 
@@ -66,6 +67,9 @@ def request_answer_delivery(runtime, key, role, payload, practice):
 
 
 def request_guided_review(runtime, key, role, payload, practice, *, investigation=None):
+    if practice.get("editor_commands"):
+        from .reading_editor import request_reading_decision
+        return request_reading_decision(runtime, key, role, _reading_wire(payload), practice, investigation)
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
     tracking = goal and practice.get("issue_tracking") == 1
@@ -318,31 +322,6 @@ def _restore_watch_references(turn, *, shared_history=False):
     if watch == items:
         return turn
     return {**raw, "watch": watch}, {**details, "original_submission": raw}, assistant
-
-
-def _reading_premises(checks, document):
-    """Project a joint citation into the single-ID contract, preserving every premise and the joint test."""
-    if len(document) != 1 or not isinstance(checks, list):
-        return checks, []
-    user = document[0]["user"]
-    expanded, groups = [], []
-    for index, check in enumerate(checks):
-        if (not isinstance(check, dict) or not isinstance(check.get("premise"), str)
-                or not isinstance(check.get("claim"), str) or check["claim"] not in document[0]["answer"]
-                or not isinstance(check.get("inference"), str) or check["inference"] not in document[0]["reasoning"]):
-            # Completion refers to the original check indices. Keep all indices stable on a partial submission.
-            return checks, []
-        premise = check["premise"]
-        if premise not in user:
-            refs = re.split(r"(?:\s*[,、，]\s*|\s+)", premise.strip())
-            if (1 < len(refs) <= len(user) and len(set(refs)) == len(refs)
-                    and all(user.get(ref, "").strip() for ref in refs)):
-                groups.append({"index": index, "premises": refs})
-                expanded.extend({**check, "premise": ref} for ref in refs)
-                continue
-            return checks, []
-        expanded.append(check)
-    return expanded, groups
 
 
 def _resolve_reading_turn(turn, document, *, reading_focus=False):

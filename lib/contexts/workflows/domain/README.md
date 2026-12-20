@@ -1,5 +1,7 @@
 # 工作流规则
 
+`goal_conversation.py` 保留同一目标下已结束稿件的原始角色、检查依据和工具往来。跨稿件重放仅隐藏 `learn` 中未采用的提案。已确认的跨任务经验通过下次运行的 `goal_coaching` 载入，训练记录不包含主编对话。
+
 新阅读任务的 `answer_block_omission` 允许作者有理由地撤掉越出要求的整段附注。原稿中选区必须唯一、连续、全部属于正式答案，撤掉后仍有正文。收据重放同样核对理由、各选区与前后内容，不能借此删除推导或整份回答。旧任务沿用冻结的编辑能力。验证见 `tests/test_passage_revision.py`。
 
 `reading_calibration.compare_reading_reviews` 用首次受审的完整消息摘要配对同稿评审。独立标注须覆盖每份首稿，工具错误不算发现了内容错误。`exported` 记录本组状态为 `eligible` 且评审已接受的首稿编号，实际打包情况需核对产物清单。

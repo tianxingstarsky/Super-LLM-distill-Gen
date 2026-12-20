@@ -127,7 +127,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     payload["reading_edit_refs"] = 1
                     examples["reading_edit_refs"] = 1
                     examples["system"] = editor["review"]
-                    if editor.get("direct_edit") == 1:
+                    if editor.get("commands") == 1:
+                        examples.pop("admission", None)
+                    elif editor.get("direct_edit") == 1:
                         examples["direct_edit"] = 1
                         examples["admission"] = {"instruction": editor["grading"]}
                     policy = editor.get("investigation") or {}
@@ -203,6 +205,12 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
+    if (guided and not delivery and target == "sft" and runtime.recipe["review_repair"].get("reading_admission_version")
+            and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading"):
+        if not investigation or editor.get("commands") != 1:
+            return {"status": "invalid", "error": "reading_editor_tools_required"}
+        examples["editor_commands"] = editor
+        payload["submission_contract"] = "reading_editor_v1"
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}

@@ -204,6 +204,10 @@ def _reading_history(exchange):
         message.pop("reasoning_content", None)
         for call in message.get("tool_calls") or ():
             function = call["function"]
+            if function["name"] == "learn":
+                # Retain the call and its paired receipt, not an unadopted lesson.
+                function["arguments"] = _encode({"lesson": "[pending]"})
+                continue
             if function["name"] != "submit_guided_review":
                 continue
             try:

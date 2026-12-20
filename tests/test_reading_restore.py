@@ -228,3 +228,51 @@ def test_lead_consults_source_and_python_in_place_before_deciding(edited_reading
     assert sent[-3]["tool_calls"][0]["id"] == sent[-2]["tool_call_id"]
     assert len(ids) == len(set(ids))
     assert observation["raw_response"] == decision and calls == [code]
+
+@pytest.mark.parametrize("decision", ["A", "B", "hold", "rollback"])
+def test_editor_owns_admission_after_local_edit(edited_reading, monkeypatch, decision):
+    port, first, _, author = edited_reading
+    cfg = port.recipe["review_repair"]
+    cfg.update(admission_version=1, reading_admission_version=1, score_threshold=1.0)
+    port.recipe["guided_review"]["admission"] = {"version": 1}
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    reason = "注意到风险并不等于事故必然发生。"
+    fixed = "带电检查可能造成损坏。"
+    plan = [("edit_passage", dict(anchor="U1.1, U1.2", defect="R1.3", retain="R1.2", replacement=fixed, reason=reason))]
+    if decision == "rollback":
+        plan.append(("rollback", dict(restore=["previous"], reason="撤回未经确认的改动。")))
+    if decision in ("hold", "rollback"):
+        plan.append(("hold", dict(reason="原文没有提供事故概率。")))
+    else:
+        plan.extend([("compare_revision", {}), ("learn", dict(lesson="区分操作要求和事故概率。")),
+                     ("admit", dict(grade=decision, reason=reason, checks=[
+                         dict(premise="U1.1, U1.2", inference="R1.3", claim="A1.1", test=reason)]))])
+
+    def issue(key, role, messages, tools, **kwargs):
+        assert plan, messages[-1]
+        name, args = plan.pop(0)
+        offered = {t["function"]["name"] for t in tools}
+        assert name in offered and "submit_guided_review" not in offered
+        assert kwargs["require_tool"]
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "edit_" + name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}
+
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda _: SimpleNamespace(prepared_tool_turn=issue))
+    count = len(author.calls)
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not plan and len(author.calls) == count
+    receipt = final["review_repair"]
+    assert receipt["score"] is None
+    if decision in ("hold", "rollback"):
+        assert final["status"] == "quarantined" and "grade" not in receipt
+        if decision == "rollback":
+            assert final["messages"] == first["messages"]
+        return
+    assert final["messages"][-1]["reasoning_content"].endswith(fixed)
+    assert [c["premise"] for c in final["review_observation"]["checks"]] == ["U1.1", "U1.2"]
+    assert receipt["grade"] == decision and "scores" not in receipt["verdict"]
+    assert final["review_observation"]["memory_proposal"]["status"] == "proposed"
+    assert guided_release_valid(final, port.payload("sft", final), cfg)
+    receipt["grade"] = "S"
+    assert not guided_release_valid(final, port.payload("sft", final), cfg)

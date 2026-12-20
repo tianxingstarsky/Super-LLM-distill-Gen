@@ -13,7 +13,7 @@ def validate_review_repair(value):
     if value is None:
         return None
     options = ("native_regeneration", "reference_sources", "guided_rounds", "paired_answers", "goal_review",
-               "admission_version")
+               "admission_version", "reading_admission_version")
     if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", *options}
             or value.get("mode", "auto") not in {"auto", "human"}):
         raise ValueError("invalid_review_repair")
@@ -27,6 +27,10 @@ def validate_review_repair(value):
     if "admission_version" in value and (type(value["admission_version"]) is not int
             or value["admission_version"] != 1 or value.get("paired_answers") is not True):
         raise ValueError("invalid_guided_admission")
+    if "reading_admission_version" in value and (
+            type(value["reading_admission_version"]) is not int or value["reading_admission_version"] != 1
+            or value.get("admission_version") != 1 or value.get("goal_review") != 1):
+        raise ValueError("invalid_reading_admission")
     if "goal_review" in value and (type(value["goal_review"]) is not int or value["goal_review"] != 1
                                    or value.get("paired_answers") is not True):
         raise ValueError("invalid_goal_review")

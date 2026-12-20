@@ -100,7 +100,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
             graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
-            if graded:
+            if recipe.get("review_repair", {}).get("reading_admission_version") == 1:
+                from lib.prompts.reading_editor import reading_editor_v1
+                reading["reference_editor"] = reading_editor_v1()
+            elif graded:
                 reading["reference_editor"] = graded_reading_editor_v1()
             if reading_author_trial is not None:
                 example = author_edit_example(reading_author_trial, policy["goal"]["conversation"])
@@ -113,7 +116,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 text = READING_DRAFT_EDIT_V4
                 reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
                                draft_feedback=text["message"], quote_version=3)
-                reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
+                if not reading["reference_editor"].get("commands"):
+                    reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
+                else:
+                    reading["reference_editor"]["draft_review"] = "可查看两稿差异，按需撤销编辑。"
                 if not graded:
                     reading["reference_editor"]["investigation"] = reading_investigation_v1()
                 reading["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),

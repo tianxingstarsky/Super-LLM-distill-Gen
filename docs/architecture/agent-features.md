@@ -1,5 +1,18 @@
 # Agent 功能与维护入口
 
+## 阅读问答怎样决定入库
+
+新建 `/goal +cite` 并启用内置分级后，检查配方中的 `review_repair.reading_admission_version=1`。仅对 `document_reading` 的 SFT 稿及其同源投影生效。自定义模板、非阅读任务和已冻结的旧配方沿用各自的协议。模型须支持 Chat 工具。若能力缺失，检查 `reading_editor_tools_required` 和节点模型设置。
+
+| 主编需要做什么 | 可选工具 | 记录在哪里 |
+|---|---|---|
+| 查阅来源、复算或构造反例 | `search_source`、`read_source`、`check_python` | 原对话的工具回执 |
+| 改一处、交给作者联改、比较或撤回 | `edit_passage`、`delegate_revision`、`compare_revision`、`rollback` | `guided_review.attempts` 各版本及选区 |
+| 当前稿可用，或证据不足 | `admit` 明确给出 S、A、B，或 `hold` 暂存 | `review_repair.grade` 及 `verdict.reason`，无数值评分 |
+| 留下可迁移经验 | `learn` | 当前尝试的经验提案，确认采用后供后续任务使用 |
+
+这些能力可以按需组合。交付核查会重放提交与改动，工具记录不进入训练正文。提案未获验证时不自动升为正例。核算质量要把实质误收和可用但高评分别统计，某一档没有样本时无法估算误收率。具体示例见 [主编对话](../../lib/prompts/reading_editor.py)，验证见 [阅读编辑测试](../../tests/test_reading_restore.py)。
+
 [查看生产调度图和决策边界](agent-scheduling.md)
 
 ### 用原文构建阅读问答

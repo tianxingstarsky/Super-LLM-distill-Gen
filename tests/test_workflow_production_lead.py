@@ -1281,7 +1281,6 @@ def test_parallel_reading_calls_cannot_finalize_before_evidence():
                                                    ("<q>五米", "reading_invalid_reference", "independent")])
 def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pair(
         tmp_path, monkeypatch, bad_ref, issue, writer):
-    from lib.contexts.review.contracts import goal_example
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
 
     monkeypatch.setenv("DATAFORGE_READING_TOOL_CHOICE", "required")
@@ -1300,12 +1299,27 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
             if body.get("goal_plan"):
                 return json.dumps({"tasks": [{"index": 1, "question": "两卷有多长？", "lines": [1, 1],
                                               "goal": "计算总长度", "route": "knowledge"}]})
-            if body.get("assessment") == "guided_review":
-                reviews.append(body["candidate"])
-                return json.dumps(goal_example(grade(True)))
+            assert body.get("assessment") != "guided_review"
             return super().chat(messages, **options)
 
+        api_format = "chat"
+        model_info = {"tools": True}
+
+        def tool_turn(self, messages, tools, **options):
+            body = json.loads(messages[-1]["content"])
+            assert body["submission_contract"] == "reading_editor_v1"
+            assert "admit" in {t["function"]["name"] for t in tools}
+            reviews.append(body["candidate"])
+            args = {"grade": "S", "reason": "两卷合计十米。", "checks": [
+                {"premise": "U1.1", "inference": "R1.1", "claim": "A1.1", "test": "每卷五米，两卷共十米。"}]}
+            return {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "admission", "type": "function", "function": {"name": "admit", "arguments": json.dumps(args)}}]}
+
+    submit = CheckpointedReasoningAgent.prepared_tool_turn
+
     def author(self, key, role, messages, tools, **options):
+        if options["model_stage"] == "review":
+            return submit(self, key, role, messages, tools, **options)
         assert role == "generation" and options["model_stage"] == "sft" and options["strict"]
         assert options["require_tool"]
         assert hidden not in str(messages) and visible in str(messages)

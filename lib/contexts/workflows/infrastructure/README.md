@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+`reading_admission_version=1` 的新建阅读配方冻结 `reading_editor_v1` 和多轮示例。主编使用必选工具菜单，具体操作由模型选择。作者写作模式仍独立配置。
+
 `production_lead.freeze_run_options` 按已冻结的入库分级选择阅读主编提示和可用工具。配置 `DATAFORGE_READING_TOOL_CHOICE=required` 时，支持多工具的分级阅读通过 `reasoning_agent_adapter` 单独记录必选工具菜单的请求键。允许直接提交判断，无须先查询。查证使用原文、检索或 Python 时保留配对工具回执。
 
 `CheckpointedLeadReviews.committed_rows` 按生产轮次、目标和行顺序读取已核验的收据。`reading_practice_turn` 复用评审节点绑定、共享并发和严格工具请求检查点。批次复盘使用独立的请求键，结束后恢复原阶段。使用和验证见[领导试用](../application/README.md#用一处改动教领导判断阅读稿)。

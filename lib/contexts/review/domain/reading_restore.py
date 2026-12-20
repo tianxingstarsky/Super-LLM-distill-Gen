@@ -43,6 +43,20 @@ def reading_draft_changes(record, message):
     return changes
 
 
+def undo_editor_revision(attempt, message, observation):
+    """Restore exactly the version before the most recent authenticated local edit."""
+    if (observation["raw_response"].get("command") != "rollback"
+            or observation["raw_response"]["restore"] != ["previous"]):
+        return None
+    change = attempt.get("revision", {}).get("passage_edit") or {}
+    original = attempt["payload"]["messages"][-1]
+    if change.get("after") != digest(message) or change.get("before") != digest(original):
+        return None
+    return {"reasoning": original["reasoning_content"], "answer": original["content"],
+            "passage_edit": {"field": change["field"], "restore": ["previous"],
+                             "before": digest(message), "after": digest(original)}}
+
+
 def restore_reading_draft(record, message, observation):
     """Replay a lead selection against the same manuscript at execution and export."""
     changes = reading_draft_changes(record, message)

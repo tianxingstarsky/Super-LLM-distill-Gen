@@ -1,6 +1,8 @@
 # 审核持久化
 
-分级阅读任务若同时启用 `require_menu=1` 和工具必选，实际请求会让模型从提交和取证工具中任选。检查请求的 `tool_choice` 和配对的工具消息，不能把 `submit_guided_review` 算成检索。单处建议在 `correction[].replacement` 保存。原对话提交漏写理由时，单份修订可复用其明确提供的 guidance。在未开放回退的回合只忽略空的 restore 数组。若 `checks` 被重复序列化，先解一层 JSON 数组再按完整合同校验。原始提交仍在 `original_submission`，不推断评分和动作。
+`advisory_review` 将新建的分级阅读 SFT 交给 `reading_editor.request_reading_decision`。复用模型队列、工具调用与检查点。工具不可用时保留未决状态，可查 `reading_editor_tools_required`。核查实发的 `tool_calls[].function.name` 和对应回执，菜单第一项不代表所选动作。
+
+旧版分级阅读任务若同时启用 `require_menu=1` 和工具必选，实际请求会让模型从提交和取证工具中任选。检查请求的 `tool_choice` 和配对的工具消息，不能把 `submit_guided_review` 算成检索。单处建议在 `correction[].replacement` 保存。原对话提交漏写理由时，单份修订可复用其明确提供的 guidance。在未开放回退的回合只忽略空的 restore 数组。若 `checks` 被重复序列化，先解一层 JSON 数组再按完整合同校验。原始提交仍在 `original_submission`，不推断评分和动作。
 
 阅读领导的查证入口在 `advisory_review.review_once`。当前题源的摘要和冻结策略进入观察标识，全文按需读取。保持用户节选、作者和交付核查各自的证据范围。检索和 Python 结果独立保存检查点，`review_evolution_request` 通过原有模型调度带回配对回执，再按原决定合同处理提交。查证开放时从多工具中自由选择，只剩提交时沿用任务配置的工具选择方式。
 

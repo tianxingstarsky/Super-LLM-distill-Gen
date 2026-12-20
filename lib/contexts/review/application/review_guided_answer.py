@@ -7,10 +7,10 @@ from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
-from ..domain.reading_restore import restore_reading_draft
+from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
     admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
-    draft_was_revised, resolved_author_objection, same_assignment, unchanged_task,
+    draft_was_revised, resolved_author_objection, review_score, same_assignment, unchanged_task,
 )
 
 
@@ -97,13 +97,17 @@ class ReviewGuidedAnswer:
             if observed.get("status") != "observed":
                 stop = "review_" + observed["status"]
                 break
+            if (observed.get("memory_proposal") or {}).get("status") == "proposed" and (
+                    "editor_command" in observed["verdict"]):
+                entry["memory"] = self.port.record_review_memory(target, current, observed)
             if action == "hold":
                 stop = "goal_held"
                 break
             if reassign and not passed and action != "repair":
                 stop = "scope_unresolved"
                 break
-            if (passed or not observed["verdict"]["keep"]) and receipt.get("grade") != "B":
+            if ("editor_command" not in observed["verdict"] and (passed or not observed["verdict"]["keep"])
+                    and receipt.get("grade") != "B"):
                 # Unsupported approval is an audit event, not a positive example.
                 entry["memory"] = self.port.record_review_memory(target, current, observed)
             if passed:
@@ -120,8 +124,9 @@ class ReviewGuidedAnswer:
                 break
             restore = None
             if action == "restore":
-                if target == "sft" and not step:
-                    restore = restore_reading_draft(current, payload["messages"][-1], observed)
+                if target == "sft":
+                    restore = (undo_editor_revision(history[-2], payload["messages"][-1], observed) if step
+                               else restore_reading_draft(current, payload["messages"][-1], observed))
                 if not restore:
                     stop = "reading_draft_change_mismatch"
                     break
@@ -190,7 +195,7 @@ class ReviewGuidedAnswer:
                     continue
                 break
             revised = self.port.payload(target, updated)
-            if digest(revised) in seen:
+            if digest(revised) in seen and not (restore and observed["raw_response"].get("command") == "rollback"):
                 stop = "repeated_body"
                 break
             current, payload = updated, revised
@@ -230,4 +235,4 @@ class ReviewGuidedAnswer:
                 **({"grade": grade} if grade else {}), "assessment": "guided_review",
                 "candidate_sha256": digest(payload), "observation_sha256": digest(observed),
                 "config_sha256": digest(self.config), "history": [],
-                **({"verdict": check, "score": min(check["scores"].values()) / 5} if check else {})}
+                **({"verdict": check, "score": review_score(check)} if check else {})}
