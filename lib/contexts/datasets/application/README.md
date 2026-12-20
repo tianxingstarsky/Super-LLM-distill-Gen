@@ -4,6 +4,14 @@
 
 `service.py` 面向页面提供预览、分布统计、文件和发布操作；`ports.py` 是它消费的存储端口；`trainer_export.py` 协调训练格式转换。
 
+调用 `DatasetApplication.export_without_grade_b(run_id)` 可按需导出训练 ZIP。每个目标按最终
+`eligible` 记录的 `review_repair.grade` 排除 B，保留未评级记录。返回本机路径、大小、摘要和各目标的
+`counts`、`excluded_counts`，同一候选的 SFT 和 CoT 各计入对应目标。小包可用
+`download_without_grade_b(run_id, receipt["sha256"])` 下载。完整包仍用 `bundle(run_id)`。
+
+`training_views.py` 复用原生、TRL 和成对回答的投影合同，将各文件的实际训练行与审核记录逐一对应。
+成对版只对照接受指导评审的子集。验证见 `tests/test_filtered_training_archive.py`。
+
 用例不启动生成，不直接打开 ZIP、SQLite 或模型服务。跨域读取业务含义通过公开合同，具体版本和文件的读取通过注入端口。
 
 `tutor_release.py` 的 `release_examples` 逐条对照教学交付和独立验收记录。默认每道题只能发布一次。工作流明确提供 `geometry_pair` 和 `geometry_variant` 时，同一配对的原题、题号、题图和分区必须一致，图文版与文字版各可发布一次，也可分别暂缓。两版都保留原题及原题图，在提问末尾追加相应的作答要求。文字版无需额外作图，原题本身有图片时仍是读图任务。验证见 `tests/test_tutor_dialogue.py`。

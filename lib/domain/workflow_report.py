@@ -30,7 +30,7 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
     repair = row.get("review_repair")
     if isinstance(repair, dict):
         current = {key: deepcopy(repair[key]) for key in (
-            "mode", "status", "approved", "score", "score_threshold", "reason", "attempts",
+            "mode", "status", "approved", "grade", "score", "score_threshold", "reason", "attempts",
             "candidate_sha256", "verdict", "reviewer", "reviewed_at") if key in repair}
         reviews["human" if repair.get("mode") == "human" else "fact"].append(
             {"field": "review_repair", "evidence": current})
@@ -76,7 +76,9 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
             "qa_type", "answer_policy", "source_line_ranges", "knowledge_mode", "communication_goal") if key in contract}
     record = {key: deepcopy(row[key]) for key in ("id", "status", "reason", "source_id", "source_name") if key in row}
     audit = row.get("guided_review")
-    if isinstance(audit, dict) and audit.get("version") == 1:
+    grade = repair.get("grade") if isinstance(repair, dict) else None
+    if isinstance(audit, dict) and (audit.get("version") == 1 or
+            (audit.get("version") == 2 and grade in ("S", "A", "B") and audit.get("attempts"))):
         # No teacher memory, rejected drafts or internal prompts in a report page.
         iterations = []
         for attempt in audit["attempts"]:
@@ -85,6 +87,8 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
                 "reason": (observed.get("verdict") or {}).get("reason") or observed.get("error"),
                 "checks": deepcopy(observed.get("checks", []))})
         provenance["guided_review"] = {"stop": audit["stop"], "iterations": iterations}
+        if grade:
+            provenance["guided_review"]["grade"] = grade
     # A failed/incomplete candidate can still retain its real question. Empty
     # output is never reconstructed from prior history or provider reasoning.
     if body is None:

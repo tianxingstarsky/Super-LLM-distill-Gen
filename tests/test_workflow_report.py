@@ -120,6 +120,17 @@ def test_paired_export_report_and_rework_identity_keep_the_sealed_original(tmp_p
     assert json.loads((run/'artifacts'/'sft.records.json').read_text(encoding='utf-8')) == [before]
 
 
+def test_published_grade_b_explains_the_caveat_without_marking_a_full_pass(tmp_path):
+    decision = {"status": "observed", "verdict": {"reason": "旁支换算有误，不影响结论。"},
+                "checks": [{"inference": "R1.2", "test": "结论独立成立。"}]}
+    row = cot(review_repair={"mode": "auto", "status": "accepted", "grade": "B"},
+              guided_review={"version": 2, "stop": "accepted", "attempts": [{"observation": decision}]})
+    app, *_ = fixture_run(tmp_path, [row])
+    document = app.html(RID, "cot")
+    assert "B 级 · 推理局部有误" in document and "R1.2" in document and "旁支换算有误" in document
+    assert "终稿复核通过" not in document
+
+
 def test_full_actual_body_and_distinct_current_review_scopes(tmp_path):
     text = "A complete paragraph.\n\n" + "Full reasoning, without clipping. " * 300
     row = cot(reasoning=text, source_context={"text": "PRIVATE_TEACHER_SENTINEL", "source_id": "source-1"},

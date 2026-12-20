@@ -48,6 +48,7 @@ def test_cli_goal_freezes_native_review_and_restores_command(tmp_path, monkeypat
         assert recipe["native_sft_review_evolution_version"] == 1
     assert recipe["review_repair"]["goal_review"] == 1
     assert recipe["review_repair"]["paired_answers"] is True
+    assert recipe["review_repair"]["admission_version"] == recipe["guided_review"]["admission"]["version"] == 1
     assert recipe["guided_review"]["version"] == 2
     values = recipe_to_draft(recipe, "copy", "w", [])["values"]
     assert values["workflow-source-brief:w:文档资料" if target else "workflow-open-brief:w"] == brief

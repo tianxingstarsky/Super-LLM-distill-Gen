@@ -259,7 +259,9 @@ class LeadProgress:
                 counts["repaired"] += int(any(a.get("revision") for a in attempts))
             if focus:
                 episode["reading_attention"] = focus
-        if eligible and (signal := self._trial_signal(row)):
+        if (row.get("review_repair") or {}).get("grade") == "B":
+            episode["grade"] = "B"
+        elif eligible and (signal := self._trial_signal(row)):
             episode["improved"] = signal
         self.recent = [*self.recent[-3:], episode]
         if self.conversation:
@@ -291,7 +293,9 @@ class LeadProgress:
             self._record_decision(target, row, eligible)
         counts["seen"] += 1
         counts["eligible"] += int(eligible)
-        if (receipt.get("status") == "accepted" and row.get("semantic_status") != "not_assessed"
+        if receipt.get("grade") == "B":
+            counts["with_caveat"] = counts.get("with_caveat", 0) + 1
+        elif (receipt.get("status") == "accepted" and row.get("semantic_status") != "not_assessed"
                 or receipt.get("status") == "released_advisory" and status == "accepted"):
             counts["approved"] += 1
             if eligible and receipt.get("attempts"):

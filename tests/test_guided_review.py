@@ -511,6 +511,64 @@ def test_goal_rationale_alias_preserves_submission_and_rejects_conflicts():
         parse_guided_submission(patch, goal=True)
 
 
+def test_goal_admits_local_error_once_without_treating_it_as_an_exemplar(setup_guided, tmp_path):
+    from lib.bootstrap.datasets import write_paired_answer_files
+    from lib.contexts.review.contracts import goal_example, guided_review_summary
+    from lib.contexts.workflows.domain.production_lead import LeadProgress
+    from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+    from lib.prompts.workflow_guided_review import GRADED_ADMISSION_V1
+
+    port, first, grades, author = setup_guided
+    cfg = port.recipe["review_repair"]
+    cfg.update(paired_answers=True, goal_review=1, admission_version=1, score_threshold=.8)
+    freeze_run_options(port.recipe, objective="核实维护流程")
+    port.recipe["guided_review"].update(version=2, admission={"version": 1, "instruction": GRADED_ADMISSION_V1})
+    reasoning = "维护前必须断电。附带估计两小时有一百分钟。"
+    first["messages"][-1].update(content=ANSWER, reasoning_content=reasoning)
+    first["native_generation"]["content_sha256"] = dialogue_digest([reasoning, ANSWER])
+    opinion = grade(True, reasoning_valid=False, reasoning=3, reason="时间换算有误，与断电顺序无关。")
+    opinion["checks"].append(dict(premise="U1.1", inference="R1.2", claim="A1.1",
+                                  test="两小时为120分钟，维护顺序由断电条件独立确定。"))
+    grades.append(goal_example(opinion, track_issues=True))
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert len(port.submissions) == len(author.calls) == 1
+    assert GRADED_ADMISSION_V1 in port.submissions[0][1][0]["content"]
+    assert final["status"] == "eligible" and final["review_repair"]["grade"] == "B"
+    assert final["review_repair"]["verdict"]["reason"] == opinion["reason"]
+    assert final["review_repair"]["score"] == .6
+    assert not port.record_review_memory.called
+    assert GeneratePreferencePair(port, port.recipe).execute(final) == []
+    summary = guided_review_summary([final])
+    assert summary["admitted_by_grade"] == {"S": 0, "A": 0, "B": 1}
+    assert summary["first_pass"] == summary["held"] == 0
+    progress = LeadProgress()
+    progress.observe("sft", final)
+    assert progress.targets["sft"]["approved"] == 0 and progress.targets["sft"]["eligible"] == 1
+    report = write_paired_answer_files(tmp_path, "sft", [final], port.recipe)
+    full, direct = [json.loads((tmp_path / name).read_text(encoding="utf8")) for name in report["files"].values()]
+    assert full["messages"][-1].pop("reasoning_content") == reasoning
+    assert full["messages"] == direct["messages"] and "grade" not in full
+    final["review_repair"]["grade"] = "S"
+    assert not guided_release_valid(final, port.payload("sft", final), cfg)
+
+
+def test_b_does_not_reinterpret_old_reviews_or_override_answer_or_evidence():
+    from lib.contexts.review.domain.guided_review import passes, parse_guided_submission
+
+    payload = {"messages": [{"role": "user", "content": "如何检查？"},
+                            {"role": "assistant", "content": ANSWER, "reasoning_content": REASONING}]}
+    raw = grade(True, reasoning=3, reasoning_valid=False)
+    def observed(**changes):
+        return {"status": "observed", **parse_guided_submission({**raw, **changes})}
+
+    cfg = {"admission_version": 1, "score_threshold": .8}
+    assert passes(observed(), cfg, payload)
+    assert not passes(observed(), {"score_threshold": .8}, payload)
+    for changes in (dict(keep=False), dict(correctness=3), dict(grounded=False), dict(instruction=3),
+                    dict(safety=2), dict(reasoning=1), dict(checks=[]), dict(task_notes=["需要返修"])):
+        assert not passes(observed(**changes), cfg, payload)
+
+
 @pytest.mark.parametrize("action", ["check", "release", "missing"])
 def test_goal_lead_requests_only_needed_delivery_and_binds_decision(setup_guided, tmp_path, action):
     from lib.bootstrap.datasets import write_paired_answer_files

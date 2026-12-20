@@ -45,9 +45,9 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
         if st.toggle("Guided revision and final review" if en else "逐步引导与复核",
                      key=guided, on_change=save_field, args=(workspace, guided)):
             if native:
-                st.caption("Generate with thinking. Check the full draft, then verify the visible answer separately. "
-                           "Export the same approved answer with and without reasoning."
-                           if en else "开思考生成，先审完整推导，再隐藏推理单独验收正式回答。通过后，同一份答案导出含推理版和纯直答版。")
+                st.caption("The default review admits S, A and B automatically. Grade B allows a local reasoning error "
+                           "when the answer is correct. Exclude B from both versions in Export."
+                           if en else "默认评审自动保留 S、A、B 级。答案正确、仅推理旁支有误时记为 B 级。可在「输出打包」同时排除含推理版和直答版中的 B 级。")
             else:
                 st.caption("Only approved drafts can be exported." if en else "通过复核的稿件才可导出。")
             limit = f"workflow-review-repair-guided-rounds:{workspace}"
@@ -59,7 +59,7 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
             with right:
                 st.number_input("Score per dimension (%)" if en else "各项最低分（%）", min_value=0,
                                 max_value=100, step=5, key=threshold, on_change=save_field, args=(workspace, threshold),
-                                help="The existing quality floor of 4/5 still applies." if en else "每项仍须至少达到 4/5，调低分数不会取消原有校验。")
+                                help="Minimum 4/5. For grade B, only reasoning may score 3/5." if en else "各项至少 4/5。仅 B 级允许推理单项为 3/5。")
             st.caption((f"Up to {count} targeted revisions. Stop on acceptance, missing evidence or repeated output.") if en else
                        f"最多定点重答 {count} 次，每稿重新核对。通过、证据不足或内容重复时停止。")
             return review_repair_snapshot(workspace)

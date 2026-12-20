@@ -1079,6 +1079,9 @@ def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):
         "guided_review", "guided_review", "answer_delivery", "single_pass_preference"]
     assert len(writer.drafts) == 2
     assert engine.verify_artifacts(runtime.path)["counts"] == {t: 1 for t in targets}
+    for target in ("sft", "cot"):
+        row, = records(runtime.path, target)
+        assert row["review_repair"]["grade"] == "A"
 
 
 def test_incomplete_grade_stays_quarantined_without_buying_another_at_packaging(tmp_path):

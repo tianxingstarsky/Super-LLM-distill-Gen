@@ -93,6 +93,16 @@ class FilesystemDatasetDriver:
         self._check_export_credentials(run_id)
         return workflow_archive.bundle_bytes(run_path(self.output, run_id))
 
+    def export_without_grade_b(self, run_id: str) -> dict:
+        from .filtered_archive import export_without_grade_b
+        self._check_export_credentials(run_id)
+        return export_without_grade_b(run_path(self.output, run_id))
+
+    def download_without_grade_b(self, run_id: str, sha256: str) -> bytes:
+        from .filtered_archive import download_without_grade_b
+        self._check_export_credentials(run_id)
+        return download_without_grade_b(run_path(self.output, run_id), sha256)
+
     def prepare_bundle(self, run_id: str) -> dict:
         self._check_export_credentials(run_id)
         return workflow_archive.prepare_bundle(run_path(self.output, run_id))

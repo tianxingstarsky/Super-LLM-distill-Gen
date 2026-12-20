@@ -174,6 +174,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     **({"author_observation": note}
                        if (note := entry.get("revision", {}).get("author_observation")) else {}),
                 } for entry in prior_attempts]
+        if admission := guided.get("admission"):
+            # Apply after the lead has selected its task-specific rubric, never to the blind answer reader.
+            examples = {**examples, "system": examples["system"] + "\n" + admission["instruction"]}
         payload["candidate"] = {"turns": review_document(candidate["messages"])}
         if payload.get("linked_reading_repair") and reading.get("answer_lines"):
             from ..domain.answer_delivery import answer_lines

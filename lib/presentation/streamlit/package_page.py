@@ -264,8 +264,8 @@ def _render_summary(run: dict, state: dict, manifest: dict, quality: dict) -> No
     st.html(
         '<div class="df-pack-metrics">'
         '<div><span>训练目标</span><div class="df-pack-target-chips">' + target_chips + '</div></div>'
-        '<div><span>合格样本</span><strong>' + _safe(f"{eligible:,}") + '</strong><small>清单中的目标数量</small></div>'
-        '<div><span>合格产出率</span><div class="df-pack-rate"><i style="--pack-rate:'
+        '<div><span>入库条数</span><strong>' + _safe(f"{eligible:,}") + '</strong><small>按训练格式分别计数</small></div>'
+        '<div><span>入库率</span><div class="df-pack-rate"><i style="--pack-rate:'
         + str(rate if rate is not None else 0) + '%"><b>'
         + _safe(f"{rate}%" if rate is not None else "—") + '</b></i></div><small>'
         + _safe(f"{eligible:,} / {candidates:,} 候选" if candidates else "无候选记录") + '</small></div>'
@@ -304,7 +304,7 @@ def _render_quality(quality: dict, manifest: dict) -> None:
                                 for key, value in reasons.items()) if isinstance(reasons, dict) else ""
         rows.append(
             '<div class="df-pack-quality-row"><b>' + _safe(str(target).upper()) + '</b>'
-            '<span><strong>' + _safe(eligible) + '</strong> 合格 / ' + _safe(total) + ' 候选</span>'
+            '<span><strong>' + _safe(eligible) + '</strong> 入库 / ' + _safe(total) + ' 候选</span>'
             '<small>' + _safe(reasons_text or "无隔离原因") + '</small></div>'
         )
     st.html('<div class="df-pack-quality">' + "".join(rows or ['<p>当前清单无训练目标。</p>']) + '</div>')
@@ -424,6 +424,55 @@ def _render_format_cards(inventory: dict) -> None:
     ) + '</div>')
 
 
+def _render_grade_export(application, run_id, quality, manifest):
+    grades = {target: counts for target, report in quality.get("targets", {}).items()
+              if (counts := report.get("guided_review", {}).get("admitted_by_grade"))}
+    if not grades:
+        return
+    en = st.session_state.get("ui_language") == "en"
+    with st.container(border=True):
+        st.html(_heading("≡", "Admission grades" if en else "入库分级",
+                         "Grade B retains a correct answer with a local reasoning error." if en else
+                         "B 级保留答案正确、推理有局部错误的样本。"))
+        ungraded = "Ungraded" if en else "未分级"
+        table = ["| " + ("Format" if en else "格式") + f" | S | A | B | {ungraded} |", "|:--|--:|--:|--:|--:|"]
+        for target, total in manifest["counts"].items():
+            counts = grades.get(target, {})
+            cells = [f"{counts.get(g, 0):,}" for g in "SAB"]
+            table.append(" | ".join(["", target.upper(), *cells, f"{total - sum(counts.values()):,}", ""]))
+        st.markdown("\n".join(table))
+        if not any(counts["B"] for counts in grades.values()):
+            return
+        key = f"filtered-export:{st.session_state['ws']}:{run_id}"
+        identity, saved = st.session_state.get(key, (None, None))
+        if identity != manifest["sha256"]:
+            saved = None
+        st.caption("Excludes only B. Ungraded rows and original files are preserved." if en else
+                   "仅排除 B 级，保留未分级样本，原文件不变。")
+        if not saved and st.button("Export without grade B" if en else "导出不含 B 级的训练包",
+                                   key=f"exclude-b:{run_id}", icon=":material/filter_alt:", width="stretch"):
+            st.session_state.pop(key, None)
+            try:
+                with st.spinner("Verifying training files…" if en else "正在核对各格式的训练文件…"):
+                    exported = application.export_without_grade_b(run_id)
+                st.session_state[key] = (manifest["sha256"], exported)
+                st.rerun()
+            except (OSError, ValueError, TypeError, KeyError):
+                st.error("Could not verify the training files. Check the source package." if en else
+                         "训练文件校验失败，请检查原始数据包。")
+        if saved:
+            retained = sum(saved["counts"].values())
+            st.caption((f"{retained:,} rows kept" if en else f"保留 {retained:,} 条") + " · " + _size(saved["bytes"]))
+            if saved["bytes"] <= DIRECT_DOWNLOAD_LIMIT_BYTES:
+                st.download_button("Download without grade B" if en else "下载不含 B 级的训练包",
+                                   lambda: application.download_without_grade_b(run_id, saved["sha256"]),
+                                   file_name=f"training-{run_id[:8]}-without-b.zip", mime="application/zip",
+                                   key=f"download-exclude-b:{run_id}", on_click="ignore", width="stretch")
+            with st.expander("Local ZIP path" if en else "本地压缩包路径",
+                             expanded=saved["bytes"] > DIRECT_DOWNLOAD_LIMIT_BYTES):
+                st.code(saved["path"], language=None, wrap_lines=True)
+
+
 def render_package_page(application: DatasetApplication) -> None:
     st.html(PACKAGE_STYLE)
     page_header("输出打包", "核对真实训练文件、质量证据和来源信息，导出可校验的完整数据包。", "DATASET RELEASE　·　完整性校验",
@@ -529,6 +578,7 @@ def render_package_page(application: DatasetApplication) -> None:
         with st.container(border=True):
             _render_quality(quality, manifest)
     with right:
+        _render_grade_export(application, run_id, quality, manifest)
         with st.container(border=True):
             st.html(_heading("▣", "交付进度", "先校验文件，再生成并复核 ZIP"))
             st.progress(1.0 if package is not None else 0.5,

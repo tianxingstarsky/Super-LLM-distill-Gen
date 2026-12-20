@@ -23,6 +23,13 @@ class DatasetApplication:
     def bundle(self, run_id: str) -> bytes:
         return self._driver.bundle(run_id)
 
+    def export_without_grade_b(self, run_id: str) -> dict:
+        """Publish a separate training ZIP, retaining ungraded rows."""
+        return self._driver.export_without_grade_b(run_id)
+
+    def download_without_grade_b(self, run_id: str, sha256: str) -> bytes:
+        return self._driver.download_without_grade_b(run_id, sha256)
+
     def prepare_bundle(self, run_id: str) -> dict:
         return self._driver.prepare_bundle(run_id)
 

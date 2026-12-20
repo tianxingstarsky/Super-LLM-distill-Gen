@@ -12,7 +12,9 @@ from lib.contexts.workflows.contracts import TARGETS, TRAINING_FIELDS
 def validate_review_repair(value):
     if value is None:
         return None
-    if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", "native_regeneration", "reference_sources", "guided_rounds", "paired_answers", "goal_review"}
+    options = ("native_regeneration", "reference_sources", "guided_rounds", "paired_answers", "goal_review",
+               "admission_version")
+    if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", *options}
             or value.get("mode", "auto") not in {"auto", "human"}):
         raise ValueError("invalid_review_repair")
     if (type(value.get("native_regeneration", False)) is not bool
@@ -22,6 +24,9 @@ def validate_review_repair(value):
         raise ValueError("invalid_review_reference_sources")
     if "paired_answers" in value and (value["paired_answers"] is not True or "guided_rounds" not in value):
         raise ValueError("paired_answers_require_guidance")
+    if "admission_version" in value and (type(value["admission_version"]) is not int
+            or value["admission_version"] != 1 or value.get("paired_answers") is not True):
+        raise ValueError("invalid_guided_admission")
     if "goal_review" in value and (type(value["goal_review"]) is not int or value["goal_review"] != 1
                                    or value.get("paired_answers") is not True):
         raise ValueError("invalid_goal_review")
@@ -37,7 +42,7 @@ def validate_review_repair(value):
             or value.get("native_regeneration") or rounds != 0):
         raise ValueError("invalid_guided_review_rounds")
     return {"mode": value.get("mode", "auto"), "max_rounds": rounds, "score_threshold": float(threshold),
-            **({name: value[name] for name in ("native_regeneration", "reference_sources", "guided_rounds", "paired_answers", "goal_review") if name in value})}
+            **{name: value[name] for name in options if name in value}}
 
 
 def validate_repair_inputs(value, config=None):

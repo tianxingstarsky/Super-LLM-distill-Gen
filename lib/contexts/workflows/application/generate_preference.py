@@ -18,6 +18,9 @@ class GeneratePreferencePair:
         self._port, self._recipe = port, recipe
 
     def execute(self, sample):
+        # A retained local error must not become the preferred answer in a separate training format.
+        if (sample.get("review_repair") or {}).get("grade") == "B":
+            return []
         design = validate_preference_design(self._recipe.get("preference_design"))
         reviewed_only = design.get("reviewed_only") is True
         reused = None

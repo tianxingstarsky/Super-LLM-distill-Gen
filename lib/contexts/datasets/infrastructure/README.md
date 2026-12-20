@@ -37,6 +37,12 @@
 
 `driver.py` 组合文件操作；`archive.py` 打包；`statistics.py` 扫描原生记录与文件字节；`verified_preview.py` 管理有限期预览核验；`release_catalog.py` 查找已发布版本。
 
+`filtered_archive.py` 按需写入 `delivery/without-grade-b.zip`。核验配方和正式产物后，逐行核对
+各训练视图，用临时文件记录保留位置，原样复制入选的 JSONL 行。独立的 `training-subset/v1`
+清单记录来源清单摘要、筛选条件、各目标保留和排除数量、各文件行数及 SHA-256。
+ZIP 不含审核原件、负面轨迹、质量报告或原始资料。校验 ZIP 和来源后才原子替换上一次筛选包。
+完整交付包和来源文件不变。验证见 `tests/test_filtered_training_archive.py` 和 `tests/test_workflow_archive.py`。
+
 `corpus_index.py` 提供磁盘近重复索引与簇计数。重复判定规则仍属于纯领域算法，不能在 SQLite 实现中偷偷改变相似度或数字保护。
 
 哈希和运行目录语义复用 `lib/infrastructure/workflow_store.py`。预览租约不能替代下载和发布时的完整性检查。统计不得把 TRL 等格式副本再次计为生成样本。

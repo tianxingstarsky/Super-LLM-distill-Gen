@@ -573,6 +573,8 @@ def _guided_review_notice(audit, language):
         "repeated_guidance": ("Repeated guidance", "引导重复"),
     }
     title = labels.get(stop, (stop, stop))[0 if en else 1]
+    if audit.get("grade") == "B":
+        title = "Grade B · Local reasoning error" if en else "B 级 · 推理局部有误"
     entries = []
     for index, entry in enumerate(audit["iterations"], 1):
         header = f"Draft {index}" if en else f"第 {index} 稿"
@@ -689,6 +691,9 @@ def render_report_html(overview: dict, page: dict, *, language: str = "zh") -> s
             checks.append('<details class="check"><summary>' + _escape(labels[kind]) + '</summary>' + ''.join(entries) + '</details>')
         audits = ''.join(checks) or '<p class="muted">' + _escape(labels["unreviewed"]) + '</p>'
         badge = labels["released"] if formal and row.get("released") else labels["candidate"]
+        if guided and guided.get("grade"):
+            grade = guided["grade"]
+            badge += f" · Grade {grade}" if language == "en" else f" · {grade} 级"
         title = _reading_title(row, labels)
         record_id = str(row.get("id") or "")
         state_badge = ("" if formal and row.get("released") and row["status"] == "eligible" else '<span class="badge">' + _escape(labels["node_passed"] if row["status"] == "eligible" else _status(row["status"], labels)) + '</span>')

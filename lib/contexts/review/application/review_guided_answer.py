@@ -9,7 +9,8 @@ from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
 from ..domain.reading_restore import restore_reading_draft
 from ..domain.guided_review import (
-    answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope, same_assignment, unchanged_task,
+    admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
+    same_assignment, unchanged_task,
 )
 
 
@@ -101,7 +102,7 @@ class ReviewGuidedAnswer:
             if reassign and action != "repair":
                 stop = "scope_unresolved"
                 break
-            if passed or not observed["verdict"]["keep"]:
+            if (passed or not observed["verdict"]["keep"]) and receipt.get("grade") != "B":
                 # Unsupported approval is an audit event, not a positive example.
                 entry["memory"] = self.port.record_review_memory(target, current, observed)
             if passed:
@@ -218,8 +219,10 @@ class ReviewGuidedAnswer:
     def _receipt(self, payload, observed, passed, step):
         check = observed.get("verdict")
         status = ("accepted" if passed else "rejected") if check else "not_assessed"
+        grade = admission_grade(check, self.config) if passed and self.config.get("admission_version") else None
         return {"mode": "auto", "node": "review", "status": status, "attempts": step,
-                "review_status": status if check else observed["status"], "assessment": "guided_review",
+                "review_status": "accepted_with_caveat" if grade == "B" else status if check else observed["status"],
+                **({"grade": grade} if grade else {}), "assessment": "guided_review",
                 "candidate_sha256": digest(payload), "observation_sha256": digest(observed),
                 "config_sha256": digest(self.config), "history": [],
                 **({"verdict": check, "score": min(check["scores"].values()) / 5} if check else {})}

@@ -259,6 +259,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             targets, node_generation, qa_director, review_repair, reading_composition=reading_composition)
     if open_dialogue_question_mode == "separated":
         qa_director = {**(qa_director or {}), "question_separation": True}
+    if isinstance(review_repair, dict) and "admission_version" in review_repair:
+        raise ValueError("guided_admission_is_frozen_by_workflow")
     if isinstance(review_repair, dict) and "goal_review" in review_repair:
         raise ValueError("production_goal_internal_setting")
     review_repair = validate_review_repair(review_repair)
@@ -831,6 +833,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         if guided_quality:
             from lib.contexts.review.contracts import freeze_guided_review
             recipe["guided_review"] = freeze_guided_review(recipe, examples=native_answer_examples)
+            if admission := recipe["guided_review"].get("admission"):
+                recipe["review_repair"]["admission_version"] = admission["version"]
         if preference_review_version:
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1

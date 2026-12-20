@@ -16,7 +16,7 @@ from .goal_review import expand_goal_decision, goal_schema
 from .reading_restore import restore_reading_draft
 from .revision_issues import linked_quote_confirmation, linked_selections
 from lib.prompts.workflow_guided_review import (
-    GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
+    GRADED_ADMISSION_V1, GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
 )
 from .candidate_content import candidate_digest as digest
 from .review_evolution import (
@@ -54,6 +54,8 @@ def freeze_guided_review(recipe, *, examples):
     snapshot = {"version": 1, "author": GUIDED_AUTHOR_V1, "draft": GUIDED_DRAFT_V1, "system": GUIDED_REVIEW_V1,
                 "custom": "" if builtin else template, "pairs": practice, "closing": GUIDED_SUBMIT_V1}
     if recipe["review_repair"].get("paired_answers"):
+        if builtin:
+            snapshot["admission"] = {"version": 1, "instruction": GRADED_ADMISSION_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
                         draft=AUTHOR_V2, author=REVISION_V2)
         if examples and builtin:
@@ -152,10 +154,25 @@ def parse_guided_submission(raw, *, goal=False):
     return {**parsed, "focus": focus, "checks": checks}
 
 
+def admission_grade(check, config):
+    """Interpret one reviewer vote. Grounding, issue tracking and final delivery still apply."""
+    scores = check["scores"]
+    threshold = config["score_threshold"]
+    if accepted(check) and min(scores.values()) / 5 >= threshold:
+        return "S" if min(scores.values()) == 5 else "A"
+    # Only the new rubric reserves this combination for a nonessential error.
+    # Do not reinterpret older decisions, a rejection, or an unconfirmed answer.
+    if (config.get("admission_version") == 1 and check["keep"] and check["grounded"]
+            and check["correctness"] == scores["correctness"] == 5
+            and scores["reasoning"] == 3 and not check["reasoning_valid"]
+            and all(v >= max(4, ceil(5 * threshold)) for k, v in scores.items() if k != "reasoning")):
+        return "B"
+    return None
+
+
 def passes(observation, config, payload):
     check = observation.get("verdict")
-    return bool(observation.get("status") == "observed" and check and accepted(check)
-                and min(check["scores"].values()) / 5 >= config["score_threshold"]
+    return bool(observation.get("status") == "observed" and check and admission_grade(check, config)
                 and not any(observation["focus"].values()) and not observation["task_notes"]
                 and checks_grounded(payload["messages"], observation["checks"]))
 
@@ -169,7 +186,7 @@ def decision_conflict(assessment, config, payload):
     verdict = assessment["verdict"]
     if not verdict["keep"]:
         return None
-    if not accepted(verdict) or min(verdict["scores"].values()) / 5 < config["score_threshold"]:
+    if not admission_grade(verdict, config):
         # Report the actual conflict rather than echoing the whole assessment.
         minimum = max(4, ceil(5 * config["score_threshold"]))
         return {"action": assessment["action"], "minimum_per_dimension": minimum,
@@ -263,7 +280,7 @@ def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair
     except (KeyError, TypeError, ValueError):
         return None
     repair = allow_repair and raw.get("action") == "repair"
-    if (not repair and (not accepted(decision) or min(decision["scores"].values()) / 5 < config["score_threshold"])
+    if (not repair and not admission_grade(decision, config)
             or len(raw["checks"]) < len(turns)):
         return None
     channels = {"premise": "user", "inference": "reasoning", "claim": "answer", "request": "user"}
@@ -495,9 +512,13 @@ def guided_release_valid(row, payload, config):
         history = audit["attempts"]
         observed = history[-1]["observation"]
         paired = config.get("paired_answers") is True
+        grade = admission_grade(observed["verdict"], config) if config.get("admission_version") else None
+        if receipt.get("grade") != grade:
+            return False
         if (audit["version"] != (2 if paired else 1) or receipt["guided_sha256"] != digest(audit)
                 or receipt["mode"] != "auto" or receipt["node"] != "review" or receipt["assessment"] != "guided_review"
-                or receipt["observation_sha256"] != digest(observed) or receipt["review_status"] != "accepted"
+                or receipt["observation_sha256"] != digest(observed)
+                or receipt["review_status"] != ("accepted_with_caveat" if grade == "B" else "accepted")
                 or receipt["score"] != min(observed["verdict"]["scores"].values()) / 5
                 or receipt["candidate_sha256"] != digest(payload) or receipt["config_sha256"] != digest(config)
                 or audit["archive_sha256"] != digest(archive) or not 1 <= len(history) <= config["guided_rounds"] + 1
@@ -606,7 +627,12 @@ def guided_review_summary(records):
             summary["answer_only_reviews"] = summary.get("answer_only_reviews", 0) + sum(
                 "delivery" in a for a in audit["attempts"])
         if audit["stop"] == "accepted" and row.get("status") == "eligible":
-            summary["first_pass" if len(audit["attempts"]) == 1 else "revised_pass"] += 1
+            grade = row.get("review_repair", {}).get("grade")
+            if grade:
+                counts = summary.setdefault("admitted_by_grade", {"S": 0, "A": 0, "B": 0})
+                counts[grade] += 1
+            if grade != "B":
+                summary["first_pass" if len(audit["attempts"]) == 1 else "revised_pass"] += 1
         else:
             summary["held"] += 1
             reasons = summary["stop_reasons"]

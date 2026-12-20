@@ -1,5 +1,15 @@
 # 审核规则
 
+### 自动入库分级
+
+新建原生 SFT、多轮问答和对应的 CoT 投影使用内置引导评审时，配方冻结 `admission_version=1` 和 `GRADED_ADMISSION_V1`。评审沿用原有调用和证据编号。旧任务、个人评审模板、人工审核和建议模式不追溯分级。
+
+- S 为五项满分，A 为其余达到原通过条件的记录。
+- B 保留每轮正式答案正确、主线有据、只有推理旁支局部出错的记录。审查员明确同意交付，正确性 5，推理 3 且标明推理存在错误，其他项仍须达标。核对依据随 `checks` 和 `verdict.reason` 保存。缺少轮次证据、有实质争议或末答检查失败的稿件不能靠 B 入库。
+- `guided_release_valid` 从已核对的原始决定重算等级。未评审、未获准或资格被后续去重撤销的行不参与入库分布。B 计入可交付数量，单独记录为 `accepted_with_caveat`，不计入严格通过，不自动成为成功经验或偏好对的优选答案。
+
+导出见 [数据集用例](../../datasets/application/README.md)。验证见 `tests/test_guided_review.py` 和 `tests/test_workflow_production_lead.py`。
+
 `reading_attribution.locate_reader_quote` 将盲读时引用的题面原文定位到同轮连续的 U 编号，返回原文切片和从零起算、左闭右开的字符范围。排版空白可折叠，重复或不连续的引文不能唯一定位。`trace_claims` 分别定位推导 R 和回答 A 中的原话。同一部分有多处命中时用 `ambiguous_sections` 标出。批注中 U 指向题面，S 指向独立解读。未知编号对应 null，已知论证没有可定位的题面引文时对应空列表。命中只证明出处，判断是否成立仍须另行核实。验证见 `tests/test_reading_attribution.py`。
 
 `reading_restore.py` 为阅读稿提供可逆的局部回退。首次送审时用原文、当前稿摘要和片段偏移验证整份差异可复原工作草稿，领导只看改动两侧的正文。选择 `restore` 后一次性恢复指定片段，保留其他内容。导出时 `guided_release_valid` 重新核对选择、收据与复审。验证见 `tests/test_reading_restore.py`。

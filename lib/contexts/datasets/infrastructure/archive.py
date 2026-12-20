@@ -161,13 +161,17 @@ def prepare_bundle(run: Path, *, progress=None) -> dict:
 
 def bundle_bytes(run: Path) -> bytes:
     prepared = prepare_bundle(run)
-    if prepared["bytes"] > DIRECT_DOWNLOAD_LIMIT_BYTES:
+    return verified_archive_bytes(Path(prepared["path"]), prepared["sha256"])
+
+
+def verified_archive_bytes(path: Path, expected_sha256: str) -> bytes:
+    if path.stat().st_size > DIRECT_DOWNLOAD_LIMIT_BYTES:
         raise ValueError("archive_too_large_for_browser")
-    with Path(prepared["path"]).open("rb") as handle:
+    with path.open("rb") as handle:
         payload = handle.read(DIRECT_DOWNLOAD_LIMIT_BYTES + 1)
     if len(payload) > DIRECT_DOWNLOAD_LIMIT_BYTES:
         raise ValueError("archive_too_large_for_browser")
-    if hashlib.sha256(payload).hexdigest() != prepared["sha256"]:
+    if hashlib.sha256(payload).hexdigest() != expected_sha256:
         raise ValueError("archive_integrity_error")
     return payload
 
