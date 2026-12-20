@@ -23,13 +23,19 @@ def freeze_conversation(coaching):
     """Import reviewed exchanges as dialogue. Only an explicitly selected note guides authors."""
     if coaching is None:
         coaching = {"turns": []}
-    if (not isinstance(coaching, dict) or coaching.keys() - {"turns", "author_note", "author_input", "source_route"}
+    if (not isinstance(coaching, dict)
+            or coaching.keys() - {"turns", "author_note", "author_input", "source_route", "reading_inputs"}
             or coaching.get("source_route", "mixed") not in ("mixed", "document_reading", "knowledge_application")
             or not isinstance(coaching.get("turns"), list)
             or coaching.get("author_input", "guided") not in ("guided", "question_only")
             or coaching.get("author_input") == "question_only" and coaching.get("author_note")
             or not isinstance(coaching.get("author_note", ""), str)):
         raise ValueError("invalid_goal_coaching")
+    inputs = coaching.get("reading_inputs", [])
+    if (not isinstance(inputs, list)
+            or any(not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) for key in inputs)
+            or inputs != sorted(set(inputs))):
+        raise ValueError("invalid_reading_coaching_inputs")
     sources = set()
     for turn in coaching["turns"]:
         if (not isinstance(turn, dict) or turn.keys() != {"source", "feedback", "reflection"}
@@ -116,6 +122,59 @@ def _reader_turn(turn):
         refs = sorted(parts, key=lambda key: int(key.rsplit(".", 1)[1]))
         visible[field] = "".join(parts[ref] for ref in refs)
     return visible
+
+
+def reading_feedback_targets(row, findings):
+    """Match a finding to the reviewed content, not an ordinal or a mutable final answer."""
+    audit = row.get("guided_review") or {}
+    if audit.get("target") != "sft" or (row.get("qa_contract") or {}).get("learning_goal") != "document_reading":
+        return
+    for attempt in audit["attempts"]:
+        key = attempt["observation"].get("checkpoint", {}).get("candidate_sha256")
+        if key not in findings:
+            continue
+        payload = attempt["payload"]
+        if key != _digest(payload):
+            raise ValueError("reading_feedback_candidate_changed")
+        candidate = {"turns": review_document(payload["messages"])}
+        if payload.get("tools"):
+            candidate["tools"] = payload["tools"]
+        yield key, _digest(candidate)
+
+
+def _reading_candidate(message):
+    if message["role"] != "user":
+        return None
+    try:
+        request = json.loads(message["content"])
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if (isinstance(request, dict) and request.get("assessment") == "guided_review"
+            and request.get("reading_review_version") == 2):
+        return request.get("candidate")
+    return None
+
+
+def attach_reading_feedback(messages, targets, findings):
+    """Add notes after the paired calls, bound to the particular draft the lead actually saw."""
+    attached = {}
+    for index, message in enumerate(messages):
+        candidate = _reading_candidate(message)
+        if not candidate:
+            continue
+        key = targets.get(_digest(candidate))
+        if key:
+            if key in attached:
+                raise ValueError("ambiguous_reading_feedback")
+            attached[key] = index
+    if attached.keys() != findings.keys():
+        raise ValueError("reading_feedback_outside_history")
+    # Keep the original question, checks and paired tool receipts together.
+    for key, index in reversed(attached.items()):
+        end = index + 1
+        while end < len(messages) and messages[end]["role"] != "user":
+            end += 1
+        messages.insert(end, {"role": "user", "content": _encode({"subsequent_reader_feedback": findings[key]})})
 
 
 def _reading_history(exchange):
@@ -214,16 +273,10 @@ class GoalConversation:
         for _, _, exchange in self.history:
             versions = {}
             for message in exchange:
-                if message["role"] != "user":
+                candidate = _reading_candidate(message)
+                if not candidate:
                     continue
-                try:
-                    request = json.loads(message["content"])
-                except (TypeError, json.JSONDecodeError):
-                    continue
-                if (not isinstance(request, dict) or request.get("assessment") != "guided_review"
-                        or request.get("reading_review_version") != 2):
-                    continue
-                work = [_reader_turn(turn) for turn in request["candidate"]["turns"]]
+                work = [_reader_turn(turn) for turn in candidate["turns"]]
                 versions[_digest(work)] = work
             if versions:
                 groups.append([versions[key] for key in sorted(versions)])

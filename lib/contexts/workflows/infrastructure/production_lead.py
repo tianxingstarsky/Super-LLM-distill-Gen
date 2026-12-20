@@ -86,7 +86,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "check_targets": 1, "reading_check_carry": 1, "peer_review": 1,
                                       "linked_scope_return": 1, "case_history": 1,
                                       "linked_repair": 1, "linked_author": READING_LINKED_AUTHOR_V2,
-                                      "linked_format": 2,
+                                      "linked_format": 2, "answer_block_omission": 1,
                                       "confirm_related": CONFIRM_RELATED_QUOTE_V1,
                                       "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES

@@ -1,6 +1,12 @@
 # 工作流用例
 
-匿名复盘的候选经验在 `reading_inputs` 记录参与学习的读者消息摘要。跨题使用 `source_goal_coaching` 时只带入选中的经验和通用回顾问题。校准时通过工作流 API 把各代候选的输入摘要一并传给 `compare_reading_reviews`。旧记录若没有这项元数据，需先从复盘原文核对重合情况。
+### 用已核实的阅读反馈复盘
+
+从同一次生产的收据按顺序读取记录，传给 `propose_lead_coaching`。有抽查意见时可用 `reading_findings={受审稿摘要: 意见}` 指向某一版 SFT 推导和回答。没有独立意见、需要先屏蔽原判时可用 `blind_reading=True`。两种输入互斥。普通复盘仍支持批次级 `audit_feedback`。
+
+受审稿摘要取该版本 `guided_review.attempts[i].observation.checkpoint.candidate_sha256`。复盘前核对受审内容和保留的对话。未命中、内容错配或无法唯一定位时停止，不调用模型。意见只跟在对应评审工具回执后，原始对话与评审决定不变。原意见由调用方和复盘输入一起归档，候选经验保留 `findings_sha256` 供核对。
+
+候选经验用 `reading_inputs` 记录本次复盘中阅读稿的读者消息摘要。`source_goal_coaching` 合并前代的摘要，仅将挑选的摘录和回顾问题带给后续任务。核对可迁移性时向 `compare_reading_reviews` 传入这组摘要。旧记录若没有这项元数据，需从复盘原文补查。首稿与末稿标注方法见[工作流规则](../domain/README.md)。验证见 `tests/test_workflow_production_lead.py`。
 
 `compose_reading` 可在同一作者的独立会话中定稿。V3 保留原读者消息，只带入实际取得证据的那次助手请求及配对工具响应，完整取证过程单独留存。`propose_lead_coaching` 支持按已提交的阅读记录匿名比较各稿，返回待验证的经验。
 

@@ -58,23 +58,85 @@ def test_blind_reading_coaching_recovers_version_text_without_disclosing_the_rel
     assert len(requests) == 1
 
 
+def _reading_review_record(question, decision, reasoning="推导", *, revised=None):
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+
+    def attempt(action, text):
+        payload = {"messages": [{"role": "user", "content": question},
+                                {"role": "assistant", "reasoning_content": text, "content": "相同末答"}]}
+        observation = ({"status": "observed", "action": action,
+                        "checkpoint": {"candidate_sha256": dialogue_digest(payload)}} if action else
+                       {"status": "disputed", "checkpoint": {"request_sha256": "dispute"}})
+        return {"payload": payload, "observation": observation}
+
+    attempts = [attempt(decision, reasoning)]
+    if revised is not None:
+        attempts.append(attempt("release", revised))
+    accepted = decision == "release" or revised is not None
+    return {"qa_contract": {"learning_goal": "document_reading"}, **attempts[-1]["payload"],
+            "status": "eligible" if accepted else "quarantined",
+            "guided_review": {"target": "sft", "stop": "accepted" if accepted else "review_disputed",
+                              "attempts": attempts}}
+
+
+def test_reading_feedback_follows_only_its_reviewed_version_and_stays_out_of_later_tasks():
+    from lib.contexts.review.contracts import review_document
+    from lib.contexts.workflows.api import propose_lead_coaching, source_goal_coaching
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.goal_conversation import GoalConversation, freeze_conversation, coaching_messages
+    from lib.model_protocols import _paired_tools
+
+    previous = dialogue_digest(["旧题"])
+    frozen = freeze_conversation({"turns": [], "reading_inputs": [previous]})
+    goal = {"conversation": frozen, "objective": "核实", "source_learning": 1,
+            "reading_composition": {"version": 2, "case_history": 1}}
+    recipe = {"production_lead": {"version": 2, "goal": goal}, "qa_director": {"learning_goal": "document_reading"}}
+    record = _reading_review_record("同题", "repair", revised="改后")
+    audit = record["guided_review"]
+    for name, attempt in zip(("draft", "revision"), audit["attempts"]):
+        request = {"assessment": "guided_review", "reading_review_version": 2, "candidate": {
+            "turns": review_document(attempt["payload"]["messages"])}}
+        call = {"id": name, "type": "function", "function": {"name": "submit_guided_review", "arguments": "{}"}}
+        attempt["observation"]["response_details"] = {
+            "leader_request": {"role": "user", "content": json.dumps(request)},
+            "leader_turns": [{"role": "assistant", "content": "", "tool_calls": [call]}]}
+    thread = GoalConversation(frozen)
+    thread.remember(audit)
+    snapshot = thread.snapshot()
+    requests = []
+
+    def propose(**options):
+        return propose_lead_coaching(recipe, iter([("sft", record)]), snapshot,
+                                     lambda ms: requests.append(ms) or "可迁移方法", **options)
+
+    key = dialogue_digest(audit["attempts"][0]["payload"])
+    findings = {key: "复查首稿"}
+    trial = propose(reading_findings=findings)
+    messages, = requests
+    _paired_tools(messages)
+    index, = [i for i, m in enumerate(messages) if "复查首稿" in m.get("content", "")]
+    assert messages[index-1]["role"] == "tool"
+    assert "改后" in str(json.loads(messages[index+1]["content"])["candidate"])
+    assert "复查首稿" not in str(record)
+    lesson = source_goal_coaching(recipe, trial, "可迁移方法")
+    assert lesson["reading_inputs"] == sorted([previous, dialogue_digest(["同题"])])
+    assert coaching_messages(freeze_conversation(lesson)) == [
+        {"role": "user", "content": lesson["turns"][0]["feedback"]},
+        {"role": "assistant", "content": "可迁移方法"}]
+    with pytest.raises(ValueError, match="invalid_reading_findings"):
+        propose(reading_findings=findings, blind_reading=True)
+    with pytest.raises(ValueError, match="reading_feedback_outside_history"):
+        propose(reading_findings={previous: "不属于这个任务"})
+    assert len(requests) == 1
+
+
 def test_reading_calibration_pairs_first_manuscripts_and_separates_disputes_from_detection():
     from lib.contexts.workflows.api import compare_reading_reviews
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
 
-    def record(question, decision, reasoning="推导"):
-        payload = {"messages": [{"role": "user", "content": question},
-                                {"role": "assistant", "reasoning_content": reasoning, "content": "相同末答"}]}
-        observation = ({"status": "observed", "action": decision,
-                        "checkpoint": {"candidate_sha256": dialogue_digest(payload)}} if decision else
-                       {"status": "disputed", "checkpoint": {"request_sha256": "dispute"}})
-        return {"qa_contract": {"learning_goal": "document_reading"},
-                "status": "eligible" if decision else "quarantined",
-                "guided_review": {"target": "sft", "stop": "accepted" if decision else "review_disputed",
-                                  "attempts": [{"payload": payload, "observation": observation}]}}
-
+    record = _reading_review_record
     old = [record("甲", "release"), record("乙", "release")]
-    new = [record("乙", "repair"), record("甲", "release")]
+    new = [record("乙", "repair", revised="新推导"), record("甲", "release")]
     good, bad = [dialogue_digest(row["guided_review"]["attempts"][0]["payload"]) for row in old]
     labels = {good: "PASS", bad: "REVISE_TEACHER"}
     report = compare_reading_reviews(iter(old), iter(new), labels, reading_inputs=[dialogue_digest(["乙"])])
@@ -89,6 +151,43 @@ def test_reading_calibration_pairs_first_manuscripts_and_separates_disputes_from
     assert failed["recommendation"] == "keep_baseline"
     with pytest.raises(ValueError, match="same cases"):
         compare_reading_reviews(old, [old[0], record("乙", "repair", "换过的推导")], labels)
+
+
+def test_reading_calibration_checks_both_delivered_versions_independently():
+    from lib.contexts.workflows.api import compare_reading_reviews
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+
+    def key(row, index=0):
+        return dialogue_digest(row["guided_review"]["attempts"][index]["payload"])
+
+    good = _reading_review_record("甲", "release")
+    missed = _reading_review_record("乙", "release", "两组不同，故有因果关系。")
+    changed = _reading_review_record("乙", "repair", "两组不同，故有因果关系。", revised="观察差异无法确定因果。")
+    labels = {key(good): "PASS", key(missed): "REVISE_TEACHER"}
+    final = key(changed, -1)
+    old, new = [good, missed], [changed, good]
+    pending = compare_reading_reviews(iter(old), iter(new), labels, final_labels={})
+    assert pending["improvements"] == pending["final"]["undecided"] == [key(missed)]
+    assert not pending["final"]["improvements"] and pending["recommendation"] == "keep_baseline"
+    assert pending["final"]["trial"][key(missed)] == {"payload_sha256": final, "label": None}
+    withheld = compare_reading_reviews(old, [good, _reading_review_record(
+        "乙", None, "两组不同，故有因果关系。")], labels, final_labels={})
+    assert key(missed) not in withheld["final"]["trial"] and withheld["final"]["undecided"] == [key(missed)]
+    verified = compare_reading_reviews(old, new, labels, final_labels={final: "PASS"})
+    assert verified["final"]["improvements"] == [key(missed)] and not verified["final"]["undecided"]
+    assert verified["recommendation"] == "evaluate_further"
+
+    prior = _reading_review_record("丙", "repair", revised="按原文限定了条件。")
+    worse = _reading_review_record("丙", "repair", revised="推导仍漏了适用条件。")
+    both = compare_reading_reviews([*old, prior], [*new, worse], {**labels, key(prior): "REVISE_TEACHER"},
+                                   final_labels={final: "PASS", key(prior, -1): "PASS", key(worse, -1): "REVISE_TEACHER"})
+    assert not both["regressions"] and both["final"]["regressions"] == [key(prior)]
+    assert both["recommendation"] == "keep_baseline"
+    with pytest.raises(ValueError, match="invalid_reading_calibration_final_labels"):
+        compare_reading_reviews(old, new, labels, final_labels={key(missed): "PASS"})
+    swapped = {**changed, "messages": missed["messages"]}
+    with pytest.raises(ValueError, match="reading_calibration_final_mismatch"):
+        compare_reading_reviews(old, [good, swapped], labels, final_labels={final: "PASS"})
 
 
 def test_reading_history_keeps_decisions_and_edits_without_teaching_unpublished_memory():

@@ -6,7 +6,7 @@ from lib.contexts.models.contracts import (
 )
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
-from ..domain.review_dialogue import review_field_conflicts, source_dispute
+from ..domain.review_dialogue import reading_submission_feedback, review_field_conflicts, source_dispute
 from ..domain.revision_issues import (
     reading_check_followup, reading_check_targets, unchecked_reading_issues, unchanged_reading_issues,
 )
@@ -76,7 +76,7 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                 raise
             conflict = {"submission": str(error.__cause__ or "invalid_submission")}
             if reading_schema and raw is not None and (fields := review_field_conflicts(reading_schema, raw)):
-                conflict["fields_to_correct"] = fields
+                conflict.update(reading_submission_feedback(payload, raw, fields))
         except (ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
             error.response_details = recorded(getattr(error, "response_details", {}))
             raise

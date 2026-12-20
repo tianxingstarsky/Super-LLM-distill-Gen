@@ -1,5 +1,7 @@
 # 版本化提示词
 
+带有逐稿抽查意见的阅读复盘使用 `workflow_goal_review.READING_FEEDBACK_V1`，让领导核实意见与原判断，允许保留正确结论。后续任务使用 `READING_LESSON_RECALL_V1` 和选中的方法摘录。原稿与抽查意见留在复盘记录。使用和验证见[工作流用例](../contexts/workflows/application/README.md#用已核实的阅读反馈复盘)。
+
 `workflow_goal_author.READING_WRITER_V3` 与 `READING_WRITER_TOOL_V2` 用于可选的独立阅读定稿。独立会话只演示定稿，取证调用保留助手身份。`workflow_goal_review` 的 `READING_COMPARISON_V1` 和 `READING_TRANSFER_V1` 分别用于匿名对照复盘和迁移候选经验。启用范围见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。
 
 `/goal +cite` 的阅读规划使用 `workflow_goal_director.GOAL_DIRECTOR_V4`。新任务使用 `workflow_goal_author.READING_COMPOSITION_V10`、`READING_TOOL_TEXT_V2`、`READING_EVIDENCE_FEEDBACK_V4`、`READING_RESUBMIT_V6`。默认工具评审采用 `workflow_goal_review.READING_COMPOSITION_REVIEW_V10`、`READING_EDITOR_LESSON_V4` 和 `reading_review_practice_v7()`。示范先呈现按原文核实的依据，再给交付决定。示范顺序不限制模型的实际思考方式。未启用编号选区时保留 `READING_COMPOSITION_REVIEW_V8` 与 `READING_EDITOR_LESSON_V2` 的协议。返修多处原句时使用 `READING_LINKED_AUTHOR_V2`，无法落笔时用 `READING_SCOPE_RETURN_V1` 回传原因。`READING_WORKSHOP_V2` 示范怎样圈选原词、对照回执、解释条件并交付完整答复，领导示范包含主结论正确但理由出错的情形。只有返修后仍有相关疑点时，支持工具的领导才使用 `READING_WATCH_SUBJECT_V1` 逐条标明核实对象。旧任务沿用冻结的引文协议和评审指令。用法与证据边界见[阅读问答](../../docs/architecture/agent-features.md#用原文构建阅读问答)。

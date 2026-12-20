@@ -121,6 +121,7 @@ class OptimizeNativeSft:
                                  composition=composition)
             edit = apply_passage(current, hint, channel, turn, allow_expansion=allow_expansion, render=render,
                                  flat=flat, report_observation=bool(report),
+                                 allow_answer_omission=render is not None and reading.get("answer_block_omission") == 1,
                                  linked_scope_return=render is not None and reading.get("linked_scope_return") == 1)
         except LinkedPassageScopeConflict as conflict:
             return {"issue": "linked_passage_scope_conflict", "reason": str(conflict), "conflicts": conflict.conflicts}

@@ -42,6 +42,10 @@ flowchart LR
 
 **新经验看起来减少了误放**　先在两组中重用完全相同的受审首稿。通过工作流 API 调用 `compare_reading_reviews(control, trial, labels, reading_inputs=...)`，前两项是含有评审记录的阅读 SFT 行。用 `guided_review.attempts[0].payload` 的规范 JSON SHA-256 对应独立核对的 `PASS` 或 `REVISE_TEACHER` 标签。相同题目改过推导也算换稿。检查 `undecided` 和 `exported`，未决隔离不能记成查出错误，申请返修也不能证明修后正确。传入各代带教的 `reading_inputs` 以排除已见任务，摘要只能确认完全相同的输入。即使得到 `evaluate_further` 也需扩大验证，不会自动替换当前配置。
 
+**抽查发现错放或误拦**　通过 [工作流复盘](../../lib/contexts/workflows/application/README.md#用已核实的阅读反馈复盘) 的 `reading_findings` 把意见交给相应版本。若报 `reading_feedback_outside_history`，请核对目标稿的摘要、任务来源，以及该稿是否仍处在领导的对话窗口内。不能把旧稿的批注挂到同题新稿上。
+
+**评审要求返修，质量真的提高了吗**　同稿对照加上 `final_labels={}` 后，未修改的同稿沿用已有独立标签。对正文发生变化的交付稿，核读完整推导与回答后按 `final.trial` 或 `final.control` 中的 `payload_sha256` 补充标签。关注 `final.improvements` 和 `final.regressions`。没有交付或缺少标注的样本保留在 `final.undecided`。打包与否另核对正式产物。
+
 **局部改完还有遗漏**　若一项核查同时涉及推导和答复，只改了一处，复审的 `reading_peers` 会列出另一处仍在的原句。领导可以说明该句为何成立或要求定点修订。已改写的近义句仍需语义判断。
 
 **选段里出现两次相同的原话**　例如两个处理分支都写了“占比 10%”。工具返回原标记和能够区分位置的候选原文，作者依据上下文重新选择。若整句也相同，可能没有候选。取证时，短选段内完整但未圈引文的首份拟答可以先作为工作笔记，工具回传整段，记录 `lookup=visible_passage`。工作笔记不计引文命中。定稿仍须单独提交可追溯的引句。分段、出处和语义核实分别承担不同职责。

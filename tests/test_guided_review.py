@@ -1026,6 +1026,9 @@ def test_reading_dispute_targets_an_unchecked_postscript_after_an_empty_watch_ec
             {"path": "$.checks[0]", "rule": "additionalProperties", "fields": ["premise", "inference", "claim", "test"]},
             {"path": "$.watch[0]", "rule": "additionalProperties", "fields": ["concern", "references", "impact"]}]
         assert note not in feedback["content"]
+        assert conflict["unresolved"]["reading_check_targets"][0]["one_of"] == ["A1.2"]
+        assert details["review_dialogue"]["reading_issues"] == [
+            {"concern": "附注是否超出交付范围？", "references": ["A1.2"], "impact": "resolved"}]
     else:
         assert conflict["unresolved"] == {"submission": "invalid_goal_decision"}
 

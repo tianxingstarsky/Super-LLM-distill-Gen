@@ -4,45 +4,62 @@ import json
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from lib.prompts.workflow_goal_review import (
-    LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1, READING_COMPARISON_V1, READING_LESSON_RECALL_V1, READING_TRANSFER_V1,
+    LEAD_RETROSPECTIVE_V1, LEAD_TRANSFER_V1, READING_COMPARISON_V1, READING_FEEDBACK_V1,
+    READING_LESSON_RECALL_V1, READING_TRANSFER_V1,
 )
 from .edit_source_draft import EditSourceDraft
 from ..domain.dialogue import dialogue_digest
-from ..domain.goal_conversation import coaching_messages
+from ..domain.goal_conversation import attach_reading_feedback, coaching_messages, reading_feedback_targets
 from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
 
 
-def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_feedback=None, blind_reading=False):
+def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_feedback=None, blind_reading=False,
+                          reading_findings=None):
     """Distill one optional trial from ordered, authenticated production receipts."""
     policy = recipe["production_lead"]
     goal = policy.get("goal") or {}
     frozen = goal.get("conversation")
     if not frozen:
         raise ValueError("missing_goal_conversation")
+    reading = goal.get("reading_composition") or {}
+    if reading_findings is not None and (
+            not reading or not goal.get("source_learning") or blind_reading or audit_feedback
+            or not isinstance(reading_findings, dict) or not reading_findings
+            or any(not isinstance(note, str) or not note.strip() for note in reading_findings.values())):
+        raise ValueError("invalid_reading_findings")
+    targets = {}
     progress = LeadProgress(policy["version"], objective=goal["objective"], conversation=frozen,
                             reading_attention_version=(goal.get("reading_composition") or {}).get("attention_version"),
                             source_learning=goal.get("source_learning") == 1)
     for target, record in committed_rows:
         progress.observe(target, record)
+        if reading_findings and target == "sft":
+            for key, candidate in reading_feedback_targets(record, reading_findings):
+                if candidate in targets:
+                    raise ValueError("ambiguous_reading_feedback")
+                targets[candidate] = key
     thread = progress.conversation
     if not (thread.history or progress.edits) or thread.snapshot() != snapshot:
         raise ValueError("goal_conversation_receipts_mismatch")
     transfer = LEAD_TRANSFER_V1
+    works = thread.reading_contrasts() if reading else ()
     if blind_reading:
-        if audit_feedback or not goal.get("reading_composition") or not goal.get("source_learning"):
+        if audit_feedback or not reading or not goal.get("source_learning"):
             raise ValueError("blind_reading_requires_unaided_reading")
-        works = thread.reading_contrasts()
         if not works:
             raise ValueError("missing_reading_contrasts")
         transfer = READING_TRANSFER_V1
         messages = [{"role": "system", "content": READING_COMPARISON_V1},
                     {"role": "user", "content": json.dumps({"works": works}, ensure_ascii=False)}]
     else:
-        reading = goal.get("reading_composition") or {}
         history = thread.messages(frozen, reading_history=reading.get("case_history") == 1)
-        messages = [{"role": "system", "content": LEAD_RETROSPECTIVE_V1}, *history]
+        instruction = LEAD_RETROSPECTIVE_V1
+        if reading_findings:
+            attach_reading_feedback(history, targets, reading_findings)
+            instruction += "\n" + READING_FEEDBACK_V1
+        messages = [{"role": "system", "content": instruction}, *history]
     if progress.edits and not blind_reading:
         messages.append({"role": "user", "content": json.dumps(
             {"source_edit_observations": progress.edits}, ensure_ascii=False, sort_keys=True)})
@@ -57,6 +74,10 @@ def propose_lead_coaching(recipe, committed_rows, snapshot, reflect, *, audit_fe
              "turn": {"source": snapshot["digest"], "feedback": transfer, "reflection": response}}
     if blind_reading:
         trial["method"] = "blind_reading_v1"
+    if reading_findings:
+        trial["method"] = "reading_feedback_v1"
+        trial["findings_sha256"] = dialogue_digest(reading_findings)
+    if works:
         trial["reading_inputs"] = sorted({dialogue_digest([turn["user"] for turn in work])
                                           for group in works for work in group})
     if goal.get("source_learning") == 1:
@@ -79,9 +100,12 @@ def source_goal_coaching(recipe, trial, excerpt, *, author_note=""):
     # are independently selected and never inferred from a reviewer's private notes.
     # The next task receives no comparison packet. A question about "these works"
     # would invite it to invent context that only existed in the retrospective.
-    feedback = READING_LESSON_RECALL_V1 if trial.get("method") == "blind_reading_v1" else turn["feedback"]
+    reading = trial.get("method") in ("blind_reading_v1", "reading_feedback_v1")
+    feedback = READING_LESSON_RECALL_V1 if reading else turn["feedback"]
+    inputs = sorted(set(frozen["coaching"].get("reading_inputs", ())).union(trial.get("reading_inputs", ())))
     return {"source_route": route, "turns": [*deepcopy(frozen["coaching"]["turns"]),
                                             {**turn, "feedback": feedback, "reflection": excerpt}],
+            **({"reading_inputs": inputs} if inputs else {}),
             **({"author_note": author_note} if author_note else {})}
 
 

@@ -460,7 +460,13 @@ def _matches_passage_receipt(attempt, before, after):
                 or linked_selections(review_document(attempt["payload"]["messages"]), corrections[0])
                 != hint.get("related")):
             return False
-        replay, receipt = apply_linked_passages(before, hint, edit["replacements"])
+        omission = edit.get("omit_answer_block") is True
+        if omission:
+            explanation = attempt["revision"].get("author_observation") or {}
+            if (explanation.get("source") != "author" or not isinstance(explanation.get("note"), str)
+                    or not explanation["note"].strip()):
+                return False
+        replay, receipt = apply_linked_passages(before, hint, edit["replacements"], omit_answer_block=omission)
         return replay == after and receipt == {k: v for k, v in edit.items() if k != "skill"}
     if "related" in hint or "replacements" in edit:
         return False

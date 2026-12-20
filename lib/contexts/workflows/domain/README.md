@@ -1,6 +1,12 @@
 # 工作流规则
 
-`reading_calibration.compare_reading_reviews` 用首次受审的完整消息摘要配对同稿评审。区分放行、返修、未决和实际交付。外部标注须覆盖每份原稿，工具错误不算发现了内容错误。与声明的带教输入重合时保留基线。验证见 `tests/test_workflow_production_lead.py`。
+新阅读任务的 `answer_block_omission` 允许作者有理由地撤掉越出要求的整段附注。原稿中选区必须唯一、连续、全部属于正式答案，撤掉后仍有正文。收据重放同样核对理由、各选区与前后内容，不能借此删除推导或整份回答。旧任务沿用冻结的编辑能力。验证见 `tests/test_passage_revision.py`。
+
+`reading_calibration.compare_reading_reviews` 用首次受审的完整消息摘要配对同稿评审。独立标注须覆盖每份首稿，工具错误不算发现了内容错误。`exported` 记录本组状态为 `eligible` 且评审已接受的首稿编号，实际打包情况需核对产物清单。
+
+传入 `final_labels` 可另行比较两组交付稿。先核验生产收据，再按末次受审 `payload` 的规范 JSON SHA-256 提供独立核对推导和答复后的 `PASS` 或 `REVISE_TEACHER`。例如 `compare_reading_reviews(control, trial, labels, reading_inputs=seen, final_labels={final_digest: "PASS"})`。传空字典只复用与已标首稿完全一致的标签。程序将末次受审稿及检查点与 SFT 行核对，拒绝换题和正文错配。
+
+`final.control` 与 `final.trial` 按首稿摘要列出已接受的末稿摘要和标签。两组末稿从有错到通过记入 `final.improvements`，反向记入 `final.regressions`。任一组未交付或缺标签记入 `final.undecided`。有未决、退化、未证实改善或与声明的带教输入重合时保留基线。省略 `final_labels` 时仅比较首稿决定。验证见 `tests/test_workflow_production_lead.py`。
 
 `reading_composition` 在起草和局部替换时共用冻结的原文定位规则。`goal_conversation.reading_contrasts` 从已保留的评审往来重建读者输入和各稿，按内容去重，排除评语和轮次标签。
 

@@ -188,6 +188,42 @@ def test_linked_reading_correction_is_atomic_and_replays_only_delegated_text():
         parse_guided_submission(raw, goal=True)
 
 
+def test_reading_author_can_remove_only_the_assigned_answer_block_and_keep_the_derivation():
+    kept, heading, explanation = "每小时三单。", "复核细节：", "总量除以小时数。"
+    before = {"role": "assistant", "content": kept + "\n\n" + heading + "\n" + explanation,
+              "reasoning_content": "六单除以两小时。"}
+    hint = {"turn": 1, "passage": heading, "preserve": kept,
+            "related": {"A1.3": {"field": "answer", "text": explanation}}}
+    correction = {"turn": 1, "defect": heading, "retain": kept, "also_repair": ["A1.3"]}
+    observed = {"focus": correction, "raw_response": {"correction": [correction]},
+                "response_details": {"linked_reading_repair": 1}}
+    patch = {"action": "replace", "primary": "", "reason": "只交付用户要的那一句。"}
+
+    def submit(current, assignment, enable=True, **changes):
+        field = next(iter(assignment["related"])).replace(".", "_")
+        fn = {"name": "revise_reading", "arguments": json.dumps({**patch, field: "", **changes})}
+        turn = {"assistant": {"role": "assistant", "tool_calls": [{"function": fn}]}}
+        return apply_passage(current, assignment, "content", turn, flat=True,
+                             report_observation=True, allow_answer_omission=enable)
+
+    edited = submit(before, hint)
+    assert edited["reasoning"] == before["reasoning_content"] and edited["answer"].strip() == kept
+    after = {**before, "content": edited["answer"]}
+    attempt = {"hint": hint, "observation": observed, "revision": edited,
+               "payload": {"messages": [{"role": "user", "content": "只交付一句话。"}, before]}}
+    assert _matches_passage_receipt(attempt, before, after)
+    assert not _matches_passage_receipt({**attempt, "revision": {"passage_edit": edited["passage_edit"]}},
+                                        before, after)
+    for options in ({"enable": False}, {"reason": ""}, {"A1_3": " "}, {"A1_3": "改写另一句。"}):
+        with pytest.raises(ValueError):
+            submit(before, hint, **options)
+    with pytest.raises(ValueError, match="passage_omission_unbound"):
+        submit(before, {**hint, "related": {"R1.1": {"field": "reasoning", "text": before["reasoning_content"]}}})
+    with pytest.raises(ValueError, match="passage_omission_unbound"):
+        submit({**before, "content": kept + heading + "\n还需保留的限制。" + explanation},
+               {**hint, "related": {"A1.4": hint["related"]["A1.3"]}})
+
+
 def test_same_claim_in_both_fields_is_disambiguated_by_authorized_reference():
     from functools import partial
     from lib.contexts.workflows.domain.dialogue import dialogue_digest

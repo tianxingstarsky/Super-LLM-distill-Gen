@@ -175,7 +175,31 @@ def _check_linked_scope(current, hint, selections, replacements, *, require_unch
         raise LinkedPassageScopeConflict(conflicts)
 
 
-def apply_linked_passages(current, hint, replacements, *, linked_scope_return=False):
+def _answer_block(current, hint, selections, replacements):
+    """Only a contiguous group of complete, explicitly delegated answer fragments can disappear."""
+    from lib.contexts.review.contracts import review_fragments
+
+    body = current["content"]
+    parts = review_fragments(body)
+    positions = []
+    if not hint.get("related") or not hint["preserve"].strip() or hint["preserve"] not in body:
+        raise ValueError("passage_omission_unbound")
+    for ref, selected in selections.items():
+        text = selected["text"]
+        if (replacements[ref] != "" or selected["field"] != "answer" or not text.strip()
+                or body.find(text) != body.rfind(text)):
+            raise ValueError("passage_omission_unbound")
+        index = next((i for i, part in enumerate(parts) if part.strip() == text), None)
+        if index is None or ref not in ("primary", f"A{hint['turn']}.{index + 1}"):
+            raise ValueError("passage_omission_unbound")
+        positions.append(index)
+    start, stop = min(positions), max(positions) + 1
+    if sorted(positions) != list(range(start, stop)):
+        raise ValueError("passage_omission_unbound")
+    return {"field": "answer", "old_text": "".join(parts[start:stop]), "new_text": ""}
+
+
+def apply_linked_passages(current, hint, replacements, *, linked_scope_return=False, omit_answer_block=False):
     """Bind each replacement to its original field. No partial commit or global rewrite."""
     primary, _ = _selected_channel(current, hint)
     selections = {"primary": {"field": "answer" if primary == "content" else "reasoning",
@@ -184,6 +208,8 @@ def apply_linked_passages(current, hint, replacements, *, linked_scope_return=Fa
         raise ValueError("linked_passage_incomplete")
     changes = [{"field": selection["field"], "old_text": selection["text"], "new_text": replacements[ref]}
                for ref, selection in selections.items()]
+    if omit_answer_block:
+        changes = [_answer_block(current, hint, selections, replacements)]
     retain = hint["preserve"]
     for change in changes:
         body = current["content" if change["field"] == "answer" else "reasoning_content"]
@@ -192,7 +218,7 @@ def apply_linked_passages(current, hint, replacements, *, linked_scope_return=Fa
         if 0 <= protected < start + len(change["old_text"]):
             raise ValueError("passage_retained_text_changed")
     try:
-        updated = replace_channels(current, changes)
+        updated = replace_channels(current, changes, allow_omissions=omit_answer_block)
     except ValueError as error:
         if linked_scope_return and str(error) == "knowledge_reasoning_editor_unchanged_edit":
             _check_linked_scope(current, hint, selections, replacements, require_unchanged=True)
@@ -204,11 +230,11 @@ def apply_linked_passages(current, hint, replacements, *, linked_scope_return=Fa
         _check_linked_scope(current, hint, selections, replacements)
     field = "reasoning_content" if updated["reasoning_content"] != current["reasoning_content"] else "content"
     return updated, {"field": field, "before": dialogue_digest(current), "after": dialogue_digest(updated),
-                     "replacements": replacements}
+                     "replacements": replacements, **({"omit_answer_block": True} if omit_answer_block else {})}
 
 
 def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render=None, flat=False,
-                  report_observation=False, linked_scope_return=False):
+                  report_observation=False, linked_scope_return=False, allow_answer_omission=False):
     details = turn.get("response_details") or {}
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
@@ -231,9 +257,12 @@ def apply_passage(current, hint, channel, turn, *, allow_expansion=False, render
             return {"issue": "author_deferred", "reason": patch["reason"]}
         replacements = ({ref: patch[name] for ref, name in _replacement_keys(related).items()}
                         if flat else patch["replacements"])
+        omission = (allow_answer_omission and report_observation and bool(patch["reason"].strip())
+                    and all(text == "" for text in replacements.values()))
         if render:
             replacements = {ref: render(text) for ref, text in replacements.items()}
-        updated, receipt = apply_linked_passages(current, hint, replacements, linked_scope_return=linked_scope_return)
+        updated, receipt = apply_linked_passages(current, hint, replacements, linked_scope_return=linked_scope_return,
+                                                 omit_answer_block=omission)
         return applied(updated, receipt, patch["reason"])
     schema = _passage_schema(allow_expansion)
     # Keep the advertised tool closed. A local engine can append blank form

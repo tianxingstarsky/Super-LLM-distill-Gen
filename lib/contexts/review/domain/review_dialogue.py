@@ -3,6 +3,8 @@ import re
 
 from jsonschema import Draft202012Validator
 
+from .revision_issues import reading_check_followup, unchecked_reading_issues, unchanged_reading_issues
+
 
 def project_tool_ids(messages):
     """Namescope only ids reused by separate chat replies. Keep receipts unchanged."""
@@ -78,6 +80,27 @@ def review_field_conflicts(schema, submission):
         if issue not in conflicts:
             conflicts.append(issue)
     return conflicts
+
+
+def reading_submission_feedback(payload, submission, fields):
+    """Report missing evidence alongside stray annotations, without repairing a verdict."""
+    feedback = {"fields_to_correct": fields}
+    if (payload.get("reading_check_carry") != 1 or payload.get("reading_review_version") != 2
+            or payload.get("watch_subject") or not isinstance(submission, dict)
+            or submission.get("action") != "release"):
+        return feedback
+    # Only here are the required watch and check fields known to have passed
+    # the wire schema. Never copy an unknown annotation into the conversation.
+    if any(item["rule"] != "additionalProperties" or not re.fullmatch(
+            r"\$\.(watch|checks)\[\d+\]", item["path"]) for item in fields):
+        return feedback
+    document = payload["candidate"]["turns"]
+    previous = unchanged_reading_issues(payload)
+    watch = [{k: item[k] for k in ("concern", "references", "impact")} for item in submission.get("watch", [])]
+    uncovered = unchecked_reading_issues(document, watch, submission["checks"], previous)
+    if uncovered:
+        feedback["reading_issues"] = uncovered
+    return {**feedback, **reading_check_followup(document, previous, uncovered)}
 
 
 def missing_review_fields(schema, submission, *, reason_only=False):
