@@ -280,13 +280,25 @@ def _source_spelling(phrase, passage):
     return passage[start:start + len(plain)]
 
 
-def _restore_line_breaks(phrase, passage):
-    """Find a continuous quote whose line breaks were typed as single spaces."""
-    if phrase in passage or " " not in phrase or "\n" not in passage:
+def _restore_line_breaks(phrase, passage, *, wrapped_words=False):
+    """Resolve an unwrapped PDF quote to an exact range, never a rewritten string."""
+    if phrase in passage or "\n" not in passage:
         return phrase
-    # Only a space may stand for an LF or CRLF. Preserve punctuation, column
-    # spacing, word breaks and the original offsets for the existing span checks.
-    pattern = re.compile(r"(?: |\r?\n)".join(re.escape(word) for word in phrase.split(" ")))
+    # A PDF line may end in either an inserted hyphen (cor-\npus) or the
+    # original one (pre-\ntraining). Both matches emit the original bytes.
+    if wrapped_words and re.search(r"[a-zA-Z]-\r?\n[a-zA-Z]", passage):
+        parts = []
+        for i, char in enumerate(phrase):
+            if i and char.isascii() and char.isalpha():
+                prev = phrase[i - 1]
+                if prev.isascii() and prev.isalpha():
+                    parts.append(r"(?:-\r?\n)?")
+                elif prev == "-" and i >= 2 and phrase[i - 2].isalpha():
+                    parts.append(r"(?:\r?\n)?")
+            parts.append(r"(?: |\r?\n)" if char == " " else re.escape(char))
+        pattern = re.compile("".join(parts))
+    else:
+        pattern = re.compile(r"(?: |\r?\n)".join(re.escape(word) for word in phrase.split(" ")))
     match = pattern.search(passage)
     if not match:
         return phrase
@@ -315,6 +327,20 @@ def _quoted_integer(passage, phrase, evidence):
     return None
 
 
+def _one_wrapped_sentence(passage, fragments):
+    """Recheck a potential PDF wrap without changing the catalog or the located span."""
+    # The index segments each physical line separately. Rejoin only line boundaries,
+    # leaving intra-line sentence boundaries and tabular alignment intact.
+    if any(passage[a["end"]:b["start"]] not in ("\n", "\r\n")
+           for a, b in zip(fragments, fragments[1:])):
+        return False
+    surrounding = passage[fragments[0]["start"]:fragments[-1]["end"]]
+    if re.search(r"\t| {2,}", surrounding):
+        return False
+    prose = " ".join(surrounding.splitlines())
+    return [part.strip() for part in _source_fragments(prose, "pysbd-0.3.4") if part.strip()] == [prose]
+
+
 def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=1):
     """Expand unnumbered quotes from the reader's text without exposing the sentence index."""
     pieces, cursor, opening = [], 0, None
@@ -328,7 +354,7 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=
         if quote_version >= 2:
             phrase = _source_spelling(phrase, passage)
         if quote_version >= 4:
-            phrase = _restore_line_breaks(phrase, passage)
+            phrase = _restore_line_breaks(phrase, passage, wrapped_words=quote_version >= 5)
         try:
             span = _locate(passage, {"start": phrase, "end": ""}, catalog=catalog)
         except ReadingQuoteConflict:
@@ -342,9 +368,11 @@ def _expand_quotes(body, passage, catalog, mentions, excerpts, *, quote_version=
         if (first >= stop or span["start"] < catalog[first]["start"]
                 or span["end"] > catalog[stop - 1]["end"]):
             raise ValueError("reading_split_quote")
-        if stop - first > 1 and (quote_version < 2 or span["start"] != catalog[first]["start"]
-                                or span["end"] != catalog[stop - 1]["end"]):
-            raise ValueError("reading_split_quote")
+        if stop - first > 1:
+            complete = span["start"] == catalog[first]["start"] and span["end"] == catalog[stop - 1]["end"]
+            if quote_version < 2 or not complete and (
+                    quote_version < 5 or not _one_wrapped_sentence(passage, catalog[first:stop])):
+                raise ValueError("reading_split_quote")
         mentions.extend(range(first + 1, stop + 1))
         excerpts[body[opening.start():tag.end()]] = span
         pieces.extend([body[cursor:opening.start()], span["text"]])

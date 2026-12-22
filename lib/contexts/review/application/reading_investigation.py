@@ -32,7 +32,10 @@ def _statement_errors(schema, statements):
 
 
 class ReadingInvestigation:
-    def __init__(self, policy, source, python, checkpoint, check_cancel):
+    def __init__(self, policy, source, python, checkpoint, check_cancel, *, recall=None):
+        self.recall = recall
+        self.logic = policy.get("logic_rag")
+        self.logic_receipt = None
         self.tools = policy["tools"]
         self.reading = policy.get("independent_reading") or {}
         self.repair_note = policy.get("basis_repair")
@@ -81,7 +84,16 @@ class ReadingInvestigation:
         if version == 2:
             if not call_id or not Draft202012Validator(schema).is_valid(basis) or not basis["judgment"].strip():
                 raise _invalid(details)
-            self._receipt(call_id, {"status": "recorded", "next": "manuscript"})
+            recorded = {"status": "recorded", "next": "manuscript"}
+            if self.recall:
+                judgment = basis["judgment"]
+                self.logic_receipt = self.checkpoint(
+                    ["reading_logic_v1", candidate_digest([self.logic, judgment])],
+                    lambda: self.recall(judgment))
+                if matches := self.logic_receipt["matches"]:
+                    recorded["logic_memory"] = {"purpose": self.logic["purpose"],
+                                                "reflections": [m["reflection"] for m in matches]}
+            self._receipt(call_id, recorded)
             return self.history
         statements = basis.get("statements") if isinstance(basis, dict) else None
         if not call_id or not isinstance(statements, list) or not statements or set(basis) != {"statements"}:

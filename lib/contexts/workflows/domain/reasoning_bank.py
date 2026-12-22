@@ -173,6 +173,20 @@ def entries_from_edition(edition):
     return entries
 
 
+def reading_logic_entries(conversation):
+    """Only explicitly selected, frozen coaching turns belong to this lead's index."""
+    selected = set(conversation["coaching"].get("logic_sources", ()))
+    entries = []
+    for turn in conversation["coaching"]["turns"]:
+        if turn["source"] in selected:
+            identity = {"scope": "reading_logic", "principle": turn["reflection"],
+                        "when": turn["feedback"], "avoid": ""}
+            entries.append({**identity, "id": digest(identity), "format_version": FORMAT_VERSION,
+                            "sources": [{"edition": {"id": conversation["digest"]},
+                                         "source": turn["source"]}]})
+    return entries
+
+
 def merge_entries(existing, incoming):
     """Consolidate identical rules only; differing conditions never overwrite."""
     if existing is None:

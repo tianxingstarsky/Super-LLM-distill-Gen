@@ -5,7 +5,8 @@ from ..domain.guided_final_experience import is_final_teacher_edition
 from ..domain.experience_evolution import digest, validate_identifier, validate_scope
 from ..domain.reasoning_bank import (
     FORMAT_VERSION, MAX_RETRIEVAL, RETRIEVAL_INSTRUCTION, ReasoningBankUnavailable,
-    edition_reference, entries_from_edition, freeze_selection, no_new_memory, validate_memory_context_types,
+    edition_reference, entries_from_edition, freeze_selection, no_new_memory, reading_logic_entries,
+    validate_memory_context_types,
 )
 
 
@@ -40,6 +41,34 @@ class ReasoningBank:
         except ReasoningBankUnavailable as error:
             return {"status": "unavailable", "indexed": 0, "merged": 0,
                     "edition_ref": reference, "error": str(error)}
+
+    def reading_logic(self, frozen, judgment, *, limit):
+        """Retrieve only the chosen reflections from this immutable coaching edition.
+
+        This store belongs to the reader. Neither the generation bank nor the
+        reader's own incoming proposals can publish a grading rule here.
+        """
+        entries = reading_logic_entries(frozen)
+        receipt = {"version": 1, "edition": frozen["digest"], "query_sha256": digest(judgment),
+                   "embedding": self._port.embedding_identity(), "limit": limit}
+        if not entries:
+            return {**receipt, "status": "empty", "matches": []}
+        editions = [frozen["digest"]]
+        try:
+            if not self._port.has_entries("reading_logic", editions):
+                self._port.index(entries)
+            selection = self._port.select_memories("reading_logic", judgment, limit, editions)
+        except ReasoningBankUnavailable as error:
+            return {**receipt, "status": "unavailable", "error": str(error), "matches": []}
+        # The index ranks ids. Use only the actual frozen wording and provenance.
+        by_id = {entry["id"]: entry for entry in entries}
+        matches = []
+        for match in selection["matches"]:
+            entry = by_id[match["entry"]["id"]]
+            matches.append({"id": entry["id"], "source": entry["sources"][0]["source"],
+                            "reflection": entry["principle"], "score": match["score"]})
+        return {**receipt, "status": "retrieved", "matches": matches,
+                "upstream_execution": selection["execution"]}
 
     def retrieve(self, scope, task_text, limit=5, edition_ids=None, context_types=None):
         validate_scope(scope)

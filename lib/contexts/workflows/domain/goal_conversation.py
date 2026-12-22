@@ -24,7 +24,7 @@ def freeze_conversation(coaching):
     if coaching is None:
         coaching = {"turns": []}
     if (not isinstance(coaching, dict)
-            or coaching.keys() - {"turns", "author_note", "author_input", "source_route", "reading_inputs"}
+            or coaching.keys() - {"turns", "author_note", "author_input", "source_route", "reading_inputs", "logic_sources"}
             or coaching.get("source_route", "mixed") not in ("mixed", "document_reading", "knowledge_application")
             or not isinstance(coaching.get("turns"), list)
             or coaching.get("author_input", "guided") not in ("guided", "question_only")
@@ -43,6 +43,10 @@ def freeze_conversation(coaching):
                 or not re.fullmatch("[0-9a-f]{64}", turn["source"]) or turn["source"] in sources):
             raise ValueError("invalid_goal_coaching_turn")
         sources.add(turn["source"])
+    selected = coaching.get("logic_sources", [])
+    if (not isinstance(selected, list) or not all(isinstance(k, str) and k in sources for k in selected)
+            or selected != sorted(set(selected))):
+        raise ValueError("invalid_reading_logic_sources")
     return {"version": 2, "tool_history": 1, "coaching": deepcopy(coaching), "digest": _digest(coaching),
             "complete_reason": COMPLETE_REASON_V1, "confirm_repair": CONFIRM_REPAIR_V1,
             "repair_quotes": REPAIR_QUOTES_V1, "confirm_passage": CONFIRM_PASSAGE_V1}
@@ -53,7 +57,11 @@ def _pair(question, reply):
 
 
 def coaching_messages(frozen):
-    return [message for turn in frozen["coaching"]["turns"]
+    # Archived lessons are available to the reader by retrieval only. Replaying
+    # them here would expose every lesson even with lookup switched off.
+    coaching = frozen["coaching"]
+    archived = set(coaching.get("logic_sources", ()))
+    return [message for turn in coaching["turns"] if turn["source"] not in archived
             for message in _pair(turn["feedback"], turn["reflection"])]
 
 

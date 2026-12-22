@@ -141,8 +141,14 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         excerpt = evidence["teacher_evidence"]
                         text = reading_source_text(runtime, row, excerpt)
                         source = make_review_source(text)
+                        recall = None
+                        if editor.get("logic_rag"):
+                            from lib.bootstrap.review_evolution import reading_logic_recall
+                            logic = {**editor["logic_rag"], "edition": goal["conversation"]["digest"]}
+                            policy = {**policy, "logic_rag": logic}
+                            recall = reading_logic_recall(runtime, logic)
                         investigation = ReadingInvestigation(policy, source, run_review_python, runtime.checkpoint,
-                                                            runtime.check_cancel)
+                                                            runtime.check_cancel, recall=recall)
                         examples["system"] += "\n" + policy["instruction"]
                         examples["closing"] = policy["closing"]
                         payload["source_access"] = {"scope": "excerpt" if text == excerpt else "document",
@@ -250,6 +256,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         details = deepcopy(getattr(error, "response_details", None) or {}) if retain else {}
         if investigation and investigation.history:
             details["reading_basis_history"] = deepcopy(investigation.history)
+            if investigation.logic_receipt:
+                details["logic_memory"] = investigation.logic_receipt
         return {"response_details": details} if details else {}
 
     def observe():
@@ -294,6 +302,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             details = {**details, "reading_review_version": 2}
             if investigation and investigation.history:
                 details["reading_basis_history"] = investigation.history
+                if investigation.logic_receipt:
+                    details["logic_memory"] = investigation.logic_receipt
             if payload.get("reading_editor_version") == 2:
                 details["reading_editor_version"] = 2
             if payload.get("linked_reading_repair") == 1:

@@ -120,6 +120,9 @@ def test_reading_feedback_follows_only_its_reviewed_version_and_stays_out_of_lat
     assert "复查首稿" not in str(record)
     lesson = source_goal_coaching(recipe, trial, "可迁移方法")
     assert lesson["reading_inputs"] == sorted([previous, dialogue_digest(["同题"])])
+    archived = source_goal_coaching(recipe, trial, "可迁移方法", reading_logic=True)
+    assert archived["logic_sources"] == [trial["turn"]["source"]]
+    assert not coaching_messages(freeze_conversation(archived))
     assert coaching_messages(freeze_conversation(lesson)) == [
         {"role": "user", "content": lesson["turns"][0]["feedback"]},
         {"role": "assistant", "content": "可迁移方法"}]
@@ -1300,6 +1303,29 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     hidden = "只属于第二节的运输说明。"
     turns, reviews = [], []
     options = {}
+    if writer == "adaptive":
+        from lib.bootstrap import review_evolution
+        from lib.contexts.workflows.domain.goal_conversation import freeze_conversation
+
+        class Encoder:
+            identity = "fixture-reader"
+            def embed(self, texts):
+                assert len(texts) == 1
+                return [[1.0, 0.0]]
+
+            def embed_query(self, query, instruction):
+                assert query == "两卷各五米，一共十米。"
+                return [1.0, 0.0]
+
+        monkeypatch.setenv("DATAFORGE_READING_LOGIC_RAG", "1")
+        monkeypatch.setattr(review_evolution, "_reader_encoder", lambda _: Encoder())
+        coaching = {"turns": [
+            {"source": "a" * 64, "feedback": "易漏看单位", "reflection": "对齐数量与单位"},
+            {"source": "b" * 64, "feedback": "待证", "reflection": "尚待证实的猜测"},
+        ], "logic_sources": ["a" * 64]}
+        with pytest.raises(ValueError, match="invalid_reading_logic_sources"):
+            freeze_conversation({**coaching, "logic_sources": ["c" * 64]})
+        options = {"goal_coaching": coaching}
     if writer == "independent":
         parent, _, propose = _reading_practice_case()
         options = {"goal_coaching": parent["coaching"], "reading_author_trial": propose()}
@@ -1323,12 +1349,20 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                 assert set(body) == {"assessment", "source_access", "user"}
                 assert "两卷有多长" in str(body["user"]) and visible in str(body["user"])
                 assert "十米" not in str(messages) and hidden not in str(messages)
+                assert "对齐数量与单位" not in str(messages)
                 assert {t["function"]["name"] for t in tools} == {
                     "record_reading_basis", "read_source", "search_source", "check_python"}
                 return {"role": "assistant", "content": "", "tool_calls": [
                     {"id": "reader", "type": "function", "function": {"name": "record_reading_basis",
                      "arguments": json.dumps({"judgment": "两卷各五米，一共十米。"})}}]}
             assert messages[-2]["tool_call_id"] == "reader"
+            memory = json.loads(messages[-2]["content"]).get("logic_memory")
+            if writer == "adaptive":
+                assert memory["reflections"] == ["对齐数量与单位"]
+                assert "对齐数量与单位" not in str(messages[:-2]) and "易漏看单位" not in str(messages)
+                assert "尚待证实的猜测" in str(messages)
+            else:
+                assert memory is None
             assert messages[-3]["tool_calls"][0]["function"]["name"] == "record_reading_basis"
             assert body["submission_contract"] == "reading_editor_v1"
             assert "admit" in {t["function"]["name"] for t in tools}
@@ -1425,7 +1459,12 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     assert turns == ["write_reading"] * 2 + (["finish_reading"] * 2 if writer == "adaptive" else ["write_reading"])
     row, = records(runtime.path)
     audit = row["native_generation"]["reading_composition"]
-    if options:
+    if writer == "adaptive":
+        receipt = row["guided_review"]["attempts"][0]["observation"]["response_details"]["logic_memory"]
+        assert [m["source"] for m in receipt["matches"]] == ["a" * 64]
+        assert "select_memory" in receipt["upstream_execution"]["invoked"]
+        assert "对齐数量与单位" not in str(row["messages"])
+    if writer == "independent":
         assert audit["finish_example"]["status"] == "shown"
         assert runtime.recipe["production_lead"]["goal"]["conversation"]["digest"] == parent["digest"]
         assert "同名时核对票号" not in str(row["messages"]) + str(reviews)

@@ -149,7 +149,7 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
             question in before or question in after) else None
         if policy.get("inline_quotes") == 1:
             audit["inline_quotes"] = 1
-            if policy.get("quote_version") in (2, 3, 4):
+            if policy.get("quote_version") in (2, 3, 4, 5):
                 audit["quote_version"] = policy["quote_version"]
         else:
             message["content"] = before + numbered + after

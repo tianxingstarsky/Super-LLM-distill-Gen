@@ -2,6 +2,8 @@
 
 ## 阅读问答怎样决定入库
 
+阅读主编的逻辑检索沿用工作流的 `source_goal_coaching` 和 ReasoningBank。复盘输入、试用及隔离对照见[按题回忆阅读经验](../../lib/contexts/workflows/application/README.md#让主编按题回忆阅读经验)。检索入口由 `lib/bootstrap/review_evolution.py` 绑定，只在读者独立判断后提供可能相关的核查角度，采用、改稿和入库由主编调用原工具完成。
+
 新建 `/goal +cite` 并启用内置分级后，检查配方中的 `review_repair.reading_admission_version=1`。仅对 `document_reading` 的 SFT 稿及其同源投影生效。自定义模板、非阅读任务和已冻结的旧配方沿用各自的协议。模型须支持 Chat 工具。若能力缺失，检查 `reading_editor_tools_required` 和节点模型设置。
 
 新建任务的 `reference_editor.independent_reading.version=2` 让主编先拿到读者问题、原文节选和题源入口。初判以自由文本记录，不能授权入库。打开作者稿后，主编能沿用自己的初判和取证回执，也能根据相反证据改判。返修在原会话中进行，不为同一稿另做一次独立解读。

@@ -147,7 +147,7 @@ def screen_reading_practice(practice, control, labels, review_trial, *, final_la
     return {"status": "compared", "candidate": seed, "evaluated": list(decisions), **report}
 
 
-def source_goal_coaching(recipe, trial, excerpt, *, author_note=""):
+def source_goal_coaching(recipe, trial, excerpt, *, author_note="", reading_logic=False):
     """Select a transferable passage. A full retrospective can include old questions and answers."""
     goal = recipe["production_lead"]["goal"]
     frozen = goal["conversation"]
@@ -164,8 +164,14 @@ def source_goal_coaching(recipe, trial, excerpt, *, author_note=""):
     # would invite it to invent context that only existed in the retrospective.
     reading = trial.get("method") in ("blind_reading_v1", "reading_feedback_v1")
     feedback = READING_LESSON_RECALL_V1 if reading else turn["feedback"]
+    selected = set(frozen["coaching"].get("logic_sources", ()))
+    if reading_logic:
+        if not reading or route not in ("mixed", "document_reading"):
+            raise ValueError("reading_logic_requires_reading_feedback")
+        selected.add(turn["source"])
     inputs = sorted(set(frozen["coaching"].get("reading_inputs", ())).union(trial.get("reading_inputs", ())))
     return {"source_route": route, "turns": [*deepcopy(frozen["coaching"]["turns"]),
                                             {**turn, "feedback": feedback, "reflection": excerpt}],
+            **({"logic_sources": sorted(selected)} if selected else {}),
             **({"reading_inputs": inputs} if inputs else {}),
             **({"author_note": author_note} if author_note else {})}

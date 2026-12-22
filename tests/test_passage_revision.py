@@ -91,6 +91,34 @@ def test_reading_quote_recovers_only_the_original_continuous_lines():
         read(sentence, marker.replace("65%", "56%"))
 
 
+def test_reading_partial_pdf_quote_restores_wrapped_words_but_not_missing_evidence():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.reading_composition import reading_replacement
+
+    def read(source, text, version=5):
+        policy = dict(inline_quotes=1, quote_version=version, segmenter="pysbd-0.3.4",
+                      source_sha256=dialogue_digest(source))
+        return reading_replacement(f"<q>{text}</q>", source, policy)
+
+    source = "We used a pre-\ntraining cor-\r\npus of 800M\nwords."
+    phrase = "pre-training corpus of 800M words"
+    assert read(source, phrase) == "pre-\ntraining cor-\r\npus of 800M\nwords"
+    assert read(source, "corpus") == "cor-\r\npus"
+    assert read(source, "800M words") == "800M\nwords"
+    with pytest.raises(ValueError, match="reading_missing_anchor"):
+        read(source, phrase, version=4)
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        read(source, "800M words", version=4)
+    with pytest.raises(ValueError, match="reading_missing_anchor"):
+        read("We use pre-training.", "pretraining")
+    with pytest.raises(ValueError, match="reading_ambiguous_anchor"):
+        read("cor-\npus and corp-\nus", "corpus")
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        read("They used 800M words.\nWe used more.", "800M words. We used")
+    with pytest.raises(ValueError, match="reading_split_quote"):
+        read("A  12\nB  13", "12 B")
+
+
 def test_reading_table_refers_back_to_a_complete_number_in_an_already_quoted_row():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import ReadingQuoteConflict, reading_replacement

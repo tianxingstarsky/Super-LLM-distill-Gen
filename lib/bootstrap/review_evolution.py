@@ -1,9 +1,32 @@
 """Reuse the shared strict-tool transport for one review with guidance outputs."""
 
+from functools import lru_cache
+from pathlib import Path
+
 
 def review_evolution_tool_transport(runtime):
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
     return CheckpointedReasoningAgent(runtime)
+
+
+@lru_cache(maxsize=1)
+def _reader_encoder(cache):
+    # Share only the offline encoder. Texts, vectors and tool receipts are run-local.
+    from lib.contexts.workflows.infrastructure.reasoning_bank import FastEmbedReasoningEmbedder
+    return FastEmbedReasoningEmbedder(cache)
+
+
+def reading_logic_recall(runtime, policy):
+    from lib.bootstrap.reasoning_bank import reasoning_bank_application
+    conversation = runtime.recipe["production_lead"]["goal"]["conversation"]
+
+    def recall(judgment):
+        bank = reasoning_bank_application(
+            root=runtime.path / "cache" / "reading-logic", user_key="reading-lead",
+            embedder=_reader_encoder(Path.home() / ".shujian-cube" / "cache" / "reasoning-bank"))
+        return bank.reading_logic(conversation, judgment, limit=policy["limit"])
+
+    return recall
 
 
 def make_review_source(text):

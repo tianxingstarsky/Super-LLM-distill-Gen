@@ -101,8 +101,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             reading = policy["goal"]["reading_composition"]
             graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
             if recipe.get("review_repair", {}).get("reading_admission_version") == 1:
-                from lib.prompts.reading_editor import reading_editor_v2
-                reading["reference_editor"] = reading_editor_v2()
+                from lib.prompts.reading_editor import reading_editor_v3
+                selected = policy["goal"]["conversation"]["coaching"].get("logic_sources")
+                recall = bool(selected) and os.getenv("DATAFORGE_READING_LOGIC_RAG", "1") != "0"
+                reading["reference_editor"] = reading_editor_v3(recall=recall)
             elif graded:
                 reading["reference_editor"] = graded_reading_editor_v1()
             if reading_author_trial is not None:
@@ -115,7 +117,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             elif writer == "adaptive":
                 text = READING_DRAFT_EDIT_V4
                 reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
-                               draft_feedback=text["message"], quote_version=4)
+                               draft_feedback=text["message"], quote_version=5)
                 if not reading["reference_editor"].get("commands"):
                     reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
                 else:

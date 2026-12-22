@@ -1,5 +1,7 @@
 # 审核用例
 
+`ReadingInvestigation` 在 `record_reading_basis` 受理后查询已冻结的阅读经验。只把可选的复盘原句附在这次工具回执，不另发对话请求。通过 `observation.response_details.logic_memory` 核对版本、来源、匹配分、执行器与不可用原因。原文证据仍在独立的查阅回执里，经验不写入训练消息。重新打开同一稿件时沿用原会话与检查点。
+
 `ReviewGuidedAnswer` 消费阅读主编的交付、暂存、局部修订和回退决定。查证、对比和经验记录在同一工具对话中返回。编辑后的稿件交回主编，只有当前版本的 `admit` 可以入库。经验提案复用本次调用，未经采用不作为其他任务的已验证知识。
 
 启用 `reference_editor.independent_reading` 的主编可以在一次回复里用 `learn` 登记经验并提交一个决定。原始调用和经验回执保存在 `leader_turns`。同稿追问或修订后复查时，程序按调用 ID 把决定的结果交还主编。若同轮还查原文、运行 Python 或对比稿件，主编须先看工具结果再决定。旧配方继续分轮提交。
