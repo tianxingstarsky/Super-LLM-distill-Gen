@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 import re
 
-from lib.contexts.review.contracts import review_document
+from lib.contexts.review.contracts import pending_review_calls, review_document
 from lib.prompts.workflow_goal_review import (
     COMPLETE_REASON_V1, CONFIRM_PASSAGE_V1, CONFIRM_REPAIR_V1, REPAIR_QUOTES_V1,
 )
@@ -103,11 +103,11 @@ def review_history_messages(attempts, *, stop=None, version=2, tool_history=True
             messages.extend(_pair(_encode(prior), _encode(observation["raw_response"])))
             continue
         turns = details["leader_turns"]
-        calls = turns[-1].get("tool_calls") if turns else None
+        calls = pending_review_calls(turns)
         if not calls or len(calls) != 1 or not calls[0].get("id"):
             continue
-        # Intermediate tool receipts are already paired. Only the last submission awaited
-        # the workflow outcome when this request was checkpointed.
+        # A simultaneous learn already has its own receipt. Only the editor's
+        # decision still awaits the workflow outcome.
         # The blind solution is case-local. Replay the paired calls on a revision,
         # but never teach the next reader a previous case's independent solution.
         if stop is None and details.get("reading_basis_history"):
@@ -181,7 +181,7 @@ def attach_reading_feedback(messages, targets, findings):
         messages.insert(end, {"role": "user", "content": _encode({"subsequent_reader_feedback": findings[key]})})
 
 
-def _reading_history(exchange):
+def _reading_history(exchange, *, hide_grades=False):
     """Project a closed reading case for a different task, never for a retry.
 
     Keep the actual reviewed texts, checks, decisions, edits and paired tool
@@ -208,7 +208,8 @@ def _reading_history(exchange):
                 # Retain the call and its paired receipt, not an unadopted lesson.
                 function["arguments"] = _encode({"lesson": "[pending]"})
                 continue
-            if function["name"] != "submit_guided_review":
+            admission = hide_grades and function["name"] == "admit"
+            if not admission and function["name"] != "submit_guided_review":
                 continue
             try:
                 fields = json.loads(function["arguments"])
@@ -218,7 +219,13 @@ def _reading_history(exchange):
                 return []
             if not isinstance(fields, dict):
                 return []
-            if fields.get("memory_items"):
+            if admission:
+                # Include checks from failed submissions too, without teaching
+                # the next task the model's own, unverified grade distribution.
+                # A verdict's prose can repeat a grade even when its grade
+                # field is absent. The paired evidence lives in checks.
+                function["arguments"] = _encode({"checks": fields.get("checks", [])})
+            elif fields.get("memory_items"):
                 function["arguments"] = _encode({**fields, "memory_items": []})
     return projected
 
@@ -290,7 +297,7 @@ class GoalConversation:
                 groups.append([versions[key] for key in sorted(versions)])
         return groups
 
-    def messages(self, frozen, *, available=None, reading_history=False):
+    def messages(self, frozen, *, available=None, reading_history=False, hide_grades=False):
         messages = coaching_messages(frozen)
         if available is not None:
             available -= sum(len(m["content"].encode()) for m in messages)
@@ -298,7 +305,7 @@ class GoalConversation:
         accounted_tools = False
         for size, _, exchange in reversed(self.history):
             if reading_history:
-                view = _reading_history(exchange)
+                view = _reading_history(exchange, hide_grades=hide_grades)
                 if not view:
                     continue
                 if view is not exchange:

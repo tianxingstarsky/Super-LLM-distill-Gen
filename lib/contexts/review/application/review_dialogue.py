@@ -6,6 +6,7 @@ from lib.contexts.models.contracts import (
 )
 from lib.domain.workflow_quality import canonical
 from ..domain.candidate_content import candidate_digest
+from ..domain.reading_commands import InvalidEditorArguments, pending_review_calls
 from ..domain.review_dialogue import reading_submission_feedback, review_field_conflicts, source_dispute
 from ..domain.revision_issues import (
     reading_check_followup, reading_check_targets, unchecked_reading_issues, unchanged_reading_issues,
@@ -20,9 +21,9 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
     turns = []
     receipt = {}
 
-    def capture(messages, assistant):
+    def capture(messages, assistant, *receipts):
         # The prefix already lives in the goal. Save only this draft's own exchange.
-        turns[:] = deepcopy([*messages[len(prepared):], assistant])
+        turns[:] = deepcopy([*messages[len(prepared):], assistant, *receipts])
 
     def recorded(details):
         return {**details, "leader_request": deepcopy(prepared[-1]), "leader_turns": deepcopy(turns),
@@ -75,6 +76,12 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
                 error.response_details = recorded(details)
                 raise
             conflict = {"submission": str(error.__cause__ or "invalid_submission")}
+            if (isinstance(error.__cause__, InvalidEditorArguments) and investigation
+                    and investigation.reading.get("reference_feedback")):
+                conflict["fields_to_correct"] = error.__cause__.conflicts
+                if any(item["rule"] == "enum" and item["path"].startswith("$.checks[")
+                       for item in error.__cause__.conflicts):
+                    conflict["reference"] = investigation.reading["reference_feedback"]
             if reading_schema and raw is not None and (fields := review_field_conflicts(reading_schema, raw)):
                 conflict.update(reading_submission_feedback(payload, raw, fields))
         except (ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
@@ -91,7 +98,7 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
             conflict = {**conflict, "contrasts": investigation.contrasts}
             followup += "\n" + investigation.probe_followup
         note = canonical({"question": followup, "unresolved": conflict})
-        calls = turns[-1].get("tool_calls") or []
+        calls = pending_review_calls(turns)
         feedback = [{"role": "tool", "tool_call_id": call["id"], "content": note} for call in calls]
         if not feedback:
             feedback = [{"role": "system", "content": note}]

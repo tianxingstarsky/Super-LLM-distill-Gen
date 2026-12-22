@@ -299,6 +299,17 @@ def test_reading_history_keeps_decisions_and_edits_without_teaching_unpublished_
     assert thread.messages(frozen)[:3] == review_history_messages([draft])
     assert "未采用" in str(thread.messages(frozen)) and "尚未核对的假设" in str(thread.messages(frozen))
 
+    submitted = review("graded", "release")
+    call = submitted["observation"]["response_details"]["leader_turns"][0]["tool_calls"][0]
+    evidence_checks = [{"premise": "U1.1", "inference": "R1.1", "claim": "A1.1", "test": "核实条件"}]
+    call["function"].update(name="admit", arguments=json.dumps({
+        "grade": "A", "reason": "结论成立，故记 A 而非退修。", "checks": evidence_checks}))
+    thread.remember({"attempts": [submitted], "stop": "accepted"})
+    evidence = thread.messages(frozen, reading_history=True, hide_grades=True)
+    _paired_tools(evidence)
+    assert json.loads(evidence[-2]["tool_calls"][0]["function"]["arguments"]) == {"checks": evidence_checks}
+    assert thread.messages(frozen, reading_history=True)[-2]["tool_calls"][0] == call
+
 
 def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching():
     from lib.contexts.workflows.api import propose_lead_coaching
@@ -1307,6 +1318,18 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
 
         def tool_turn(self, messages, tools, **options):
             body = json.loads(messages[-1]["content"])
+            if body.get("assessment") == "independent_reading":
+                assert [m["role"] for m in messages] == ["system", "user"]
+                assert set(body) == {"assessment", "source_access", "user"}
+                assert "两卷有多长" in str(body["user"]) and visible in str(body["user"])
+                assert "十米" not in str(messages) and hidden not in str(messages)
+                assert {t["function"]["name"] for t in tools} == {
+                    "record_reading_basis", "read_source", "search_source", "check_python"}
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "reader", "type": "function", "function": {"name": "record_reading_basis",
+                     "arguments": json.dumps({"judgment": "两卷各五米，一共十米。"})}}]}
+            assert messages[-2]["tool_call_id"] == "reader"
+            assert messages[-3]["tool_calls"][0]["function"]["name"] == "record_reading_basis"
             assert body["submission_contract"] == "reading_editor_v1"
             assert "admit" in {t["function"]["name"] for t in tools}
             reviews.append(body["candidate"])

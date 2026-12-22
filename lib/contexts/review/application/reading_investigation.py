@@ -6,6 +6,7 @@ from jsonschema import Draft202012Validator
 from lib.contexts.models.contracts import ModelJSONError
 from ..domain.candidate_content import candidate_digest
 from ..domain.reading_attribution import locate_reader_quote, trace_claims
+from ..domain.reading_commands import pending_review_calls
 
 
 def _encode(value):
@@ -47,14 +48,21 @@ class ReadingInvestigation:
         self.checkpoint = checkpoint
         self.check_cancel = check_cancel
         self.lessons = []
+        self.allow_parallel_learning = False
+        self.lesson_receipts = []
         self.schemas = {t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                         for t in self.tools}
 
-    def enable_editor(self, tools, payload):
+    def enable_editor(self, tools, payload, *, allow_parallel_learning=False):
         self.tools = [*self.tools, *tools]
         self.schemas.update({t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                              for t in tools})
         self.editor_payload = payload
+        self.allow_parallel_learning = allow_parallel_learning
+
+    def editor_action(self, assistant):
+        call, = pending_review_calls([assistant, *self.lesson_receipts])
+        return call
 
     def establish_basis(self, payload, ask):
         """Start from a positive projection. No candidate, schema refs, coaching or old verdicts."""
@@ -65,10 +73,16 @@ class ReadingInvestigation:
                    {"role": "user", "content": _encode(packet)}]
         tool = self.reading["tool"]
 
-        key = ["independent_reading_v1", candidate_digest([packet, self.reading, self.tools, self.remaining])]
+        version = self.reading["version"]
+        key = [f"independent_reading_v{version}", candidate_digest([packet, self.reading, self.tools, self.remaining])]
         basis, details, assistant = ask(key, request, tool, self._capture, consult=True)
         call_id = assistant["tool_calls"][0].get("id")
         schema = tool["function"]["parameters"]
+        if version == 2:
+            if not call_id or not Draft202012Validator(schema).is_valid(basis) or not basis["judgment"].strip():
+                raise _invalid(details)
+            self._receipt(call_id, {"status": "recorded", "next": "manuscript"})
+            return self.history
         statements = basis.get("statements") if isinstance(basis, dict) else None
         if not call_id or not isinstance(statements, list) or not statements or set(basis) != {"statements"}:
             raise _invalid(details)
@@ -158,7 +172,8 @@ class ReadingInvestigation:
             if not lesson or "\x00" in lesson:
                 return _encode({"ok": False, "issue": "empty_lesson"})
             if lesson not in self.lessons:
-                self.lessons.append(lesson)
+                # Earlier submissions keep the lessons recorded at their own turn.
+                self.lessons = [*self.lessons, lesson]
             return _encode({"status": "proposed", "adopted": False})
 
         def execute():
@@ -180,6 +195,7 @@ class ReadingInvestigation:
 
     def consult(self, messages, decision, request, capture):
         """Pair every call before the next turn. Never treat an observation as a verdict."""
+        self.lesson_receipts = []
         actions = decision if isinstance(decision, list) else [decision]
         while self.remaining:
             response = request(messages, [*actions, *self.tools])
@@ -187,6 +203,16 @@ class ReadingInvestigation:
             calls = assistant.get("tool_calls", [])
             if not any(c["function"]["name"] in self.schemas for c in calls):
                 return messages, response
+            if self.allow_parallel_learning:
+                # learn proposes a lesson without supplying evidence. Preserve the
+                # provider's single assistant turn while the decision is validated.
+                decisions = [c for c in calls if c["function"]["name"] != "learn"]
+                if len(decisions) == 1 and decisions[0]["function"]["name"] in {
+                        a["function"]["name"] for a in actions}:
+                    self.lesson_receipts = [{"role": "tool", "tool_call_id": call["id"],
+                                             "content": self._observation_text(call)}
+                                            for call in calls if call["function"]["name"] == "learn"]
+                    return messages, response
             self.remaining -= 1
             replies = [{"role": "tool", "tool_call_id": call["id"],
                         "content": self._observation_text(call)}

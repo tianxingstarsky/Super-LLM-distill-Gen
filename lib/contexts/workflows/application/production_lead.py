@@ -80,7 +80,8 @@ class LeadProduction:
             goal = self.policy["goal"]
             reading = goal.get("reading_composition") or {}
             history = self.progress.conversation.messages(goal["conversation"], available=available,
-                                                          reading_history=reading.get("case_history") == 1)
+                reading_history=reading.get("case_history") == 1,
+                hide_grades=bool(reading.get("reference_editor", {}).get("independent_reading")))
             return [*history, *current]
         return []
 

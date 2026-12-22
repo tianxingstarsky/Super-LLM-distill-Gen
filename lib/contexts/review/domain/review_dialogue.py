@@ -70,8 +70,13 @@ def source_dispute(payload, assessment):
 
 def review_field_conflicts(schema, submission):
     """Report the failing slots, never echo the submitted values or reinterpret their meaning."""
+    return field_conflicts(Draft202012Validator(schema), submission)
+
+
+def field_conflicts(validator, submission):
+    """Use the exact schema offered to this turn, including the draft's current IDs."""
     conflicts = []
-    for error in Draft202012Validator(schema).iter_errors(submission):
+    for error in validator.iter_errors(submission):
         issue = {"path": error.json_path, "rule": error.validator}
         if error.validator in {"additionalProperties", "required"}:
             issue["fields"] = list(error.schema.get("properties", {}))

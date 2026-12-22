@@ -5,6 +5,7 @@ import re
 from jsonschema import Draft202012Validator
 
 from lib.contexts.workflows.contracts import validate_proposed_memory_items
+from .review_dialogue import field_conflicts
 from .review_evolution import render_review_memory_item
 from .revision_issues import linked_selections
 
@@ -18,20 +19,25 @@ def _tool(name, description, **fields):
                            "additionalProperties": False}}}
 
 
-def editor_tools(checks, restore):
+def editor_tools(checks, restore, *, independent_reading=False):
     """The editor selects a capability. There is no generic submit or implicit admission."""
     text = {"type": "string"}
     refs = {"type": "array", "items": text}
     location = dict(anchor={"type": "string", "description": "依据的 U 编号或原文"},
                     defect={"type": "string", "description": "要改的 R/A 编号，或稿中唯一逐字片段"},
                     retain={"type": "string", "description": "保护不动的另一句 R/A 编号或逐字片段"})
+    edit = "直接替换稿中一处并查看更新稿。用编号定位时给出整句替换文字。"
+    delegate = "请原作者修正相关论证或多处文字。also_repair 指向其他需要一并改的 R/A 编号。"
+    if independent_reading:
+        edit = "只改一处时直接给出替换文字。用编号时写出完整的替换句。若推导和答复需要一起改，用 delegate_revision。"
+        delegate = ("请原作者局部修订。若同一问题影响推导 R 和答复 A，用 defect 选一处，"
+                    "在 also_repair 里列出同轮其余要改的 R/A 编号，一次委托。用 retain 保护改动之外的正确原话。"
+                    "每栏都要留有原文。改动整组生效或撤回，收到返稿后复核两栏。")
     actions = [
         _tool("admit", "确认当前版本可以入库。指定等级，说明依据和已排除的疑点。",
               grade={"type": "string", "enum": ["S", "A", "B"]}, reason=text, checks=checks),
-        _tool("edit_passage", "直接替换稿中一处并查看更新稿。用编号定位时给出整句替换文字。",
-              **location, replacement=text, reason=text),
-        _tool("delegate_revision", "请原作者修正相关论证或多处文字。also_repair 指向其他需要一并改的 R/A 编号。",
-              **location, also_repair=refs, reason=text),
+        _tool("edit_passage", edit, **location, replacement=text, reason=text),
+        _tool("delegate_revision", delegate, **location, also_repair=refs, reason=text),
         _tool("hold", "暂存当前稿，指出未决问题。", reason=text),
     ]
     if restore:
@@ -72,6 +78,12 @@ def reading_premises(checks, document):
     return expanded, groups
 
 
+class InvalidEditorArguments(ValueError):
+    def __init__(self, conflicts):
+        super().__init__("invalid_editor_arguments")
+        self.conflicts = conflicts
+
+
 def validated_command(name, arguments, turns, lessons, schemas):
     """Normalize joint citations, never infer a missing source or broaden a write target."""
     fields = arguments
@@ -79,8 +91,8 @@ def validated_command(name, arguments, turns, lessons, schemas):
         checks, groups = reading_premises(arguments["checks"], turns)
         if groups:
             fields = {**arguments, "checks": checks}
-    if not schemas[name].is_valid(fields):
-        raise ValueError("invalid_editor_arguments")
+    if conflicts := field_conflicts(schemas[name], fields):
+        raise InvalidEditorArguments(conflicts)
     return decision_command(name, fields, turns, lessons, original=arguments)
 
 
@@ -173,13 +185,35 @@ def _proposed_lessons(messages):
     return proposed
 
 
+def pending_review_calls(messages):
+    """Only learn may already have receipts beside a pending editor decision."""
+    end = len(messages)
+    while end and messages[end - 1].get("role") == "tool":
+        end -= 1
+    if not end:
+        return []
+    assistant = messages[end - 1]
+    calls = assistant.get("tool_calls") or []
+    if end == len(messages):
+        return calls
+    receipts = [message.get("tool_call_id") for message in messages[end:]]
+    lessons = [call.get("id") for call in calls if call["function"]["name"] == "learn"]
+    if (assistant.get("role") != "assistant" or not all(receipts) or receipts != lessons
+            or len({call.get("id") for call in calls}) != len(calls)):
+        return []
+    return [call for call in calls if call["function"]["name"] != "learn"]
+
+
 def matches_editor_call(raw, details, turns, checks, restore):
     """Replay the actual final call on this version rather than trusting a derived grade."""
     request = details["leader_request"]
     if request["role"] != "user" or json.loads(request["content"])["candidate"]["turns"] != turns:
         return False
     messages = details["leader_turns"]
-    call, = messages[-1]["tool_calls"]
+    pending = pending_review_calls(messages)
+    if len(pending) != 1 or not pending[0].get("id"):
+        return False
+    call, = pending
     name = call["function"]["name"]
     fields = json.loads(call["function"]["arguments"])
     actions, _ = editor_tools(checks, restore)

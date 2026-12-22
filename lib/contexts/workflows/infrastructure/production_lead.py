@@ -101,8 +101,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             reading = policy["goal"]["reading_composition"]
             graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
             if recipe.get("review_repair", {}).get("reading_admission_version") == 1:
-                from lib.prompts.reading_editor import reading_editor_v1
-                reading["reference_editor"] = reading_editor_v1()
+                from lib.prompts.reading_editor import reading_editor_v2
+                reading["reference_editor"] = reading_editor_v2()
             elif graded:
                 reading["reference_editor"] = graded_reading_editor_v1()
             if reading_author_trial is not None:

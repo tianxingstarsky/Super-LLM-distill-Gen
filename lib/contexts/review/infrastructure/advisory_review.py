@@ -133,6 +133,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         examples["direct_edit"] = 1
                         examples["admission"] = {"instruction": editor["grading"]}
                     policy = editor.get("investigation") or {}
+                    if editor.get("independent_reading"):
+                        policy = {**policy, "independent_reading": editor["independent_reading"]}
                     if policy.get("version") == 1 and goal.get("conversation", {}).get("tool_history"):
                         from lib.bootstrap.review_evolution import make_review_source, reading_source_text, run_review_python
                         from ..application.reading_investigation import ReadingInvestigation

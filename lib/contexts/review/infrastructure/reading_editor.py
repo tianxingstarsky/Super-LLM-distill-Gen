@@ -37,8 +37,21 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
     restore = payload.get("draft_changes", {})
     if previous and previous[-1].get("revision", {}).get("passage_edit"):
         restore = ["previous"]
-    actions, observations = editor_tools(guided_schema(document)["properties"]["checks"], restore)
-    investigation.enable_editor(observations, payload)
+    independent = bool(editor.get("independent_reading"))
+    basis = []
+    if independent and not previous:
+        # Only the source lookup and calculator belong in this menu. In
+        # particular the IDs in the revision tools encode the author's draft.
+        from .review_evolution_request import _tool_turn
+
+        def read(blind_key, messages, tool, capture, *, consult):
+            return _tool_turn(runtime, blind_key, role, messages, tool, True, capture=capture,
+                              require_tool=True, investigation=investigation if consult else None)
+
+        basis = investigation.establish_basis(payload, read)
+    actions, observations = editor_tools(guided_schema(document)["properties"]["checks"], restore,
+                                         independent_reading=independent)
+    investigation.enable_editor(observations, payload, allow_parallel_learning=independent)
     schemas = {a["function"]["name"]: Draft202012Validator(a["function"]["parameters"]) for a in actions}
     prefix = _lessons(editor, bool(practice["pairs"]))
     # Keep the full, paired prior calls on the wire. The current manuscript appears once.
@@ -49,9 +62,9 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
     current = {"role": "user", "content": _text(body)}
     client = runtime.client(role, stage="review")
     lead = getattr(runtime, "production_lead", None)
-    history = (lead.review_dialogue(client, role, [*prefix, current],
+    history = (lead.review_dialogue(client, role, [*prefix, *basis, current],
         [*actions, *investigation.tools], prior_attempts=previous) if lead else [])
-    prepared = [*prefix, *history, current]
+    prepared = [*prefix, *history, *basis, current]
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     transport = review_evolution_tool_transport(runtime)
 
@@ -63,10 +76,10 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
 
         messages, response = investigation.consult([*prepared, *exchange], actions, request, capture)
         assistant = response["assistant"]
-        capture(messages, assistant)
+        capture(messages, assistant, *investigation.lesson_receipts)
         details = deepcopy(response.get("response_details", {}))
         try:
-            call, = assistant["tool_calls"]
+            call = investigation.editor_action(assistant)
             name = call["function"]["name"]
             arguments = json.loads(call["function"]["arguments"])
             if not call.get("id"):

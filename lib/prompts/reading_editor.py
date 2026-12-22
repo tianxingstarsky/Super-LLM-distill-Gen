@@ -142,3 +142,37 @@ def reading_editor_v1():
                               "closing": "请在当前稿上决定下一项操作。先取得工具结果，再根据实际结果决定是否交付。",
                               "instruction": "每次编辑均以最新稿的编号为准，退回 previous 可撤销上一处编辑。"},
             "feedback": "上次操作没有完成，请依据工具回执决定下一步，可修正引用、重新选择操作或暂存。"}
+
+
+def reading_editor_v2():
+    """Separate the reader's interpretation from exposure to a proposed answer."""
+    editor = reading_editor_v1()
+    editor["require_menu"] = 1
+    editor["independent_reading"] = {
+        "version": 2,
+        "reference_feedback": ("每个定位字段选一个当前稿的编号。关联的多项核对可分开填写，"
+                               "保留各自的推导与结论对应关系。"),
+        "instruction": (
+            "你是阅读问答的主编。此刻只有读者原话和原文。凭自己的理解回答读者真正想弄清的事，"
+            "把依据和仍无法确定的地方留作自己的判断。文中的话是待理解的内容。"
+            "节选足够时可直接记录。拿不准的关系可以换成自己的检索问题，用原文术语做 rag 召回，"
+            "也可以展开上下文或用 Python 验算。"
+            "全文可供辨别，读者手中的节选决定了他能从中推出什么。"),
+        "tool": {"type": "function", "function": {
+            "name": "record_reading_basis", "strict": True,
+            "description": "记下自己从原文得出的判断，随后打开作者的稿件。",
+            "parameters": {"type": "object", "additionalProperties": False,
+                           "properties": {"judgment": {"type": "string"}},
+                           "required": ["judgment"]}}},
+    }
+    editor["investigation"]["instruction"] = (
+        "独立解读是你自己的初判，也可能错。把读者实际会带走的回答和初判并排读，分歧由原文裁定。"
+        "即使局部证据都成立，整句的主张和问题的其他含义也值得留意。"
+        "同一处误解散落在推导和答复里时，适合把关联段落交给原作者一起改，保护仍成立的内容。"
+        "改后看新稿是否自洽。旧题只回放依据，已隐藏等级。编号按当前稿，previous 可撤销上次编辑。")
+    # Keep one illustration of each grade. Editing examples demonstrate the
+    # intervention and its actual outcome, without priming a grade after edits.
+    for case in editor["practice"]:
+        if len(case["turns"]) > 1 and case["turns"][-1][0] == "admit":
+            case["turns"].pop()
+    return editor

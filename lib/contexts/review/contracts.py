@@ -10,6 +10,7 @@ from .domain.answer_delivery import (
 )
 from .domain.goal_review import goal_example
 from .domain.review_dialogue import project_tool_ids
+from .domain.reading_commands import pending_review_calls
 from .domain.generation_control_history import retire_generation_controls
 from .domain.claim_windows import validate_windowed_claim_audit, project_review_window_hints
 from .domain.consolidated_claim_review import (

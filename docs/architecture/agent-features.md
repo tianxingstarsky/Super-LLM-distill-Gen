@@ -4,14 +4,19 @@
 
 新建 `/goal +cite` 并启用内置分级后，检查配方中的 `review_repair.reading_admission_version=1`。仅对 `document_reading` 的 SFT 稿及其同源投影生效。自定义模板、非阅读任务和已冻结的旧配方沿用各自的协议。模型须支持 Chat 工具。若能力缺失，检查 `reading_editor_tools_required` 和节点模型设置。
 
-| 主编需要做什么 | 可选工具 | 记录在哪里 |
+新建任务的 `reference_editor.independent_reading.version=2` 让主编先拿到读者问题、原文节选和题源入口。初判以自由文本记录，不能授权入库。打开作者稿后，主编能沿用自己的初判和取证回执，也能根据相反证据改判。返修在原会话中进行，不为同一稿另做一次独立解读。
+
+| 主编需要做什么 | 可用工具 | 记录在哪里 |
 |---|---|---|
+| 遮住作者稿独立判断 | `record_reading_basis` | 首次观察的 `response_details.reading_basis_history` |
 | 查阅来源、复算或构造反例 | `search_source`、`read_source`、`check_python` | 原对话的工具回执 |
 | 改一处、交给作者联改、比较或撤回 | `edit_passage`、`delegate_revision`、`compare_revision`、`rollback` | `guided_review.attempts` 各版本及选区 |
 | 当前稿可用，或证据不足 | `admit` 明确给出 S、A、B，或 `hold` 暂存 | `review_repair.grade` 及 `verdict.reason`，无数值评分 |
 | 留下可迁移经验 | `learn` | 当前尝试的经验提案，确认采用后供后续任务使用 |
 
-这些能力可以按需组合。交付核查会重放提交与改动，工具记录不进入训练正文。提案未获验证时不自动升为正例。核算质量要把实质误收和可用但高评分别统计，某一档没有样本时无法估算误收率。具体示例见 [主编对话](../../lib/prompts/reading_editor.py)，验证见 [阅读编辑测试](../../tests/test_reading_restore.py)。
+两次阅读都可以针对有分歧的关系用 `search_source(mode="rag")` 从当前论文召回相关片段，按原文术语检索更合适。这里使用本地 TF-IDF 余弦相似度，相关性不能证明结论成立。若回执范围是 `excerpt`，只能搜节选。需要全文时先确认当前题源与已绑定文档的摘要。查证和决策同轮发出时，先看回执，再决定。仅附带 `learn` 的单个决策可以直接处理。
+
+同一误解影响多处时，用 `delegate_revision` 的 `defect` 指出一处，把其余推导和答复编号交给 `also_repair`。核对 `revision.passage_edit` 确认改动已实际写入。发出委托或耗尽返修轮次都不算修好。主编可以整组撤销改动。交付核查会重放提交与改动，工具记录不进入训练正文。提案未获验证时不自动升为正例。核算质量要把实质误收和可用但高评分别统计，某一档没有样本时无法估算误收率。具体示例见 [主编对话](../../lib/prompts/reading_editor.py)，验证见 [阅读编辑测试](../../tests/test_reading_restore.py)。
 
 [查看生产调度图和决策边界](agent-scheduling.md)
 

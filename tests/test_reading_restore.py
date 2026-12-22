@@ -8,9 +8,12 @@ from lib.bootstrap import review_evolution
 from lib.contexts.review.application.review_candidate import ReviewCandidate
 from lib.contexts.review.contracts import goal_example, guided_release_valid
 from lib.contexts.workflows.application.generate_directed_sft import GenerateDirectedSft
+from lib.contexts.workflows.application.production_lead import LeadProduction
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
 from lib.contexts.workflows.domain.goal_conversation import review_history_messages
 from lib.contexts.workflows.infrastructure.production_lead import freeze_run_options
+from lib.model_protocols import _paired_tools
+from lib.prompts.reading_editor import reading_editor_v1
 from test_generation_node_use_cases import ANSWER, TEXT, directed_source
 from test_guided_review import grade, mock_llm_server, setup_guided
 
@@ -236,6 +239,8 @@ def test_editor_owns_admission_after_local_edit(edited_reading, monkeypatch, dec
     cfg.update(admission_version=1, reading_admission_version=1, score_threshold=1.0)
     port.recipe["guided_review"]["admission"] = {"version": 1}
     freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    reading = port.recipe["production_lead"]["goal"]["reading_composition"]
+    reading["reference_editor"] = {**reading_editor_v1(), "draft_review": reading["reference_editor"]["draft_review"]}
     reason = "注意到风险并不等于事故必然发生。"
     fixed = "带电检查可能造成损坏。"
     plan = [("edit_passage", dict(anchor="U1.1, U1.2", defect="R1.3", retain="R1.2", replacement=fixed, reason=reason))]
@@ -276,3 +281,107 @@ def test_editor_owns_admission_after_local_edit(edited_reading, monkeypatch, dec
     assert guided_release_valid(final, port.payload("sft", final), cfg)
     receipt["grade"] = "S"
     assert not guided_release_valid(final, port.payload("sft", final), cfg)
+
+
+@pytest.fixture
+def editor_session(edited_reading, monkeypatch):
+    port, first, _, _ = edited_reading
+    port.recipe["review_repair"].update(admission_version=1, reading_admission_version=1)
+    port.recipe["guided_review"]["admission"] = {"version": 1}
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    port.production_lead = LeadProduction(port.recipe, SimpleNamespace(history_capacity=lambda *_: None))
+    plan, requests = [], []
+
+    def issue(key, role, messages, tools, **kwargs):
+        _paired_tools(messages)
+        offered = {t["function"]["name"] for t in tools}
+        if "record_reading_basis" in offered:
+            calls = [("record_reading_basis", {"judgment": "检查前须断电，未给出事故概率。"})]
+        else:
+            requests.append(messages)
+            calls = plan.pop(0)
+        assert all(name in offered for name, _ in calls)
+        return {"assistant": {"role": "assistant", "content": "", "reasoning_content": "核实后果。",
+                "tool_calls": [{"id": name, "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args)}} for name, args in calls]}}
+
+    monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
+                        lambda _: SimpleNamespace(prepared_tool_turn=issue))
+    return port, first, plan, requests
+
+
+def test_editor_learns_and_edits_in_one_turn_then_rechecks_the_actual_revision(editor_session):
+    port, first, plan, requests = editor_session
+    reason = "原文要求断电，未说一定烧毁。"
+    lesson = ("learn", {"lesson": "分清操作要求与事故概率。"})
+    plan.extend([
+        [lesson, ("edit_passage", dict(anchor="U1.2", defect="R1.3", retain="R1.2",
+                                       replacement="带电检查有风险。", reason=reason))],
+        [("admit", dict(grade="A", reason=reason, checks=[
+            dict(premise="U1.2", inference="R1.3", claim="A1.1", test=reason)])), lesson],
+    ])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not plan and len(requests) == 2
+    initial, revised = final["guided_review"]["attempts"]
+    original, proposed = initial["observation"]["response_details"]["leader_turns"]
+    assert original["reasoning_content"] == "核实后果。"
+    assert [call["id"] for call in original["tool_calls"]] == ["learn", "edit_passage"]
+    assert proposed["tool_call_id"] == "learn"
+    assert json.loads(proposed["content"]) == {"status": "proposed", "adopted": False}
+    assert requests[-1][-4:-2] == [original, proposed]
+    outcome = requests[-1][-2]
+    assert outcome["tool_call_id"] == "edit_passage"
+    assert json.loads(outcome["content"])["applied_edit"] == initial["revision"]["passage_edit"]
+    assert revised["observation"]["raw_response"]["lessons"] == [lesson[1]["lesson"]]
+    assert guided_release_valid(final, port.payload("sft", final), port.recipe["review_repair"])
+    proposed["tool_call_id"] = "edit_passage"
+    assert not review_history_messages([initial])
+
+
+def test_editor_can_correct_joint_claim_ids_in_the_same_conversation(editor_session):
+    port, first, plan, requests = editor_session
+    check = dict(premise="U1.2", inference="R1.2 R1.3", claim="A1.1 A1.2", test="对照动作与后果。")
+    plan.extend([
+        [("admit", dict(grade="A", reason="核对了后果。", checks=[check]))],
+        [("hold", {"reason": "需要重新确认关联的后果。"})],
+    ])
+    observation = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    assert not plan and len(requests) == 2
+    feedback = json.loads(requests[-1][-1]["content"])["unresolved"]
+    assert {f["path"] for f in feedback["fields_to_correct"]} == {
+        "$.checks[0].inference", "$.checks[0].claim"}
+    assert "一个当前稿的编号" in feedback["reference"]
+    assert observation["raw_response"]["command"] == "hold"
+
+
+@pytest.mark.parametrize("defer", [None, "invalid", "read_source", "two_actions", "frozen"])
+def test_editor_requires_one_valid_decision_and_sees_any_new_evidence(editor_session, defer):
+    port, first, plan, requests = editor_session
+    fields = dict(anchor="U1.2", defect="R1.3", retain="R1.2", also_repair=[], reason="原文未断言后果。")
+    delegate = ("delegate_revision", fields)
+    lesson = ("learn", {"lesson": "核查原文是否给出后果。"})
+    plan.append([lesson, delegate])
+    if defer == "frozen":
+        port.recipe["production_lead"]["goal"]["reading_composition"]["reference_editor"] = reading_editor_v1()
+    elif defer == "invalid":
+        plan[0][1] = ("delegate_revision", {**fields, "defect": "R1.999"})
+    elif defer == "read_source":
+        plan[0].append(("read_source", {"start": 0, "length": 300}))
+    elif defer == "two_actions":
+        plan[0].append(("hold", {"reason": "缺少事故概率。"}))
+    if defer:
+        plan.append([delegate])
+    observation = port.review_once("sft", first, port.evidence(first), "guided_review_v1")
+    assert not plan and len(requests) == (2 if defer else 1)
+    assert observation["raw_response"]["command"] == "delegate_revision"
+    assert observation["raw_response"]["lessons"] == [lesson[1]["lesson"]]
+    assert observation["response_details"]["reading_selection"]["defect"] == "R1.3"
+    if defer:
+        receipts = {m["tool_call_id"]: json.loads(m["content"]) for m in requests[-1] if m["role"] == "tool"}
+        assert receipts["learn"] == {"status": "proposed", "adopted": False}
+        if defer == "invalid":
+            assert "unresolved" in receipts["delegate_revision"]
+        else:
+            assert not receipts["delegate_revision"]["ok"]
+        if defer == "read_source":
+            assert receipts["read_source"]["text"] == TEXT
