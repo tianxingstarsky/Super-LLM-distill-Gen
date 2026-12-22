@@ -105,6 +105,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 selected = policy["goal"]["conversation"]["coaching"].get("logic_sources")
                 recall = bool(selected) and os.getenv("DATAFORGE_READING_LOGIC_RAG", "1") != "0"
                 reading["reference_editor"] = reading_editor_v3(recall=recall)
+                reading["reference_editor"]["retained_group"] = 1
                 reading["numbered_direct_edit"] = 1
                 reading["excerpt_position"] = 1
             elif graded:

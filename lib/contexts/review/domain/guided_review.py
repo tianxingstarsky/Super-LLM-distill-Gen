@@ -471,6 +471,8 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
         if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
             return None
         hint["related"] = linked_selections(review_document(messages), corrections[0])
+        if corrections[0].get("protected"):
+            hint["protected"] = corrections[0]["protected"]
     elif (corrections and corrections[0].get("replacement") and target == "sft"
           and observation.get("response_details", {}).get("linked_reading_repair") == 1):
         hint["lead_replacement"] = corrections[0]["replacement"]
@@ -539,7 +541,7 @@ def draft_was_revised(history):
 
 
 def same_assignment(first, second):
-    return all(first.get(k) == second.get(k) for k in ("passage", "primary_field", "related", "preserve", "index"))
+    return all(first.get(k) == second.get(k) for k in ("passage", "primary_field", "related", "preserve", "protected", "index"))
 
 
 def _matches_passage_receipt(attempt, before, after):
@@ -556,6 +558,7 @@ def _matches_passage_receipt(attempt, before, after):
     corrections = observation.get("raw_response", {}).get("correction")
     if corrections and corrections[0].get("also_repair"):
         if (observation.get("response_details", {}).get("linked_reading_repair") != 1
+                or corrections[0].get("protected") != hint.get("protected")
                 or linked_selections(review_document(attempt["payload"]["messages"]), corrections[0])
                 != hint.get("related")):
             return False

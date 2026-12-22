@@ -84,7 +84,7 @@ class InvalidEditorArguments(ValueError):
         self.conflicts = conflicts
 
 
-def validated_command(name, arguments, turns, lessons, schemas):
+def validated_command(name, arguments, turns, lessons, schemas, *, retained_group=False):
     """Normalize joint citations, never infer a missing source or broaden a write target."""
     fields = arguments
     if name == "admit" and isinstance(arguments, dict) and "checks" in arguments:
@@ -93,10 +93,25 @@ def validated_command(name, arguments, turns, lessons, schemas):
             fields = {**arguments, "checks": checks}
     if conflicts := field_conflicts(schemas[name], fields):
         raise InvalidEditorArguments(conflicts)
-    return decision_command(name, fields, turns, lessons, original=arguments)
+    return decision_command(name, fields, turns, lessons, original=arguments, retained_group=retained_group)
 
 
-def decision_command(name, fields, turns, lessons, *, original):
+def _retained_group(value, parts, writable):
+    """Some chat providers encode several read-only IDs inside the string field."""
+    try:
+        refs = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(refs, list) or not refs:
+        return None
+    if any(not isinstance(key, str) or not parts.get(key, "").strip() for key in refs):
+        raise ValueError("unknown_retain_quote")
+    if any(key in writable for key in refs):
+        raise ValueError("overlapping_related_sentence")
+    return {key: parts[key].strip() for key in refs}
+
+
+def decision_command(name, fields, turns, lessons, *, original, retained_group=False):
     """Preserve the call alongside the exact selections used by the existing revision branch."""
     action = ACTIONS[name]
     if any(isinstance(s, str) and (not s.strip() or "\x00" in s) for s in fields.values()):
@@ -132,6 +147,16 @@ def decision_command(name, fields, turns, lessons, *, original):
                 value = parts[ref].strip()
             else:
                 hits = [k for k, part in parts.items() if value in part]
+                if (retained_group and not hits and key == "retain" and name == "delegate_revision"
+                        and "defect" in selection and correction["also_repair"] and value.lstrip().startswith("[")):
+                    group = _retained_group(value, parts, [selection["defect"], *correction["also_repair"]])
+                    if group:
+                        # A linked assignment can write only the explicitly named sentences.
+                        # Keep the primary protection for older author ports and bind the entire set.
+                        correction["protected"] = group
+                        selection[key] = next(iter(group))
+                        correction[key] = group[selection[key]]
+                        continue
                 if not hits:
                     raise ValueError(f"unknown_{key}_quote")
                 if key == "defect" and len(hits) == 1:
@@ -218,4 +243,5 @@ def matches_editor_call(raw, details, turns, checks, restore):
     fields = json.loads(call["function"]["arguments"])
     actions, _ = editor_tools(checks, restore)
     schemas = {tool["function"]["name"]: Draft202012Validator(tool["function"]["parameters"]) for tool in actions}
-    return raw == validated_command(name, fields, turns, _proposed_lessons(messages), schemas)
+    return raw == validated_command(name, fields, turns, _proposed_lessons(messages), schemas,
+                                    retained_group=details.get("reading_retained_group") == 1)

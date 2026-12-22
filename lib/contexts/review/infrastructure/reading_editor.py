@@ -84,7 +84,10 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
             arguments = json.loads(call["function"]["arguments"])
             if not call.get("id"):
                 raise ValueError("invalid_editor_arguments")
-            raw = validated_command(name, arguments, document, investigation.lessons, schemas)
+            raw = validated_command(name, arguments, document, investigation.lessons, schemas,
+                                    retained_group=editor.get("retained_group") == 1)
+            if any(c.get("protected") for c in raw["correction"]):
+                details["reading_retained_group"] = 1
             if raw.get("selection"):
                 details["reading_selection"] = raw["selection"]
         except (KeyError, TypeError, ValueError) as error:

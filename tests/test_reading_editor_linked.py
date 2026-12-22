@@ -30,7 +30,7 @@ def test_editor_delegates_both_copies_and_can_undo_the_whole_assignment(edited_r
     reason = "题面只说操作顺序，不能推出违规必然烧毁设备。"
     plan = [("record_reading_basis", dict(judgment="先断电，再检查线路，完成维护后记录结果。")),
             ("delegate_revision", dict(anchor="U1.2", defect="R1.3", also_repair=["A1.2"],
-                                       retain="R1.2", reason=reason))]
+                                       retain="R1.2" if undo else '["R1.2", "A1.1"]', reason=reason))]
     if undo:
         plan.extend([("rollback", dict(restore=["previous"], reason="撤回整组修改。")),
                      ("hold", dict(reason=reason))])
@@ -59,6 +59,8 @@ def test_editor_delegates_both_copies_and_can_undo_the_whole_assignment(edited_r
 
     def revise(key, session, messages, tool):
         assert tool["function"]["name"] == "revise_reading"
+        if not undo:
+            assert json.dumps("A1.1") in messages[-1]["content"] and ANSWER in messages[-1]["content"]
         assignments.append(key)
         return reply("revise_reading", dict(action="replace", primary=reasoning, A1_2=answer, reason=""))
 
@@ -75,6 +77,8 @@ def test_editor_delegates_both_copies_and_can_undo_the_whole_assignment(edited_r
         return
     payload = port.payload("sft", final)
     assert guided_release_valid(final, payload, config)
+    first_hint = final["guided_review"]["attempts"][0]["hint"]
+    assert first_hint["protected"]["A1.1"] == ANSWER.strip()
     final["guided_review"]["attempts"][0]["revision"]["passage_edit"]["replacements"]["A1.2"] = "越权改稿。"
     final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
     assert not guided_release_valid(final, payload, config)

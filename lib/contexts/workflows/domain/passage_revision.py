@@ -95,6 +95,8 @@ def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
         if not linked_instruction:
             raise ValueError("linked_reading_not_enabled")
         selection["related"] = hint["related"]
+        if hint.get("protected"):
+            selection["protected"] = hint["protected"]
         messages.append({"role": "system", "content": linked_instruction + "\n" +
                          json.dumps(selection, ensure_ascii=False)})
         return channel, messages
@@ -235,12 +237,14 @@ def apply_linked_passages(current, hint, replacements, *, linked_scope_return=Fa
     if omit_answer_block:
         changes = [_answer_block(current, hint, selections, replacements)]
     retain = hint["preserve"]
+    protected_quotes = hint.get("protected", {})
     for change in changes:
         body = current["content" if change["field"] == "answer" else "reasoning_content"]
         start = body.find(change["old_text"])
-        protected = body.find(retain, max(0, start - len(retain) + 1))
-        if 0 <= protected < start + len(change["old_text"]):
-            raise ValueError("passage_retained_text_changed")
+        for quote in (retain, *protected_quotes.values()):
+            protected = body.find(quote, max(0, start - len(quote) + 1))
+            if 0 <= protected < start + len(change["old_text"]):
+                raise ValueError("passage_retained_text_changed")
     try:
         updated = replace_channels(current, changes, allow_omissions=omit_answer_block)
     except ValueError as error:
