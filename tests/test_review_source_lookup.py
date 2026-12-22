@@ -16,6 +16,10 @@ def test_keyword_matches_pdf_whitespace_and_returns_unmodified_page_with_offsets
     assert (hit["pages"], hit["line_start"], hit["line_end"]) == ([2], 3, 6)
     assert hit["source_sha256"] == sha256(text.encode()).hexdigest()
     assert hit["text_sha256"] == sha256(page.encode()).hexdigest()
+    assert source.excerpt_position(page) == {
+        "start": hit["start"], "end": hit["end"], "pages": [2], "line_start": 3, "line_end": 6}
+    assert source.excerpt_position("missing") is None
+    assert ReviewSource("aaaa").excerpt_position("aaa") is None
     assert source.search(r"A.*observed")["hits"] == []
     adjacent = source.read(hit["end"] - 6, 8000)
     assert adjacent["pages"] == [2, 3]

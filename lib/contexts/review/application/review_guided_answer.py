@@ -132,7 +132,9 @@ class ReviewGuidedAnswer:
                     break
                 hint = {"turn": len(indices), "index": indices[-1], "restore": restore["passage_edit"]["restore"]}
             else:
+                reading = goal.get("reading_composition") or {}
                 hint = next_hint(target, current, feedback, allowed,
+                                 numbered=reading.get("numbered_direct_edit") == 1,
                                  facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
             if not hint:
                 stop = "unsubstantiated_guidance"

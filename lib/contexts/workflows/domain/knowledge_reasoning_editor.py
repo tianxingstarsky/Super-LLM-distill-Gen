@@ -117,7 +117,7 @@ def apply_edits(original, assistant, *, final_answer=None):
     return _apply_patch(original, patch, final_answer)
 
 
-def _apply_patch(original, patch, final_answer):
+def _apply_patch(original, patch, final_answer, *, selected_start=None):
     edits = patch["edits"]
     _check_issues(patch["issues"], original, final_answer)
     spans = []
@@ -125,10 +125,10 @@ def _apply_patch(original, patch, final_answer):
         old, new = _text(edit["old_text"]), _text(edit["new_text"])
         if old == new:
             raise ValueError("knowledge_reasoning_editor_unchanged_edit")
-        start = original.find(old)
-        if start < 0:
+        start = original.find(old) if selected_start is None else selected_start
+        if start < 0 or not original.startswith(old, start):
             raise ValueError("knowledge_reasoning_editor_stale_edit")
-        if original.find(old, start + 1) >= 0:
+        if selected_start is None and original.find(old, start + 1) >= 0:
             raise ValueError("knowledge_reasoning_editor_ambiguous_edit")
         spans.append((start, start + len(old), new))
     spans.sort()
@@ -146,18 +146,22 @@ def apply_local_edits(original, assistant, *, final_answer=None):
     return _local_receipt(original, derived, receipt, "atomic_local_replacements")
 
 
-def replace_local_passages(original, edits, *, allow_omissions=False):
+def replace_local_passages(original, edits, *, allow_omissions=False, selected_start=None):
     """Apply one channel's disjoint changes against the same immutable draft."""
+    if selected_start is not None and len(edits) != 1:
+        raise ValueError("knowledge_reasoning_editor_ambiguous_edit")
     for edit in edits:
         _text(edit["old_text"], nonblank=True)
         _text(edit["new_text"], nonblank=not allow_omissions)
-    derived, receipt = _apply_patch(original, dict(status="edited", edits=edits, issues=[]), None)
-    return _local_receipt(original, derived, receipt, "guided_passage_replacement")
+    patch = dict(status="edited", edits=edits, issues=[])
+    derived, receipt = _apply_patch(original, patch, None, selected_start=selected_start)
+    return _local_receipt(original, derived, receipt, "guided_passage_replacement", selected_start=selected_start)
 
 
-def replace_local_passage(original, quote, replacement):
-    """An author-selected replacement confined to the leader's exact, unique selection."""
-    return replace_local_passages(original, [{"old_text": quote, "new_text": replacement}])
+def replace_local_passage(original, quote, replacement, *, selected_start=None):
+    """Unnumbered edits still require the quoted text to be unique."""
+    return replace_local_passages(original, [{"old_text": quote, "new_text": replacement}],
+                                  selected_start=selected_start)
 
 
 def omit_local_quotes(original, fragments, *, final_answer):
@@ -172,11 +176,11 @@ def omit_local_quotes(original, fragments, *, final_answer):
     return _local_receipt(original, derived, receipt, "local_quote_omissions")
 
 
-def _local_receipt(original, derived, receipt, application):
+def _local_receipt(original, derived, receipt, application, *, selected_start=None):
     if receipt["edits"]:
         spans = []
         for edit in receipt["edits"]:
-            start = original.find(edit["old_text"])
+            start = original.find(edit["old_text"]) if selected_start is None else selected_start
             spans.append((start, start + len(edit["old_text"])))
         cursor, untouched_content = 0, False
         for start, end in sorted(spans):

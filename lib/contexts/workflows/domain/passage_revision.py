@@ -59,6 +59,21 @@ def _selected_channel(current, hint):
         raise ValueError("passage_selection_ambiguous")
     channel, = channels
     body = current[channel]
+    if "selected_span" in hint:
+        from lib.contexts.review.contracts import review_fragments
+
+        span = hint["selected_span"]
+        if (not hint.get("lead_replacement") or related or span["version"] != 1
+                or span["before"] != dialogue_digest(current) or channel != hint["primary_field"]
+                or span["ref"] == span["retain"]):
+            raise ValueError("passage_selection_ambiguous")
+        prefix = "R" if channel == "reasoning_content" else "A"
+        position = 0
+        for index, part in enumerate(review_fragments(body), 1):
+            if span["ref"] == f"{prefix}{hint['turn']}.{index}" and part.strip() == quote:
+                return channel, position + len(part) - len(part.lstrip())
+            position += len(part)
+        raise ValueError("passage_selection_ambiguous")
     position = body.index(quote)
     if body.find(quote, position + 1) >= 0 or body.strip() == quote.strip():
         raise ValueError("passage_selection_ambiguous")
@@ -98,6 +113,12 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
     if "primary_field" in hint and channel != hint["primary_field"]:
         raise ValueError("passage_selection_ambiguous")
     body = current[channel]
+    selected_start = None
+    if "selected_span" in hint:
+        selected, selected_start = _selected_channel(current, hint)
+        if (selected != channel or original != target or omit_duplicate
+                or replacement != hint["lead_replacement"]):
+            raise ValueError("passage_selection_ambiguous")
     if original != target:
         selected, _ = _selected_channel(current, hint)
         start = body.find(original)
@@ -127,10 +148,13 @@ def apply_selected_passage(current, hint, channel, original, replacement, *, omi
             raise ValueError("passage_omission_not_duplicate")
         updated[channel], receipt = omit_local_quotes(body, [original], final_answer=current["content"])
     else:
-        updated[channel], receipt = replace_local_passage(body, original, replacement)
+        updated[channel], receipt = replace_local_passage(body, original, replacement, selected_start=selected_start)
     if not any(retain in current[k] and retain in updated[k] for k in ("content", "reasoning_content")):
         raise ValueError("passage_retained_text_changed")
-    return updated, receipt["edits"][0]
+    change = receipt["edits"][0]
+    if selected_start is not None:
+        change.update(start=selected_start, end=selected_start + len(original))
+    return updated, change
 
 
 class LinkedPassageScopeConflict(ValueError):

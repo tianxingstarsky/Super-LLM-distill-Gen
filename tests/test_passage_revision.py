@@ -15,6 +15,43 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+@pytest.mark.parametrize("channel, prefix", [("content", "A"), ("reasoning_content", "R")])
+def test_numbered_direct_edit_preserves_the_selected_twin_and_replays_its_offsets(channel, prefix):
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.domain.guided_review import next_hint
+    from lib.contexts.review.domain.reading_commands import decision_command
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.domain.passage_revision import apply_selected_passage
+
+    before = {**BEFORE, channel: TARGET + "\n\n" + TARGET + RETAIN}
+    messages = [{"role": "user", "content": "两种玩法？"}, before]
+    turns = review_document(messages)
+    args = dict(anchor="U1.1", defect=prefix + "1.2", retain=prefix + "1.1",
+                replacement="同一张卡可能有两个红面。", reason="第二句重复。")
+    command = decision_command("edit_passage", args, turns, [], original=args)
+    details = dict(reading_selection=command["selection"], linked_reading_repair=1,
+                   leader_request={"content": json.dumps({"candidate": {"turns": turns}})})
+    observed = dict(verdict={"keep": False}, task_notes=[args["reason"]], raw_response=command,
+                    focus=command["correction"][0], response_details=details)
+    payload = {"messages": messages}
+    hint = dict(next_hint("sft", payload, observed, {}, numbered=True), passage=TARGET)
+    after, change = apply_selected_passage(before, hint, channel, TARGET, args["replacement"])
+    assert after == {**before, channel: TARGET + "\n\n" + args["replacement"] + RETAIN}
+    assert (change["start"], change["end"]) == (len(TARGET) + 2, 2 * len(TARGET) + 2)
+    edit = dict(field=channel, editor="lead", before=dialogue_digest(before), after=dialogue_digest(after),
+                change=change)
+    attempt = dict(payload=payload, hint=hint, observation=observed, revision={"passage_edit": edit})
+    assert _matches_passage_receipt(attempt, before, after)
+    change["start"] = 0
+    assert not _matches_passage_receipt(attempt, before, after)
+    with pytest.raises(ValueError, match="passage_selection_ambiguous"):
+        apply_selected_passage({**before, channel: before[channel] + "。"}, hint, channel, TARGET, args["replacement"])
+    assert "selected_span" not in next_hint("sft", payload, observed, {})
+    assert "selected_span" not in next_hint("sft", payload, dict(observed, raw_response=None), {}, numbered=True)
+    args["defect"] = TARGET
+    assert "selected_span" not in next_hint("sft", payload, observed, {}, numbered=True)
+
+
 def test_reading_author_can_quote_verbatim_after_repair_without_copying_source_addresses():
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.domain.reading_composition import reading_replacement

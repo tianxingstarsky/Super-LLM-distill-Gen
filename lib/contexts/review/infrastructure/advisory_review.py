@@ -153,6 +153,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         examples["closing"] = policy["closing"]
                         payload["source_access"] = {"scope": "excerpt" if text == excerpt else "document",
                                                     "characters": len(text), "source_sha256": source.source_sha256}
+                        if reading.get("excerpt_position") == 1 and text != excerpt:
+                            if position := source.excerpt_position(excerpt):
+                                payload["source_access"]["visible_excerpt"] = position
                     if (not prior_attempts and editor.get("draft_review")
                             and reading.get("draft_editor", {}).get("version") == 4):
                         from ..domain.reading_restore import reading_draft_changes

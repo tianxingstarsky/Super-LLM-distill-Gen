@@ -32,6 +32,14 @@ class ReviewSource:
         self._lines = list(accumulate(map(len, source_lines(text)), initial=0))
         self._pages = [0, *(match.end() for match in re.finditer("\f", text))]
 
+    def excerpt_position(self, excerpt: str):
+        """Return offsets only for a verbatim excerpt with a single location."""
+        start = self._text.find(excerpt)
+        if not excerpt.strip() or start < 0 or self._text.find(excerpt, start + 1) >= 0:
+            return None
+        span = self._span(start, start + len(excerpt))
+        return {key: span[key] for key in ("start", "end", "pages", "line_start", "line_end")}
+
     def read(self, start: int, length: int) -> dict:
         """Return the unchanged half-open slice, clipping at the document end."""
         if (type(start) is not int or type(length) is not int

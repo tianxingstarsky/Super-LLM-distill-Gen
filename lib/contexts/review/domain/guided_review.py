@@ -1,5 +1,6 @@
 """Evidence-bound hints and final-body approval for opt-in native generation."""
 from copy import deepcopy
+import json
 from math import ceil
 import re
 
@@ -415,7 +416,31 @@ def _primary_field(observation):
         return "reasoning_content" if ref.startswith("R") else "content"
 
 
-def next_hint(target, row, observation, evidence, *, facts=""):
+def _numbered_edit(messages, observation):
+    """An explicit pair of IDs can distinguish two otherwise identical sentences."""
+    raw = observation.get("raw_response") or {}
+    selection = raw.get("selection") or {}
+    details = observation.get("response_details") or {}
+    if (raw.get("command") != "edit_passage" or not selection or selection != details.get("reading_selection")
+            or not raw.get("arguments") or not details.get("leader_request")):
+        return None
+    refs = [raw["arguments"].get(key, "").removeprefix("@") for key in ("defect", "retain")]
+    if refs[0] == refs[1] or refs != [selection.get(key) for key in ("defect", "retain")]:
+        return None
+    turns = review_document(messages)
+    if json.loads(details["leader_request"]["content"])["candidate"]["turns"] != turns:
+        return None
+    current = turns[-1]
+    parts = current["reasoning"] if refs[0].startswith("R") else current["answer"]
+    retained = {**current["reasoning"], **current["answer"]}.get(refs[1], "").strip()
+    text = parts.get(refs[0], "").strip()
+    if (not text or text != observation["focus"]["defect"] or retained != observation["focus"]["retain"]
+            or sum(part.strip() == text for part in parts.values()) < 2):
+        return None
+    return {"version": 1, "before": digest(messages[-1]), "ref": refs[0], "retain": refs[1]}
+
+
+def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
     """Ground each intervention before showing it to the answering model."""
     check = observation["verdict"]
     focus = observation["focus"]
@@ -441,7 +466,7 @@ def next_hint(target, row, observation, evidence, *, facts=""):
             "preserve": focus["retain"]}
     if field := _primary_field(observation):
         hint["primary_field"] = field
-    corrections = observation.get("raw_response", {}).get("correction")
+    corrections = (observation.get("raw_response") or {}).get("correction")
     if corrections and corrections[0].get("also_repair"):
         if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
             return None
@@ -449,6 +474,8 @@ def next_hint(target, row, observation, evidence, *, facts=""):
     elif (corrections and corrections[0].get("replacement") and target == "sft"
           and observation.get("response_details", {}).get("linked_reading_repair") == 1):
         hint["lead_replacement"] = corrections[0]["replacement"]
+        if numbered and (span := _numbered_edit(messages, observation)):
+            hint["selected_span"] = span
     if index != positions[-1]:
         # Free-form feedback may quote later turns. Only forward authenticated
         # excerpts available to this author at the time of the original answer.
@@ -542,6 +569,10 @@ def _matches_passage_receipt(attempt, before, after):
         return replay == after and receipt == {k: v for k, v in edit.items() if k != "skill"}
     if "related" in hint or "replacements" in edit:
         return False
+    if "selected_span" in hint:
+        if (edit.get("editor") != "lead" or hint["turn"] != focus["turn"]
+                or hint["selected_span"] != _numbered_edit(attempt["payload"]["messages"], observation)):
+            return False
     old, new = edit["change"]["old_text"], edit["change"]["new_text"]
     if edit.get("editor") == "lead" and (
             not corrections or corrections[0].get("replacement") != new or hint.get("lead_replacement") != new):
@@ -553,8 +584,10 @@ def _matches_passage_receipt(attempt, before, after):
             return False
     elif old != focus["defect"]:
         return False
-    replay, _ = apply_selected_passage(before, hint, field, old, new,
-                                        omit_duplicate=edit.get("omit_duplicate") is True)
+    replay, change = apply_selected_passage(before, hint, field, old, new,
+                                            omit_duplicate=edit.get("omit_duplicate") is True)
+    if "selected_span" in hint and change != edit["change"]:
+        return False
     return bool(focus["retain"].strip()) and replay == after
 
 
