@@ -591,7 +591,7 @@ def test_goal_lead_selects_a_delivered_correction_before_writing_and_may_abstain
         assert "旧稿漏掉前提。" in str(messages) and "操作卡怎么写" in str(messages)
         decision = dict(sources=[1], example=1, review="核对先后关系。", reason="本题也有顺序")
         if abstain:
-            decision = dict(sources=[], example=0, review="", reason="无须带教")
+            decision = dict(sources=[], example=0, review="核对先后关系。", reason="此题可以直接核对，无须带教")
         return {"assistant": {"tool_calls": [{"function": {"name": "select_lessons",
             "arguments": json.dumps(decision)}}]}}
 
@@ -605,6 +605,8 @@ def test_goal_lead_selects_a_delivered_correction_before_writing_and_may_abstain
         shutil.copytree(tmp_path / "out" / "lead-lessons", folder / "out" / "lead-lessons")
         new, writer, user_threads, _ = _run_source_dialogue(folder, False, native_answer_examples=True)
         assert choices
+        receipts = [json.loads(p.read_text(encoding="utf-8")) for p in (new.path / "lead-learning").glob("*.json")]
+        assert {r["status"] for r in receipts} == ({"abstained"} if abstain else {"selected"})
         assert ("核对先后关系。" in str(reviews)) == (not abstain)
         for request in (writer.drafts[0], writer.drafts[-1]):
             assert (corrected[-1]["content"] in str(request)) == (not abstain)

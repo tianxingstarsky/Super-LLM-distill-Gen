@@ -75,10 +75,11 @@ def consult_lead(policy, route, questions, *, examples, submit):
         return receipt, [], None
     indices = decision["sources"]
     demo = decision["example"]
-    note = decision["review"].strip()
+    # A lead may explain its own checks even when it declines every lesson.
+    # Only a backed selection can send a cross-task note into the review.
+    note = decision["review"].strip() if indices else ""
     if (any(type(i) is not int or not 1 <= i <= len(entries) for i in indices)
-            or type(demo) is not int or (demo and (demo not in indices or "corrected_dialogue" not in options[demo-1]))
-            or (note and not indices)):
+            or type(demo) is not int or (demo and (demo not in indices or "corrected_dialogue" not in options[demo-1]))):
         return receipt, [], None
     used = bool(note or demo)
     receipt.update(status="selected" if used else "abstained", reason=decision["reason"],
