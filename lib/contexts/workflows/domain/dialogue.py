@@ -114,6 +114,7 @@ class DialogueProgress:
     dialogue_state_after_turn: int = 0
     messages: list = field(default_factory=list)
     raw_user_messages: list = field(default_factory=list)
+    followup: dict | None = None
     finished_dialogue: bool = False
     ends: list = field(default_factory=list)
     release_blockers: list = field(default_factory=list)

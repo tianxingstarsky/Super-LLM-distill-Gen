@@ -1417,7 +1417,8 @@ class WorkflowQADirector:
             return load_context_pack(self.path, candidate["source_context_pack"])["materials"]
         return None
 
-    def _directed_worker_batch(self, stage, batch, offset, handle, local_history, published_history):
+    def _directed_worker_batch(self, stage, batch, offset, handle, local_history, published_history,
+                               *, sft_openings=None):
         """Workers may finish out of order; acceptance and dedup commit in order."""
         from lib.contexts.workflows.contracts import attach_node_control_text
         self.activate_directed_stage(stage)
@@ -1440,6 +1441,10 @@ class WorkflowQADirector:
         def process(index, unit):
             self.check_cancel()
             item_key = ["item", index, _digest(unit)]
+            opening = None
+            if sft_openings is not None and unit.get("kind") == "document" and unit.get("qa_contract"):
+                opening = sft_openings[index - offset]
+                item_key.extend(["sft_opening_v1", _digest(opening)])
             has_checkpoint = getattr(self, "checkpoint_has", None)
             cached = (has_checkpoint(item_key, stage=stage) if callable(has_checkpoint) else
                       (self.path / "checkpoints" / stage / f"{_digest(item_key)}.json").exists())
@@ -1482,7 +1487,12 @@ class WorkflowQADirector:
                         return [{**self.rejected(unit, decision["reason"]), "qa_contract": c,
                                  "family_id": unit["family_id"], "duplicate_of": decision["duplicate_of"]}]
                 run_safely = getattr(self, "run_item_safely", None)
-                return run_safely(stage, unit, action) if callable(run_safely) else action(unit)
+                generate_item = action
+                if opening is not None:
+                    from functools import partial
+                    from lib.bootstrap.dialogue_generation import dialogue_generation
+                    generate_item = partial(dialogue_generation(self).execute, opening=opening)
+                return run_safely(stage, unit, generate_item) if callable(run_safely) else generate_item(unit)
             return self.checkpoint(item_key, generate), cached
 
         lead = getattr(self, "production_lead", None)
@@ -1543,6 +1553,10 @@ class WorkflowQADirector:
         handle.flush()
         metrics["batches_done"] += 1
         self.save()
+        if stage == "sft" and (self.recipe.get("production_lead") or {}).get("goal", {}).get("sft_followup_version") == 1:
+            # Preserve positions even for rejected inputs and recorded conversations.
+            by_unit = iter(completed)
+            return [list(islice(by_unit, len(ordered[i][0]))) for i in range(len(batch))]
 
     def directed_generation(self, units, *, needs_sft, needs_multiturn):
         config = validate_qa_director(self.recipe.get("qa_director"))
@@ -1660,8 +1674,10 @@ class WorkflowQADirector:
                             "route": "recorded_conversation_preserved" if unit["kind"] == "conversation" else
                                 [] if unit.get("director_plan_failure") or unit.get("director_skip_reason") else list(stages)}) + "\n")
                     plans.flush()
+                    openings = None
                     for stage in stages:
-                        self._directed_worker_batch(stage, planned, offset, handles[stage], local_history, published_history)
+                        openings = self._directed_worker_batch(stage, planned, offset, handles[stage],
+                            local_history, published_history, sft_openings=openings)
                     offset += len(batch)
         finally:
             # Future exception tracebacks may retain this frame until cyclic GC.

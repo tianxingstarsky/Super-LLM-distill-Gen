@@ -37,7 +37,7 @@ class GenerateMultiturnDialogue:
         return {"status": "deferred", "model_called": False, "review_stage": "review",
                 "policy": "single_pass_advisory", "scope": scope}
 
-    def execute(self, unit, *, continuation=None):
+    def execute(self, unit, *, continuation=None, opening=None):
         native = native_generation_enabled(self.recipe, "multiturn") and unit.get("kind") != "conversation"
         from ..domain.reading_session import reading_session_enabled
         if reading_session_enabled(self.recipe):
@@ -48,7 +48,7 @@ class GenerateMultiturnDialogue:
         style = (self._port.generation_style(style_node, unit["id"])
                  if (native or self.recipe.get("multiturn_generation_style_version") == 1)
                  and unit.get("kind") != "conversation" else None)
-        rows = self.generate(unit, style=style, continuation=continuation)
+        rows = self.generate(unit, style=style, continuation=continuation, opening=opening)
         for row in rows:
             if self._advisory_review:
                 blocked = row.get("status") != "eligible"
@@ -67,6 +67,10 @@ class GenerateMultiturnDialogue:
                 if any(message.get("role") == "assistant" and message.get("reasoning_content")
                        for message in row.get("messages", [])):
                     row["reasoning_origin"] = "provider_reasoning" if native else "prompt_styled_generation"
+                    if opening:
+                        origins = {t["reasoning_origin"] for t in row["turn_reviews"] if t.get("reasoning_origin")}
+                        if origins:
+                            row["reasoning_origin"] = "mixed" if len(origins) > 1 else origins.pop()
         return rows
 
     def _reading_session(self, unit):
@@ -171,7 +175,7 @@ class GenerateMultiturnDialogue:
             row.update(self._port.reject(unit, issues[0]))
         return [row]
 
-    def generate(self, unit, *, style=None, continuation=None):
+    def generate(self, unit, *, style=None, continuation=None, opening=None):
         """Build or conservatively assess a complete multi-turn conversation.
 
         Imported traces are never rewritten. Generated turns use separate
@@ -187,9 +191,32 @@ class GenerateMultiturnDialogue:
                for message in unit.get("messages", [])):
             return [self._port.reject(unit, "observed_tool_error_not_multiturn")]
         dialogue = self._prepare(unit, style)
+        if opening is not None:
+            from ..domain.reading_session import reviewed_opening
+            if continuation or not self._advisory_review or not native_generation_enabled(self.recipe, "multiturn"):
+                raise ValueError("invalid_sft_followup_route")
+            seed = reviewed_opening(unit, opening, self.recipe["review_repair"])
+            if seed is None:
+                return [self._port.reject(unit, "multiturn_no_reviewed_opening")]
+            dialogue.messages, first_review = seed
+            dialogue.reviews.append({**first_review, "judge": self._deferred_review("assistant_turn"),
+                                     "semantic_status": "deferred", "training_eligible": False})
+            dialogue.quotes_by_turn.append([])
+            dialogue.raw_user_messages.append(dialogue.contract["question"])
+            dialogue.followup = {"version": 1, "opening_id": opening[0]["id"],
+                "opening_sha256": digest(dialogue.messages), "user_simulation": []}
+            # The director has already designed this conversation. The user
+            # model gets the public exchange and decides whether to continue.
+            dialogue.ordinary_stop_mode = dialogue.adaptive_dialogue = False
+            dialogue.separated_step_route = True
         failed = (self._review_recorded(unit, dialogue) if unit["kind"] == "conversation"
                   else self._generate_turns(unit, style, dialogue, continuation=continuation))
         rows = failed if failed is not None else self._assess_complete(unit, dialogue)
+        if dialogue.followup:
+            for row in rows:
+                row["sft_followup"] = dialogue.followup
+                row["dialogue_end_reason"] = ("generation_failed" if failed and not dialogue.finished_dialogue
+                                              else dialogue.dialogue_end_reason)
         if self.recipe.get("native_dialogue_progress_version") in {1, 2} and native_generation_enabled(self.recipe, "multiturn"):
             for row in rows:
                 # A usable continuation context is not a training acceptance.
@@ -208,7 +235,7 @@ class GenerateMultiturnDialogue:
                     "training_admission": ("pending_advisory_review" if self._advisory_review
                         and row.get("status") == "eligible" else row.get("status", "quarantined")),
                     "release_blockers": deepcopy(dialogue.release_blockers),
-                    "initial_response_reused": bool(continuation and continuation.get("initial_native_response")),
+                    "initial_response_reused": bool(dialogue.followup or continuation and continuation.get("initial_native_response")),
                     **({"stop_reason": row.get("reason")} if failed is not None else {})}
         return rows
 
@@ -308,19 +335,37 @@ class GenerateMultiturnDialogue:
                 return [{**self._port.reject(unit, "multiturn_turn_rejected"), "failed_turn": turn_index + 1,
                          "turn_reviews": dialogue.reviews, "evidence_level": dialogue.evidence_level}]
 
+    def _followup_user(self, unit, dialogue, turn):
+        from ..domain.reading_session import participant_history
+        from ..domain.public_experience import public_experience_text
+        template = self._port.prompt_text("workflow.reading_user")
+        system = "\n\n".join(filter(None, (template, self.recipe["qa_director"].get("question_rules"),
+                                         public_experience_text(self.recipe, "question"))))
+        history = participant_history(dialogue.messages)
+        task = {"messages": [{"role": "system", "content": system}, *history]}
+        role = "question" if self._port.separated_questions() else "generation"
+        reply = self._port.request([unit["id"], "sft_followup_v1", turn, digest(task)],
+            role, "workflow.reading_user", task, model_stage="director", prompt_stage="multiturn",
+            capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
+        text = reply.get("answer", "")
+        dialogue.followup["user_simulation"].append({"turn": turn, "role": role,
+            "history_sha256": digest(history), "utterance": text,
+            "call": getattr(reply, "response_details", {}).get("checkpoint")})
+        return text
+
     def _generate_turns(self, unit, style, dialogue, *, continuation=None):
         native = native_generation_enabled(self.recipe, "multiturn")
         if native:
             dialogue.source_verification = "context_provided_not_model_selected_quotes"
         initial_user_index = (next(index for index, message in enumerate(continuation["prompt_messages"])
                                   if message.get("role") == "user") if continuation else None)
-        dialogue.messages = (deepcopy(continuation["prompt_messages"][:initial_user_index]) if continuation
-                             else controlled_training_messages([], style))
-        dialogue.raw_user_messages = []
+        if not dialogue.followup:
+            dialogue.messages = (deepcopy(continuation["prompt_messages"][:initial_user_index]) if continuation
+                                 else controlled_training_messages([], style))
         dialogue.finished_dialogue = False
         dialogue.diagnostic_continuation = bool(continuation and continuation.get("initial_native_response")
             and self.recipe.get("native_dialogue_progress_version") in {1, 2})
-        for turn_index in range(self.recipe.get("conversation_turns", 3)):
+        for turn_index in range(len(dialogue.reviews), self.recipe.get("conversation_turns", 3)):
             feedback = None
             last_failed_candidate = None
             # An explicit parent repair buys one revised answer. A failed
@@ -329,7 +374,15 @@ class GenerateMultiturnDialogue:
                                  or continuation and turn_index == 0 else 2):
                 planned_step = None
                 current_dialogue_state = dialogue.dialogue_state
-                if dialogue.contract is not None and turn_index == 0:
+                if dialogue.followup:
+                    from ..domain.reading_session import END_DIALOGUE
+                    text = self._followup_user(unit, dialogue, turn_index + 1)
+                    if isinstance(text, str) and text.strip() == END_DIALOGUE:
+                        dialogue.dialogue_end_reason = "natural_completion"
+                        dialogue.finished_dialogue = True
+                        break
+                    user_data = {"message": text}
+                elif dialogue.contract is not None and turn_index == 0:
                     user_data = {"message": dialogue.contract["question"]}
                 elif dialogue.adaptive_dialogue:
                     try:
@@ -645,7 +698,8 @@ class GenerateMultiturnDialogue:
         if issue:
             participant_stop = (self.recipe.get("qa_expression_version") == 2
                                 and dialogue.adaptive_dialogue and dialogue.dialogue_end_reason == "natural_completion")
-            if (dialogue.ordinary_stop_audit or participant_stop) and issue == "insufficient_completed_turns":
+            if (dialogue.ordinary_stop_audit or participant_stop or dialogue.followup and
+                    dialogue.dialogue_end_reason == "natural_completion") and issue == "insufficient_completed_turns":
                 issue = "multiturn_natural_end_insufficient_turns"
             return [{**self._port.reject(unit, issue),
                 **({"messages": deepcopy(dialogue.messages), "source_context": deepcopy(unit),

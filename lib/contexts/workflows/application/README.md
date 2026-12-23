@@ -53,6 +53,12 @@ report = screen_reading_practice(practice, control_rows, labels, review_trial)
 4. 由宿主提供 `review_trial(digest, goal_coaching)`，按摘要取回相同原稿，在隔离任务创建时传入候选 `goal_coaching`，复用作者记录并重新评审。返回本次完整 SFT 行。不能把已带旧评审决定的行直接送审，否则会命中旧决定。保持原文、问题、模型和采样条件相同，单独核验各自的请求回执和产物。
 5. 出现原来判对而现在判错、未决或独立确认的末稿退化时，停止后续派发。`stopped` 的 `remaining` 不计入通过或失败。全组比较时，改动过的末稿默认待核。可用 `final_labels` 和已保存的试用行离线重算。`evaluate_further` 只表示值得扩大验证。程序不写入默认配置，未启用试验的任务没有新增模型调用。
 
+### 复用已评审的首轮
+
+文档目标任务同时生成 SFT 和多轮对话时，`production_lead.goal.sft_followup_version=1` 启用首轮复用。按批内位置传递已审稿，`GenerateMultiturnDialogue` 在使用前核对评审收据、来源与问题合同。首稿被修正时使用实际交付的版本。首轮未获准入库时不续写。旧任务、独立多轮、人工增强、推理修剪和自定义出题模板沿用各自的生成路径。
+
+用户模拟沿用 `workflow.reading_user`，交换可见对话的说话视角，生成的发言以 `user` 写回。首答摘要参与多轮检查点标识，用户发言和调用回执保存在 `sft_followup`，不写入训练正文。整段仍按多轮任务评审，不能继承首答评级。对应回归见 `tests/test_workflow_production_lead.py`。
+
 ### 用已核实的阅读反馈复盘
 
 从同一次生产的收据按顺序读取记录，传给 `propose_lead_coaching`。有抽查意见时可用 `reading_findings={受审稿摘要: 意见}` 指向某一版 SFT 推导和回答。没有独立意见、需要先屏蔽原判时可用 `blind_reading=True`。两种输入互斥。普通复盘仍支持批次级 `audit_feedback`。

@@ -44,6 +44,34 @@ def reading_context(template, source, instruction=""):
              + "\n\n<reading_material>\n" + source + "\n</reading_material>"}]
 
 
+def reviewed_opening(unit, rows, review_config):
+    """Reuse only the current batch's reviewed, delivered SFT text, including any edits."""
+    from lib.contexts.review.contracts import guided_release_valid
+    from .native_answer_examples import dialogue_turn_audit
+    from .targets import training_record
+    if len(rows) != 1 or rows[0].get("status") != "eligible":
+        return None
+    row = rows[0]
+    messages = row["messages"]
+    if ((row.get("guided_review") or {}).get("target") != "sft"
+            or not guided_release_valid(row, training_record("sft", row), review_config)
+            or row["source_id"] != unit["source_id"] or row["qa_contract"] != unit["qa_contract"]
+            or [m["role"] for m in messages if m["role"] != "system"] != ["user", "assistant"]
+            or messages[-1]["role"] != "assistant" or not messages[-1].get("reasoning_content")):
+        raise ValueError("sft_followup_opening_mismatch")
+    audit = {"turn": 1, "end_message_index": len(messages) - 1, "repair_attempts": row["review_repair"]["attempts"],
+             "native_generation": dialogue_turn_audit(row["native_generation"]),
+             **{key: deepcopy(row[key]) for key in ("reasoning_origin", "reasoning_call", "reasoning_api_format",
+                "provided_source_context", "generation_control") if key in row}}
+    return deepcopy(messages), audit
+
+
+def participant_history(messages):
+    """The simulated reader can see utterances, never an answerer's private fields."""
+    return [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}
+            for m in messages if m["role"] in {"user", "assistant"}]
+
+
 def simulator_messages(template, scene, source, messages, *, protocol_version=1):
     """Flip conversational roles as in tau2's user simulator; never share CoT."""
     system = template + "\n\n<scenario>\n" + scene + "\n</scenario>\n\n<reading_material>\n" + source + "\n</reading_material>"
@@ -51,8 +79,7 @@ def simulator_messages(template, scene, source, messages, *, protocol_version=1)
         # The story planner read the document. The actor knows only the
         # selected situation, rather than becoming an all-document expert.
         system = "<scenario>\n" + scene + "\n</scenario>\n\n" + template
-    history = [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}
-               for m in messages if m["role"] in {"user", "assistant"}]
+    history = participant_history(messages)
     if not history:
         history = [{"role": "user", "content": "对话开始。"}]
     return [{"role": "system", "content": system}, *history]

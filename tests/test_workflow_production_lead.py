@@ -466,6 +466,57 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
+@pytest.mark.parametrize("separate_user", [False, True])
+def test_source_goal_user_continues_the_reviewed_sft_and_whole_dialogue_is_checked(tmp_path, separate_user):
+    from lib.contexts.review.contracts import goal_example
+    from test_separated_dialogue_generation import Questioner
+
+    user_threads = []
+
+    class SeparateUser(Questioner):
+        reasoning = {"mode": "disabled"}
+
+        def chat(self, messages, **options):
+            if "<END_DIALOGUE>" in messages[0]["content"]:
+                user_threads.append(messages)
+                return FOLLOWUP_QUESTION if len(user_threads) == 1 else "<END_DIALOGUE>"
+            return super().chat(messages, **options)
+
+    class Reader(Workshop):
+        def chat(self, messages, **options):
+            request = task_payload(messages) or {}
+            if request.get("goal_plan"):
+                return json.dumps({"tasks": [dict(index=1, question="操作卡怎么写？", goal="整理操作卡",
+                    route="situation", lines=[1, 2], visible=[1, 1])]})
+            if request.get("assessment") == "guided_review":
+                return json.dumps(goal_example(json.loads(super().chat(messages, **options))))
+            if "<END_DIALOGUE>" in messages[0]["content"]:
+                assert not separate_user
+                return user.chat(messages, **options)
+            return super().chat(messages, **options)
+
+    user = SeparateUser()
+    runtime, writer, *_ = make_run(tmp_path, writer=Reader(), questioner=user, brief="/goal 整理操作卡",
+        targets=["sft", "multiturn"], conversation_turns=3, qa_director=config(
+            learning_goal="knowledge_application", question_separation=separate_user))
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    first, = records(runtime.path)
+    multi, = records(runtime.path, "multiturn")
+    assert len(writer.drafts) == 3  # First attempt, corrected SFT, one follow-up.
+    assert len(user_threads) == 2 and len(writer.reviews[-1]["candidate"]["turns"]) == 2
+    assert multi["messages"] == [*first["messages"], {"role": "user", "content": FOLLOWUP_QUESTION},
+        {"role": "assistant", "content": FOLLOWUP_ANSWER, "reasoning_content": "要在检查前断电。"}]
+    assert multi["status"] == "eligible" and multi["dialogue_end_reason"] == "natural_completion"
+    assert multi["sft_followup"]["opening_id"] == first["id"]
+    public = [m for m in multi["messages"] if m["role"] != "system"]
+    for n, thread in enumerate(user_threads, 1):
+        assert thread[1:] == [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}
+                              for m in public[:2*n]]
+        assert "8 * 7 = 54" not in str(thread) and "要在检查前断电。" not in str(thread)
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1, "multiturn": 1}
+
+
 def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(tmp_path, monkeypatch):
     from copy import deepcopy
     from lib.contexts.review.contracts import goal_example

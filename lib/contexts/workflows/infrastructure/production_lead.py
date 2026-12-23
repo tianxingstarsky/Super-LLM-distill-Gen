@@ -5,7 +5,7 @@ import json
 import os
 
 from ..application.compose_reading import reading_workshop
-from ..domain.production_lead import freeze_production_lead
+from ..domain.production_lead import can_review_early, freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from ..domain.reading_calibration import author_edit_example
 from ..domain.reading_draft import draft_edit_tool
@@ -61,6 +61,16 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             policy["goal"].update(source_learning=1, director=GOAL_DIRECTOR_V3)
             policy["goal"]["review"] += SOURCE_REVIEW_V1
             use_source_practice(recipe)
+            if ({"sft", "multiturn"}.issubset(recipe["targets"])
+                    and recipe.get("multiturn_advisory_review_version") == 1
+                    and can_review_early(recipe, "sft", recipe["targets"])
+                    and not (recipe["qa_director"].get("human_augmentation") or {}).get("enabled")
+                    and not any(key in recipe.get("node_prompts", {}).get(stage, {}) for stage, key in (
+                        ("director", "workflow.qa_director"), ("director", "workflow.question_user"),
+                        ("multiturn", "workflow.multiturn_user")))):
+                # The director owns the opening. Its question model can now
+                # speak from the actual conversation rather than another plan.
+                policy["goal"]["sft_followup_version"] = 1
         if reading_composition:
             if (not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]
                     or recipe["qa_director"]["learning_goal"] not in {"mixed", "document_reading"}):

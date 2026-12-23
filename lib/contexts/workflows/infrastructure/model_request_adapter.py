@@ -598,7 +598,9 @@ class CheckpointedModelRequest:
                     value = {field: visible}
                 elif prompt_id == "workflow.cot_native_joint" or prompt_id in READING_PROMPTS:
                     from lib.contexts.models.contracts import resolve_provider_reasoning
-                    if resolve_provider_reasoning(getattr(client, "reasoning", None)).get("mode") == "disabled":
+                    # A separate simulated user contributes only public speech.
+                    needs_reasoning = not (role == "question" and prompt_id == "workflow.reading_user")
+                    if needs_reasoning and resolve_provider_reasoning(getattr(client, "reasoning", None)).get("mode") == "disabled":
                         raise ValueError("native_cot_thinking_disabled")
                     visible = client.chat(request_messages, max_tokens=binding.get("max_output_tokens"),
                         allow_reasoning_fallback=False, response_details=response_details,
