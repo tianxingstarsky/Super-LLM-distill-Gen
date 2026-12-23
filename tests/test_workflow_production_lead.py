@@ -466,8 +466,7 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
-@pytest.mark.parametrize("separate_user", [False, True])
-def test_source_goal_user_continues_the_reviewed_sft_and_whole_dialogue_is_checked(tmp_path, separate_user):
+def _run_source_dialogue(tmp_path, separate_user, **options):
     from lib.contexts.review.contracts import goal_example
     from test_separated_dialogue_generation import Questioner
 
@@ -497,10 +496,16 @@ def test_source_goal_user_continues_the_reviewed_sft_and_whole_dialogue_is_check
 
     user = SeparateUser()
     runtime, writer, *_ = make_run(tmp_path, writer=Reader(), questioner=user, brief="/goal 整理操作卡",
-        targets=["sft", "multiturn"], conversation_turns=3, qa_director=config(
+        targets=["sft", "multiturn"], conversation_turns=3, **options, qa_director=config(
             learning_goal="knowledge_application", question_separation=separate_user))
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
+    return runtime, writer, user_threads, state["production_lead"]["goal"]["conversation"]
+
+
+@pytest.mark.parametrize("separate_user", [False, True])
+def test_source_goal_user_continues_the_reviewed_sft_and_whole_dialogue_is_checked(tmp_path, separate_user):
+    runtime, writer, user_threads, _ = _run_source_dialogue(tmp_path, separate_user)
     first, = records(runtime.path)
     multi, = records(runtime.path, "multiturn")
     assert len(writer.drafts) == 3  # First attempt, corrected SFT, one follow-up.
@@ -515,6 +520,49 @@ def test_source_goal_user_continues_the_reviewed_sft_and_whole_dialogue_is_check
                               for m in public[:2*n]]
         assert "8 * 7 = 54" not in str(thread) and "要在检查前断电。" not in str(thread)
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1, "multiturn": 1}
+
+
+def test_manual_correction_teaches_the_next_author_without_teaching_the_user(tmp_path):
+    from lib.contexts.workflows.api import propose_lead_coaching, source_goal_coaching
+
+    runtime, _, _, snapshot = _run_source_dialogue(tmp_path, False)
+    rows = [(target, records(runtime.path, target)[0]) for target in ("sft", "multiturn")]
+    corrected = [{"role": m["role"], "content": m["content"]} for m in rows[-1][1]["messages"]
+                 if m["role"] != "system"]
+    corrected[-1]["content"] = "按卡片上的先后次序，断电后再检查。"
+    seen = []
+
+    def reflect(messages):
+        seen.extend(messages)
+        return "复核操作次序与实际安全条件。"
+
+    with pytest.raises(ValueError, match="corrected_dialogue_user_mismatch"):
+        propose_lead_coaching(runtime.recipe, rows, snapshot, reflect,
+            corrected_messages=[*corrected[:-2], {"role": "user", "content": "另一段的追问"}, corrected[-1]])
+    assert not seen
+    def author(messages):
+        assert [m["role"] for m in messages] == ["system", "user", "assistant", "user", "assistant", "user"]
+        assert messages[-2]["content"] == FOLLOWUP_ANSWER and corrected[-1]["content"] in messages[-1]["content"]
+        assert "reasoning_content" not in str(messages) and "复核操作次序" not in str(messages)
+        return "我会保留准备动作。"
+
+    trial = propose_lead_coaching(runtime.recipe, iter(rows), snapshot, reflect, corrected_messages=corrected,
+                                  reflect_author=author)
+    assert corrected[-1]["content"] in seen[-2]["content"]
+    lesson = source_goal_coaching(runtime.recipe, trial, trial["turn"]["reflection"])
+    assert trial["author_reflection"] not in str(lesson)
+    folder = tmp_path / "next"
+    folder.mkdir()
+    new, writer, user_threads, _ = _run_source_dialogue(folder, False,
+        native_answer_examples=True, goal_coaching=lesson)
+    for request in (writer.drafts[0], writer.drafts[-1]):
+        end = next(i for i, m in enumerate(request) if m["content"] == corrected[-1]["content"])
+        assert [m["content"] for m in request[end-3:end+1]] == [m["content"] for m in corrected]
+        assert not request[end].get("reasoning_content")
+        assert trial["turn"]["reflection"] not in str(request)
+    assert corrected[-1]["content"] not in str(user_threads)
+    assert corrected[-1]["content"] not in str(records(new.path, "multiturn")[0]["messages"])
+    assert "author_examples" not in runtime.recipe["production_lead"]["goal"]["conversation"]["coaching"]
 
 
 def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(tmp_path, monkeypatch):

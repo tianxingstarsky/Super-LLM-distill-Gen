@@ -9,7 +9,7 @@ from ..domain.production_lead import can_review_early, freeze_production_lead
 from ..domain.production_goal import freeze_goal
 from ..domain.reading_calibration import author_edit_example
 from ..domain.reading_draft import draft_edit_tool
-from ..domain.native_answer_examples import use_source_practice
+from ..domain.native_answer_examples import use_corrected_dialogues, use_source_practice
 from lib.infrastructure.workflow_store import digest
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
@@ -173,6 +173,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
         if scope and (not policy["goal"].get("source_learning")
                       or scope != recipe["qa_director"]["learning_goal"]):
             raise ValueError("goal_coaching_source_route_mismatch")
+        use_corrected_dialogues(recipe, policy["goal"])
         recipe["review_repair"]["goal_review"] = 1
     if policy:
         recipe["production_lead"] = policy

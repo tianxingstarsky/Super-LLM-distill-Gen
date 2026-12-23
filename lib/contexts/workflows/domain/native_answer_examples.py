@@ -32,6 +32,25 @@ def use_source_practice(recipe):
             catalog["sft"]["knowledge_application"] = [list(pair) for pair in SOURCE_APPLICATION_EXAMPLES_V1]
 
 
+def use_corrected_dialogues(recipe, goal):
+    """Add the selected public exchange to private author practice, never to a training prompt."""
+    examples = goal["conversation"]["coaching"].get("author_examples")
+    if not examples:
+        return
+    if recipe.get("native_answer_examples_version") != 4:
+        raise ValueError("corrected_dialogue_requires_native_examples")
+    catalog = recipe["native_answer_examples"]
+    catalog["corrected_dialogues"] = {route: deepcopy(item["pairs"]) for route, item in examples.items()}
+    # The citation writer has its own tool-based practice in place of the
+    # ordinary demonstrations. Keep all tool exchanges and their closing boundary.
+    reading = goal.get("reading_composition", {})
+    if "document_reading" in examples:
+        for author in (reading, reading.get("independent_writer", {})):
+            practice = author.get("author_practice") or author.get("practice")
+            if practice:
+                practice["turns"].extend(_example_messages(examples["document_reading"]["pairs"], catalog["closing"]))
+
+
 def freeze_native_answer_examples(recipe, default_template):
     """Snapshot the teaching text only for unchanged native draft templates."""
     stages = [stage for stage in ("sft", "multiturn")
@@ -172,14 +191,21 @@ def _project_examples(version, catalog, stage, goal, excerpt_only):
                  if version == 1 else [*catalog["knowledge_application"][:2], catalog["document_reading"][-1]])
     else:
         pairs = catalog[profile]
+    turns = _example_messages(pairs, catalog["closing"])
+    if extra := catalog.get("corrected_dialogues", {}).get(profile):
+        turns.extend(_example_messages(extra, catalog["closing"]))
+    return {"version": version, "profile": profile, "opening": catalog["opening"], "turns": turns}
+
+
+def _example_messages(pairs, closing):
     turns = []
     for question, answer in pairs:
         turns.append({"role": "user", "content": question})
         # These examples were authored without a reasoning channel. The empty
         # field belongs only to them, never to a projected historical response.
         turns.append({"role": "assistant", "content": answer, "reasoning_content": ""})
-    turns.append({"role": "system", "content": catalog["closing"]})
-    return {"version": version, "profile": profile, "opening": catalog["opening"], "turns": turns}
+    turns.append({"role": "system", "content": closing})
+    return turns
 
 
 def dialogue_turn_audit(native):

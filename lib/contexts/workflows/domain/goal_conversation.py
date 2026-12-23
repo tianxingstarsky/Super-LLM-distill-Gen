@@ -20,11 +20,12 @@ def _digest(value):
 
 
 def freeze_conversation(coaching):
-    """Import reviewed exchanges as dialogue. Only an explicitly selected note guides authors."""
+    """Keep selected author demonstrations separate from the lead's lessons."""
     if coaching is None:
         coaching = {"turns": []}
     if (not isinstance(coaching, dict)
-            or coaching.keys() - {"turns", "author_note", "author_input", "source_route", "reading_inputs", "logic_sources"}
+            or coaching.keys() - {"turns", "author_note", "author_input", "author_examples", "source_route",
+                                  "reading_inputs", "logic_sources"}
             or coaching.get("source_route", "mixed") not in ("mixed", "document_reading", "knowledge_application")
             or not isinstance(coaching.get("turns"), list)
             or coaching.get("author_input", "guided") not in ("guided", "question_only")
@@ -43,6 +44,19 @@ def freeze_conversation(coaching):
                 or not re.fullmatch("[0-9a-f]{64}", turn["source"]) or turn["source"] in sources):
             raise ValueError("invalid_goal_coaching_turn")
         sources.add(turn["source"])
+    examples = coaching.get("author_examples", {})
+    if not isinstance(examples, dict) or examples and coaching.get("author_input") == "question_only":
+        raise ValueError("invalid_goal_author_examples")
+    for route, example in examples.items():
+        if (route not in {"document_reading", "knowledge_application"}
+                or coaching.get("source_route") not in ("mixed", route)
+                or not isinstance(example, dict) or example.keys() != {"version", "source", "candidate", "route", "pairs"}
+                or example["version"] != 1 or example["route"] != route or example["source"] not in sources
+                or not isinstance(example["candidate"], str) or not re.fullmatch("[0-9a-f]{64}", example["candidate"])
+                or not isinstance(example["pairs"], list) or not example["pairs"]
+                or any(not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s, str) and s.strip() for s in pair)
+                       for pair in example["pairs"])):
+            raise ValueError("invalid_goal_author_example")
     selected = coaching.get("logic_sources", [])
     if (not isinstance(selected, list) or not all(isinstance(k, str) and k in sources for k in selected)
             or selected != sorted(set(selected))):

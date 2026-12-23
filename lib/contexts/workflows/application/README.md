@@ -59,6 +59,31 @@ report = screen_reading_practice(practice, control_rows, labels, review_trial)
 
 用户模拟沿用 `workflow.reading_user`，交换可见对话的说话视角，生成的发言以 `user` 写回。首答摘要参与多轮检查点标识，用户发言和调用回执保存在 `sft_followup`，不写入训练正文。整段仍按多轮任务评审，不能继承首答评级。对应回归见 `tests/test_workflow_production_lead.py`。
 
+### 从手动校订中学习
+
+同一批的 SFT 和多轮可以同时留档。组训练集时，如果多轮已合格且开头与单轮完全相同，可按 `sft_followup.opening_id` 和实际消息确认重复，只取整段对话。自然结束、未续成或多轮未获准入库时，仍可用已合格的单轮。独立单轮和改过首答的分支需另行判断。
+
+对已交付的文档或知识问答，使用 `lib.contexts.workflows.api` 导出的复盘用例。输入是带原始评审收据的有序记录、该任务的 `production_lead.goal.conversation` 状态快照，以及校订后的完整可见对话。校订对话只含交替的 `user` 和 `assistant` 正文，用户原话保持不变。程序按全部用户轮匹配唯一稿件并验证收据，无法确定对应版本时在调用模型前停止。
+
+~~~python
+trial = propose_lead_coaching(
+    recipe, committed_rows, snapshot, reflect=reviewer_chat,
+    audit_feedback=editor_comment, corrected_messages=edited_record["messages"],
+    reflect_author=author_chat,
+)
+~~~
+
+两个回调各接收自己的消息列表并返回正文。审查员在原有评审和工具记录后看到校订意见。可选的作者复盘只接收原对话正文、编辑意见和校订答复，保存在 `trial["author_reflection"]`。不要把旧推理配给新答案。回调沿用调用方的模型、检查点和用量记录。给出修改意见不会自动启动复盘。
+
+从 `trial["turn"]["reflection"]` 中选一段可复用的审查经验，再为作者挑选适合的提示。两者分开保管。确认采用校订示范后，再为同一学习目标的新任务生成配方。
+
+~~~python
+lesson = source_goal_coaching(recipe, trial, reviewer_excerpt, author_note=author_guidance)
+# 新建 /goal 任务时传入 goal_coaching=lesson 和 native_answer_examples=True。
+~~~
+
+每种问答保留一段当前校订示范。旧版留在父任务，示范只进入该类内置作者模板。启用原文引句时继续保留配对的编辑工具示例。当前题的用户模拟、独立初判和训练正文不继承示范。新题对照要分开记录首答、完整对话和已知错稿复查，不能把同一首答当成两道题。自动评级需与独立核对分列。回归见 `tests/test_workflow_production_lead.py`。
+
 ### 用已核实的阅读反馈复盘
 
 从同一次生产的收据按顺序读取记录，传给 `propose_lead_coaching`。有抽查意见时可用 `reading_findings={受审稿摘要: 意见}` 指向某一版 SFT 推导和回答。没有独立意见、需要先屏蔽原判时可用 `blind_reading=True`。两种输入互斥。普通复盘仍支持批次级 `audit_feedback`。
