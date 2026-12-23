@@ -1,5 +1,8 @@
 # 工作流运行适配
 
+`run_conversation.py` 按检查点和工具调用 ID 关联候选、模型推理、工具回执及评审。按页读取，旧任务只能显示留存的记录。
+`run_discussion.py` 单独存放操作人和监督者的留言。每次评审只领取一次，重试沿用上次分配，独立读题时不引入意见。
+
 `reading_admission_version=1` 的新建阅读配方冻结 `reading_editor_v3` 和多轮示例。选中的阅读经验通过本地 ReasoningBank 在独立读题后检索。创建任务前设置 `DATAFORGE_READING_LOGIC_RAG=0` 可停用这次检索，常驻带教、原文查阅和验算工具照常使用。主编先独立读题，开稿后使用分级工具，具体操作由模型选择。作者写作模式仍独立配置。
 
 `production_lead.freeze_run_options` 按已冻结的入库分级选择阅读主编提示和可用工具。配置 `DATAFORGE_READING_TOOL_CHOICE=required` 时，支持多工具的分级阅读通过 `reasoning_agent_adapter` 单独记录必选工具菜单的请求键。允许直接提交判断，无须先查询。查证使用原文、检索或 Python 时保留配对工具回执。

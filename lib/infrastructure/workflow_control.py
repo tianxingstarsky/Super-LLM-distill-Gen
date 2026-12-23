@@ -203,10 +203,20 @@ class WorkflowControl:
             return {"protocol": PROTOCOL, "version": VERSION, "actions": sorted(ACTIONS),
                     "mutations": sorted(MUTATIONS), "execution": "foreground_checkpointed",
                     "events_cursor": "utf8_byte_offset", "max_page_items": 100,
+                    "requires_only_run": ["runs.advise"],
                     "max_supervised_runs": MAX_SUPERVISED_RUNS, "max_live_items": 20,
                     "model_admission": "shared_across_runs_nodes_and_roles"}
         if action == "runs.supervise":
             return {"items": [self._supervise(run_id) for run_id in params["run_ids"]]}
+        if action == "runs.discussion":
+            run_id = params["run_id"]
+            return {"run_id": run_id, "items": app.discussion(run_id, limit=params.get("limit", 80))}
+        if action == "runs.advise":
+            run_id = params["run_id"]
+            message = app.advise(run_id, request_id=request["request_id"], speaker="supervisor",
+                                 text=params["text"], reply_to=params.get("reply_to", ""),
+                                 unit_id=params.get("unit_id", ""))
+            return {"run_id": run_id, "message": message}
         if action == "runs.live":
             live = app.live_artifacts(**params)
             return {"run_id": params["run_id"], **_fields(live, "updated_at", "selected_stage", "source_kind",

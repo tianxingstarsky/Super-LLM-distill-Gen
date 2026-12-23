@@ -600,7 +600,8 @@ def page_task_manager():
     workspace = st.session_state["ws"]
     selected_run = st.session_state.get(f"task-center-run:{workspace}")
     report_open = (st.session_state.get(f"task-view:{workspace}", "数据工作流") == "数据工作流"
-                   and st.session_state.get(f"workflow-result-view:{selected_run}") == "样本报告")
+                   and st.session_state.get(f"workflow-result-view:{selected_run}",
+                       st.session_state.get(f"workflow-result-view-memory:{selected_run}")) in {"样本报告", "工作对话"})
     if not report_open:
         page_header("工作管理", "找回历史工作、继续配置草稿，或查看正在运行的工作流与结果。",
                     art_kind="hero")
@@ -717,6 +718,14 @@ if (isinstance(_preview_handoff, dict)
     st.session_state[f"data-preview-target:{_preview_ws}:{_preview_run}"] = str(_preview_handoff["target"])
 # 深链：?page=人工审核&record=<sample_id>（协作者可直接分享定位链接）
 _qp_page = st.query_params.get("page")
+_watch = st.query_params.get("watch")
+if (_qp_page in {"任务管理", "工作管理"} and isinstance(_watch, str)
+        and re.fullmatch("[a-f0-9]{32}", _watch) and not _workflow_handoff
+        and st.session_state.get("opened-conversation") != _watch):
+    st.session_state["opened-conversation"] = _watch
+    from lib.presentation.streamlit.task_management_page import locate_task_conversation
+    st.session_state["nav"] = "任务管理"
+    locate_task_conversation(st.session_state["ws"], _watch)
 if _qp_page == "使用指南" or st.session_state.get("nav") == "使用指南":
     st.session_state["nav"] = "总览"
 elif _qp_page == "闸门" or st.session_state.get("nav") == "闸门":

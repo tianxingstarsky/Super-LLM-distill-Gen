@@ -10,7 +10,7 @@ from lib.presentation.streamlit.review_navigation import (
 )
 
 
-VIEW_OPTIONS = ("运行过程", "样本报告")
+VIEW_OPTIONS = ("运行过程", "工作对话", "样本报告")
 PAGE_SIZES = (6, 12, 24)
 TARGET_LABELS = {"cpt": "CPT", "sft": "SFT", "cot": "CoT", "multiturn": "多轮对话",
                  "dpo": "DPO", "orpo": "ORPO", "rlaif": "RLAIF", "agent": "Agent",
@@ -29,7 +29,7 @@ def _switch_view(run_id: str, *, embedded: bool) -> None:
         if workspace:
             focus_key = f"task-center-focus:{workspace}"
             prior_key = f"workflow-report-previous-focus:{workspace}:{run_id}"
-            if st.session_state.get(_view_key(run_id)) == "样本报告":
+            if st.session_state.get(_view_key(run_id)) in {"工作对话", "样本报告"}:
                 st.session_state.setdefault(prior_key, bool(st.session_state.get(focus_key, False)))
                 st.session_state[focus_key] = True
             elif prior_key in st.session_state:

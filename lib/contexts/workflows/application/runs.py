@@ -100,6 +100,21 @@ class WorkflowRunApplication:
     def state(self, run_id: str) -> dict:
         return self._driver.state(run_id)
 
+    def conversation(self, run_id: str, *, limit: int = 40, before: str | None = None,
+                     item_id: str | None = None) -> dict:
+        """Page through actual workflow activity without invoking a model."""
+        return self._driver.conversation(run_id, limit=min(max(1, int(limit)), 80),
+                                         before=before, item_id=item_id)
+
+    def discussion(self, run_id: str, *, limit: int = 80) -> list[dict]:
+        return self._driver.discussion(run_id, limit=limit)
+
+    def advise(self, run_id: str, *, request_id: str, speaker: str, text: str,
+               reply_to: str = "", unit_id: str = "") -> dict:
+        """Keep supervision out of learner messages and delivery decisions."""
+        return self._driver.advise(run_id, request_id=request_id, speaker=speaker, text=text,
+                                   reply_to=reply_to, unit_id=unit_id)
+
     def read_streams(self, run_id: str, *, stage: str | None = None) -> list[dict]:
         """Return durable, bounded live previews, separate from training samples."""
         return self._driver.read_streams(run_id, **({"stage": stage} if stage is not None else {}))

@@ -247,6 +247,15 @@ def _switch_run(workspace_id: str, run_id: str) -> None:
     st.session_state[f"task-center-locate:{workspace_id}"] = run_id
 
 
+def locate_task_conversation(workspace_id: str, run_id: str) -> None:
+    """Open a watch link through the same task selector as the toolbar."""
+    _switch_run(workspace_id, run_id)
+    st.session_state.pop(f"task-view:{workspace_id}", None)
+    st.session_state[f"task-center-focus:{workspace_id}"] = True
+    st.session_state[f"workflow-result-view-memory:{run_id}"] = "工作对话"
+    st.session_state.pop(f"workflow-result-view:{run_id}", None)
+
+
 def _show_quick_group(workspace_id: str, status_filter: str) -> None:
     """Expose the complete actionable group in this page's task list."""
     if (st.session_state.get("ws", workspace_id) != workspace_id
@@ -377,10 +386,13 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
     focus_column, create_column = toolbar[1], toolbar[-1]
     with focus_column:
         selected = st.session_state.get(f"task-center-run:{workspace_id}")
-        report_open = st.session_state.get(f"workflow-result-view:{selected}") == "样本报告"
-        focus = st.toggle("放大报告视图" if report_open else "放大工作流视图", value=False, key=focus_key,
-                          help="展开报告阅读区域；任务列表可从“选择任务”打开。" if report_open
-                          else "展开工作流画布与节点配置；任务列表可从“选择任务”打开。")
+        view = st.session_state.get(f"workflow-result-view:{selected}",
+                                    st.session_state.get(f"workflow-result-view-memory:{selected}"))
+        name, hint = {
+            "工作对话": ("放大对话视图", "隐藏任务列表，专注查看当前工作对话。"),
+            "样本报告": ("放大报告视图", "展开报告阅读区域；任务列表可从“选择任务”打开。"),
+        }.get(view, ("放大工作流视图", "展开工作流画布与节点配置；任务列表可从“选择任务”打开。"))
+        focus = st.toggle(name, value=False, key=focus_key, help=hint)
     if show_quick_switch:
         language = st.session_state.get("ui_language", "zh")
         shortcuts = {str(run["id"]): run for run in [*attention[0], *active[0]]}
@@ -420,8 +432,10 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
         with left, st.container(key=f"task-center-list-{workspace_id}"):
             st.html('<div class="df-task-list-head"><strong>自动工作流</strong>'
                     f'<small>共 {len(runs)} 条</small></div>')
-            status_filter = st.segmented_control("筛选任务", FILTERS, default="全部",
-                                                 key=f"task-center-filter:{workspace_id}",
+            status_key = f"task-center-filter:{workspace_id}"
+            status_filter = st.segmented_control("筛选任务", FILTERS,
+                                                 default=None if status_key in st.session_state else "全部",
+                                                 key=status_key,
                                                  label_visibility="collapsed", width="stretch") or "全部"
             search = st.text_input("搜索任务", placeholder="任务名称、来源文件、日期或 ID",
                                    key=f"task-center-search:{workspace_id}", label_visibility="collapsed")

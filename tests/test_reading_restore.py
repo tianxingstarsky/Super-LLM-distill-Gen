@@ -289,7 +289,8 @@ def editor_session(edited_reading, monkeypatch):
     port.recipe["review_repair"].update(admission_version=1, reading_admission_version=1)
     port.recipe["guided_review"]["admission"] = {"version": 1}
     freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
-    port.production_lead = LeadProduction(port.recipe, SimpleNamespace(history_capacity=lambda *_: None))
+    port.production_lead = LeadProduction(port.recipe, SimpleNamespace(
+        history_capacity=lambda *_: None, review_discussion=lambda *_: []))
     plan, requests = [], []
 
     def issue(key, role, messages, tools, **kwargs):

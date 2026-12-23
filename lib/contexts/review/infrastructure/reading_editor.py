@@ -38,17 +38,7 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
     if previous and previous[-1].get("revision", {}).get("passage_edit"):
         restore = ["previous"]
     independent = bool(editor.get("independent_reading"))
-    basis = []
-    if independent and not previous:
-        # Only the source lookup and calculator belong in this menu. In
-        # particular the IDs in the revision tools encode the author's draft.
-        from .review_evolution_request import _tool_turn
-
-        def read(blind_key, messages, tool, capture, *, consult):
-            return _tool_turn(runtime, blind_key, role, messages, tool, True, capture=capture,
-                              require_tool=True, investigation=investigation if consult else None)
-
-        basis = investigation.establish_basis(payload, read)
+    basis = investigation.history
     actions, observations = editor_tools(guided_schema(document)["properties"]["checks"], restore,
                                          independent_reading=independent)
     investigation.enable_editor(observations, payload, allow_parallel_learning=independent)

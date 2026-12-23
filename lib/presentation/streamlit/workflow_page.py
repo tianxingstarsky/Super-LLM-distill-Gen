@@ -901,6 +901,9 @@ def render_run(application, run_id, begin, *, embedded=False, draft_application=
     consume_app_navigation(run_id)
     if render_run_report_choice(application, run_id, embedded=embedded):
         render_workflow_report(application, run_id, embedded=embedded, human_application=human_application)
+    elif st.session_state.get(f"workflow-result-view:{run_id}") == "工作对话":
+        from lib.presentation.streamlit.workflow_conversation_view import render_workflow_conversation
+        render_workflow_conversation(application, run_id)
     else:
         _render_run_progress(application, run_id, begin, embedded=embedded,
                              draft_application=draft_application, backend_application=backend_application,

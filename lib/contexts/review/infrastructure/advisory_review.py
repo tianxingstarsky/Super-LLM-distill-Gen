@@ -10,6 +10,7 @@ from lib.domain.learner_context import learner_contract, learner_messages
 from lib.contexts.workflows.contracts import routed_reading_excerpt
 from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
+from lib.infrastructure.workflow_stream_journal import review_stream_unit
 from ..domain.control_text_suggestions import build_control_text_review_context
 from .control_text_suggestions import request_with_control_suggestions
 from .review_evolution_request import uses_review_tools
@@ -20,7 +21,8 @@ def _safe_error(error, fallback):
     return code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", code) else fallback
 
 
-def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(), teacher_receipt=None):
+def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(), teacher_receipt=None,
+                review_unit_id=None):
     """Read an unchanged candidate once and checkpoint even an unavailable review.
 
     Original provider output remains in the ordinary request checkpoint. The
@@ -251,9 +253,15 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         lead and not delivery and not pair and target in {"sft", "multiturn"} and not control_context) else None
     if dialogue:
         identity["review_question"] = dialogue
-    request_hash = digest(identity if len(identity) > 1 else payload)
-    key = ["single_pass_advisory_review", target, request_hash]
-    observation_key = ["single_pass_advisory_observation", target, request_hash]
+    unit_id = review_unit_id or row.get("id")
+    supervised = (unit_id and lead and not delivery and target in {"sft", "multiturn"}
+                  and (runtime.recipe["production_lead"].get("discussion") or {}).get("version") == 1)
+    # The stable observation slot can be resumed without reading the live inbox.
+    # The actual call below additionally binds the exact discussion on the wire.
+    if supervised:
+        identity["review_unit_id"] = unit_id
+    slot = digest(identity if len(identity) > 1 else payload)
+    observation_key = ["single_pass_advisory_observation", target, slot]
 
     def failure_details(error, retain):
         details = deepcopy(getattr(error, "response_details", None) or {}) if retain else {}
@@ -266,7 +274,16 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     def observe():
         runtime.check_cancel()
         details = {}
+        request_hash = slot
+        key = ["single_pass_advisory_review", target, request_hash]
         try:
+            if investigation and not prior_attempts:
+                from .review_evolution_request import establish_reading_basis
+                establish_reading_basis(runtime, role, payload, examples, investigation)
+            if supervised and (discussion := lead.review_discussion(slot, unit_id)):
+                payload["supervision"] = discussion
+                request_hash = digest(identity)
+                key = ["single_pass_advisory_review", target, request_hash]
             if delivery:
                 from .review_evolution_request import request_answer_delivery
                 parsed, raw, details = request_answer_delivery(runtime, key, role, payload, examples)
@@ -352,7 +369,18 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     "memory_proposal": deepcopy(parsed["memory_proposal"])} if evolving else {}),
                 **({"response_details": details} if evolving or dialogue_tool or conversation else {})}
 
-    result = runtime.checkpoint(observation_key, observe)
+    def observe_with_discussion():
+        with review_stream_unit(unit_id):
+            observation = observe()
+        if discussion := payload.get("supervision"):
+            observation["discussion"] = {
+                "version": discussion["version"], "request_id": slot, "unit_id": unit_id,
+                "reply_to": [m["id"] for m in discussion["messages"] if m["pending"]]}
+        return observation
+
+    result = runtime.checkpoint(observation_key, observe_with_discussion if supervised else observe)
+    if supervised:
+        lead.answer_discussion(result)
     if "production_context" in payload:
         result = {**result, "production_lead": payload["production_context"]}
     return result

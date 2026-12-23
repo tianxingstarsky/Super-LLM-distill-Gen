@@ -279,6 +279,10 @@ class GoalConversation:
         self.failures.append(event)
 
     def remember(self, audit):
+        # A supervised manuscript stays available for re-review in its own
+        # thread. Even the lead's tool arguments can quote the private notes.
+        if any(a["observation"].get("discussion") for a in audit["attempts"]):
+            return
         exchange = review_history_messages(audit["attempts"], stop=audit["stop"],
                                            version=self.version, tool_history=self.tool_history)
         if not exchange:

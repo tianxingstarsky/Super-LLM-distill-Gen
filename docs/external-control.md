@@ -21,6 +21,8 @@ Unknown protocol versions, actions, parameter names, malformed run ids and inval
 | `runs.inspect` | State, stages, usage, active execution and node model bindings |
 | `runs.supervise` | Read progress, recent tool events, request IDs and cancellation intent for 1–16 distinct run IDs |
 | `runs.live` | Recent sample IDs and review status for one run before packaging, optionally filtered by stage |
+| `runs.discussion` | Read recent user and supervisor notes and the lead's replies for one run |
+| `runs.advise` | Post a supervisor note or follow-up to the delegated run with both `--only-run` and `--allow-mutations` |
 | `runs.create` | Freeze a validated recipe without executing it |
 | `runs.execute` | Resume a frozen run in the foreground; existing workflow locks and checkpoints apply |
 | `runs.cancel` | Request cooperative cancellation without claiming the worker has already stopped |
@@ -55,11 +57,30 @@ Give each child its workspace, one run ID and the corresponding `recipe_hash`. I
 - Compare `attempt`, `updated_at`, stage counts and `production.goals` across polls. For document and knowledge tasks, check `knowledge_context` and `production_lead` when recorded. The latter can identify recent failures by sample ID.
 - `events` covers up to five recent state events. `last_tool_event` searches the retained event window for the most recent tool, even if later model events displaced it from the last five. Each supervisor keeps its own `runs.events` cursor. The first three stream summaries identify the stage and request for `runs.stream_delta`. Use `runs.streams` for additional requests. A `stream_error` means the preview could not be read.
 - `runs.live` returns up to 20 recent sample summaries, default 3. Omit `stage` to let the workflow select a stage with records. The stage counters cover scanned complete lines. Check `indexing`, `partial_line` and `oversized` before interpreting coverage. These rows have `finalized: false`. Use `runs.quality` and `runs.preview` to check a packaged delivery.
-- The parent can keep children read-only and handle interventions centrally. With explicit `--allow-mutations`, the scoped command permits only `runs.cancel` and `runs.execute` for that run. Recheck the ID, recipe, attempt and lock before intervening. A cancellation request may coexist with `active: true`. Wait for the worker to stop and confirm its status. For an authorized restart, `runs.execute` clears the prior cancellation marker when starting a new attempt and may incur model charges. A completed or `needs_attention` run keeps its existing delivery.
+- The parent can keep children read-only and handle interventions centrally. With explicit `--allow-mutations`, the scoped command permits `runs.advise`, `runs.cancel` and `runs.execute` for that run. Recheck the ID, recipe, attempt and lock before intervening. A cancellation request may coexist with `active: true`. Wait for the worker to stop and confirm its status. For an authorized restart, `runs.execute` clears the prior cancellation marker when starting a new attempt and may incur model charges. A completed or `needs_attention` run keeps its existing delivery.
 
 `--only-run` rejects sibling IDs, workspace listing, creation and model settings with `control_run_out_of_scope`. It guards one invocation against targeting mistakes. The parent owns assignments and should prevent two supervisors from issuing conflicting commands. A caller with independent shell access can start another invocation without the flag.
 
 `last_lesson_choice` reports the latest selection or abstention in the retained events. Compare request digests before counting decisions. A follow-up can reuse the same selection. `last_learning_update` identifies a new proposal or a deferred update. A proposal is unverified and cannot change a running workflow. Neither field includes the examples or review notes. Use `runs.events` to inspect earlier decisions.
+
+## Discussing a review
+
+Send the first request with `python -m lib.control --workspace default --only-run aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --allow-mutations`. Replace the sample run ID in both places. Send the second request separately to read the thread. Reads can omit `--allow-mutations`.
+
+```jsonl
+{"protocol":"dataforge.control","version":1,"request_id":"check-condition-1","action":"runs.advise","params":{"run_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","text":"Please check whether the quoted passage limits the conclusion to one year."}}
+{"protocol":"dataforge.control","version":1,"request_id":"read-notes-1","action":"runs.discussion","params":{"run_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limit":20}}
+```
+
+`runs.advise` returns the saved note in `data.message`. Reuse the same request ID and parameters to recover an acknowledgement. Changing the note under the same request ID for this run and speaker returns `control_request_id_conflict`. Each new note or follow-up needs its own request ID. The control interface always sets `speaker` to `supervisor`. The console records `user` and only the workflow lead can post a `lead` reply.
+
+- `text` accepts 1–3000 characters and must contain visible text. Omit `unit_id` for general advice or supply the intended candidate ID (up to 256 characters). A target that has already passed review or never appears can remain pending.
+- To continue a thread, set `params.reply_to` to the original message's `id` in this run, including when replying to the lead. A reply inherits the parent’s specific `unit_id`. Conflicting units and unknown parent IDs are rejected.
+- `runs.discussion` returns the most recent 80 messages by default, in posting order. The allowed `limit` is 1–100. Each item includes `id`, `at` (UTC), `speaker`, `text`, `reply_to` and `unit_id`. On user and supervisor notes, `status` moves from `pending` to `assigned` when a review reserves the note, then to `answered` when the lead records a reply. An interrupted or inconclusive review can leave a note assigned. A reply alone gives no assurance of a correction or approval.
+
+Advice lives in a separate run journal. Posting preserves the frozen recipe, training records and review decisions and initiates no model call. Only a future eligible SFT or multiturn review whose frozen lead configuration supports discussion can consider a note. Existing tasks without that configuration and completed reviews retain the notes for readers.
+
+Each review reserves its input once, including an empty selection. Concurrent reviews skip reserved notes. The input includes up to eight messages and 7200 characters of message text, keeps the immediate parent, and includes older context while space remains. Excess notes stay available for later reviews.
 
 ## Creation and execution
 

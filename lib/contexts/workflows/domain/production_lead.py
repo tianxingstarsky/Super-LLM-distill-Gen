@@ -1,7 +1,9 @@
 """Run-local production evidence, distinct from instructions for individual authors."""
 from copy import deepcopy
 
-from lib.prompts.workflow_production_lead import VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION
+from lib.prompts.workflow_production_lead import (
+    VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION, DISCUSSION_V1,
+)
 from .tutor_assessment import statement_checks
 from .native_generation import native_generation_enabled
 from .targets import PREFERENCE_TARGETS
@@ -11,8 +13,11 @@ from .goal_conversation import GoalConversation
 def freeze_production_lead(recipe):
     """Only move an existing review. Never opt a task into model calls."""
     if (recipe.get("review_repair") or {}).get("mode") == "auto" and not recipe.get("repair_inputs"):
-        return {"version": VERSION, "review": REVIEW, "checks": dict(AUTHOR_CHECKS),
-                "review_question": REVIEW_QUESTION, "complete_fields": REVIEW_COMPLETION}
+        policy = {"version": VERSION, "review": REVIEW, "checks": dict(AUTHOR_CHECKS),
+                  "review_question": REVIEW_QUESTION, "complete_fields": REVIEW_COMPLETION}
+        if {"sft", "multiturn"}.intersection(recipe["targets"]):
+            policy["discussion"] = {"version": 1, "instruction": DISCUSSION_V1}
+        return policy
 
 
 def can_review_early(recipe, target, active):

@@ -204,6 +204,18 @@ class CheckpointedLeadReviews:
         self.runtime = runtime
         self.input_size = input_size
 
+    def review_discussion(self, request_id, unit_id):
+        from .run_discussion import review_discussion
+        self.runtime.check_cancel()
+        return review_discussion(self.runtime.path, request_id=request_id, unit_id=unit_id)
+
+    def reply_to_discussion(self, receipt, reason):
+        from .run_discussion import post_lead_reply
+        text = reason if len(reason) <= 3000 else reason[:2999] + "…"
+        for message_id in receipt["reply_to"]:
+            post_lead_reply(self.runtime.path, request_id=receipt["request_id"], unit_id=receipt["unit_id"],
+                            text=text, reply_to=message_id)
+
     def committed_rows(self):
         """Read authenticated rounds in production order, including rejected drafts."""
         from .production_storage import ProductionCollections

@@ -541,7 +541,9 @@ class CheckpointedModelRequest:
                 if isinstance(client, ChatClient):
                     first = key[0] if isinstance(key, (list, tuple)) and key else key
                     unit = first if isinstance(first, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", first) else digest(key)[:16]
-                    journal = self.journal = StreamJournal(runtime.path, stage=runtime.stage, unit=unit, role=role,
+                    # A shared generation binding can speak for the simulated user.
+                    speaker = "question" if prompt_id in ("workflow.reading_user", "workflow.multiturn_user") else role
+                    journal = self.journal = StreamJournal(runtime.path, stage=runtime.stage, unit=unit, role=speaker,
                                             run_attempt=runtime.state.get("attempt", 0),
                                             checkpoint=digest(["call", key]))
                     def received(event):

@@ -33,6 +33,9 @@ class ReviewGuidedAnswer:
         if problem:
             return [{**original, "_review_target": target, "status": "quarantined", "reason": problem}]
         payload = self.port.payload(target, original)
+        # Revisions receive a fresh record ID. The operator is following the
+        # original assignment, including any subsequent reviews of that draft.
+        review_unit_id = original.get("id")
         if "guided_review" in original or "review_repair" in original:
             if not guided_release_valid(original, payload, self.config):
                 return [{**original, "_review_target": target, "status": "quarantined",
@@ -66,6 +69,7 @@ class ReviewGuidedAnswer:
             seen.add(digest(payload))
             carry = history and goal.get("conversation", {}).get("version") == 2
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
+                review_unit_id=review_unit_id,
                 **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
                 **({"prior_attempts": history} if carry else {}))
             reassign = bool(history and history[-1].get("scope_return"))

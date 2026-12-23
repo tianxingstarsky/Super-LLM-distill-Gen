@@ -1,7 +1,5 @@
 """The product control protocol is stable without any harness or Node runtime."""
-from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +9,9 @@ from types import SimpleNamespace
 import pytest
 from filelock import FileLock
 
+from lib.contexts.workflows.infrastructure.run_discussion import (
+    post_discussion, post_lead_reply, read_discussion, review_discussion,
+)
 from lib.domain.control_protocol import ACTIONS, PROTOCOL, VERSION, validate_request
 from lib.infrastructure.workflow_control import WorkflowControl, read_events
 from lib.infrastructure.workflow_stream_journal import StreamJournal
@@ -69,6 +70,7 @@ def test_action_parameters_fail_before_dispatch(action, params):
 @pytest.mark.parametrize("action,params", [
     ("runs.list", {}), ("runs.create", {"recipe": {"targets": ["sft"]}}),
     ("runs.execute", {"run_id": "b" * 32}), ("runs.supervise", {"run_ids": [RUN, "b" * 32]}),
+    ("runs.discussion", {"run_id": "b" * 32}), ("runs.advise", {"run_id": "b" * 32, "text": "check"}),
     ("models.limit", {"backend": "shared", "model": "m", "max_concurrency": 2}),
 ])
 def test_single_run_scope_rejects_sibling_and_workspace_actions(action, params):
@@ -98,7 +100,8 @@ def test_delegated_monitor_reads_live_receipts_without_cross_run_cancellation(tm
     atomic_json(other / "recipe.json", {})
     atomic_json(other / "state.json", {**state, "id": sibling})
     _, scoped = cli(request(), tmp_path, only_run=RUN)
-    assert set(scoped["data"]["mutations"]) == {"runs.execute", "runs.cancel"}
+    assert set(scoped["data"]["mutations"]) == {"runs.execute", "runs.cancel", "runs.advise"}
+    assert scoped["data"]["requires_only_run"] == ["runs.advise"]
     assert "runs.list" not in scoped["data"]["actions"]
     _, rejected = cli(request("runs.cancel", {"run_id": sibling}), tmp_path, mutations=True, only_run=RUN)
     assert rejected["error"]["code"] == "control_run_out_of_scope"
@@ -129,6 +132,104 @@ def test_delegated_monitor_reads_live_receipts_without_cross_run_cancellation(tm
             assert not (other / "cancel.json").exists()
         finally:
             journal.interrupted()
+
+
+def _discussion_run(output, run_id=RUN):
+    run = run_path(output, run_id)
+    run.mkdir(parents=True)
+    recipe = {"targets": ["sft"], "brief": "private-material"}
+    atomic_json(run / "recipe.json", recipe)
+    atomic_json(run / "state.json", {"id": run_id, "status": "running", "recipe_hash": digest(recipe)})
+    return run
+
+
+def test_scoped_advice_and_followup_use_real_control_and_leave_run_unchanged(tmp_path):
+    run = _discussion_run(tmp_path / "data/output")
+    original = {path: path.read_bytes() for path in run.iterdir()}
+    note = request("runs.advise", {"run_id": RUN, "text": "请复核原文", "unit_id": "case-1"})
+    assert cli(note, tmp_path, mutations=True)[1]["error"]["code"] == "control_single_run_required"
+    assert cli(note, tmp_path, only_run=RUN)[1]["error"]["code"] == "control_mutations_disabled"
+    for speaker in ("lead", "user"):
+        with pytest.raises(ValueError, match="invalid_control_parameters"):
+            validate_request({**note, "params": {**note["params"], "speaker": speaker}}, only_run=RUN)
+    assert read_discussion(run) == []
+    assert not (run / "discussion.sqlite3").exists()
+    with FileLock(run / ".run.lock"):
+        _, reply = cli(note, tmp_path, only_run=RUN, mutations=True)
+        first = reply["data"]["message"]
+        assert first["speaker"] == "supervisor" and first["text"] == "请复核原文"
+        assert cli(note, tmp_path, only_run=RUN, mutations=True)[1] == reply
+        assert read_discussion(run) == [{**first, "status": "pending"}]
+        review = dict(request_id="review-1", unit_id="case-1")
+        assert review_discussion(run, **review) == [{**first, "pending": True}]
+        assert read_discussion(run)[0]["status"] == "assigned"
+        answer = post_lead_reply(run, **review, text="请定位原句", reply_to=first["id"])
+        followup = request("runs.advise", {"run_id": RUN, "text": "见第二行", "reply_to": answer["id"]}, "next")
+        _, reply = cli(followup, tmp_path, only_run=RUN, mutations=True)
+        last = reply["data"]["message"]
+        assert last["unit_id"] == "case-1"
+        result, page = cli(request("runs.discussion", {"run_id": RUN, "limit": 2}), tmp_path, only_run=RUN)
+        assert "private-material" not in result.stdout
+        assert page["data"]["items"] == [answer, {**last, "status": "pending"}]
+        assert read_discussion(run)[0]["status"] == "answered"
+        assert review_discussion(run, **review) == [{**first, "pending": True}]
+        assert review_discussion(run, request_id="review-2", unit_id="case-1") == [
+            {**first, "pending": False}, {**answer, "pending": False}, {**last, "pending": True}]
+    assert all(path.read_bytes() == content for path, content in original.items())
+    assert not (run / "events.jsonl").exists()
+
+
+def test_discussion_rejects_foreign_parent_copied_journal_and_changed_recipe(tmp_path):
+    run, other = _discussion_run(tmp_path), _discussion_run(tmp_path, "b" * 32)
+    note = dict(request_id="same-local-id", speaker="user", text="clarify", unit_id="unit")
+    first = post_discussion(run, **note)
+    with pytest.raises(ValueError, match="invalid_discussion_parent"):
+        post_discussion(other, **note, reply_to=first["id"])
+    with pytest.raises(ValueError, match="discussion_unit_mismatch"):
+        post_discussion(run, request_id="reply", speaker="user", text="?", reply_to=first["id"], unit_id="other")
+    with pytest.raises(ValueError, match="invalid_discussion_speaker"):
+        post_discussion(run, request_id="forged", speaker="lead", text="approved")
+    with pytest.raises(ValueError, match="discussion_not_assigned"):
+        post_lead_reply(run, request_id="no-review", reply_to=first["id"], text="approved")
+    (other / "discussion.sqlite3").write_bytes((run / "discussion.sqlite3").read_bytes())
+    with pytest.raises(ValueError, match="control_discussion_owner_mismatch"):
+        read_discussion(other)
+    atomic_json(run / "recipe.json", {"targets": []})
+    with pytest.raises(ValueError, match="recipe_changed_create_new_run"):
+        post_discussion(run, **note)
+
+
+def test_concurrent_note_and_review_retries_do_not_duplicate_or_consume_later_messages(tmp_path):
+    run = _discussion_run(tmp_path / "审稿 #1")
+    note = dict(speaker="user", request_id="first", text="review this")
+    with ThreadPoolExecutor(4) as pool:
+        posts = list(pool.map(lambda _: post_discussion(run, **note), range(8)))
+        assert len({item["id"] for item in posts}) == 1
+        with pytest.raises(ValueError, match="control_request_id_conflict"):
+            post_discussion(run, **{**note, "text": "different"})
+        reviews = [dict(request_id=f"review-{n}", unit_id=f"unit-{n}") for n in range(4)]
+        received = list(pool.map(lambda params: review_discussion(run, **params), reviews))
+        assert [item for items in received for item in items] == [{**posts[0], "pending": True}]
+        review = reviews[next(n for n, items in enumerate(received) if items)]
+        responses = list(pool.map(lambda _: post_lead_reply(
+            run, **review, text="checking", reply_to=posts[0]["id"]), range(4)))
+        assert len({item["id"] for item in responses}) == 1
+        assert responses[0]["unit_id"] == review["unit_id"]
+        later = post_discussion(run, request_id="later", speaker="user", unit_id="specific", text="follow up")
+        assert list(pool.map(lambda params: review_discussion(run, **params), reviews)) == received
+        assert review_discussion(run, request_id="unrelated", unit_id="other") == []
+        assert review_discussion(run, request_id="target", unit_id="specific") == [{**later, "pending": True}]
+
+
+def test_discussion_bounds_keep_complete_messages_and_defer_excess(tmp_path):
+    run = _discussion_run(tmp_path)
+    for text in (" ", "x" * 3001, "bad\0text", None):
+        with pytest.raises(ValueError, match="invalid_discussion_text"):
+            post_discussion(run, request_id="bad", speaker="user", text=text)
+    notes = [post_discussion(run, request_id=str(i), speaker="user", text=str(i) * 3000) for i in range(3)]
+    for i, expected in enumerate((notes[:2], notes[2:])):
+        assert review_discussion(run, request_id=f"review-{i}", unit_id="one") == [
+            {**note, "pending": True} for note in expected]
 
 
 def test_live_stage_reports_only_complete_rows_and_excludes_drafts(tmp_path):

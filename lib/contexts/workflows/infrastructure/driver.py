@@ -111,6 +111,23 @@ class FilesystemWorkflowRunDriver:
     def state(self, run_id: str) -> dict:
         return read_json(run_path(self.output, run_id) / "state.json")
 
+    def conversation(self, run_id: str, *, limit=40, before=None, item_id=None) -> dict:
+        from .run_conversation import read_run_conversation
+        run = run_path(self.output, run_id)
+        return read_run_conversation(run, limit=limit, before=before, item_id=item_id,
+                                     active=run_is_active(run))
+
+    def discussion(self, run_id: str, *, limit=80) -> list[dict]:
+        from .run_discussion import read_discussion
+        return read_discussion(run_path(self.output, run_id), limit=limit)
+
+    def advise(self, run_id: str, *, request_id, speaker, text, reply_to="", unit_id="") -> dict:
+        from lib.infrastructure.export_credentials import ExportCredentialGuard
+        from .run_discussion import post_discussion
+        ExportCredentialGuard.from_root(self.root).check_value([text, unit_id])
+        return post_discussion(run_path(self.output, run_id), request_id=request_id,
+                               speaker=speaker, text=text, reply_to=reply_to, unit_id=unit_id)
+
     def read_streams(self, run_id: str, *, stage: str | None = None) -> list[dict]:
         from lib.infrastructure.workflow_stream_journal import read_streams
 

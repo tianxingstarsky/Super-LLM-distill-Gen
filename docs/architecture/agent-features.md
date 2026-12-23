@@ -1,5 +1,12 @@
 # Agent 功能与维护入口
 
+## 工作对话与监督
+
+工作流入口在 `contexts/workflows/application/runs.py`，监督提示由 `prompts/workflow_production_lead.py` 持有并在新任务创建时冻结。
+外部监督者通过[控制协议](../external-control.md)留言，操作人也可以在工作对话中追问。
+评审在原有决策中回应。主审先独立查证再读取适用建议，评审建议不能直接改写候选、评级或训练资料。
+界面、工具调用和评审收据的关联见[工作对话组件](../../lib/components/workflow_conversation/README.md)。
+
 ## 单轮与多轮怎么复用校订
 
 新建带来源的 `/goal` 时，领导可以自行选择历史经验，单轮和多轮仍可分别或一起生成。选择工具在 `lib/prompts/lead_learning.py`，决定与回执在 `workflows/application/lead_learning.py`，工作区存储在 `workflows/infrastructure/lead_lessons.py`，接入点是 `lib/bootstrap/lead_learning.py`。参见[领导按需带教](../../lib/contexts/workflows/application/README.md#领导按需带教)。

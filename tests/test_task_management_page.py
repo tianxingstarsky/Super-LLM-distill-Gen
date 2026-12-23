@@ -284,7 +284,10 @@ def test_compact_target_types_keep_full_accessible_names_and_user_source_text():
         assert f'<span aria-hidden="true">{short}</span>' in detail
         assert f'<span class="df-task-sr-only">{full}</span>' in detail
     assert '<span aria-hidden="true">+2</span>' in detail
-    assert 'title="CoT reasoning text · Agent verified traces"' in detail
+    # A queued task describes its targets. No trace has been verified yet.
+    assert 'title="CoT reasoning text · Agent traces"' in detail
+    assert '<span class="df-task-sr-only">CoT reasoning text · Agent traces</span>' in detail
+    assert "Agent verified traces" not in detail
     localized = translate_markup(detail, "en")
     assert '客户_[SFT] &amp; &quot;来源&quot;.md' in localized
     assert 'data-user-content' in localized

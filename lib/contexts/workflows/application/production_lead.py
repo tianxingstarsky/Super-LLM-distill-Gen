@@ -66,6 +66,18 @@ class LeadProduction:
     def reset_committed(self):
         self.committed = self._new_progress()
 
+    def review_discussion(self, request_id, unit_id):
+        notes = self.port.review_discussion(request_id, unit_id)
+        if notes:
+            return {**self.policy["discussion"], "messages": notes}
+
+    def answer_discussion(self, observation):
+        """Publish the lead's submitted assessment, never a workflow outcome or private reasoning."""
+        receipt = observation.get("discussion")
+        reason = (observation.get("verdict") or {}).get("reason")
+        if receipt and observation["status"] == "observed" and isinstance(reason, str) and reason.strip():
+            self.port.reply_to_discussion(receipt, reason)
+
     def _new_progress(self):
         goal = self.policy.get("goal") or {}
         return LeadProgress(self.policy["version"],

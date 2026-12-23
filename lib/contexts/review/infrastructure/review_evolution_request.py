@@ -66,6 +66,21 @@ def request_answer_delivery(runtime, key, role, payload, practice):
         parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed))
 
 
+def establish_reading_basis(runtime, role, payload, practice, investigation):
+    """Complete the independent reading before the lead can receive notes about this draft."""
+    commands = practice.get("editor_commands")
+    if not investigation.reading or (not commands and investigation.reading.get("version") != 1):
+        return
+    goal = runtime.recipe["production_lead"]["goal"]
+    required = bool(commands) or (goal.get("reading_composition") or {}).get("tool_choice") == "required"
+
+    def read(blind_key, messages, tool, capture, *, consult=False):
+        return _tool_turn(runtime, blind_key, role, messages, tool, True, capture=capture,
+                          require_tool=required, investigation=investigation if consult else None)
+
+    investigation.establish_basis(payload, read)
+
+
 def request_guided_review(runtime, key, role, payload, practice, *, investigation=None):
     if practice.get("editor_commands"):
         from .reading_editor import request_reading_decision
@@ -152,16 +167,7 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
             "description": description, "parameters": schema}}
         if practice:
             previous = practice.get("leader_attempts")
-            basis = []
-            if investigation and investigation.reading.get("version") == 1 and not previous:
-                goal = runtime.recipe["production_lead"]["goal"]
-                required = (goal.get("reading_composition") or {}).get("tool_choice") == "required"
-
-                def read(blind_key, messages, basis_tool, capture, *, consult=False):
-                    return _tool_turn(runtime, blind_key, role, messages, basis_tool, True, capture=capture,
-                                      require_tool=required, investigation=investigation if consult else None)
-
-                basis = investigation.establish_basis(payload, read)
+            basis = investigation.history if investigation else []
             prepared = _practice_messages(_review_system(runtime, system, payload), {**practice, "opening": ""}, name)
             body = _reading_wire(payload) if payload.get("reading_editor_version") == 2 else payload
             prepared.append({"role": "user", "content": json.dumps(body, ensure_ascii=False, separators=(",", ":"))})

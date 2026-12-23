@@ -14,6 +14,8 @@ ACTIONS = {
     "runs.inspect": {"run_id"},
     "runs.supervise": {"run_ids"},
     "runs.live": {"run_id", "stage", "limit"},
+    "runs.discussion": {"run_id", "limit"},
+    "runs.advise": {"run_id", "text", "reply_to", "unit_id"},
     "runs.create": {"recipe"},
     "runs.execute": {"run_id"},
     "runs.cancel": {"run_id"},
@@ -28,7 +30,7 @@ ACTIONS = {
 }
 SINGLE_RUN_ACTIONS = frozenset({"capabilities", "runs.supervise"} |
                                {action for action, fields in ACTIONS.items() if "run_id" in fields})
-MUTATIONS = frozenset({"runs.create", "runs.execute", "runs.cancel", "models.limit"})
+MUTATIONS = frozenset({"runs.create", "runs.execute", "runs.cancel", "runs.advise", "models.limit"})
 RECIPE_FIELDS = frozenset({
     "sources", "brief", "targets", "name", "backend", "model", "judge_backend", "judge_model",
     "jev_backend", "jev_model", "max_units", "chunk_chars", "tasks", "sample_count", "concurrency",
@@ -75,6 +77,11 @@ def validate_request(value, *, only_run=None):
         if (action not in SINGLE_RUN_ACTIONS or params.get("run_id", only_run) != only_run
                 or params.get("run_ids", [only_run]) != [only_run]):
             raise ValueError("control_run_out_of_scope")
+    if action == "runs.advise":
+        if only_run is None:
+            raise ValueError("control_single_run_required")
+        if "text" not in params:
+            raise ValueError("invalid_control_parameters")
     for key in ("backend", "model", "request_id", "target", "stage"):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()
                               or "\x00" in params[key] or len(params[key]) > 256):

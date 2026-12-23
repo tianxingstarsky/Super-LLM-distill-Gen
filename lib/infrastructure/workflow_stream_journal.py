@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -35,6 +37,17 @@ _CACHE = OrderedDict()
 _CACHE_LOCK = threading.RLock()
 _CACHE_SIZE = 0
 _clock = time.monotonic
+_REVIEW_UNIT = ContextVar("review_stream_unit", default=None)
+
+
+@contextmanager
+def review_stream_unit(unit_id):
+    """Label related previews without changing the transport's call or cache key."""
+    token = _REVIEW_UNIT.set(unit_id)
+    try:
+        yield
+    finally:
+        _REVIEW_UNIT.reset(token)
 
 
 def _now():
@@ -148,6 +161,11 @@ def _read(path: Path) -> dict:
     safe = {key: row.get(key) for key in (
         "id", "stage", "unit", "role", "status", "text", "reasoning", "updated_at",
         "attempt", "run_attempt", "text_chars", "reasoning_chars", "truncated", "checkpoint")}
+    if "candidate_unit_id" in row:
+        candidate = row["candidate_unit_id"]
+        if not isinstance(candidate, str) or not 1 <= len(candidate) <= 256 or not candidate.isprintable():
+            raise ValueError("model_stream_storage_invalid")
+        safe["candidate_unit_id"] = candidate
     if safe["stage"] not in _STAGES:
         raise ValueError("model_stream_storage_invalid")
     if match["stage"] is not None and safe["stage"] != match["stage"]:
@@ -383,6 +401,8 @@ class StreamJournal:
         self.directory = _directory(run, create=True)
         self.context = {"stage": stage[:80], "unit": unit[:80], "role": role[:40],
                         "run_attempt": run_attempt, "checkpoint": checkpoint}
+        if candidate := _REVIEW_UNIT.get():
+            self.context["candidate_unit_id"] = candidate
         self.row = None
         self.attempt = 0
         self._last_flush = 0.0

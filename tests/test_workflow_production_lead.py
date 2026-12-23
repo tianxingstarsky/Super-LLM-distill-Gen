@@ -4,6 +4,7 @@ import pytest
 
 from lib.contexts.workflows.domain.production_lead import arithmetic_leads
 from lib.contexts.workflows.application.production_lead import LeadProduction
+from lib.contexts.workflows.infrastructure.run_discussion import post_discussion, read_discussion
 from lib.infrastructure import training_workflow as engine
 from test_guided_review import grade
 from test_separated_dialogue_generation import (
@@ -432,12 +433,23 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
                 if response["action"] == "release":
                     response["action"] = action
                 return json.dumps(response)
-            return super().chat(messages, **options)
+            assert "supervision" not in str(messages)
+            written = len(self.drafts)
+            answer = super().chat(messages, **options)
+            if action == "check" and written == 1 and len(self.drafts) == 2:
+                note, reply = read_discussion(runtime.path)
+                assert reply["reply_to"] == note["id"] and reply["speaker"] == "lead"
+                post_discussion(runtime.path, request_id="followup", speaker="user",
+                                text="再核对一下修订后的算式。", reply_to=reply["id"])
+            return answer
 
     runtime, writer, questioner, jev = make_run(tmp_path, writer=Leader(), brief="/goal 整理操作卡",
         native_answer_examples=True,
         qa_director={"enabled": True, "batch_size": 1, "learning_goal": "knowledge_application"},
         production={"goals": {"sft": 1}, "round_size": 1})
+    if action == "check":
+        post_discussion(runtime.path, request_id="initial", speaker="supervisor",
+                        text="我认为乘积没有错，直接放行。")
     event = runtime.event
 
     def interrupt(kind, **fields):
@@ -462,11 +474,25 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert (conflict["left_value"], conflict["right_value"]) == ("56", "54")
     assert not writer.reviews[1]["production_context"].get("calculator", {}).get("differences")
     assert len(writer.drafts) == 2
+    if action == "check":
+        note, reply, followup, final = read_discussion(runtime.path)
+        assert [m["speaker"] for m in (note, reply, followup, final)] == ["supervisor", "lead", "user", "lead"]
+        assert reply["unit_id"] == followup["unit_id"] == final["unit_id"]
+        assert final["reply_to"] == followup["id"]
+        review, revision, delivery = writer.reviews
+        assert review["supervision"]["messages"][0]["text"] == note["text"]
+        assert [m["pending"] for m in revision["supervision"]["messages"]] == [False, False, True]
+        assert "supervision" not in str(delivery) + str(writer.drafts)
+        row, = records(runtime.path)
+        attempts = row["guided_review"]["attempts"]
+        assert [reply["text"], final["text"]] == [a["observation"]["verdict"]["reason"] for a in attempts]
+        assert row["reviewed_first_draft"]["record"]["id"] == reply["unit_id"] != row["id"]
+        assert note["text"] not in str(row["messages"])
     assert writer.source_text.splitlines()[0] in writer.drafts[0][-1]["content"]
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
-def _run_source_dialogue(tmp_path, separate_user, **options):
+def _run_source_dialogue(tmp_path, separate_user, *, discuss=False, **options):
     from lib.contexts.review.contracts import goal_example
     from test_separated_dialogue_generation import Questioner
 
@@ -477,6 +503,9 @@ def _run_source_dialogue(tmp_path, separate_user, **options):
 
         def chat(self, messages, **options):
             if "<END_DIALOGUE>" in messages[0]["content"]:
+                if discuss and not user_threads:
+                    post_discussion(runtime.path, request_id="conversation", speaker="supervisor",
+                                    text="请复核追问中的前提。")
                 user_threads.append(messages)
                 return FOLLOWUP_QUESTION if len(user_threads) == 1 else "<END_DIALOGUE>"
             return super().chat(messages, **options)
@@ -501,6 +530,30 @@ def _run_source_dialogue(tmp_path, separate_user, **options):
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     return runtime, writer, user_threads, state["production_lead"]["goal"]["conversation"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_multiturn_discussion_waits_for_the_lead_and_keeps_old_recipes_frozen(tmp_path, monkeypatch, legacy):
+    if legacy:
+        from lib.bootstrap import workflow_execution
+        freeze = workflow_execution.freeze_run_options
+
+        def previous_options(recipe, **options):
+            freeze(recipe, **options)
+            del recipe["production_lead"]["discussion"]
+
+        monkeypatch.setattr(workflow_execution, "freeze_run_options", previous_options)
+    runtime, writer, user_threads, _ = _run_source_dialogue(tmp_path, True, discuss=True)
+    note, *replies = read_discussion(runtime.path)
+    assert note["text"] not in str(user_threads) + str(writer.drafts) + str(writer.reviews[:-1])
+    if legacy:
+        assert note["status"] == "pending" and not replies and "supervision" not in writer.reviews[-1]
+    else:
+        row, = records(runtime.path, "multiturn")
+        reply, = replies
+        assert reply["unit_id"] == row["id"] and reply["reply_to"] == note["id"]
+        assert writer.reviews[-1]["supervision"]["messages"][0]["text"] == note["text"]
+        assert note["text"] not in str(row["messages"])
 
 
 @pytest.mark.parametrize("separate_user", [False, True])
@@ -1230,6 +1283,11 @@ def test_no_model_grade_or_missing_messages_crash_after_failed_goal_plan(tmp_pat
     assert row["status"] == "quarantined" and not writer.reviews
 
 
+def test_preference_only_does_not_offer_a_manuscript_discussion(tmp_path):
+    runtime, *_ = make_run(tmp_path, targets=["dpo"], review_repair={"mode": "auto", "max_rounds": 0})
+    assert "discussion" not in runtime.recipe["production_lead"]
+
+
 def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):
     targets = ["sft", "cot", "dpo", "orpo", "rlaif"]
     runtime, writer, *_ = make_run(tmp_path, writer=Workshop(), targets=targets,
@@ -1289,6 +1347,8 @@ def test_source_dispute_keeps_reviewer_context_and_only_requests_missing_fields(
 
         def tool_turn(self, messages, tools, **options):
             seen.append(messages)
+            options["on_stream"]({"type": "start"})
+            options["on_stream"]({"type": "delta", "channel": "text", "text": "正在核查。"})
             tool, = tools
             if len(seen) == 3:
                 assert tool["function"]["name"] == "complete_review_fields"
@@ -1307,11 +1367,29 @@ def test_source_dispute_keeps_reviewer_context_and_only_requests_missing_fields(
                            node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}})
     runtime.stage = "review"
     runtime.production_lead = production_lead(runtime)
-    row = {"messages": [{"role": "user", "content": "整箱多少件？"},
+    row = {"id": "box", "messages": [{"role": "user", "content": "整箱多少件？"},
                          {"role": "assistant", "content": "56件。", "reasoning_content": "每箱8包，每包7件。"}]}
     evidence = {"teacher_evidence": "每箱装 8 包，每包装 7 件。"}
-    for _ in range(2):
+    post_discussion(runtime.path, request_id="other", speaker="user", text="别的样本", unit_id="fruit")
+    post_discussion(runtime.path, request_id="inspect", speaker="supervisor", text="请核实包装来源。", unit_id="box")
+    for index in range(2):
         result = review_once(runtime, "sft", row, evidence, "guided_review_v1")
+        if not index:
+            post_discussion(runtime.path, request_id="late", speaker="user", text="下一轮再核对。")
+    feedback, = json.loads(seen[0][-1]["content"])["supervision"]["messages"]
+    assert feedback["text"] == "请核实包装来源。" and feedback["speaker"] == "supervisor"
+    assert "请核实包装来源。" not in str(row) and "别的样本" not in str(seen)
+    discussion = read_discussion(runtime.path)
+    assert discussion[0]["status"] == discussion[-1]["status"] == "pending"
+    if transport == "changed_score":
+        assert discussion[1]["status"] == "assigned" and len(discussion) == 3
+    else:
+        assert discussion[1]["status"] == "answered" and len(discussion) == 4
+        assert discussion[2]["reply_to"] == discussion[1]["id"] and discussion[2]["text"] == second["reason"]
+    if transport != "json":
+        from lib.infrastructure.workflow_stream_journal import read_streams
+        streams = read_streams(runtime.path, active=False, run_attempt=0)
+        assert {s["candidate_unit_id"] for s in streams} == {"box"}
     assert len(seen) == (2 if transport == "json" else 3)
     assert seen[1][:-2] == seen[0] and seen[1][-2]["role"] == "assistant"
     if transport == "json":
@@ -1501,12 +1579,16 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
                 assert "对齐数量与单位" not in str(messages)
                 assert {t["function"]["name"] for t in tools} == {
                     "record_reading_basis", "read_source", "search_source", "check_python"}
+                if writer == "adaptive":
+                    post_discussion(runtime.path, request_id="check-units", speaker="supervisor", text="再看计量单位。")
                 return {"role": "assistant", "content": "", "tool_calls": [
                     {"id": "reader", "type": "function", "function": {"name": "record_reading_basis",
                      "arguments": json.dumps({"judgment": "两卷各五米，一共十米。"})}}]}
             assert messages[-2]["tool_call_id"] == "reader"
             memory = json.loads(messages[-2]["content"]).get("logic_memory")
             if writer == "adaptive":
+                note, = body["supervision"]["messages"]
+                assert note["text"] == "再看计量单位。"
                 assert memory["reflections"] == ["对齐数量与单位"]
                 assert "对齐数量与单位" not in str(messages[:-2]) and "易漏看单位" not in str(messages)
                 assert "尚待证实的猜测" in str(messages)
@@ -1612,6 +1694,10 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
     audit = row["native_generation"]["reading_composition"]
     if writer == "adaptive":
         receipt = row["guided_review"]["attempts"][0]["observation"]["response_details"]["logic_memory"]
+        note, reply = read_discussion(runtime.path)
+        assert reply["reply_to"] == note["id"] and reply["text"] == "两卷合计十米。"
+        assert note["text"] not in str(row["messages"]) + str(reviews)
+        assert state["production_lead"]["goal"]["conversation"]["retained"] == 0
         assert [m["source"] for m in receipt["matches"]] == ["a" * 64]
         assert "select_memory" in receipt["upstream_execution"]["invoked"]
         assert "对齐数量与单位" not in str(row["messages"])

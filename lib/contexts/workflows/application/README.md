@@ -1,5 +1,8 @@
 # 工作流用例
 
+工作台从 `runs.py` 的 `conversation` 读取工作记录，通过 `discussion`、`advise` 查看与追加任务讨论。
+`production_lead.py` 负责绑定本轮适用留言与评审回复。消息不会作为新一轮样本用户输入。
+
 ### 按片段定稿
 
 分级评审可给单处修订附上替换正文。已有作者会话、可定位的原句和保留范围通过核对后，`OptimizeNativeSft` 复用局部替换写入草案，收据标明 `editor=lead`。回到同一评审对话核对整稿后才能决定是否入库。多处联动或未给替换文字时仍交给作者。回放用 `tests/test_reading_restore.py` 验证。
