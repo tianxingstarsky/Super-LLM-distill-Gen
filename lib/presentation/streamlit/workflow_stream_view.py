@@ -1,4 +1,4 @@
-"""Show actual model deltas in the node the operator has opened."""
+"""Show actual model deltas for an open node or a single monitored request."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -99,53 +99,84 @@ def render_stream_output(application, run_id: str, stage: str, *, reader_height=
             # mount an empty reader or discard any preserved reading cursor.
             st.caption("该节点暂无模型输出，运行信息见节点日志。")
             return
-        context = f"{run_id}:{stage}"
-        view_key = f"workflow-token-view:{context}"
-        cursor_key = f"workflow-token-cursor:{context}"
-        offer_key = f"workflow-token-offer:{context}"
-        view = st.session_state.get(view_key, {"follow": True, "id": None, "serial": None})
-        if view["follow"]:
-            active = [row for row in requests if row.get("status") == "active"]
-            selected = max(active or requests,
-                           key=lambda row: (row.get("started_at") or row.get("updated_at", ""), row["id"]),
-                           default=None)
-        else:
-            selected = next((row for row in requests if row["id"] == view["id"]), None)
-        delta = None
-        read_delta = getattr(application, "read_stream_delta", None)
-        if selected is not None and read_delta:
-            cursor = st.session_state.get(cursor_key, {})
-            offset = cursor.get("offset", 0) if cursor.get("id") == selected["id"] else 0
-            offer = st.session_state.get(offer_key)
-            if offer and offer.get("id") == selected["id"] and offer.get("offset") == offset:
-                delta = offer
-            else:
-                delta = read_delta(run_id, selected["id"], stage=stage, offset=offset)
-            if delta.get("id") != selected["id"]:
-                raise ValueError("invalid_stream_delta")
-            # A late-mounted iframe can miss a render. Retain only one bounded
-            # page, and resend it until the component confirms consumption.
-            if delta["next_offset"] > offset:
-                st.session_state[offer_key] = delta
-            else:
-                st.session_state.pop(offer_key, None)
-        else:
-            st.session_state.pop(offer_key, None)
+        _render_stream_reader(application, run_id, stage, f"{run_id}:{stage}",
+                              requests=requests, reader_height=reader_height)
     except (OSError, ValueError, KeyError, TypeError):
         st.caption("实时输出暂时无法读取；已完成的样本断点仍会保留。")
+
+
+@st.fragment(run_every=0.5)
+def render_monitor_request(application, run_id: str, stage: str, request_id: str) -> None:
+    """Read one journal directly, even if newer requests have filled the node's preview."""
+    workspace = st.session_state.get("ws", "default")
+    if (st.session_state.get("nav") != "工作监看"
+            or st.session_state.get(f"monitor-detail:{workspace}") != (run_id, stage, request_id)):
         return
-    event = _output(spec=stream_spec(requests, run_id, stage, st.session_state.get("ui_language", "zh"),
-                                    selected_id=selected["id"] if selected else None,
-                                    ack_serial=view["serial"], delta=delta, follow_latest=view["follow"],
-                                    delta_enabled=read_delta is not None, reader_height=reader_height),
-                    key=f"workflow-token-output:{run_id}:{stage}", default=None)
-    consumed = accept_receipt(event, context, selected["id"] if selected else None,
-                              view["serial"], st.session_state.get(offer_key))
+    context = f"monitor:{workspace}:{run_id}:{stage}:{request_id}"
+    try:
+        _render_stream_reader(application, run_id, stage, context, fixed_id=request_id, reader_height=600)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        english = st.session_state.get("ui_language") == "en"
+        if isinstance(error, FileNotFoundError) or str(error) == "model_stream_request_not_found":
+            st.info("This request is no longer available. Return to the monitor to select another request."
+                    if english else "这条请求的记录已不可用。请返回工作监看，选择其他请求。")
+        else:
+            st.warning("Unable to read this request right now. Check the task records."
+                       if english else "暂时无法读取这条请求，请检查任务记录。")
+
+
+def _render_stream_reader(application, run_id: str, stage: str, context: str, *,
+                          requests=None, fixed_id=None, reader_height=None) -> None:
+    """Keep one unacknowledged page per reader. Only the node reader can switch requests."""
+    view_key = f"workflow-token-view:{context}"
+    cursor_key = f"workflow-token-cursor:{context}"
+    offer_key = f"workflow-token-offer:{context}"
+    view = st.session_state.get(view_key, {"follow": fixed_id is None, "id": fixed_id, "serial": None})
+    selected_id = fixed_id
+    if fixed_id is None:
+        if view["follow"]:
+            active = [row for row in requests if row.get("status") == "active"]
+            selected_id = max(active or requests,
+                              key=lambda row: (row.get("started_at") or row.get("updated_at", ""), row["id"]))["id"]
+        elif any(row["id"] == view["id"] for row in requests):
+            selected_id = view["id"]
+    delta = None
+    read_delta = getattr(application, "read_stream_delta", None)
+    if selected_id is not None and read_delta:
+        cursor = st.session_state.get(cursor_key, {})
+        offset = cursor.get("offset", 0) if cursor.get("id") == selected_id else 0
+        offer = st.session_state.get(offer_key)
+        if offer and offer.get("id") == selected_id and offer.get("offset") == offset:
+            delta = offer
+        else:
+            delta = read_delta(run_id, selected_id, stage=stage, offset=offset)
+        if delta["id"] != selected_id or delta["stage"] != stage:
+            raise ValueError("invalid_stream_delta")
+        # A late-mounted iframe can miss a render. Resend until it confirms consumption.
+        if delta["next_offset"] > offset:
+            st.session_state[offer_key] = delta
+        else:
+            st.session_state.pop(offer_key, None)
+    else:
+        st.session_state.pop(offer_key, None)
+    if fixed_id is not None:
+        if delta is None:
+            raise ValueError("model_stream_request_not_found")
+        requests = [delta]
+    spec = stream_spec(requests, run_id, stage, st.session_state.get("ui_language", "zh"),
+                       selected_id=selected_id, ack_serial=view["serial"], delta=delta,
+                       follow_latest=view["follow"], delta_enabled=read_delta is not None,
+                       reader_height=reader_height)
+    if fixed_id is not None:
+        spec.update(context=context, monitor_request=True)
+    event = _output(spec=spec, key=f"workflow-token-output:{context}", default=None)
+    consumed = accept_receipt(event, context, selected_id, view["serial"], st.session_state.get(offer_key))
     if consumed is not None:
-        st.session_state[cursor_key] = {"id": selected["id"], "offset": consumed}
+        st.session_state[cursor_key] = {"id": selected_id, "offset": consumed}
         st.session_state.pop(offer_key, None)
     accepted = accept_selection(event, context, {row["id"] for row in requests}, view["serial"])
-    if accepted:
+    # A remounted iframe requests a replay from byte zero. It cannot unpin a monitor.
+    if accepted and (fixed_id is None or (accepted["reset"] and not accepted["follow"] and accepted["id"] == fixed_id)):
         st.session_state[view_key] = accepted
         st.session_state.pop(cursor_key, None)
         st.session_state.pop(offer_key, None)

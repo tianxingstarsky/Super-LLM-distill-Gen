@@ -590,6 +590,13 @@ def page_data_management():
         page_assets(show_title=False)
 
 
+def page_work_monitor():
+    from lib.bootstrap.workflows import workflow_application
+    from lib.presentation.streamlit.workflow_monitor import render_monitor
+
+    render_monitor(workflow_application(ROOT, _workspace_output_dir()), st.session_state["ws"], _select_page)
+
+
 def page_task_manager():
     """Route between workflow runs, human-led sessions, drafts, and legacy command tools."""
     from lib.bootstrap.backends import backend_application
@@ -597,18 +604,10 @@ def page_task_manager():
     from lib.presentation.streamlit.work_drafts import render_work_drafts
     from lib.presentation.streamlit.task_management_styles import task_management_styles
 
-    workspace = st.session_state["ws"]
-    selected_run = st.session_state.get(f"task-center-run:{workspace}")
-    report_open = (st.session_state.get(f"task-view:{workspace}", "数据工作流") == "数据工作流"
-                   and st.session_state.get(f"workflow-result-view:{selected_run}",
-                       st.session_state.get(f"workflow-result-view-memory:{selected_run}")) in {"样本报告", "工作对话"})
-    if not report_open:
-        page_header("工作管理", "找回历史工作、继续配置草稿，或查看正在运行的工作流与结果。",
-                    art_kind="hero")
     st.html(task_management_styles())
     draft_application = creation_draft_application(_workspace_output_dir())
     with st.container(key="task-manager-navigation"):
-        modes, drafts = st.columns([4, 1], gap="small", vertical_alignment="center")
+        modes, watch, drafts = st.columns([5, 1.2, 1.2], gap="small", vertical_alignment="center")
         with modes:
             area = st.segmented_control(
                 "任务视图", ("数据工作流", "人工增强工作", "命令管线", "运行日志"),
@@ -618,6 +617,8 @@ def page_task_manager():
                     st.session_state.get("ui_language", "zh")),
                 label_visibility="collapsed",
             )
+        watch.button("工作监看", icon=":material/grid_view:", on_click=_select_page,
+                     args=("工作监看",), width="stretch", key="monitor-from-tasks")
         with drafts, st.popover("工作草稿", use_container_width=True):
             render_work_drafts(draft_application, st.session_state["ws"], _select_page)
     if area == "人工增强工作":
@@ -673,7 +674,7 @@ PAGES = {
     "人工问答增强": page_human_workspace,
     "数据管理": page_data_management, "资产管理": page_assets, "数据预览": page_preview,
     "人工审核": page_human_review, "任务管理": page_task_manager, "工作管理": page_task_manager, "管线运行": page_run,
-    "命令管线": page_task_manager,
+    "命令管线": page_task_manager, "工作监看": page_work_monitor,
     "运行监控": page_monitor, "监控": page_monitor, "输出打包": page_output_packages, "质量报告": page_quality,
     "模型与密钥": page_system_settings, "系统设置": page_system_settings,
     "偏好设置": page_prefs,
@@ -750,6 +751,7 @@ visible_nav = [
     ("数据管理", "数据管理", {"数据管理", "资产管理", "数据预览", "质量报告"}),
     ("人工审核", "人工审核", {"人工审核"}),
     ("工作管理", "任务管理", {"工作管理", "任务管理", "管线运行", "运行监控", "监控"}),
+    ("工作监看", "工作监看", {"工作监看"}),
     ("输出打包", "输出打包", {"输出打包"}),
     ("系统设置", "系统设置", {"系统设置", "偏好设置"}),
 ]
@@ -759,7 +761,7 @@ icons = {"首页": "⌂", "数据生成": "◈", "数据管理": "▤", "人工�
 navigation_icons = {
     "首页": ":material/home:", "数据生成": ":material/account_tree:",
     "数据管理": ":material/folder_open:", "人工审核": ":material/fact_check:",
-    "工作管理": ":material/work_history:", "输出打包": ":material/package_2:",
+    "工作管理": ":material/work_history:", "工作监看": ":material/grid_view:", "输出打包": ":material/package_2:",
     "系统设置": ":material/settings:",
 }
 if "nav" not in st.session_state:
@@ -778,6 +780,8 @@ if st.session_state.get("nav") != _route_label:
     st.session_state["nav"] = _route_label
 _select_page(_route_label)
 page = _route_label
+if page != "工作监看":
+    st.session_state.pop(f"monitor-detail:{st.session_state['ws']}", None)
 for label, target, active_pages in visible_nav:
     st.sidebar.button(
         label,
@@ -796,10 +800,11 @@ try:
     _sidebar_output = _workspace_output_dir()
 except FileNotFoundError:
     _sidebar_output = None
-if _sidebar_output is not None:
+if _sidebar_output is not None and page != "工作监看":
     render_sidebar_tasks(_sidebar_workflow_application(ROOT, _sidebar_output), st.session_state["ws"])
 top_page = translate_label("工作管理" if page == "任务管理" else page, st.session_state.get("ui_language", "zh"))
-st.html(f'<div class="df-topbar"><div><strong>数简立方</strong><span>　/　{html.escape(top_page)}</span></div><div class="df-topbar-meta">本机缓存　·　数据简单生成</div></div>')
+if page != "工作监看":
+    st.html(f'<div class="df-topbar"><div><strong>数简立方</strong><span>　/　{html.escape(top_page)}</span></div><div class="df-topbar-meta">本机缓存　·　数据简单生成</div></div>')
 st.query_params['page'] = page
 from lib.presentation.streamlit.context_guide import render_context_guide
 render_context_guide(page, _select_page)

@@ -1,0 +1,209 @@
+"""One desktop monitor per workspace. Poll only visible previews and keep inspection separate."""
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+
+import streamlit as st
+import streamlit.components.v1 as components
+
+from .workflow_monitor_data import inventory, streams, summary
+
+
+_board = components.declare_component(
+    "workflow_monitor", path=str(Path(__file__).resolve().parents[2] / "components" / "workflow_monitor"))
+_ROUTE = "工作监看"
+
+
+def _selection():
+    return dict(page=0, filter="all", query="", pins=[], order=[])
+
+
+def _category(item):
+    if item.get("active") or item["status"] == "active":
+        return "active"
+    if item["status"] in {"failed", "needs_attention", "cancelled", "interrupted", "unavailable"}:
+        return "attention"
+    return "completed" if item["status"] == "completed" else "other"
+
+
+def visible_page(rows, selection, layout):
+    """Keep each live window in place across token updates, with new work ahead of history."""
+    counts = dict(all=len(rows), active=0, attention=0, completed=0, other=0)
+    by_id = {}
+    query = selection["query"].strip().casefold()
+    for row in rows:
+        category = _category(row)
+        counts[category] += 1
+        if selection["filter"] not in {"all", category}:
+            continue
+        if query and not any(query in str(row.get(k, "")).casefold()
+                             for k in ("name", "id", "stage_label", "stage", "unit", "role", "targets")):
+            continue
+        by_id[row["id"]] = row
+    # A running request changes its update time on every chunk. Retain its position.
+    live = {key for key, row in by_id.items() if _category(row) == "active"}
+    prior = dict.fromkeys(key for key in selection["order"] if key in live)
+    selection["order"] = list(prior) + [key for key in by_id if key in live and key not in prior]
+    order = dict.fromkeys([key for key in selection["pins"] if key in by_id] + selection["order"] + list(by_id))
+    pages = max(1, (len(order) + layout - 1) // layout)
+    selection["page"] = min(pages - 1, max(0, selection["page"]))
+    start = selection["page"] * layout
+    return [by_id[k] for k in list(order)[start:start + layout]], counts, len(order), pages
+
+
+def _preview(application, row, cache):
+    run_id = row["id"]
+    version = (row["updated_at"], row["status"], row["calls"])
+    saved = cache.get(run_id)
+    if not row["active"] and saved and saved[0] == version:
+        return saved[1]
+    requests = streams(application, run_id)
+    active = [r for r in requests if r["status"] == "active"]
+    preview = {"requests": len(requests), "streaming": len(active)}
+    if row["active"]:
+        if requests:
+            preview["request"] = (active or requests)[0]
+    else:
+        preview["sample"] = summary(application, run_id)
+        if requests and not any(preview["sample"].get(k) for k in ("question", "answer", "review")):
+            preview["request"] = requests[0]
+        cache[run_id] = (version, preview)
+    return preview
+
+
+def _snapshot(application, state):
+    runs = inventory(application)
+    scope = state.get("scope")
+    parent = next((run for run in runs if run["id"] == scope), None)
+    if not parent:
+        state["scope"] = ""
+    choice = state["requests" if parent else "tasks"]
+    rows = streams(application, parent["id"]) if parent else runs
+    visible, counts, matches, pages = visible_page(rows, choice, state["layout"])
+    cache = state["cache"]
+    if not parent:
+        ids = {row["id"] for row in visible}
+        for key in set(cache) - ids:
+            del cache[key]
+    panes = []
+    for row in visible:
+        if parent:
+            panes.append({"run": parent, "id": row["id"], "request": row})
+        else:
+            panes.append({"run": row, "id": row["id"], **_preview(application, row, cache)})
+    return dict(scope=state["scope"], parent=parent, panes=panes, counts=counts, matches=matches,
+                pages=pages, layout=state["layout"],
+                **{k: choice[k] for k in ("filter", "pins", "query", "page")})
+
+
+def _action(ws, widget, state):
+    event = st.session_state.get(widget)
+    if not isinstance(event, dict) or st.session_state.get("ws") != ws or st.session_state.get("nav") != _ROUTE:
+        return
+    view = state.get("view") or {}
+    if not view or event.get("scope") != view["scope"] or st.session_state.get("monitor-detail:" + ws):
+        return
+    choice = state["requests" if view["scope"] else "tasks"]
+    action, value = event.get("action"), event.get("value")
+    if action == "pause":
+        state["paused"] = not state["paused"]
+        return
+    if state["paused"] and action != "open":
+        return
+    if action == "layout" and type(value) is int and value in (2, 4, 6):
+        choice["page"] = choice["page"] * state["layout"] // value
+        state["layout"] = value
+    elif action == "filter" and value in ("all", "active", "attention", "completed"):
+        choice.update(filter=value, page=0)
+    elif action == "search" and isinstance(value, str):
+        choice.update(query=value.strip()[:128], page=0)
+    elif action == "reset":
+        choice.update(query="", filter="all", page=0)
+    elif action == "page" and type(value) is int and 0 <= value < view["pages"]:
+        choice["page"] = value
+    elif action == "back":
+        state["scope"] = ""
+    else:
+        pane = next((p for p in view["panes"] if p["id"] == value), None)
+        if not pane:
+            return
+        if action == "pin":
+            pins = choice["pins"]
+            if value in pins:
+                pins.remove(value)
+            else:
+                pins.insert(0, value)
+                del pins[6:]
+                choice["page"] = 0
+        elif action == "requests" and not view["scope"]:
+            state.update(scope=value, requests=_selection())
+        elif action == "open":
+            run_id = pane["run"]["id"]
+            detail = (run_id, pane["request"]["stage"], value) if view["scope"] else (run_id, "", "")
+            st.session_state["monitor-detail:" + ws] = detail
+            state["handoff"] = True
+
+
+@st.fragment(run_every=1.5)
+def _grid(application, ws):
+    if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
+        return
+    state = st.session_state.setdefault("monitor-grid:" + ws, dict(
+        layout=4, tasks=_selection(), requests=_selection(), cache={}, paused=False, scope=""))
+    if state.pop("handoff", False):
+        st.rerun()
+    if st.session_state.get("monitor-detail:" + ws):
+        return
+    if not state["paused"] or not state.get("view"):
+        try:
+            state["view"] = _snapshot(application, state)
+        except (OSError, ValueError):
+            st.warning("Cannot read the task list." if st.session_state.get("ui_language") == "en"
+                       else "暂时无法读取任务列表，正在重试。")
+            return
+    widget = "workflow-monitor:" + ws
+    _board(spec={**state["view"], "paused": state["paused"], "language": st.session_state.get("ui_language", "zh")},
+           key=widget, default=None, on_change=partial(_action, ws, widget, state))
+
+
+def _open_task(ws, run_id, navigate):
+    from .task_management_page import locate_task_conversation
+    st.session_state.pop("monitor-detail:" + ws, None)
+    locate_task_conversation(ws, run_id)
+    navigate("任务管理")
+
+
+def render_monitor(application, ws, navigate):
+    st.html("""<style>
+      /* The transparent app toolbar otherwise intercepts the first row of monitor controls. */
+      [data-testid="stHeader"],[data-testid="stToolbar"]{pointer-events:none!important}
+      [data-testid="stExpandSidebarButton"]{pointer-events:auto!important}
+      iframe[data-monitor-expanded]{
+        position:fixed!important;inset:0;width:100vw!important;height:100vh!important;
+        max-height:none!important;max-width:none!important;z-index:999999;background:#fff}
+      [data-testid="stMainBlockContainer"]{max-width:none!important;padding:12px 18px 0!important}
+      body:has([data-testid="stSidebar"][aria-expanded="false"]) [data-testid="stMainBlockContainer"]{
+        padding-left:64px!important}
+      [data-testid="stMain"]{scrollbar-gutter:auto}
+      .st-key-monitor-controls [data-testid="stButton"] button{white-space:nowrap}
+    </style>""")
+    key = "monitor-detail:" + ws
+    detail = st.session_state.get(key)
+    if not detail:
+        _grid(application, ws)
+        return
+    run_id, stage, request = detail
+    with st.container(key="monitor-controls", horizontal=True, gap="small", vertical_alignment="center"):
+        st.button("返回监看", icon=":material/arrow_back:", on_click=st.session_state.pop, args=(key, None))
+        if request:
+            st.button("工作对话", icon=":material/forum:", on_click=st.session_state.update,
+                      args=({key: (run_id, "", "")},))
+            st.caption(f"{stage} · #{request[:10]}")
+        st.button("打开任务", icon=":material/work_history:", on_click=_open_task, args=(ws, run_id, navigate))
+    if request:
+        from .workflow_stream_view import render_monitor_request
+        render_monitor_request(application, run_id, stage, request)
+    else:
+        from .workflow_conversation_view import render_workflow_conversation
+        render_workflow_conversation(application, run_id, monitor=True)

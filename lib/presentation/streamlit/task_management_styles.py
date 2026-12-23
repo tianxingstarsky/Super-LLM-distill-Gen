@@ -11,8 +11,8 @@ def task_management_styles() -> str:
   gap:12px;align-items:center}
 :is(.st-key-task-manager-navigation, .st-key-task-manager-navigation > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
   flex:1 1 0 !important;width:auto !important;min-width:0 !important}
-:is(.st-key-task-manager-navigation, .st-key-task-manager-navigation > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
-  flex:0 0 180px !important;width:180px !important;max-width:180px;min-width:0 !important;margin-left:auto}
+:is(.st-key-task-manager-navigation, .st-key-task-manager-navigation > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:not(:first-child) {
+  flex:0 0 144px !important;width:144px !important;min-width:0 !important}
 .st-key-task-center-toolbar {container-type:inline-size;gap:0;padding:0 0 4px;margin:0}
 :is(.st-key-task-center-toolbar, .st-key-task-center-toolbar > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] {align-items:center}
 .df-task-summary {display:flex;align-items:center;flex-wrap:wrap;gap:5px 15px;

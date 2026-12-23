@@ -30,12 +30,21 @@ def delivery_summary(application, run_id, state, active):
         return {"verified": False}
 
 
-def _on_action(application, run_id, widget_key, view_key):
+def _visible(run_id, monitor):
+    workspace = st.session_state.get("ws", "default")
+    if monitor:
+        return (st.session_state.get("nav") == "工作监看" and
+                st.session_state.get(f"monitor-detail:{workspace}") == (run_id, "", ""))
+    return (st.session_state.get("nav") != "工作监看"
+            and st.session_state.get(f"workflow-result-view:{run_id}") == "工作对话")
+
+
+def _on_action(application, run_id, widget_key, view_key, monitor):
     event = st.session_state.get(widget_key)
     view = st.session_state.get(view_key)
     if not view or not isinstance(event, dict) or event.get("run") != run_id:
         return
-    if st.session_state.get(f"workflow-result-view:{run_id}") != "工作对话":
+    if not _visible(run_id, monitor):
         return
     serial = event.get("serial")
     if (not isinstance(serial, str) or not re.fullmatch("[0-9a-f]{32}", serial)
@@ -86,9 +95,9 @@ def _live_deltas(application, run_id, view):
 
 
 @st.fragment(run_every=0.85)
-def render_workflow_conversation(application, run_id):
+def render_workflow_conversation(application, run_id, *, monitor=False):
     """Only the visible reader polls. The iframe retains drafts, scroll and open details."""
-    if st.session_state.get(f"workflow-result-view:{run_id}") != "工作对话":
+    if not _visible(run_id, monitor):
         return
     ws = st.session_state.get("ws", "default")
     if st.session_state.get("nav") == "任务管理" and (
@@ -96,7 +105,7 @@ def render_workflow_conversation(application, run_id):
             or st.session_state.get(f"task-view:{ws}", "数据工作流") != "数据工作流"):
         return
     lang = st.session_state.get("ui_language", "zh")
-    widget_key = f"conversation:{ws}:{run_id}"
+    widget_key = ("monitor:" if monitor else "") + f"conversation:{ws}:{run_id}"
     view_key = widget_key + ":view"
     view = st.session_state.setdefault(view_key, {"pages": []})
     cursor = view["pages"][-1] if view["pages"] else None
@@ -121,10 +130,10 @@ def render_workflow_conversation(application, run_id):
                "done": stage.get("done"), "total": stage.get("total")}
               for key, stage in state.get("stages", {}).items() if stage.get("status") not in {"skipped", "pending"}]
     spec = dict(run=run_id, name=state.get("name"), status=state.get("status"), active=active,
-                language=lang, attempt=state.get("attempt"), stages=stages, notes=notes,
+                language=lang, monitor=monitor, attempt=state.get("attempt"), stages=stages, notes=notes,
                 deltas=_live_deltas(application, run_id, view) if active and not cursor else {},
                 rows=view["page"]["items"], newer=bool(cursor), older=bool(view.get("before")),
                 delivery=view["delivery"], accepts=view["accepts"], ack=view.get("ack"), full=view.get("full"),
                 calls=sum(s.get("calls", 0) for s in state.get("usage", {}).values()))
     _panel(spec=spec, key=widget_key, default=None,
-           on_change=partial(_on_action, application, run_id, widget_key, view_key))
+           on_change=partial(_on_action, application, run_id, widget_key, view_key, monitor))

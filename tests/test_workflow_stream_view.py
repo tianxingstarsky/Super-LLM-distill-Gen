@@ -25,6 +25,8 @@ class Application:
     def read_stream_delta(self, run_id, request_id, *, stage=None, offset=0):
         st.session_state['delta-reads'] = st.session_state.get('delta-reads', 0) + 1
         st.session_state['delta-scope'] = (run_id, request_id, stage, offset)
+        if st.session_state.get('missing-request'):
+            raise ValueError('model_stream_request_not_found')
         return {'id': request_id, 'stage': stage, 'status':'active', 'offset':offset,
                 'next_offset':offset+10, 'events':[{'channel':'text','text':'<script>literal</script>'}],
                 'done':False, 'truncated':False, 'legacy':False, 'text':'', 'reasoning':''}
@@ -35,8 +37,11 @@ def output(**kwargs):
     value = original_output(**kwargs)
     return st.session_state.get('component-event', value)
 with patch.object(workflow_stream_view, '_output', side_effect=output):
-    render_stream_output(Application(), 'fixture', 'sft',
-                         reader_height=st.session_state.get('reader-height'))
+    if st.session_state.get('monitor-request'):
+        workflow_stream_view.render_monitor_request(Application(), 'fixture', 'sft', st.session_state['monitor-request'])
+    else:
+        render_stream_output(Application(), 'fixture', 'sft',
+                             reader_height=st.session_state.get('reader-height'))
 '''
 
 
@@ -67,6 +72,70 @@ def _pinned_stream_app():
 def _saved_stream_state(ui):
     return {key: deepcopy(ui.session_state[f'workflow-token-{key}:fixture:sft'])
             for key in ('view', 'cursor', 'offer')}
+
+
+def _monitor_app():
+    ui = _pinned_stream_app()
+    ui.session_state['ws'] = 'local'
+    ui.session_state['nav'] = '工作监看'
+    ui.session_state['monitor-request'] = 'manual-1'
+    ui.session_state['monitor-detail:local'] = ('fixture', 'sft', 'manual-1')
+    return ui
+
+
+def test_monitor_loads_the_exact_request_from_the_start_without_changing_the_node_reader():
+    ui = _monitor_app()
+    before = _saved_stream_state(ui)
+    ui.run()
+    assert not ui.exception and 'reads' not in ui.session_state
+    spec = component_spec(ui)
+    assert spec['monitor_request'] and not spec['follow_latest']
+    assert [r['id'] for r in spec['rows']] == [spec['selected_id']] == ['manual-1']
+    assert ui.session_state['delta-scope'] == ('fixture', 'manual-1', 'sft', 0)
+    context = spec['context']
+    receipt = {'request_id': 'manual-1', 'receipt': True, 'next_offset': 10,
+               'selection_serial': None, 'serial': 'received'}
+    ui.session_state['component-event'] = dict(receipt, context='fixture:sft')
+    ui.run()
+    ui.session_state['component-event'] = {'context': context, 'request_id': None,
+                                           'follow_latest': True, 'serial': 'unpin'}
+    ui.run()
+    assert ui.session_state['delta-reads'] == 1
+    ui.session_state['component-event'] = dict(receipt, context=context)
+    ui.run()
+    ui.run()
+    assert ui.session_state['delta-scope'] == ('fixture', 'manual-1', 'sft', 10)
+    assert not component_spec(ui)['follow_latest']
+    ui.session_state['component-event'] = {'context': context, 'request_id': 'manual-1',
+                                           'follow_latest': False, 'serial': 'remount', 'reset': True}
+    ui.run()
+    ui.run()
+    assert component_spec(ui)['ack_serial'] == 'remount'
+    assert ui.session_state['delta-scope'][-1] == 0
+    assert _saved_stream_state(ui) == before
+
+
+@pytest.mark.parametrize('key, value', [
+    ('nav', '任务管理'), ('ws', 'elsewhere'), ('monitor-detail:local', None),
+    ('monitor-detail:local', ('fixture', 'sft', 'other')),
+    ('monitor-detail:local', ('fixture', '', '')),
+])
+def test_stale_monitor_does_not_read_after_leaving_the_request(key, value):
+    ui = _monitor_app()
+    ui.session_state[key] = value
+    ui.run()
+    assert not ui.exception and not ui.get('component_instance')
+    assert 'delta-reads' not in ui.session_state and 'reads' not in ui.session_state
+
+
+@pytest.mark.parametrize('language, hint', [('zh', '返回工作监看'), ('en', 'Return to the monitor')])
+def test_missing_monitor_request_never_falls_back_to_another_live_request(language, hint):
+    ui = _monitor_app()
+    ui.session_state['ui_language'] = language
+    ui.session_state['missing-request'] = True
+    ui.run()
+    assert not ui.exception and not ui.get('component_instance')
+    assert hint in ui.info[0].value
 
 
 @pytest.mark.parametrize('rows', [[], [dict(row('other-stage'), stage='cpt')]])

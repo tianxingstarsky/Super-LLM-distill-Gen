@@ -234,6 +234,8 @@ class _Archive:
             if record.get("messages"):
                 self.candidates[digest(record["messages"])] = record.get("id")
         self.dialogue(draft, at, target)
+        if draft is not row:
+            self._revision(draft, row, at, target, unit)
         review = row.get("review_repair") or row.get("package_review")
         if not isinstance(review, dict):
             return
@@ -256,6 +258,26 @@ class _Archive:
         for attempt in (row.get("guided_review") or {}).get("attempts", []):
             self.exchange(attempt.get("observation", {}), digest(attempt.get("payload", {}).get("messages")))
         self.exchange(observation, final=key if verdict else None)
+
+    def _revision(self, draft, row, at, target, unit):
+        """A repaired answer may have a new ID but reuse the original call receipt."""
+        original = draft.get("messages") or []
+        question = ""
+        for i, message in enumerate(row.get("messages") or []):
+            if message.get("role") == "user":
+                question = _string(message.get("content"))
+            if message.get("role") != "assistant" or message.get("tool_calls"):
+                continue
+            old = original[i] if i < len(original) else {}
+            if unit == draft.get("id") and all(old.get(k) == message.get(k)
+                                                for k in ("content", "reasoning_content")):
+                continue
+            content = _string(message.get("content"))
+            if content:
+                key = f"candidate-{target}-{unit}-revision-{i:06d}"
+                self.items[key] = _item(key, at, "repair", "修订稿", target, content,
+                                        unit=unit, revision=True, question=_format(question),
+                                        **_channels(message))
 
     def exchange(self, observation, identity=None, final=None):
         details = observation.get("response_details") or {}
@@ -415,7 +437,7 @@ def _catalog(directories):
 def _bound(item, full=False):
     row = dict(item)
     row["truncated"] = False
-    for field in ("text", "detail", "reason", "reasoning", "content"):
+    for field in ("text", "detail", "reason", "reasoning", "content", "question"):
         cap = 262144 if full else 1600
         if len(row.get(field, "")) > cap:
             if field == "reasoning":
