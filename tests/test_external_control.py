@@ -9,9 +9,11 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock
 
 from lib.domain.control_protocol import ACTIONS, PROTOCOL, VERSION, validate_request
 from lib.infrastructure.workflow_control import WorkflowControl, read_events
+from lib.infrastructure.workflow_stream_journal import StreamJournal
 from lib.infrastructure.training_workflow import atomic_json, digest, run_path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,8 +25,10 @@ def request(action="capabilities", params=None, request_id="test-1"):
             "action": action, "params": params or {}}
 
 
-def cli(value, root, *, mutations=False):
+def cli(value, root, *, mutations=False, only_run=None):
     command = [sys.executable, "-m", "lib.control", "--root", str(root)]
+    if only_run is not None:
+        command.extend(["--only-run", only_run])
     if mutations:
         command.append("--allow-mutations")
     result = subprocess.run(command, cwd=ROOT, input=json.dumps(value), capture_output=True,
@@ -52,10 +56,96 @@ def test_unknown_or_ambiguous_protocol_rejected(patch):
     ("models.limit", {"backend": "b", "model": "m", "max_concurrency": 257}),
     ("runs.create", {"recipe": {"api_key": "do-not-pass-keys"}}),
     ("runs.create", {"recipe": {"run_id": RUN}}),
+    ("runs.live", {"run_id": RUN, "limit": 21}),
+    ("runs.supervise", {"run_ids": []}), ("runs.supervise", {"run_ids": RUN}),
+    ("runs.supervise", {"run_ids": [RUN, RUN]}), ("runs.supervise", {"run_ids": [RUN, "../other"]}),
+    ("runs.supervise", {"run_ids": [f"{i:032x}" for i in range(17)]}),
 ])
 def test_action_parameters_fail_before_dispatch(action, params):
     with pytest.raises(ValueError):
         validate_request(request(action, params))
+
+
+@pytest.mark.parametrize("action,params", [
+    ("runs.list", {}), ("runs.create", {"recipe": {"targets": ["sft"]}}),
+    ("runs.execute", {"run_id": "b" * 32}), ("runs.supervise", {"run_ids": [RUN, "b" * 32]}),
+    ("models.limit", {"backend": "shared", "model": "m", "max_concurrency": 2}),
+])
+def test_single_run_scope_rejects_sibling_and_workspace_actions(action, params):
+    with pytest.raises(ValueError, match="control_run_out_of_scope"):
+        validate_request(request(action, params), only_run=RUN)
+
+
+def test_delegated_monitor_reads_live_receipts_without_cross_run_cancellation(tmp_path):
+    output = tmp_path / "data/output"
+    sibling = "b" * 32
+    run, other = run_path(output, RUN), run_path(output, sibling)
+    run.mkdir(parents=True)
+    other.mkdir()
+    recipe = {"targets": ["sft"], "brief": "private-material"}
+    tool = {"kind": "knowledge_agent_tool_completed", "stage": "director", "tool": "lookup",
+            "result_sha256": digest("private-material")}
+    choice = {"kind": "lead_lessons", "route": "document_reading", "status": "selected",
+              "sources": [digest("lesson")], "review": "private-material"}
+    proposal = {"kind": "lead_lesson_proposed", "route": "document_reading", "proposal": digest("proposal")}
+    state = {"id": RUN, "status": "running", "attempt": 1, "recipe_hash": digest(recipe),
+             "stages": {"sft": {"status": "running", "done": 2, "total": 4}},
+             "events": [tool, choice, proposal, *[{"kind": "model_started", "role": "generation"}] * 5],
+             "production_lead": {"goal": {"objective": "private-material", "conversation": {
+                 "recent_failures": [{"id": "case-2", "reason": "unassessed"}]}}}}
+    atomic_json(run / "recipe.json", recipe)
+    atomic_json(run / "state.json", state)
+    atomic_json(other / "recipe.json", {})
+    atomic_json(other / "state.json", {**state, "id": sibling})
+    _, scoped = cli(request(), tmp_path, only_run=RUN)
+    assert set(scoped["data"]["mutations"]) == {"runs.execute", "runs.cancel"}
+    assert "runs.list" not in scoped["data"]["actions"]
+    _, rejected = cli(request("runs.cancel", {"run_id": sibling}), tmp_path, mutations=True, only_run=RUN)
+    assert rejected["error"]["code"] == "control_run_out_of_scope"
+    assert not (other / "cancel.json").exists()
+    journal = StreamJournal(run, stage="sft", role="generation", unit="case-3", run_attempt=1)
+    with FileLock(run / ".run.lock"):
+        journal({"type": "start"})
+        try:
+            journal({"type": "delta", "channel": "reasoning", "text": "private-material"})
+            ids = [sibling, "c" * 32, RUN]
+            result, report = cli(request("runs.supervise", {"run_ids": ids}), tmp_path)
+            assert result.returncode == 0 and "private-material" not in result.stdout
+            damaged, missing, active = report["data"]["items"]
+            assert damaged == {"run_id": sibling, "ok": False, "error": "recipe_changed_create_new_run"}
+            assert missing["error"] == "control_run_not_found" and not missing["ok"]
+            assert active["run_id"] == RUN and active["active"] and not active["cancellation_requested"]
+            assert active["last_tool_event"] == tool and active["stages"]["sft"]["done"] == 2
+            assert active["last_lesson_choice"]["sources"] == choice["sources"]
+            assert active["last_learning_update"] == proposal
+            assert active["production_lead"]["recent_failures"][0]["id"] == "case-2"
+            assert active["streams"][0]["request_id"] == journal.row["id"]
+            assert active["streams"][0]["status"] == "active"
+            _, cancelled = cli(request("runs.cancel", {"run_id": RUN}), tmp_path, mutations=True, only_run=RUN)
+            assert cancelled["data"]["cancellation_requested"]
+            _, report = cli(request("runs.supervise", {"run_ids": [RUN]}), tmp_path, only_run=RUN)
+            monitored, = report["data"]["items"]
+            assert monitored["cancellation_requested"] and monitored["active"] and monitored["status"] == "running"
+            assert not (other / "cancel.json").exists()
+        finally:
+            journal.interrupted()
+
+
+def test_live_stage_reports_only_complete_rows_and_excludes_drafts(tmp_path):
+    run = run_path(tmp_path / "data/output", RUN)
+    (run / "stage-results").mkdir(parents=True)
+    atomic_json(run / "state.json", {"id": RUN, "stages": {"sft": {"status": "running"}}})
+    item = {"id": "case-2", "status": "quarantined", "reason": "unassessed",
+            "qa_contract": {"learning_goal": "document_reading", "question": "private-material"},
+            "guided_review": {"stop": "unassessed", "attempts": ["private-material"]}}
+    path = run / "stage-results/.sft.live.jsonl"
+    path.write_bytes((json.dumps({"item_index": 1, "record": item}) + '\n{"item_index":2').encode())
+    result, reply = cli(request("runs.live", {"run_id": RUN, "stage": "sft"}), tmp_path, only_run=RUN)
+    assert result.returncode == 0 and "private-material" not in result.stdout
+    live = reply["data"]
+    assert not live["finalized"] and live["stages"][0]["partial_line"]
+    assert live["items"] == [{"id": "case-2", "status": "quarantined", "reason": "unassessed",
+                              "learning_goal": "document_reading", "review_stop": "unassessed"}]
 
 
 def test_capabilities_and_rejected_mutations_need_no_harness_or_credentials(tmp_path):

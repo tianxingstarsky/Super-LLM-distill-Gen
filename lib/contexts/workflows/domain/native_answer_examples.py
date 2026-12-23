@@ -197,6 +197,13 @@ def _project_examples(version, catalog, stage, goal, excerpt_only):
     return {"version": version, "profile": profile, "opening": catalog["opening"], "turns": turns}
 
 
+def extend_author_practice(task, example, closing):
+    """Extend only the disposable, route-specific author conversation."""
+    practice = task["native_answer_examples"]
+    turns = [*practice["turns"], *_example_messages(example, closing)]
+    return {**task, "native_answer_examples": {**practice, "turns": turns}}
+
+
 def _example_messages(pairs, closing):
     turns = []
     for question, answer in pairs:

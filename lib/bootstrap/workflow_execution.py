@@ -36,8 +36,10 @@ def production_lead(runtime):
 def workflow_execution(runtime) -> ExecuteWorkflowRun:
     """Build run execution with exclusive-session and frozen-recipe verification."""
     from lib.infrastructure.training_workflow import SUPPORTED_RECIPE_VERSIONS
+    from .lead_learning import collect_lead_lessons
 
     return ExecuteWorkflowRun(
         FilesystemRunSession(runtime, supported_recipe_versions=SUPPORTED_RECIPE_VERSIONS),
         GenerateDatasetBatch(CheckpointedBatchRuntime(runtime)),
+        after_delivery=lambda: collect_lead_lessons(runtime),
     )

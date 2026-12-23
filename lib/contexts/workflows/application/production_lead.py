@@ -4,6 +4,7 @@ from copy import deepcopy
 from lib.contexts.review.contracts import project_tool_ids, review_document
 
 from .edit_source_draft import EditSourceDraft
+from .lead_learning import consult_lead
 from .lead_coaching import (
     propose_lead_coaching as propose_lead_coaching, propose_reading_practice,
     source_goal_coaching as source_goal_coaching,
@@ -36,6 +37,8 @@ class LeadProduction:
         self.active = tuple(active)
         self.progress = deepcopy(self.committed)
         self.pending = None
+        self._teaching = {}
+        self._review_route = None
 
     def edit_source_draft(self, identity, messages, *, learning_goal, evidence, lookup=None, observe=None):
         """Keep this candidate's receipts in one conversation, separate from delivery reviews."""
@@ -76,13 +79,17 @@ class LeadProduction:
         if self.progress.conversation:
             from ..domain.goal_conversation import review_history_messages
             current = review_history_messages(prior_attempts)
-            available = self.port.history_capacity(client, role, [*prepared, *current], tools)
+            lesson = self._teaching.get(self._review_route, ([], None))[0]
+            available = self.port.history_capacity(client, role, [*prepared, *lesson, *current], tools)
+            if lesson and available is not None and available < 0:
+                lesson = []
+                available = self.port.history_capacity(client, role, [*prepared, *current], tools)
             goal = self.policy["goal"]
             reading = goal.get("reading_composition") or {}
             history = self.progress.conversation.messages(goal["conversation"], available=available,
                 reading_history=reading.get("case_history") == 1,
                 hide_grades=bool(reading.get("reference_editor", {}).get("independent_reading")))
-            return [*history, *current]
+            return [*deepcopy(lesson), *history, *current]
         return []
 
     def delivery(self, *, final=False):
@@ -147,6 +154,7 @@ class LeadProduction:
 
     def author_groups(self, stage, batch):
         """Review a route before its next edit, keeping independent assignments together in input order."""
+        self._prepare_teaching(stage, batch)
         editor = self.policy.get("goal", {}).get("source_editor", {})
         if (stage != "sft" or editor.get("ordered_feedback") != 1
                 or not can_review_early(self.recipe, stage, self.active)):
@@ -163,6 +171,29 @@ class LeadProduction:
                 routes.clear()
             routes.add(route)
         yield range(start, len(batch))
+
+    def _prepare_teaching(self, stage, batch):
+        # Planning precedes the workers. The lead sees user questions, not the
+        # draft, reference judgments, or the simulated user's next utterance.
+        self._teaching = {}
+        policy = self.policy.get("goal", {}).get("learning")
+        if stage not in {"sft", "multiturn"} or not policy or not policy["pool"]:
+            return
+        groups = {}
+        for unit in batch:
+            contract = unit.get("qa_contract") or {}
+            route = contract.get("learning_goal")
+            if route in policy["pool"] and contract.get("question"):
+                groups.setdefault(route, []).append(contract["question"])
+        for route, questions in groups.items():
+            receipt, lesson, example = consult_lead(policy, route, questions,
+                examples=stage in self.recipe.get("native_answer_example_stages", ()),
+                submit=self.port.select_lessons)
+            self.port.record_lessons(receipt)
+            self._teaching[route] = lesson, example
+
+    def author_example(self, route):
+        return self._teaching.get(route, ([], None))[1]
 
     def supervise(self, stage, rows, workers):
         """The director has already deduplicated a bounded group. Finish it before planning more."""
@@ -190,11 +221,14 @@ class LeadProduction:
         order = sorted(positions, key=lambda i: i not in conflicts)
         self.progress.window += 1
         self.pending = {"target": stage, "candidates": len(order), "arithmetic_alerts": len(conflicts)}
+        if len(order) == 1:
+            self._review_route = (rows[order[0]].get("qa_contract") or {}).get("learning_goal")
         try:
             reviewed = self.port.review(stage, (rows[i] for i in order),
                 {**self.progress.snapshot(), "pending": self.pending}, workers)
         finally:
             self.pending = None
+            self._review_route = None
         trial = self.progress.trial
         self.progress.trial = None
         for i, completed in zip(order, reviewed, strict=True):

@@ -51,7 +51,11 @@ def check_native_text(reasoning, answer, *, prompt, task_contract, source, recip
         leakage = []
         for field, text in channels:
             leakage.extend(native_instruction_leakage(text, prompt, field=field, **options))
-    delivery = task_surface_receipt({"prompt": prompt, "source": source},
+    task = {"prompt": prompt, "source": source}
+    goal = (recipe.get("production_lead") or {}).get("goal", {})
+    if goal.get("followup_excerpt_version") == 1 and task_contract.get("source_scope") == "learner_excerpt_only":
+        task["reading_excerpts"] = task_contract["visible_excerpts"]
+    delivery = task_surface_receipt(task,
         {"reasoning": reasoning, "answer": answer}, task_contract)
     return NativeTextChecks(surface, scope_evidence, leakage, delivery)
 

@@ -7,10 +7,13 @@ PROTOCOL = "dataforge.control"
 VERSION = 1
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_SUPERVISED_RUNS = 16
 ACTIONS = {
     "capabilities": set(),
     "runs.list": {"offset", "limit"},
     "runs.inspect": {"run_id"},
+    "runs.supervise": {"run_ids"},
+    "runs.live": {"run_id", "stage", "limit"},
     "runs.create": {"recipe"},
     "runs.execute": {"run_id"},
     "runs.cancel": {"run_id"},
@@ -23,6 +26,8 @@ ACTIONS = {
     "models.status": {"backend", "model"},
     "models.limit": {"backend", "model", "max_concurrency", "request_queue_timeout_seconds"},
 }
+SINGLE_RUN_ACTIONS = frozenset({"capabilities", "runs.supervise"} |
+                               {action for action, fields in ACTIONS.items() if "run_id" in fields})
 MUTATIONS = frozenset({"runs.create", "runs.execute", "runs.cancel", "models.limit"})
 RECIPE_FIELDS = frozenset({
     "sources", "brief", "targets", "name", "backend", "model", "judge_backend", "judge_model",
@@ -41,7 +46,13 @@ def integer(value, *, minimum=0, maximum=2**63 - 1):
     return value
 
 
-def validate_request(value):
+def _run_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value):
+        raise ValueError("invalid_control_run_id")
+    return value
+
+
+def validate_request(value, *, only_run=None):
     if (not isinstance(value, dict) or set(value) != {"protocol", "version", "request_id", "action", "params"}
             or value["protocol"] != PROTOCOL or type(value["version"]) is not int or value["version"] != VERSION):
         raise ValueError("unsupported_control_protocol")
@@ -52,9 +63,18 @@ def validate_request(value):
         raise ValueError("unknown_control_action")
     if not isinstance(params, dict) or set(params) - ACTIONS[action]:
         raise ValueError("invalid_control_parameters")
-    if action.startswith("runs.") and action not in {"runs.list", "runs.create"}:
-        if not isinstance(params.get("run_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", params["run_id"]):
-            raise ValueError("invalid_control_run_id")
+    if "run_id" in ACTIONS[action]:
+        _run_id(params.get("run_id"))
+    if action == "runs.supervise":
+        ids = params.get("run_ids")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SUPERVISED_RUNS
+                or len({_run_id(run_id) for run_id in ids}) != len(ids)):
+            raise ValueError("invalid_control_run_ids")
+    if only_run is not None:
+        _run_id(only_run)
+        if (action not in SINGLE_RUN_ACTIONS or params.get("run_id", only_run) != only_run
+                or params.get("run_ids", [only_run]) != [only_run]):
+            raise ValueError("control_run_out_of_scope")
     for key in ("backend", "model", "request_id", "target", "stage"):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()
                               or "\x00" in params[key] or len(params[key]) > 256):
@@ -64,7 +84,8 @@ def validate_request(value):
     for key in ("offset", "limit", "limit_bytes"):
         if key in params:
             integer(params[key], minimum=1 if key != "offset" else 0,
-                    maximum=100 if key == "limit" else 65536 if key == "limit_bytes" else 2**63 - 1)
+                    maximum={"limit": 20 if action == "runs.live" else 100,
+                             "limit_bytes": 65536}.get(key, 2**63 - 1))
     if action == "runs.create":
         recipe = params.get("recipe")
         if not isinstance(recipe, dict) or not recipe or set(recipe) - RECIPE_FIELDS:

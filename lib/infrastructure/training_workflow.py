@@ -893,6 +893,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching,
                        teacher_python=teacher_python, source_editor=source_editor,
                        reading_composition=reading_composition, reading_author_trial=reading_author_trial)
+    if objective and goal_coaching is None and reading_author_trial is None:
+        from lib.bootstrap.lead_learning import freeze_lead_learning
+        freeze_lead_learning(recipe, path.parent.parent)
     freeze_reading_library(recipe, path)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),

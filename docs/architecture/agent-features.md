@@ -1,5 +1,11 @@
 # Agent 功能与维护入口
 
+## 单轮与多轮怎么复用校订
+
+新建带来源的 `/goal` 时，领导可以自行选择历史经验，单轮和多轮仍可分别或一起生成。选择工具在 `lib/prompts/lead_learning.py`，决定与回执在 `workflows/application/lead_learning.py`，工作区存储在 `workflows/infrastructure/lead_lessons.py`，接入点是 `lib/bootstrap/lead_learning.py`。参见[领导按需带教](../../lib/contexts/workflows/application/README.md#领导按需带教)。
+
+外部监督者可用[运行控制协议](../external-control.md)按运行分派工作。模型与人工可以有不同的核查意见。保留提交者、工作单元和原稿摘要，回到原始材料核查分歧后再提交校订。只读观察不会改变放行状态。
+
 ## 阅读问答怎样决定入库
 
 阅读主编的逻辑检索沿用工作流的 `source_goal_coaching` 和 ReasoningBank。复盘输入、试用及隔离对照见[按题回忆阅读经验](../../lib/contexts/workflows/application/README.md#让主编按题回忆阅读经验)。检索入口由 `lib/bootstrap/review_evolution.py` 绑定，只在读者独立判断后提供可能相关的核查角度，采用、改稿和入库由主编调用原工具完成。

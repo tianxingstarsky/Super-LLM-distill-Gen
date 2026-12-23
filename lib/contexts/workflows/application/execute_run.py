@@ -7,9 +7,10 @@ from ..domain.execution import WorkflowCancelled
 
 
 class ExecuteWorkflowRun:
-    def __init__(self, session: RunSessionPort, batch: GenerateDatasetBatch):
+    def __init__(self, session: RunSessionPort, batch: GenerateDatasetBatch, *, after_delivery=None):
         self._session = session
         self._batch = batch
+        self._after_delivery = after_delivery
 
     def execute(self, *, resume: bool = False) -> dict:
         with self._session.exclusive():
@@ -24,11 +25,17 @@ class ExecuteWorkflowRun:
                 if route == "repair":
                     return self._session.run_repair()
                 if route == "production":
-                    return self._session.run_production()
-                self._session.complete(self._batch.execute())
+                    result = self._session.run_production()
+                else:
+                    self._session.complete(self._batch.execute())
+                    result = self._session.result()
             except WorkflowCancelled:
                 self._session.record_cancellation()
             except Exception as error:
                 # Adapters classify and redact provider errors before storage.
                 self._session.record_failure(error)
+            else:
+                if self._after_delivery:
+                    self._after_delivery()
+                return result
             return self._session.result()

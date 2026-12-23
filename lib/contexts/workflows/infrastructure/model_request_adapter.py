@@ -254,6 +254,11 @@ class CheckpointedModelRequest:
             stage = request.prompt_stage or runtime.stage
             author = goal.get("author") if stage in {"sft", "multiturn"} else None
             coaching = goal.get("conversation", {}).get("coaching", {})
+            if goal.get("learning") and (practice := data.get("native_answer_examples")):
+                lead = getattr(runtime, "production_lead", None)
+                if lead and (example := lead.author_example(practice["profile"])):
+                    from ..domain.native_answer_examples import extend_author_practice
+                    data = extend_author_practice(data, example, runtime.recipe["native_answer_examples"]["closing"])
             question_only = (stage == "sft" and coaching.get("author_input") == "question_only"
                              and not runtime.recipe.get("open_qa")
                              and (runtime.recipe.get("qa_director") or {}).get("answer_rules") == DEFAULT_ANSWER_RULES)

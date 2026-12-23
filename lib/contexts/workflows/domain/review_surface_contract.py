@@ -12,6 +12,11 @@ def observable_surface_defects(context, candidate, phase):
         return []
     visible, current = "\n".join(users), users[-1]
     article = bool(_VISIBLE_ARTICLE_BLOCK.search(current) or _READING_REQUEST.search(current))
+    # A follow-up may refer to an authenticated excerpt from the opening.
+    # A previous assistant claim or private source is never a reader's excerpt.
+    if not article and len(users) > 1:
+        article = any(excerpt and excerpt in turn for excerpt in context.get("reading_excerpts", ())
+                      for turn in users[:-1])
     defects = []
     if not article:
         pattern = re.compile(r"(?:资料|材料|原文|文档)(?:也|还)?(?:明确|直接)(?:说|说明|支持|表明|规定)")

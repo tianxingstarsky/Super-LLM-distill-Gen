@@ -8,8 +8,8 @@ import uuid
 
 from filelock import FileLock
 
-from lib.domain.control_protocol import ACTIONS, MUTATIONS, PROTOCOL, VERSION
-from lib.infrastructure.training_workflow import atomic_json, digest, read_json, run_path
+from lib.domain.control_protocol import ACTIONS, MAX_SUPERVISED_RUNS, MUTATIONS, PROTOCOL, VERSION
+from lib.infrastructure.workflow_store import atomic_json, digest, read_json, run_path
 
 
 def public_state(state):
@@ -22,6 +22,61 @@ def public_state(state):
         result["source_library"] = {key: library[key] for key in ("parts", "text_chars", "cached_sources") if key in library}
     result["events"] = state.get("events", [])[-5:]
     return result
+
+
+def _fields(record, *keys):
+    return {key: record[key] for key in keys if key in record}
+
+
+def _progress(state):
+    """Keep control metadata separate from source material, drafts and private agent history."""
+    stages = {name: _fields(stage, "status", "done", "total", "outputs", "eligible", "quarantined",
+                            "batches_done", "batches_total", "error")
+              for name, stage in state["stages"].items() if stage.get("status") != "pending"}
+    events = state.get("events", [])
+    recent = [_fields(event, "at", "stage", "kind", "role", "tool", "result_sha256", "unit_id",
+                      "position", "queued", "cooldown_seconds", "error", "issue", "pending_rules",
+                      "pending_claims", "target", "round", "batch", "learning_goal")
+              for event in events[-5:]]
+    summary = {**_fields(state, "name", "attempt", "targets", "updated_at", "recipe_hash", "error"),
+               "status": state["status"], "stages": stages, "events": recent,
+               "usage": {role: _fields(usage, "calls", "prompt_tokens", "completion_tokens")
+                         for role, usage in state.get("usage", {}).items()}}
+    if tool := next((event for event in reversed(events) if event.get("tool")), None):
+        summary["last_tool_event"] = _fields(tool, "at", "stage", "kind", "role", "tool", "result_sha256",
+                                             "issue", "pending_rules", "pending_claims")
+    # Selection and learning are different events. Keep both visible after
+    # packaging, without forwarding the examples or the lead's private notes.
+    for event in reversed(events):
+        kind = event.get("kind")
+        if kind == "lead_lessons" and "last_lesson_choice" not in summary:
+            summary["last_lesson_choice"] = _fields(event, "at", "stage", "route", "request", "status",
+                                                     "sources", "example")
+        elif kind in {"lead_lesson_proposed", "lead_learning_deferred"} and "last_learning_update" not in summary:
+            summary["last_learning_update"] = _fields(event, "at", "kind", "route", "proposal", "source", "reason")
+    if knowledge := state.get("qa_director", {}).get("knowledge_context"):
+        summary["knowledge_context"] = _fields(knowledge, "mode", "session_id", "knowledge_id", "tool_calls",
+                                                "last_tool", "retained_messages")
+    if production := state.get("production"):
+        summary["production"] = _fields(production, "round", "attempted", "goals", "status", "stop_reason")
+    if lead := state.get("production_lead"):
+        goal = lead.get("goal", {})
+        summary["production_lead"] = {**_fields(lead, "window", "targets"),
+                                      **_fields(goal, "remaining", "actions", "source_progress"),
+                                      **_fields(goal.get("conversation", {}), "recent_failures")}
+    return summary
+
+
+def _live_row(row):
+    """Never pass the raw stage row through this pre-publication view."""
+    summary = _fields(row, "id", "source_id", "parent_id", "family_id", "status", "reason")
+    if contract := row.get("qa_contract"):
+        summary.update(_fields(contract, "qa_type", "learning_goal"))
+    if review := row.get("review_repair") or row.get("package_review"):
+        summary["review"] = _fields(review, "status", "review_status", "grade", "candidate_sha256")
+    if audit := row.get("guided_review"):
+        summary["review_stop"] = audit.get("stop")
+    return summary
 
 
 def read_events(output, run_id, *, offset=0, limit=50):
@@ -70,6 +125,33 @@ def read_events(output, run_id, *, offset=0, limit=50):
 class WorkflowControl:
     def __init__(self, workflows, backends, output):
         self.workflows, self.backends, self.output = workflows, backends, Path(output)
+
+    def _supervise(self, run_id):
+        """A missing workflow or a damaged preview must not hide the other assignments."""
+        app = self.workflows
+        item = {"run_id": run_id, "ok": False}
+        run = run_path(self.output, run_id)
+        try:
+            state = app.state(run_id)
+            if state["id"] != run_id:
+                return {**item, "error": "control_run_id_mismatch"}
+            if state["recipe_hash"] != digest(app.recipe(run_id)):
+                return {**item, "error": "recipe_changed_create_new_run"}
+            item.update(_progress(state), active=app.is_active(run_id),
+                        cancellation_requested=(run / "cancel.json").exists(), ok=True)
+        except FileNotFoundError:
+            return {**item, "error": "control_run_incomplete" if run.exists() else "control_run_not_found"}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {**item, "error": "control_run_unreadable"}
+        try:
+            streams = app.read_streams(run_id)
+            item["streams"] = [{"request_id": stream["id"],
+                                **_fields(stream, "stage", "unit", "role", "status", "run_attempt",
+                                          "updated_at", "text_chars", "reasoning_chars", "delta_version")}
+                               for stream in streams[:3]]
+        except (OSError, ValueError):
+            item["stream_error"] = "control_streams_unavailable"
+        return item
 
     def _create(self, request):
         """Retry a confirmed create; never repeat an ambiguous interrupted create."""
@@ -121,7 +203,15 @@ class WorkflowControl:
             return {"protocol": PROTOCOL, "version": VERSION, "actions": sorted(ACTIONS),
                     "mutations": sorted(MUTATIONS), "execution": "foreground_checkpointed",
                     "events_cursor": "utf8_byte_offset", "max_page_items": 100,
+                    "max_supervised_runs": MAX_SUPERVISED_RUNS, "max_live_items": 20,
                     "model_admission": "shared_across_runs_nodes_and_roles"}
+        if action == "runs.supervise":
+            return {"items": [self._supervise(run_id) for run_id in params["run_ids"]]}
+        if action == "runs.live":
+            live = app.live_artifacts(**params)
+            return {"run_id": params["run_id"], **_fields(live, "updated_at", "selected_stage", "source_kind",
+                                                         "stages", "finalized"),
+                    "items": [_live_row(row) for row in live["rows"]]}
         if action == "runs.create":
             return self._create(request)
         if action == "runs.list":

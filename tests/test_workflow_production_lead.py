@@ -565,6 +565,54 @@ def test_manual_correction_teaches_the_next_author_without_teaching_the_user(tmp
     assert "author_examples" not in runtime.recipe["production_lead"]["goal"]["conversation"]["coaching"]
 
 
+def test_goal_lead_selects_a_delivered_correction_before_writing_and_may_abstain(tmp_path, monkeypatch):
+    import shutil
+    from lib.bootstrap.lead_learning import learn_from_delivery
+    from lib.contexts.workflows.infrastructure.production_lead import CheckpointedLeadReviews
+
+    runtime, *_ = _run_source_dialogue(tmp_path, False)
+    corrected = [{"role": m["role"], "content": m["content"]}
+                 for m in records(runtime.path, "multiturn")[0]["messages"] if m["role"] != "system"]
+    corrected[-1]["content"] = "断电是检查的前提，先断电再检查。"
+    learn_from_delivery(runtime, lambda _: "旧稿漏掉前提。", corrected_messages=corrected)
+    assert not runtime.recipe["production_lead"]["goal"]["learning"]["pool"]
+    choices = []
+    reviews = []
+    original = Workshop.chat
+
+    def review(self, messages, **kwargs):
+        if (task_payload(messages) or {}).get("assessment") == "guided_review":
+            reviews.append(messages)
+        return original(self, messages, **kwargs)
+
+    def choose(self, key, messages, tools, **kwargs):
+        choices.append(messages)
+        assert self.runtime.stage == "review" and tools[0]["function"]["name"] == "select_lessons"
+        assert "旧稿漏掉前提。" in str(messages) and "操作卡怎么写" in str(messages)
+        decision = dict(sources=[1], example=1, review="核对先后关系。", reason="本题也有顺序")
+        if abstain:
+            decision = dict(sources=[], example=0, review="", reason="无须带教")
+        return {"assistant": {"tool_calls": [{"function": {"name": "select_lessons",
+            "arguments": json.dumps(decision)}}]}}
+
+    monkeypatch.setattr(Workshop, "chat", review)
+    monkeypatch.setattr(CheckpointedLeadReviews, "_lead_tool_turn", choose)
+    for abstain in (False, True):
+        reviews.clear()
+        choices.clear()
+        # Replay the same question in independent histories, sharing only the lesson pool.
+        folder = tmp_path / str(abstain)
+        shutil.copytree(tmp_path / "out" / "lead-lessons", folder / "out" / "lead-lessons")
+        new, writer, user_threads, _ = _run_source_dialogue(folder, False, native_answer_examples=True)
+        assert choices
+        assert ("核对先后关系。" in str(reviews)) == (not abstain)
+        for request in (writer.drafts[0], writer.drafts[-1]):
+            assert (corrected[-1]["content"] in str(request)) == (not abstain)
+            assert "核对先后关系。" not in str(request) and "旧稿漏掉前提。" not in str(request)
+        public = str([user_threads, records(new.path, "multiturn")[0]["messages"]])
+        assert corrected[-1]["content"] not in public and "核对先后关系。" not in public
+
+
 def test_teacher_reads_output_and_repairs_both_channels_before_the_only_review(tmp_path, monkeypatch):
     from copy import deepcopy
     from lib.contexts.review.contracts import goal_example
@@ -1499,6 +1547,8 @@ def test_cited_reading_drafts_from_public_text_and_delivers_only_the_expanded_pa
             if len(turns) == 2:
                 retry = json.loads(messages[-1]["content"])
                 assert retry["issue"] == issue and "<q>" in retry["message"]
+                if issue == "reading_missing_anchor":
+                    assert retry["marker"] == bad_ref
             args = {"reasoning": "我先抓住单位。" + (bad_ref if len(turns) == 1 else "<q>每卷五米。</q>"),
                     "answer": "初稿十米。"}
         elif writer == "adaptive" and len(turns) == 4:

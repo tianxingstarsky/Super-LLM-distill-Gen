@@ -14,7 +14,7 @@ import re
 import sys
 
 from lib.domain.control_protocol import (MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MUTATIONS,
-                                         PROTOCOL, VERSION, validate_request)
+                                         PROTOCOL, SINGLE_RUN_ACTIONS, VERSION, validate_request)
 
 
 def response(request, *, data=None, error=None):
@@ -35,6 +35,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="DataForge external control protocol v1")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--workspace", default="default")
+    parser.add_argument("--only-run", help="Restrict this invocation to one delegated workflow run ID")
     parser.add_argument("--allow-mutations", action="store_true")
     args = parser.parse_args(argv)
     request = None
@@ -45,7 +46,7 @@ def main(argv=None):
         # Retain a valid correlation ID even when parameter validation fails.
         # response() independently rejects unsafe or oversized identifiers.
         request = json.loads(raw.decode("utf-8"))
-        validate_request(request)
+        validate_request(request, only_run=args.only_run)
         if request["action"] in MUTATIONS and not args.allow_mutations:
             raise ValueError("control_mutations_disabled")
         # Keep old pipeline progress and provider diagnostics off the protocol
@@ -59,7 +60,11 @@ def main(argv=None):
             output = workspace_application(root).output(args.workspace)
             controller = WorkflowControl(workflow_application(root, output), backend_application(root), output)
             data = controller.handle(request)
-            if request["action"] != "capabilities":
+            if request["action"] == "capabilities":
+                if args.only_run is not None:
+                    data.update(scope="single_run", actions=sorted(SINGLE_RUN_ACTIONS),
+                                max_supervised_runs=1, mutations=sorted(MUTATIONS & SINGLE_RUN_ACTIONS))
+            else:
                 from lib.infrastructure.export_credentials import ExportCredentialGuard
                 ExportCredentialGuard.from_root(root).check_value(data)
         payload, code = response(request, data=data), 0

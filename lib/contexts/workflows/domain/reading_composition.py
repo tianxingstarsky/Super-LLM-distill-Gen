@@ -96,6 +96,14 @@ def reading_tool(*, drafting, indexed=False, author_version=None, tool_text=None
         "strict": True, "parameters": strict_tool_schema({"type": "object", "properties": fields})}}
 
 
+class MissingReadingQuote(ValueError):
+    """Keep the failed selection available to its author without guessing a replacement."""
+
+    def __init__(self, phrase):
+        super().__init__("reading_missing_anchor")
+        self.marker = f"<q>{phrase}</q>"
+
+
 class ReadingQuoteConflict(ValueError):
     """An inline quote has multiple locations. Only the author can select one."""
 
@@ -157,7 +165,7 @@ def _locate(passage, anchor, *, catalog=None):
         raise ValueError("reading_empty_anchor")
     left = passage.find(start)
     if left < 0:
-        raise ValueError("reading_missing_anchor")
+        raise MissingReadingQuote(start)
     if passage.find(start, left + 1) >= 0:
         if catalog is not None:
             raise ReadingQuoteConflict(f"<q>{start}</q>", _quote_alternatives(passage, catalog, start))

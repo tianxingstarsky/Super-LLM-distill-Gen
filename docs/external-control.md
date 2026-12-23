@@ -19,6 +19,8 @@ Unknown protocol versions, actions, parameter names, malformed run ids and inval
 | `capabilities` | Supported actions, protocol and pagination semantics |
 | `runs.list` | Compact persisted workflow history; offset and limit |
 | `runs.inspect` | State, stages, usage, active execution and node model bindings |
+| `runs.supervise` | Read progress, recent tool events, request IDs and cancellation intent for 1–16 distinct run IDs |
+| `runs.live` | Recent sample IDs and review status for one run before packaging, optionally filtered by stage |
 | `runs.create` | Freeze a validated recipe without executing it |
 | `runs.execute` | Resume a frozen run in the foreground; existing workflow locks and checkpoints apply |
 | `runs.cancel` | Request cooperative cancellation without claiming the worker has already stopped |
@@ -32,6 +34,32 @@ Unknown protocol versions, actions, parameter names, malformed run ids and inval
 | `models.limit` | Persist a validated shared model scheduling limit |
 
 Mutation actions require the operator's `--allow-mutations` flag. This is separate from the adapter's own permission configuration. No action approves a gate, writes a credential, evaluates shell commands, edits a frozen recipe, or bypasses export validation.
+
+## Delegating one workflow per supervisor
+
+The parent selects existing IDs from `runs.list` or creates each workflow with its own `runs.create` request ID. A work unit is one complete workflow identified by its workspace and `run_id`. Its stages share the same recipe, checkpoint history and execution lock. To check several units, send the following request with your own IDs.
+
+```json
+{"protocol":"dataforge.control","version":1,"request_id":"parent-1","action":"runs.supervise","params":{"run_ids":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+```
+
+`data.items` follows the input order. Check each item's `ok` before reading its `status`. A missing run or changed recipe has its own error. A failed workflow can have `ok: true` when the controller successfully read its failure. The state, execution lock, cancel marker and stream previews are sampled separately. A new attempt can start between reads.
+
+Give each child its workspace, one run ID and the corresponding `recipe_hash`. Invoke `python -m lib.control --workspace default --only-run aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` for each request from that child. For example, send each of these JSON documents in a separate invocation.
+
+```jsonl
+{"protocol":"dataforge.control","version":1,"request_id":"child-1","action":"runs.supervise","params":{"run_ids":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}}
+{"protocol":"dataforge.control","version":1,"request_id":"child-2","action":"runs.live","params":{"run_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"sft","limit":3}}
+```
+
+- Compare `attempt`, `updated_at`, stage counts and `production.goals` across polls. For document and knowledge tasks, check `knowledge_context` and `production_lead` when recorded. The latter can identify recent failures by sample ID.
+- `events` covers up to five recent state events. `last_tool_event` searches the retained event window for the most recent tool, even if later model events displaced it from the last five. Each supervisor keeps its own `runs.events` cursor. The first three stream summaries identify the stage and request for `runs.stream_delta`. Use `runs.streams` for additional requests. A `stream_error` means the preview could not be read.
+- `runs.live` returns up to 20 recent sample summaries, default 3. Omit `stage` to let the workflow select a stage with records. The stage counters cover scanned complete lines. Check `indexing`, `partial_line` and `oversized` before interpreting coverage. These rows have `finalized: false`. Use `runs.quality` and `runs.preview` to check a packaged delivery.
+- The parent can keep children read-only and handle interventions centrally. With explicit `--allow-mutations`, the scoped command permits only `runs.cancel` and `runs.execute` for that run. Recheck the ID, recipe, attempt and lock before intervening. A cancellation request may coexist with `active: true`. Wait for the worker to stop and confirm its status. For an authorized restart, `runs.execute` clears the prior cancellation marker when starting a new attempt and may incur model charges. A completed or `needs_attention` run keeps its existing delivery.
+
+`--only-run` rejects sibling IDs, workspace listing, creation and model settings with `control_run_out_of_scope`. It guards one invocation against targeting mistakes. The parent owns assignments and should prevent two supervisors from issuing conflicting commands. A caller with independent shell access can start another invocation without the flag.
+
+`last_lesson_choice` reports the latest selection or abstention in the retained events. Compare request digests before counting decisions. A follow-up can reuse the same selection. `last_learning_update` identifies a new proposal or a deferred update. A proposal is unverified and cannot change a running workflow. Neither field includes the examples or review notes. Use `runs.events` to inspect earlier decisions.
 
 ## Creation and execution
 

@@ -94,9 +94,19 @@ lesson = source_goal_coaching(recipe, trial, reviewer_excerpt, author_note=autho
 
 `compose_reading` 可在同一作者的独立会话中定稿。V3 保留原读者消息，只带入实际取得证据的那次助手请求及配对工具响应，完整取证过程单独留存。`propose_lead_coaching` 支持按已提交的阅读记录匿名比较各稿，返回待验证的经验。
 
+### 领导按需带教
+
+带资料的 `/goal` 在创建时为阅读和知识应用分别冻结工作区最近的候选，每条路线最多六个来源。同一来源有更新时取最近一版，旧版仍可追溯。无候选时不请求模型。使用显式 `goal_coaching`、阅读试验或设置 `DATAFORGE_LEAD_LEARNING=0` 可以隔离自动读写，适合历史重放与对照。
+
+问答指导员给出问题后，`LeadProduction.author_groups` 在并发写作前按批次和路线调用 `select_lessons`。领导依据用户问题决定采用哪些方法、能否合并、是否值得用一份校订对话教作者，也可以全部放弃。同一批问题和相同请求可以复用检查点。核查角度只进入主审历史，独立读题时看不到本次稿件。作者开启内置原生示范时可收到所选的公开问答。模拟用户和训练消息不接收带教上下文。
+
+普通与生产批次交付后，从已验证的 SFT 和多轮记录提取领导明确提出的新建议，按路线去重，每批每路最多四条。没有建议就不新增。人工或另一模型完成校订时，调用 `lib.bootstrap.lead_learning.learn_from_delivery(runtime, reflect, corrected_messages=messages, audit_feedback=note)`。传入原运行和只含用户、助手正文的完整校订对话，`reflect` 接收带原始工具往来的复盘消息并返回领导意见。复盘经交付收据和原用户消息核对后自动登记，不用人工选句。低层纯函数 `propose_lead_coaching` 只产生提案。
+
+选取、提案和合格交付分别记账。查看运行的 `lead-learning/` 和事件 `lead_lessons`、`lead_lesson_proposed`、`lead_learning_deferred`。工具不可用、放弃或选择无效均不采用。工作区的 `lead-lessons/` 保存候选和来源摘要，新建议仅供后续新任务判断，当前任务和已冻结的配方不热更新。这是上下文学习，模型权重保持不变。
+
 ### 让主编按题回忆阅读经验
 
-在阅读复盘后挑选可迁移的原句。用 `source_goal_coaching(recipe, trial, excerpt, reading_logic=True)` 生成候选带教版本，再作为新批次的 `goal_coaching`。以 `logic_sources` 指向的回合只进入本版本的检索池，其余回合作为常驻带教。原始谈话、失败的解释和后续更正都应存档，只选择已经对照证据的经验试用。后续复盘继承检索池，追加的普通带教不会自动进入池中。
+需要复现特定的阅读逻辑检索试验时，可用 `source_goal_coaching(recipe, trial, excerpt, reading_logic=True)` 生成候选带教版本，再作为新批次的 `goal_coaching`。以 `logic_sources` 指向的回合只进入本版本的检索池，其余回合作为常驻带教。后续复盘继承检索池，追加的普通带教不会自动进入池中。
 
 分级 `/goal +cite` 的主编在打开稿件前以本题的独立判断查询。使用本机 FastEmbed 与上游 ReasoningBank 的相似度检索，最多带回两条原句。主编仍可查本题原文、验算和保留已有推导。检索相似度不能用作录用分数。模型未就绪时检查 `logic_memory.status` 与本机向量模型缓存。对比时用同一批未学习过的原稿检查误收、误改与实际调用量，再决定是否采用这版经验。
 

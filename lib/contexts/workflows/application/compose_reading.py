@@ -5,7 +5,8 @@ import json
 from ..domain.dialogue import dialogue_digest
 from ..domain.knowledge_reasoning_editor import read_edit_tool
 from ..domain.reading_composition import (
-    ReadingPhraseError, ReadingQuoteConflict, UnmarkedReadingDraft, compose_passages, index_passage, reading_tool,
+    MissingReadingQuote, ReadingPhraseError, ReadingQuoteConflict, UnmarkedReadingDraft, compose_passages,
+    index_passage, reading_tool,
     render_passages,
 )
 from ..domain.reading_draft import draft_changes, draft_fragments, edit_fragments, join_fragments, visible_fragments
@@ -243,6 +244,8 @@ def compose_reading(port, identity, task, guidance, passage, policy, *, question
                 feedback.update(marker=error.marker, sentence=error.sentence, original=error.original)
             if isinstance(error, ReadingQuoteConflict) and policy.get("evidence_context") == 1:
                 feedback.update(marker=error.marker, alternatives=error.alternatives)
+            if isinstance(error, MissingReadingQuote) and policy.get("quote_location_feedback") == 1:
+                feedback["marker"] = error.marker
             if editing and editor["version"] >= 2 and isinstance(error, UnmarkedReadingDraft):
                 # Both channels were written successfully. Keep them as working text only.
                 parts = proposed if verify_changes else draft_fragments(error.notes)

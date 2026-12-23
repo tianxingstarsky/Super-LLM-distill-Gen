@@ -71,6 +71,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 # The director owns the opening. Its question model can now
                 # speak from the actual conversation rather than another plan.
                 policy["goal"]["sft_followup_version"] = 1
+                policy["goal"]["followup_excerpt_version"] = 1
         if reading_composition:
             if (not policy["goal"].get("source_learning") or "sft" not in recipe["targets"]
                     or recipe["qa_director"]["learning_goal"] not in {"mixed", "document_reading"}):
@@ -84,6 +85,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "tool_text": dict(READING_TOOL_TEXT_V2), "inline_quotes": 1, "quote_version": 2,
                                       "evidence_context": 1,
                                       "draft_lookup_chars": 4096,
+                                      "quote_location_feedback": 1,
                                       "evidence_receipt": 1, "quote_retry": READING_QUOTE_RETRY_V1, "serial_drafts": 1,
                                       "tool_choice": choice,
                                       "resubmit": READING_RESUBMIT_V6, "draft_feedback": READING_EVIDENCE_FEEDBACK_V4,
@@ -219,6 +221,28 @@ class CheckpointedLeadReviews:
                                         messages, tools, required=True)
         finally:
             self.runtime.stage = previous
+
+    def select_lessons(self, messages, tools):
+        previous = self.runtime.stage
+        try:
+            self.runtime.stage = "review"
+            # The transport already keys on the bound reviewer, messages and
+            # tools. A follow-up on the same plan can reuse the first receipt.
+            return self._lead_tool_turn(["production_lead", "select_lessons_v1", digest(messages)],
+                                        messages, tools, required=True)
+        except ValueError as exc:
+            if str(exc) not in {"model_strict_tools_unsupported", "model_tools_unsupported",
+                                "model_strict_tools_endpoint_unsupported"}:
+                raise
+            return None
+        finally:
+            self.runtime.stage = previous
+
+    def record_lessons(self, receipt):
+        from lib.infrastructure.workflow_store import atomic_json
+        atomic_json(self.runtime.path / "lead-learning" / (receipt["request"] + ".json"), receipt)
+        self.runtime.event("lead_lessons", route=receipt["route"], request=receipt["request"],
+                           status=receipt["status"], sources=receipt["sources"], example=receipt.get("example"))
 
     def source_edit_turn(self, identity, messages, tools):
         version = self.runtime.recipe["production_lead"]["goal"]["source_editor"]["version"]

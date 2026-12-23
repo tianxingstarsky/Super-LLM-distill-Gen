@@ -200,6 +200,27 @@ def test_translation_reading_and_quoted_wording_are_not_source_leakage(user):
     assert observable_surface_defects({"prompt": [{"role": "user", "content": user}]}, body, "final") == []
 
 
+def test_followup_keeps_an_excerpt_only_when_the_user_actually_saw_it():
+    from lib.contexts.workflows.domain.native_text_checks import check_native_text
+
+    excerpt = "The solver requires two attributes."
+    prompt = [{"role": "user", "content": f"资料：\n{excerpt}\n用户消息：\n说说条件"},
+              {"role": "assistant", "content": "需要两项属性。"},
+              {"role": "user", "content": "介绍里怎么说？"}]
+    contract = dict(source_scope="learner_excerpt_only", visible_excerpts=[excerpt], answer_language="zh")
+
+    def issues(version):
+        checks = check_native_text("要说明属性数量。", "原文直接支持两项属性。", prompt=prompt, task_contract=contract,
+            source={"text": excerpt}, recipe={"production_lead": {"goal": {"followup_excerpt_version": version}}},
+            qa_contract={}, public_positions=[], environment_version=1)
+        return [d["issue"] for d in checks.delivery["defects"]]
+
+    assert issues(0) == ["hidden_source_narration"]
+    assert not issues(1)
+    prompt[0]["role"] = "assistant"
+    assert issues(1) == ["hidden_source_narration"]
+
+
 def test_policy_is_opt_in_and_legacy_config_unchanged():
     old = {"version": 6, "rules": RULES}
     assert validate_reasoning_checklist(old) == old
