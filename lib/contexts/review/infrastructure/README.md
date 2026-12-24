@@ -1,5 +1,7 @@
 # 审核持久化
 
+主审和交付检查复用各自的提交结构。已支持工具的回合继续使用原生工具。纯 JSON 评审遇到支持 `json_schema` 的本机 Strata 时直接传递此次候选的字段定义与引用范围，避免把同一结构重复放进提示词。服务端的格式能力不代替审核域的完整性与证据校验。
+
 纯文本 JSON 接口有时将单轮回答的 `checks` 数组展开为一个对象。仅在交付检查确认只有一轮时，`request_json_review` 将该对象装回列表，在审查观察记录中保留原始提交。逐轮引用、结论和证据仍由 `inspect_delivery` 校验，多轮遗漏仍会进入待处理。
 
 `advisory_review` 将新建的分级阅读 SFT 交给 `reading_editor.request_reading_decision`。复用模型队列、工具调用与检查点。工具不可用时保留未决状态，可查 `reading_editor_tools_required`。核查实发的 `tool_calls[].function.name` 和对应回执，菜单第一项不代表所选动作。

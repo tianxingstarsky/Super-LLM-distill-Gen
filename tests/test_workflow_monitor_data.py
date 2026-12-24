@@ -143,6 +143,36 @@ def test_invalid_image_references_cannot_be_read_or_used_as_a_preview(workflow, 
     assert page["record"] == record and page["image_previews"] == [None]
 
 
+@pytest.mark.parametrize("format_name,channel", [("json_schema", "text"), ("json_object", "reasoning")])
+def test_structured_wait_is_metadata_until_the_first_real_delta(workflow, format_name, channel):
+    from lib.presentation.streamlit.workflow_stream_view import stream_spec
+
+    app, run = workflow
+    writer = StreamJournal(run, stage="sft", role="generation", unit="draft", run_attempt=1)
+    writer({"type": "start"})
+    request_id = writer.row["id"]
+    with FileLock(run / ".run.lock"):
+        writer({"type": "structured_buffering", "format": "unknown"})
+        assert "structured_buffering" not in streams(app, run.name)[0]
+        writer({"type": "structured_buffering", "format": format_name})
+        snapshot, = streams(app, run.name)
+        message = app.conversation(run.name)["items"][-1]
+        delta = app.read_stream_delta(run.name, request_id, stage="sft")
+        detail, = stream_spec([delta], run.name, "sft", "zh", selected_id=request_id, delta=delta)["rows"]
+        assert all(row["structured_buffering"] is True for row in (snapshot, message, detail))
+        assert message["text"] == message["reasoning"] == "" and not delta["events"]
+    assert "structured_buffering" not in app.read_streams(run.name)[0]
+    assert "structured_buffering" not in app.read_stream_delta(run.name, request_id, stage="sft")
+    with FileLock(run / ".run.lock"):
+        writer({"type": "delta", "channel": channel, "text": "结果"})
+        writer({"type": "structured_buffering", "format": format_name})
+        delta = app.read_stream_delta(run.name, request_id, stage="sft", offset=delta["next_offset"])
+        assert delta["events"] == [{"channel": channel, "text": "结果"}]
+        assert all("structured_buffering" not in row for row in (
+            streams(app, run.name)[0], app.conversation(run.name)["items"][-1], delta))
+    writer.completed()
+
+
 def test_same_unit_parallel_previews_keep_separate_requests_and_bounded_channels(workflow):
     app, run = workflow
     with FileLock(run / ".run.lock"):

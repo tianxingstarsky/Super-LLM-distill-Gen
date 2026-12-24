@@ -654,6 +654,10 @@ class CheckpointedModelRequest:
                         raise ValueError("native_prefill_invalid_answer")
                     value = {"answer": visible}
                 else:
+                    contract = request.structured_contract
+                    if (contract is not None and isinstance(client, ChatClient)
+                            and client.buffered_structured_stream):
+                        streaming["response_schema"] = contract
                     value = chat_json(client, outgoing,
                         max_tokens=binding.get("max_output_tokens"), **streaming,
                         **({"retries": request.structured_response_attempts}

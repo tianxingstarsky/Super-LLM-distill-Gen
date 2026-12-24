@@ -155,12 +155,12 @@ class ClientJSONResponseAdapter:
         self._validate_local_object = False
 
     def chat(self, messages, **options):
-        # Strata buffers even the reasoning channel while validating structured
-        # output. Keep its object contract, but validate after consuming SSE.
+        # Only flexible text envelopes may trade provider validation for live
+        # deltas. A machine decision carries its own schema, even with a viewer.
         self._validate_local_object = bool(options.get("on_stream") and options.get("json_mode")
             and options.get("reasoning_prefix") is None
             and getattr(self.client, "buffered_structured_stream", False) is True)
-        if self._validate_local_object:
+        if self._validate_local_object and options.get("response_schema") is None:
             instruction = ("Return exactly one JSON object containing all requested fields. "
                            "Use the requested types and put no prose or Markdown outside the object.")
             first = messages[0]
@@ -169,6 +169,8 @@ class ClientJSONResponseAdapter:
             else:
                 messages = [{"role": "system", "content": instruction}, *messages]
             options.update(json_mode=False, allow_reasoning_fallback=False)
+        elif options.get("response_schema") is not None:
+            options["allow_reasoning_fallback"] = False
         return self.client.chat(messages, **options)
 
     def parse_json(self, output):

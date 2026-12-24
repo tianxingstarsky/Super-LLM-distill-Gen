@@ -1,5 +1,7 @@
 # 工作流运行适配
 
+节点输出协议由 `NodeModelRequest.structured_contract` 和 `model_request_adapter.py` 的原生正文、工具及结构化分支共同决定。加新节点时，控制后续动作的返回值应提供对象或明确字段定义。仅承载一段正文的兼容模板可归入 `_TEXT_ENVELOPES`。不要用角色名或是否开启监看推断是否需要结构化，生成角色也可能承担规划。参见[模型请求协议](../../models/infrastructure/README.md)。
+
 `visual_requests.py` 在当前工作单元内绑定原图，按角色核验视觉能力，请求结束后恢复上层绑定。默认混合任务为带图输入选择读图分支。首轮用户消息使用 `<image>` 占位，多轮追问复用首轮的图。训练时请使用包含 `images/` 的完整 ZIP。显式闭卷知识问答保留纯文字输入。
 
 新建任务使用视觉解析并选择 SFT 或多轮时，配方冻结 `visual_sft_version=1`。`visual_sources.py` 在资料库转录完成或命中缓存时，为每个含图输入写入 `images` 相对路径。单张图片保留原始字节，JPEG 统一用 `.jpg` 后缀。PDF 每页和 DOCX 每个嵌图复用转录时的 PNG。纯文本块不附图。共享清洗保留图片引用，同一页的分块可共享转录依据，其他页不进入该图的资料窗口。

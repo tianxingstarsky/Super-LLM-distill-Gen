@@ -25,6 +25,7 @@ class RequestJSONResponse:
         response_details: dict | None = None,
         reasoning_prefix: str | None = None,
         reasoning_prefix_mode: str = "answer",
+        response_schema: dict | None = None,
     ) -> Dict[str, Any]:
         """Decode JSON, retrying only invalid JSON or completed invisible output."""
         if response_details is not None:
@@ -53,6 +54,7 @@ class RequestJSONResponse:
             try:
                 out = self.port.chat(request_messages, max_tokens=max_tokens, temperature=temp,
                                   thinking=thinking, json_mode=True,
+                                  **({"response_schema": response_schema} if response_schema is not None else {}),
                                   **({"allow_reasoning_fallback": False} if not allow_reasoning_fallback else {}),
                                   **({"response_details": attempt_details} if response_details is not None else {}),
                                   **({"reasoning_prefix": reasoning_prefix} if reasoning_prefix is not None else {}),

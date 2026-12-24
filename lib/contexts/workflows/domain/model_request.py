@@ -4,6 +4,12 @@ from typing import Any
 from .reading_session import READING_PROMPTS
 
 
+# Historical templates wrap just one prose field. Keep their streamed text
+# and decode the envelope after completion. A plan, decision or evidence
+# list, on the other hand, controls downstream work.
+_TEXT_ENVELOPES = frozenset({"workflow.question_user", "workflow.corpus", "workflow.trim"})
+
+
 @dataclass(frozen=True)
 class NodeModelRequest:
     key: Any
@@ -20,6 +26,18 @@ class NodeModelRequest:
     native_request_attempts: int | None = None
     structured_response_attempts: int | None = None
     review_exchange: tuple = ()
+    response_schema: dict | None = None
+
+    @property
+    def structured_contract(self):
+        """For JSON calls only. Plain answers, tool turns and prefill have their own transports."""
+        if self.reasoning_prefix is not None:
+            return None
+        if self.response_schema is not None:
+            return self.response_schema
+        if self.prompt_id in _TEXT_ENVELOPES:
+            return None
+        return {"type": "object"}
 
     @property
     def image_values(self):

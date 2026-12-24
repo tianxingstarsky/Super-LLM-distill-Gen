@@ -10,7 +10,8 @@ import streamlit.components.v1 as components
 _output = components.declare_component(
     "workflow_stream", path=str(Path(__file__).resolve().parents[2] / "components" / "workflow_stream"))
 _FIELDS = ("id", "stage", "unit", "role", "status", "text", "reasoning", "updated_at",
-           "started_at", "attempt", "run_attempt", "text_chars", "reasoning_chars", "truncated")
+           "started_at", "attempt", "run_attempt", "text_chars", "reasoning_chars", "truncated",
+           "structured_buffering")
 
 
 def stream_spec(rows: list[dict], run_id: str, stage: str, language: str, *,

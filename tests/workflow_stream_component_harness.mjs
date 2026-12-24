@@ -490,8 +490,13 @@ scenario('empty_and_terminal_polls_update_status_without_triggering_reruns', p =
   }
   assert.equal(componentEvents(p).length, 0, 'waiting for the first token needs no callback');
   assert.equal(p.get('stream-status').textContent, 'Receiving');
+  assert.equal(p.get('stream-empty').textContent, 'Waiting for response text…');
+  renderDelta(p, [row('first', {structured_buffering: true})], 'first', delta('first', 0, 0));
+  assert.match(p.get('stream-empty').textContent, /full structured response/);
+  assert.equal(text(p), '');
 
   renderDelta(p, rows, 'first', delta('first', 0, 20, [token('Actual answer')]));
+  assert.ok(p.get('stream-empty').hidden);
   const before = componentEvents(p).length;
   assert.equal(before, 1, 'an advancing data offer is acknowledged');
   for (let poll = 0; poll < 12; poll++) {

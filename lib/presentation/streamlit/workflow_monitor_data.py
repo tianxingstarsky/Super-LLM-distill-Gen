@@ -163,6 +163,9 @@ def request_preview(request, *, preview_chars=_STREAM_PREVIEW) -> dict:
         row[field + "_chars"] = count if count is not None else len(raw)
         row[field + "_truncated"] = missing or len(visible) > limit
     row["truncated"] = row["text_truncated"] or row["reasoning_truncated"]
+    if (request.get("structured_buffering") is True and row["status"] == "active"
+            and not (row["text_chars"] or row["reasoning_chars"])):
+        row["structured_buffering"] = True
     return row
 
 

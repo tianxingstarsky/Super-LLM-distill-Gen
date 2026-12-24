@@ -597,7 +597,9 @@ def _streams(run, items, active, attempt, item_id):
                 offset = page["next_offset"]
             content = "".join(parts["text"]) or content
             reasoning = "".join(parts["reasoning"]) or reasoning
-        if not content:
+        if status == "active" and row.get("structured_buffering"):
+            target["structured_buffering"] = True
+        elif not content:
             suffix = f" · 已收到 {row['reasoning_chars']} 个推理字符" if row["reasoning_chars"] else ""
             content = {"active": "正在生成", "completed": "未记录可见正文", "interrupted": "已中断"}[status] + suffix
         items[key] = _item(key, row["updated_at"], "user" if row["role"] == "question" else "assistant",

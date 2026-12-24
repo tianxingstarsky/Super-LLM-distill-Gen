@@ -26,8 +26,11 @@ class ExecuteModelRequest:
         response_details: dict | None = None,
         reasoning_prefix: str | None = None,
         reasoning_prefix_mode: str = "answer",
+        response_schema: dict | None = None,
     ) -> str:
         """Admit, execute and settle one text request under bounded retry rules."""
+        if response_schema is not None and (not json_mode or reasoning_prefix is not None):
+            raise ValueError("incompatible_structured_response")
         port = self.port
         if response_details is not None:
             response_details.clear()
@@ -84,6 +87,7 @@ class ExecuteModelRequest:
                 content, prompt_tokens, completion_tokens = port.request(
                     messages, max_tokens=request_max_tokens, temperature=temperature,
                     thinking=thinking, json_mode=json_mode,
+                    **({"response_schema": response_schema} if response_schema is not None else {}),
                     **({"allow_reasoning_fallback": False} if not allow_reasoning_fallback else {}),
                     **({"response_details": attempt_details}
                        if response_details is not None or reasoning_prefix is not None else {}),
@@ -129,7 +133,7 @@ class ExecuteModelRequest:
                 definite_rejection = port.rejected_before_generation(e)
                 # 分层降级 L1→L3：json_mode 被 API 拒绝（不支持 response_format）
                 # → 记录能力探测结果，同次循环降级重试（不消耗用户配置的重试次数）
-                if (reasoning_prefix is None and port.api_format != "anthropic" and json_mode
+                if (response_schema is None and reasoning_prefix is None and port.api_format != "anthropic" and json_mode
                         and port.json_supported is not False and port.is_format_unsupported(e)):
                     port.json_supported = False
                     return RetryDirective(error=e, counted=False)

@@ -58,13 +58,15 @@ def chat_json(
     response_details: dict | None = None,
     reasoning_prefix: str | None = None,
     reasoning_prefix_mode: str = "answer",
+    response_schema: dict | None = None,
 ) -> Dict[str, Any]:
     """Compatibility entry for the structured response application use case."""
     from lib.bootstrap.model_requests import json_response_request
     return json_response_request(client).execute(messages, temperature=temperature,
         retries=retries, thinking=thinking, max_tokens=max_tokens, on_stream=on_stream,
         allow_reasoning_fallback=allow_reasoning_fallback, response_details=response_details,
-        reasoning_prefix=reasoning_prefix, reasoning_prefix_mode=reasoning_prefix_mode)
+        reasoning_prefix=reasoning_prefix, reasoning_prefix_mode=reasoning_prefix_mode,
+        response_schema=response_schema)
 
 
 from lib.contexts.models.domain.request_errors import BudgetExceeded
@@ -271,7 +273,7 @@ class ChatClient:
     """Text client with bounded retries, normalized output and token accounting."""
 
     @cached_property
-    def buffered_structured_stream(self) -> bool:
+    def _strata_output(self) -> dict:
         """Discover Strata on a direct local endpoint, once for this client."""
         base = getattr(self, "base_url", "") or ""
         parts = urlsplit(base)
@@ -279,20 +281,30 @@ class ChatClient:
                 or parts.hostname not in {"127.0.0.1", "::1", "localhost"}
                 or parts.path.rstrip("/") != "/v1" or parts.username or parts.password
                 or parts.query or parts.fragment):
-            return False
+            return {}
         import httpx
         try:
             response = httpx.get(base.rstrip("/") + "/status", timeout=1.0,
                                  trust_env=False, follow_redirects=False)
             status = response.json() if response.status_code == 200 else None
         except (httpx.HTTPError, ValueError):
-            return False
+            return {}
         if not isinstance(status, dict) or status.get("service") != "strata":
-            return False
+            return {}
         protocol = status.get("structured_output")
-        return (isinstance(protocol, dict) and protocol.get("stream_buffered") is True
+        return protocol if isinstance(protocol, dict) else {}
+
+    @cached_property
+    def buffered_structured_stream(self) -> bool:
+        protocol = self._strata_output
+        return (protocol.get("stream_buffered") is True
                 and protocol.get("method") == "prompt_and_validate"
                 and protocol.get("constrained_decoding") is False)
+
+    @property
+    def strata_json_schema(self) -> bool:
+        formats = self._strata_output.get("formats")
+        return self.buffered_structured_stream and isinstance(formats, list) and "json_schema" in formats
 
     def __init__(
         self,
@@ -438,6 +450,7 @@ class ChatClient:
 
     def _request(self, messages: List[Dict[str, Any]], *, max_tokens: int | None,
                  temperature: float, thinking: bool | None, json_mode: bool,
+                 response_schema: dict | None = None,
                  on_stream: StreamCallback | None = None,
                  allow_reasoning_fallback: bool = True,
                  response_details: dict | None = None,
@@ -633,8 +646,14 @@ class ChatClient:
         # DeepSeek beta rejects JSON response_format combined with prefix.
         # Keep the caller's JSON contract/parser without weakening the prefix;
         # this special request says nothing about ordinary JSON capability.
-        if json_mode and reasoning_prefix is None and self.json_supported is not False:
-            kwargs["response_format"] = {"type": "json_object"}
+        if json_mode and reasoning_prefix is None and (response_schema is not None or self.json_supported is not False):
+            if response_schema is not None and response_schema != {"type": "object"}:
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": "workflow_result", "strict": True, "schema": response_schema}}
+            else:
+                kwargs["response_format"] = {"type": "json_object"}
+            if on_stream and self.buffered_structured_stream:
+                on_stream({"type": "structured_buffering", "format": kwargs["response_format"]["type"]})
         if legacy_disable:
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         if on_stream and getattr(self, "stream_supported", None) is not False:
@@ -739,6 +758,7 @@ class ChatClient:
         response_details: dict | None = None,
         reasoning_prefix: str | None = None,
         reasoning_prefix_mode: str = "answer",
+        response_schema: dict | None = None,
     ) -> str:
         """Compatibility entry for the admitted text request application use case."""
         from lib.bootstrap.model_requests import model_request
@@ -746,7 +766,7 @@ class ChatClient:
             temperature=temperature, retries=retries, thinking=thinking, json_mode=json_mode,
             on_stream=on_stream, allow_reasoning_fallback=allow_reasoning_fallback,
             response_details=response_details, reasoning_prefix=reasoning_prefix,
-            reasoning_prefix_mode=reasoning_prefix_mode)
+            reasoning_prefix_mode=reasoning_prefix_mode, response_schema=response_schema)
 
 
 def _is_format_unsupported(err: Exception) -> bool:

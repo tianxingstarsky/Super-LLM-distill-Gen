@@ -68,6 +68,40 @@ def test_buffered_endpoint_decodes_only_one_json_object_not_executable_tools():
             decode_stream_object(bad)
 
 
+def test_strata_routes_machine_contracts_without_buffering_neighbouring_native_turns(monkeypatch):
+    from lib.contexts.workflows.domain.model_request import NodeModelRequest
+    calls, events = [], []
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(200, json={
+        "service": "strata", "structured_output": {"stream_buffered": True,
+        "formats": ["json_object", "json_schema"], "method": "prompt_and_validate", "constrained_decoding": False}}))
+
+    def handle(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=fixture("chat"))
+
+    client = sdk_client("chat", handle)
+    client.base_url = "http://127.0.0.1:8080/v1"
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+              "required": ["answer"], "additionalProperties": False}
+    try:
+        assert client.strata_json_schema
+        client.chat(MESSAGES, on_stream=events.append)
+        for prompt, contract in (("workflow.qa_director", None), ("workflow.review_score", schema),
+                                 ("workflow.trim", None)):
+            node = NodeModelRequest([], "generation", prompt, {}, response_schema=contract)
+            assert chat_json(client, MESSAGES, response_schema=node.structured_contract,
+                             on_stream=events.append) == {"answer": "ok"}
+        client.chat(MESSAGES, on_stream=events.append)
+        assert all(c["stream"] and "tools" not in c for c in calls)
+        assert [c.get("response_format", {}).get("type") for c in calls] == [
+            None, "json_object", "json_schema", None, None]
+        assert calls[2]["response_format"]["json_schema"]["schema"] == schema
+        assert [e["format"] for e in events if e["type"] == "structured_buffering"] == [
+            "json_object", "json_schema"]
+    finally:
+        client.client.close()
+
+
 @pytest.mark.parametrize("api", ["chat", "responses", "anthropic"])
 def test_actual_sdk_streaming_deltas_usage_and_request_format(api):
     calls, events = [], []

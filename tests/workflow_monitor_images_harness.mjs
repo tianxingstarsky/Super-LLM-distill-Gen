@@ -49,7 +49,13 @@ function update(request){
     {id:run.id,run:{...run,status:"running",active:true},request,sample:liveSample}
   ]});
 }
+const pending={...stream,reasoning:"",text_chars:0,reasoning_chars:0};
+update(pending);
+assert.equal($(".stream-wait p").textContent,"等待模型返回首段");
+update({...pending,structured_buffering:true});
+assert.equal($(".stream-wait p").textContent,"等待结构化结果 · 服务端整段返回");
 update(stream);
+assert.equal($(".stream-wait"),null);
 assert.ok($(".reasoning").open);
 const thought=$(".think.stream p");
 assert.equal(thought.textContent,"Thinking");

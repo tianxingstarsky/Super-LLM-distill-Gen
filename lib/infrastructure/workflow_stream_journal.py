@@ -161,6 +161,9 @@ def _read(path: Path) -> dict:
     safe = {key: row.get(key) for key in (
         "id", "stage", "unit", "role", "status", "text", "reasoning", "updated_at",
         "attempt", "run_attempt", "text_chars", "reasoning_chars", "truncated", "checkpoint")}
+    if (row.get("structured_buffering") is True and row["status"] == "active"
+            and not (row["text_chars"] or row["reasoning_chars"] or row["text"] or row["reasoning"])):
+        safe["structured_buffering"] = True
     if "candidate_unit_id" in row:
         candidate = row["candidate_unit_id"]
         if not isinstance(candidate, str) or not 1 <= len(candidate) <= 256 or not candidate.isprintable():
@@ -263,6 +266,8 @@ def read_streams(run: Path, *, active: bool, run_attempt: int, stage: str | None
             elif not active or row["run_attempt"] != run_attempt:
                 row["status"] = "interrupted"
         row.pop("checkpoint", None)
+        if row["status"] != "active":
+            row.pop("structured_buffering", None)
         row["retryable"] = row["status"] == "interrupted"
         if row["id"] not in rows or rows[row["id"]]["updated_at"] < row["updated_at"]:
             rows[row["id"]] = row
@@ -381,7 +386,11 @@ def read_stream_delta(run: Path, request_id: str, *, active: bool, run_attempt: 
                 raise ValueError("model_stream_storage_invalid")
             if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) or current.st_nlink == 0:
                 continue
-            return {**result, **_delta_page(handle, row, offset, limit_bytes, current.st_size)}
+            result.update(_delta_page(handle, row, offset, limit_bytes, current.st_size))
+            # A first delta can land between the snapshot and log reads.
+            if row["status"] == "active" and row.get("structured_buffering") and not result["events"]:
+                result["structured_buffering"] = True
+            return result
     raise ValueError("model_stream_storage_invalid")
 
 
@@ -514,6 +523,7 @@ class StreamJournal:
             with FileLock(str(self.directory / ".catalog.lock")):
                 previous = self._path()
                 self.row["status"] = status
+                self.row.pop("structured_buffering", None)
                 self._flush()
                 _unlink(previous)
                 self._prune()
@@ -534,6 +544,7 @@ class StreamJournal:
                     if row["run_attempt"] == self.context["run_attempt"]:
                         continue
                     row["status"] = "completed" if _committed(self.run, row) else "interrupted"
+                    row.pop("structured_buffering", None)
                     promoted = _slot_path(self.directory, row)
                     atomic_json(promoted, row)
                     _unlink(path)
@@ -568,12 +579,19 @@ class StreamJournal:
                         "text_chars": 0, "reasoning_chars": 0, "truncated": False}
             self._open_log()
             self._flush()
+        elif kind == "structured_buffering" and self.row is not None:
+            # This is transport metadata only. Never synthesize a log delta.
+            if (self.row["status"] == "active" and event.get("format") in ("json_schema", "json_object")
+                    and not (self.row["text_chars"] or self.row["reasoning_chars"])):
+                self.row["structured_buffering"] = True
+                self._flush()
         elif kind == "delta" and self.row is not None:
             channel, text = event.get("channel"), event.get("text")
             if channel not in {"text", "reasoning"} or not isinstance(text, str):
                 raise ValueError("model_stream_invalid_event")
             if not text:
                 return
+            self.row.pop("structured_buffering", None)
             self.row[channel + "_chars"] += len(text)
             self._append_delta(channel, text)
             self.row[channel] = (self.row[channel] + text)[-TEXT_LIMIT:]
@@ -585,6 +603,7 @@ class StreamJournal:
             else:
                 self._schedule_flush()
         elif kind == "response_completed" and self.row is not None:
+            self.row.pop("structured_buffering", None)
             self._flush()
 
     def completed(self):

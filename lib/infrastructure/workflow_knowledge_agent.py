@@ -391,7 +391,8 @@ class WorkflowKnowledgeAgent:
                                    max_tokens=binding.get("max_output_tokens", 32768), **streaming)
                     if journal is not None and client.buffered_structured_stream:
                         from lib.llm_client import chat_json
-                        text = canonical(chat_json(client, outgoing, temperature=0.7, retries=1, **options))
+                        text = canonical(chat_json(client, outgoing, temperature=0.7, retries=1,
+                                                   response_schema={"type": "object"}, **options))
                     else:
                         text = client.chat(outgoing, json_mode=True, **options)
                     return {"role": "assistant", "content": text,

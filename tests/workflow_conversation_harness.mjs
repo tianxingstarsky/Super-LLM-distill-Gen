@@ -25,7 +25,12 @@ const row={id:"request",stream_id:"live",speaker:"主编",kind:"assistant",stage
 function stream(offset, next_offset, text){
   show([{...row,reasoning:text}], {deltas:{live:{offset,next_offset,events:[{channel:"reasoning",text}]}}});
 }
+show([{...row,structured_buffering:true,text:"",reasoning:""}],{monitor:true});
+assert.match($(".by .live").textContent,/等待结构化结果 · 服务端整段返回/);
+assert.equal($(".thought"),null);
+assert.ok($(".body").hidden);
 stream(0,32,"核对");
+assert.doesNotMatch($(".by .live").textContent,/等待结构化结果/);
 const first = $(".thought").firstChild;
 stream(32,64,"表头");
 stream(32,64,"表头");

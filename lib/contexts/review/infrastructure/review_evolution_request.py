@@ -186,6 +186,11 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
                         {"role": "user", "content": canonical(payload)}]
         return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True,
                                    payload=payload, parse=parse, investigation=investigation)
+    # The local server inserts the schema into its own format instruction.
+    # Never put that schema in the prompt twice or mix it with tool choices.
+    if getattr(client, "strata_json_schema", False) is True:
+        return request_json_review(runtime, key, role, payload, parse, instruction=system,
+                                   response_schema=schema)
     instruction = system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema)
     return request_json_review(runtime, key, role, payload, parse, instruction=instruction)
 
@@ -195,12 +200,13 @@ def _review_question(runtime, payload):
         return (runtime.recipe.get("production_lead") or {}).get("review_question")
 
 
-def request_json_review(runtime, key, role, payload, parse, *, instruction=None):
+def request_json_review(runtime, key, role, payload, parse, *, instruction=None, response_schema=None):
     question = _review_question(runtime, payload)
 
     def submit(call_key, exchange):
         raw = runtime.ask(call_key, role, "workflow.review_score", payload, model_stage="review",
             prompt_stage="review", instruction=instruction, allow_reasoning_fallback=False,
+            **({"response_schema": response_schema} if response_schema is not None else {}),
             structured_response_attempts=1, **({"capture_response_details": True} if question else {}),
             **({"review_exchange": exchange} if exchange else {}))
         details = getattr(raw, "response_details", {})
