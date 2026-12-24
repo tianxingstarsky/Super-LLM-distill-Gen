@@ -80,21 +80,32 @@ def _field(workspace: str, key: str, default):
     return draft.get(key, st.session_state.get(key, default))
 
 
+def _editable_prompts(node, source_mode, adaptive_followups, **settings):
+    """Show continuation prompts in SFT while retaining their original storage keys."""
+    owners = dict.fromkeys(active_node_prompt_ids(node, source_mode, **settings), node)
+    if adaptive_followups and node == "sft":
+        owners["workflow.reading_user"] = "multiturn"
+        for prompt in active_node_prompt_ids("multiturn", source_mode, **settings):
+            if prompt != "workflow.multiturn_user":
+                owners.setdefault(prompt, "multiturn")
+    return owners
+
+
 def node_prompt_snapshot(workspace: str, nodes, source_mode: str, *, node_generation=None, package_review=None,
                          qa_director=None, cpt_processing=None, review_repair=None,
-                         agent_trajectory_optimization=False) -> dict:
+                         agent_trajectory_optimization=False, adaptive_followups=False) -> dict:
     """Submit only active overrides; inactive edits stay in the local draft."""
     result = {}
     reasoning_version = conversation_reasoning_snapshot(workspace)["version"]
     for node in nodes:
-        for prompt_id in active_node_prompt_ids(node, source_mode, node_generation=node_generation,
+        for prompt_id, owner in _editable_prompts(node, source_mode, adaptive_followups, node_generation=node_generation,
                                                 package_review=package_review, qa_director=qa_director, cpt_processing=cpt_processing, review_repair=review_repair,
                                                 conversation_reasoning_version=reasoning_version,
-                                                agent_trajectory_optimization=agent_trajectory_optimization):
+                                                agent_trajectory_optimization=agent_trajectory_optimization).items():
             default = builtin_node_prompt(prompt_id, conversation_reasoning_version=reasoning_version)
-            body = _field(workspace, _prompt_key(workspace, node, prompt_id), default)
+            body = _field(workspace, _prompt_key(workspace, owner, prompt_id), default)
             if body != default:
-                result.setdefault(node, {})[prompt_id] = body
+                result.setdefault(owner, {})[prompt_id] = body
     return result
 
 
@@ -158,13 +169,14 @@ def _prompt_label(prompt_id: str, node: str, language: str, source_cleaning: boo
 def render_node_prompts(node: str, source_mode: str, workspace: str, *, save_field,
                         node_generation=None, package_review=None, qa_director=None,
                         prompt_library=None, cpt_processing=None, review_repair=None,
-                        source_cleaning=None, agent_trajectory_optimization=False) -> None:
+                        source_cleaning=None, agent_trajectory_optimization=False, adaptive_followups=False) -> None:
     """Show the active processing prompt beside this node's model settings."""
     reasoning_version = conversation_reasoning_snapshot(workspace)["version"]
-    prompts = active_node_prompt_ids(node, source_mode, node_generation=node_generation,
+    owners = _editable_prompts(node, source_mode, adaptive_followups, node_generation=node_generation,
                                     package_review=package_review, qa_director=qa_director, cpt_processing=cpt_processing, review_repair=review_repair,
                                     conversation_reasoning_version=reasoning_version,
                                     agent_trajectory_optimization=agent_trajectory_optimization)
+    prompts = tuple(owners)
     if not prompts:
         return
     language = st.session_state.get("ui_language", "zh")
@@ -183,6 +195,7 @@ def render_node_prompts(node: str, source_mode: str, workspace: str, *, save_fie
                                     format_func=lambda value: _prompt_label(value, node, language, source_cleaning,
                                         ((node_generation or {}).get(node) or {}).get("answer_mode"),
                                         conversation_reasoning_version=reasoning_version))
+        node = owners[prompt_id]
         body_key = _prompt_key(workspace, node, prompt_id)
         default = builtin_node_prompt(prompt_id, conversation_reasoning_version=reasoning_version)
         st.session_state[body_key] = _field(workspace, body_key, default)

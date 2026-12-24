@@ -302,6 +302,15 @@ def test_completion_rejects_each_unresolved_quality_condition(change):
     assert replace(COMPLETE, **change).status == "needs_attention"
 
 
+def test_only_adaptive_sft_may_deliver_one_of_two_dialogue_formats():
+    separate = replace(COMPLETE, targets=(TargetOutcome("sft", 0), TargetOutcome("multiturn", 1)))
+    assert separate.status == "needs_attention"
+    shared = replace(separate, shared_sft_goal=True)
+    assert shared.status == "completed"
+    assert replace(shared, quarantined_targets=frozenset({"sft"})).status == "needs_attention"
+    assert replace(shared, targets=(TargetOutcome("sft", 0), TargetOutcome("multiturn", 0))).status == "needs_attention"
+
+
 def test_exhausted_unique_arithmetic_space_is_not_a_false_failure():
     exhausted = replace(COMPLETE, targets=(TargetOutcome("gsm8k", 0),), arithmetic_exhausted_cleanly=True)
     assert exhausted.status == "completed"

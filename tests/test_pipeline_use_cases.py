@@ -10,7 +10,9 @@ from lib.contexts.workflows.application.production_ports import PreparedProducti
 from lib.contexts.workflows.domain.dialogue import DialogueSource
 from lib.contexts.workflows.domain.execution import WorkflowCancelled
 from lib.contexts.workflows.domain.production import validate_production, production_completion_status
-from lib.contexts.workflows.domain.production_rounds import ProductionProgress, build_production_state
+from lib.contexts.workflows.domain.production_rounds import (
+    ProductionProgress, build_production_state, plan_next_round, restore_stop_signals,
+)
 from lib.contexts.review.application.review_candidate import ReviewCandidate
 from lib.contexts.review.domain.candidate_content import candidate_digest
 
@@ -228,6 +230,25 @@ def test_million_row_production_use_case_only_handles_bounded_windows_and_receip
     assert state["counts"] == {"sft": 1_000_000}
     assert state["status"] == "completed" and state["stop_reason"] == "expectation_reached"
     assert len(port.committed) == 10 and port.closed
+
+
+def test_adaptive_sft_resume_counts_complete_dialogues_toward_one_goal():
+    recipe = {"targets": ["multiturn", "sft"], "sources": [], "adaptive_sft_version": 1}
+    config = validate_production({"version": 2, "quantity_policy": "bounded_replenishment",
+        "goals": {"sft": 3}, "low_acceptance_rounds": 2, "round_size": 2}, recipe["targets"])
+    receipts = [{"round": number, "attempted": 1, "attempts": {"sft": 1, "multiturn": 1},
+                 "eligible": {"sft": 0, "multiturn": 1}} for number in (1, 2)]
+    state = build_production_state(recipe, config, receipts)
+    progress = ProductionProgress(recipe, config, state, receipts, 0, 0, False)
+    restore_stop_signals(progress)
+    plan = plan_next_round(progress)
+    assert state["counts"] == {"sft": 0, "multiturn": 2}
+    assert state["goals"]["sft"]["attempted"] == state["goals"]["sft"]["eligible"] == 2
+    assert [record["eligible"] for record in state["yield_history"]["sft"]] == [1, 1]
+    assert plan.size == 1 and set(plan.targets) == {"sft", "multiturn"}
+    receipts.append({**receipts[-1], "round": 3, "eligible": {"sft": 1, "multiturn": 0}})
+    progress.production = build_production_state(recipe, config, receipts)
+    assert plan_next_round(progress) == "expectation_reached"
 
 
 @pytest.mark.parametrize("cancelled,fail_commit,error", [(True, False, WorkflowCancelled), (False, True, OSError)])

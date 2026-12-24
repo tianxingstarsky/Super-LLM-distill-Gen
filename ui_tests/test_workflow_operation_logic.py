@@ -137,7 +137,7 @@ def test_mode_roundtrip_restores_both_choices_after_navigation_and_restart(tmp_p
     assert not ui.exception
     assert ui.segmented_control(key=SOURCE).value == "开放需求"
     assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["sft", "dpo"]
-    ui.pills(key="workflow-targets:fixture:自选目标").set_value(["multiturn"]).run()
+    ui.pills(key="workflow-targets:fixture:自选目标").set_value(["sft"]).run()
     ui.segmented_control(key=SOURCE).set_value("文档资料").run()
     ui.segmented_control(key=MODE).set_value("自动生成").run()
     assert not ui.exception
@@ -149,7 +149,7 @@ def test_mode_roundtrip_restores_both_choices_after_navigation_and_restart(tmp_p
     ui.checkbox(key="fixture-show").uncheck().run()
     ui.checkbox(key="fixture-show").check().run()
     ui.segmented_control(key=MODE).set_value("人工问答增强").run()
-    assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["multiturn"]
+    assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["sft"]
     assert ui.segmented_control(key=SOURCE).value == "文档资料"
     assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
     assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR_MODE] == "adaptive"
@@ -231,7 +231,7 @@ def test_recorded_conversations_bypass_director_without_forgetting_document_sett
     assert not ui.button(key="workflow-create:fixture").disabled
     assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
     assert ui.session_state["workflow-node-bindings:fixture"]["sft"]["generation"]
-    ui.selectbox(key=PRESET).set_value("多轮对话").run()
+    ui.selectbox(key=PRESET).set_value("自动推荐").run()
     assert not any(widget.key == "workflow-turns:fixture" for widget in ui.number_input)
     ui.segmented_control(key=SOURCE).set_value("文档资料").run()
     assert not ui.exception

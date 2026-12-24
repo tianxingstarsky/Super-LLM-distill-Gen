@@ -3,6 +3,7 @@
 import json
 
 from jsonschema import Draft202012Validator
+from ..domain.agent_execution import trajectory_counts, valid_agent_call_limit
 from ..domain.cli_repository import RepositoryHistory, repository_verdict, suite_evidence
 from ..domain.dialogue import dialogue_digest
 
@@ -43,6 +44,7 @@ class RepairRepository:
         self.recovery = recovery
         self.before_request = before_request
         self.capture_draft = capture_draft
+        self.trace = None
         self.previous_dialogue = ()
         if resume_draft:
             self.previous_dialogue = resume_draft["dialogue"]
@@ -256,7 +258,7 @@ class RepairRepository:
         return result
 
     def run(self, problem, max_calls):
-        if type(max_calls) is not int or not 1 <= max_calls <= 256:
+        if not valid_agent_call_limit(max_calls):
             raise ValueError("invalid_repository_call_limit")
         messages = [
             dict(role="system", content=self.system),
@@ -264,7 +266,9 @@ class RepairRepository:
             *self.previous_dialogue,
             dict(role="user", content=problem),
         ]
+        current_start = len(messages) - 1
         ids = set()
+        stop_reason = "call_limit"
         for index in range(1, max_calls + 1):
             if self.before_request:
                 self.before_request(index)
@@ -278,6 +282,7 @@ class RepairRepository:
                 or not calls
                 or len(calls) > 64
             ):
+                stop_reason = "invalid_response"
                 break
             messages.append(message)
             for call in calls:
@@ -292,7 +297,17 @@ class RepairRepository:
                     dict(role="tool", tool_call_id=identifier, content=json.dumps(result, ensure_ascii=False))
                 )
             if self.answer:
+                stop_reason = "submitted"
                 break
+        # Keep this attempt's real tool traffic, including the finish receipt.
+        # Earlier demonstrations, parent attempts and private checks are not new work.
+        current = [messages[0], *messages[current_start:]]
+        self.trace = dict(
+            messages=current, tools=self.tools,
+            execution=dict(**trajectory_counts(current), max_calls=max_calls, stop_reason=stop_reason),
+        )
+        if self.previous_dialogue:
+            self.trace["inherited_dialogue_sha256"] = dialogue_digest(self.previous_dialogue)
         submission = {
             "answer": self.answer,
             "calls": index,

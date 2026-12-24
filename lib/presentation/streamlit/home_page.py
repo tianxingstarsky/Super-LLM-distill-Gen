@@ -124,7 +124,7 @@ def render_overview(application: WorkflowApplication, ws, inventory, source_tota
                             column.button(TARGET_LABELS[target], key=f"overview-target:{target}",
                                           on_click=open_target_workbench, args=(target,), width="stretch")
                     with st.container(key="home-targets-secondary"):
-                        targets = ("orpo", "rlaif", "agent", "multiturn", "cot", "gsm8k")
+                        targets = ("orpo", "rlaif", "agent", "cot", "gsm8k")
                         for offset in range(0, len(targets), 3):
                             for column, target in zip(st.columns(3, gap="small"), targets[offset:offset + 3]):
                                 column.button(TARGET_LABELS[target], key=f"overview-target:{target}",

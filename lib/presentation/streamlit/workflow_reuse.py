@@ -186,6 +186,9 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         values[f"workflow-review-repair-rounds:{workspace}"] = review_repair["max_rounds"]
         values[f"workflow-review-repair-threshold:{workspace}"] = round(review_repair["score_threshold"] * 100)
     copied_bindings = validate_node_models(recipe.get("node_models"))
+    legacy_multi_only = "multiturn" in recipe.get("targets", ()) and "sft" not in recipe["targets"]
+    if legacy_multi_only and "multiturn" in copied_bindings:
+        copied_bindings.setdefault("sft", deepcopy(copied_bindings["multiturn"]))
     parser = validate_document_parser(recipe.get("document_parser"))
     if parser["mode"] == "vision":
         copied_bindings.setdefault("ingest", {})["vision"] = parser["binding"]
@@ -217,7 +220,10 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         agent_mode = "isolated" if recipe.get("agent_sandbox_image") else "local"
     if agent_mode in {"local", "isolated"}:
         values[f"workflow-agent-mode:{workspace}"] = agent_mode
-    for node, generation in validate_node_generation(recipe.get("node_generation")).items():
+    generations = validate_node_generation(recipe.get("node_generation"))
+    if legacy_multi_only and "multiturn" in generations:
+        generations.setdefault("sft", generations["multiturn"])
+    for node, generation in generations.items():
         values[f"workflow-generation-enabled:{workspace}:{node}"] = generation["enabled"]
         values[f"workflow-generation-style:{workspace}:{node}"] = generation["style"]
         values[f"workflow-generation-instruction:{workspace}:{node}"] = generation["instruction"]
@@ -351,6 +357,12 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
                                                 agent_trajectory_optimization=recipe.get("agent_trajectory_optimization_version") == 1):
             if prompt_id in copied_prompts.get(node, {}):
                 values[f"workflow-node-prompt:{workspace}:{node}:{prompt_id}"] = copied_prompts[node][prompt_id]
+    if recipe.get("adaptive_sft_version") == 1:
+        values[f"workflow-targets:{workspace}:自动推荐"] = [
+            key for key in recipe["targets"] if key != "multiturn"]
+        prompt_id = "workflow.reading_user"
+        if prompt_id in copied_prompts.get("multiturn", {}):
+            values[f"workflow-node-prompt:{workspace}:multiturn:{prompt_id}"] = copied_prompts["multiturn"][prompt_id]
     research = recipe.get("web_research")
     if isinstance(research, dict):
         values[f"workflow-web-research-query:{workspace}"] = research.get("query", "")

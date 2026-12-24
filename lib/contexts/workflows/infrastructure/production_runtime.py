@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..domain.execution import WorkflowCancelled
+from ..domain.production import goal_counts, shares_sft_goal
 from ..domain.production_rounds import (build_production_state, apply_stop_signals,
     quality_assessment_valid as _quality_assessment_valid)
 from .production_storage import (_digest, _hash_file, _production_collection_file,
@@ -441,11 +442,12 @@ class WorkflowProduction:
         config = self.recipe["production"]
         soft = soft_expectation_production(config)
         production["counts"] = {target: result["eligible"] for target, result in report["targets"].items()}
+        delivered = goal_counts(self.recipe, production["counts"])
         if (not soft and production["status"] in {"completed", "needs_attention"} and
-                any(production["counts"][target] == 0 for target in self.recipe["targets"] if target not in production["goals"])):
+                any(not count for target, count in delivered.items() if target not in production["goals"])):
             production.update(status="needs_attention", stop_reason="source_exhausted")
         for target, progress in production["goals"].items():
-            progress["eligible"] = production["counts"][target]
+            progress["eligible"] = delivered[target]
             progress["remaining"] = max(0, progress["goal"] - progress["eligible"])
             if progress["remaining"] and progress["stop_reason"] in {"goal_reached", "expectation_reached"}:
                 progress["stop_reason"] = "final_validation_loss"
@@ -455,7 +457,7 @@ class WorkflowProduction:
             production["below_expectation"] = {target: progress["remaining"] for target, progress in production["goals"].items()
                                               if progress["remaining"]}
             if production["status"] in {"completed", "needs_attention"}:
-                production["status"] = arithmetic_completion_status(self, config, production["counts"], self.recipe["targets"],
+                production["status"] = arithmetic_completion_status(self, config, delivered, list(delivered),
                     source_limited=production["stop_reason"] == "source_limit_reached",
                     attention_required=production["stop_reason"] == "planning_failed_after_repair" or
                         bool(production.get("invalid_assessment_count")))
@@ -481,9 +483,12 @@ class WorkflowProduction:
         """Only accepted samples enter the across-round duplicate index."""
         if not getattr(self, "_production_collecting", False):
             return
-        goal = self.recipe["production"]["goals"].get(target)
+        shared = target in {"sft", "multiturn"} and shares_sft_goal(self.recipe)
+        goal = self.recipe["production"]["goals"].get("sft" if shared else target)
         source_preserving = bool(self.recipe["sources"]) and target in {"cpt", "agent"}
-        if (goal is not None and self._production_counts[target] >= goal and
+        delivered = (self._production_counts["sft"] + self._production_counts["multiturn"]
+                     if shared else self._production_counts[target])
+        if (goal is not None and delivered >= goal and
                 not (source_preserving and soft_expectation_production(self.recipe["production"]))):
             row.update(status="surplus", reason="production_goal_already_met")
             return

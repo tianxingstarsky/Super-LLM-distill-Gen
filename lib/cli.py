@@ -676,7 +676,7 @@ def cmd_agent_sandbox(args) -> int:
     options = {k: v for k, v in vars(args).items() if k not in ("cmd", "func")}
     report = run_cli_sandbox(**options)
     print(json.dumps({k: report[k] for k in ("task", "environment", "mode", "checks_passed",
-          "answered", "tested_final_revision", "semantic_status") if k in report}, ensure_ascii=False))
+          "answered", "tested_final_revision", "semantic_status", "execution") if k in report}, ensure_ascii=False))
     if report["mode"] == "backend_check":
         print("Reviewed source SHA-256", report["reviewed_source_sha256"])
         for event in report["events"]:
@@ -1159,7 +1159,9 @@ def cmd_workflow(args) -> int:
                                          if getattr(args, "qa_director", None) else None),
                             production=(json.loads(pathlib.Path(args.production).read_text(encoding="utf-8-sig"))
                                         if getattr(args, "production", None) else None),
-                            conversation_turns=args.conversation_turns)
+                            adaptive_sft=(args.conversation_turns is not None and "sft" in args.targets.split(",")
+                                          and "multiturn" not in args.targets.split(",")),
+                            conversation_turns=3 if args.conversation_turns is None else args.conversation_turns)
         print(f"运行 ID: {run_id}", flush=True)
         state = application.execute(run_id)
     print(json.dumps(state, ensure_ascii=False, indent=2))
@@ -1399,7 +1401,8 @@ def build_parser():
     p_workflow.add_argument("--reasoning-trim", help="可选推理文本修剪节点的 JSON 配置文件")
     p_workflow.add_argument("--node-prompts", help="按节点和提示词 ID 配置完整提示词正文的 JSON 文件")
     p_workflow.add_argument("--qa-director", help="问答指导员题型配比、调度指令和回答规则的 JSON 文件")
-    p_workflow.add_argument("--conversation-turns", type=int, default=3, help="多轮对话目标的轮数，2–8")
+    p_workflow.add_argument("--conversation-turns", type=int, choices=range(1, 11),
+                            help="SFT 自适应对话上限，含首轮。旧 multiturn 目标至少 2 轮。")
     p_workflow.add_argument("--backend")
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--judge-backend")
@@ -1412,7 +1415,7 @@ def build_parser():
     for p in sub.choices.values():
         p.add_argument("--ws", help="已打开文件夹的标识（缺省=当前工作区，见 df workspace list）")
 
-    p_trace = sub.add_parser("agent-trace", help="离线索引 Agent 样本中的 CLI 事件，不执行命令")
+    p_trace = sub.add_parser("agent-trace", help="离线统计用户轮次、助手回合、工具调用与回执，索引 CLI 事件，不执行命令")
     p_trace.add_argument("--input", required=True, help="标准 messages/tools 样本 JSONL 或单个 .json 对象")
     p_trace.add_argument("--out", help="新建 JSONL 报告文件，默认写入标准输出")
     p_trace.set_defaults(func=cmd_agent_trace)
@@ -1450,7 +1453,7 @@ def build_parser():
     repo.add_argument("--dependencies", required=True, help="离线依赖目录")
     repo.add_argument("--out", required=True, help="保留原始收据的独立批次目录")
     repo.add_argument("--model", required=True, help="本机模型名")
-    repo.add_argument("--max-calls", type=int, default=64, help="每题最多模型调用数")
+    repo.add_argument("--max-calls", type=int, default=64, help="每题最多模型调用数，1–256，独立于 SFT 对话轮数")
     repo.add_argument("--library", help="本机仓库修复经验目录")
     repo.add_argument("--lesson", action="append", default=[], help="明确选用的版本ID:条目编号，可重复")
     repo.set_defaults(func=cmd_agent_repository)
@@ -1460,7 +1463,7 @@ def build_parser():
     worker.add_argument("--dependencies", required=True, help="离线依赖目录")
     worker.add_argument("--out", required=True, help="队列、原始收据和独立经验库的目录")
     worker.add_argument("--model", required=True, help="本机模型名")
-    worker.add_argument("--max-calls", type=int, default=64, help="每题每个版本的模型调用上限")
+    worker.add_argument("--max-calls", type=int, default=64, help="每题每个版本的模型调用上限，1–256")
     worker.add_argument("--watch-seconds", type=int, default=0, help="持续监听间隔，0 为清空队列后退出")
     worker.add_argument("--history", action="append", default=[], help="已核实失败的旧仓库任务目录，可重复")
     worker.add_argument("--matts", choices=("off", "adaptive", "parallel", "sequential", "both"), default="off",
@@ -1483,7 +1486,7 @@ def build_parser():
         runner.add_argument("--out", required=True, help="新建独立运行目录")
         runner.add_argument("--request", help="以一次发言替代首轮练习说明，不改变工程或独立验收")
     for runner in (box, trial, production):
-        runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话最多的模型调用数")
+        runner.add_argument("--max-calls", type=int, default=10, help="每个独立会话的模型调用上限，1–256，独立于 SFT 对话轮数")
     for local in (brief, box, trial, production, repo, learn, worker):
         local.add_argument("--local-url", default="http://127.0.0.1:8080")
         local.add_argument("--context-tokens", type=int, default=262144)

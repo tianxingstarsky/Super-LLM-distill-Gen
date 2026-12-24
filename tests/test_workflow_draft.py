@@ -51,7 +51,7 @@ def test_training_targets_are_visible_multi_select_choices():
     assert not ui.exception
     picker = ui.pills(key='workflow-targets:fixture:自动推荐')
     # New work uses CoT inside the answering node; legacy CoT remains readable.
-    assert picker.options == [TARGET_LABELS[target] for target in TARGETS if target != 'cot']
+    assert picker.options == [TARGET_LABELS[target] for target in TARGETS if target not in {'cot', 'multiturn'}]
     assert picker.proto.click_mode == ButtonGroup.MULTI_SELECT
     assert not any(widget.key.startswith('workflow-targets:') for widget in ui.multiselect)
     picker.set_value(['cpt', 'dpo', 'sft']).run()
@@ -82,7 +82,7 @@ def test_each_direct_entry_selects_only_its_target_and_changes_source_only_when_
         ui.session_state['workflow-entry-target:fixture'] = target
         ui.run()
         assert not ui.exception
-        assert ui.pills(key='workflow-targets:fixture:自选目标').value == [target]
+        assert ui.pills(key='workflow-targets:fixture:自选目标').value == ['sft' if target == 'multiturn' else target]
         expected_source = ('文档资料' if target == 'cpt' else
                            'Agent 上下文' if target == 'agent' else '开放需求')
         assert ui.segmented_control(key='workflow-source-mode:fixture').value == expected_source
@@ -156,7 +156,7 @@ def test_selected_goals_and_sources_survive_navigation_and_missing_file():
     ui.checkbox(key='fixture-show').check().run()
     assert ui.pills(key=targets).value == ['orpo', 'rlaif']
     assert ui.multiselect(key=sources).value == ['fixture.txt']
-    ui.selectbox(key='workflow-preset:fixture').set_value('多轮对话').run()
+    ui.selectbox(key='workflow-preset:fixture').set_value('常用组合').run()
     ui.selectbox(key='workflow-preset:fixture').set_value('自动推荐').run()
     assert ui.pills(key=targets).value == ['orpo', 'rlaif']
     ui.session_state['fixture-remove-source'] = True
@@ -180,12 +180,13 @@ def test_selected_goals_and_sources_survive_navigation_and_missing_file():
 
 def test_conditional_settings_survive_goal_and_source_changes():
     ui=AppTest.from_string(SCRIPT).run()
-    ui.selectbox(key='workflow-preset:fixture').set_value('多轮对话').run()
+    turns = ui.number_input(key='workflow-turns:fixture')
+    assert (turns.min, turns.max) == (1, 10)
     ui.number_input(key='workflow-turns:fixture').set_value(6).run()
     ui.number_input(key='workflow-chunk-chars:fixture').set_value(4800).run()
     ui.selectbox(key='workflow-preset:fixture').set_value('ORPO 数据生成').run()
     ui.segmented_control(key='workflow-source-mode:fixture').set_value('开放需求').run()
-    ui.selectbox(key='workflow-preset:fixture').set_value('多轮对话').run()
+    ui.selectbox(key='workflow-preset:fixture').set_value('自动推荐').run()
     ui.segmented_control(key='workflow-source-mode:fixture').set_value('文档资料').run()
     assert not ui.exception
     assert ui.number_input(key='workflow-turns:fixture').value==6

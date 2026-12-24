@@ -6,7 +6,7 @@ and progress dictionaries retain their saved wire shape for historical runs.
 from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
-from .production import (production_batch_size, quality_first_production,
+from .production import (goal_counts, shares_sft_goal, production_batch_size, quality_first_production,
     soft_expectation_production, evaluated_quality_stop)
 from .targets import PREFERENCE_TARGETS
 
@@ -25,7 +25,15 @@ class ProductionProgress:
 
     @property
     def directed_targets(self):
-        return set(self.recipe["targets"]) & (PREFERENCE_TARGETS | {"sft", "cot", "multiturn"})
+        directed = set(self.recipe["targets"]) & (PREFERENCE_TARGETS | {"sft", "cot", "multiturn"})
+        if shares_sft_goal(self.recipe):
+            directed.discard("multiturn")
+        return directed
+
+    def goal_receipt(self, receipt):
+        if not shares_sft_goal(self.recipe):
+            return receipt
+        return {**receipt, "eligible": goal_counts(self.recipe, receipt["eligible"])}
 
     def may_stop_expansion(self, covered):
         allowed = (not soft_expectation_production(self.config) or not self.recipe["sources"]
@@ -44,10 +52,11 @@ class ProductionRoundPlan:
 
 def build_production_state(recipe, config, receipts, *, spent_usd=None):
     counts = {target: sum(item["eligible"].get(target, 0) for item in receipts) for target in recipe["targets"]}
+    delivered = goal_counts(recipe, counts)
     attempts = {target: sum(item["attempts"].get(target, 0) for item in receipts) for target in config["goals"]}
     state = {"version": 1, "round": len(receipts), "attempted": sum(item["attempted"] for item in receipts),
-             "counts": counts, "goals": {target: {"goal": goal, "eligible": counts[target],
-                 "remaining": max(0, goal - counts[target]), "attempted": attempts[target], "stop_reason": None}
+             "counts": counts, "goals": {target: {"goal": goal, "eligible": delivered[target],
+                 "remaining": max(0, goal - delivered[target]), "attempted": attempts[target], "stop_reason": None}
                  for target, goal in config["goals"].items()}, "status": "running", "stop_reason": None,
              "budget_usd": config["budget_usd"]}
     if spent_usd is not None:
@@ -55,7 +64,8 @@ def build_production_state(recipe, config, receipts, *, spent_usd=None):
     if soft_expectation_production(config):
         state.update(version=2, quantity_policy=config["quantity_policy"],
             yield_history={target: [{"round": receipt["round"], "attempted": receipt["attempts"].get(target, 0),
-                "eligible": receipt["eligible"].get(target, 0)} for receipt in receipts[-config["low_acceptance_rounds"]:]]
+                "eligible": goal_counts(recipe, receipt["eligible"]).get(target, 0)}
+                for receipt in receipts[-config["low_acceptance_rounds"]:]]
                 for target in config["goals"]})
         evidence = [dict(receipt["director_saturation"], round=receipt["round"])
                     for receipt in receipts if receipt.get("director_saturation")]
@@ -131,7 +141,9 @@ def quality_assessment_valid(row):
     for name in ("review_repair", "package_review"):
         if isinstance(row.get(name), dict) and row[name].get("error"):
             return False
-    if row.get("status") in {"eligible", "duplicate", "surplus"}:
+    # A continued opening already earned a verdict. Only its complete
+    # dialogue counts as a delivery, using the original candidate attempt.
+    if row.get("status") in {"eligible", "duplicate", "surplus", "continued"}:
         return True
     if row.get("reason") in {"source_exhausted", "no_new_grounded_scenario"}:
         return True
@@ -156,7 +168,7 @@ def restore_stop_signals(progress):
     covered = 0
     for receipt in progress.receipts:
         covered += receipt.get("generation_attempted", receipt["attempted"])
-        apply_stop_signals(progress.config, receipt, progress.production,
+        apply_stop_signals(progress.config, progress.goal_receipt(receipt), progress.production,
             progress.low_rounds, progress.director_rounds,
             may_stop_expansion=progress.may_stop_expansion(covered),
             directed_targets=progress.directed_targets)
@@ -179,7 +191,8 @@ def plan_next_round(progress):
         for target, goal in production["goals"].items():
             if target != "gsm8k" and goal["remaining"]:
                 goal["stop_reason"] = planning_stop
-    active = [target for target in recipe["targets"] if
+    delivered = goal_counts(recipe, production["counts"])
+    active = [target for target in delivered if
         (target in config["goals"] and production["goals"][target]["remaining"] > 0
          and not production["goals"][target]["stop_reason"])
         or (target not in config["goals"] and not receipts)]
@@ -191,7 +204,7 @@ def plan_next_round(progress):
                                               for item in production["goals"].values()):
             stop = "source_limit_reached"
         return stop
-    size = production_batch_size(config, production["counts"], production["attempted"], len(receipts),
+    size = production_batch_size(config, delivered, production["attempted"], len(receipts),
         planning_requested=production.get("planning_requested") if quality_first else None)
     if not size and receipts:
         stop = ("max_attempts" if production["attempted"] >= config["max_attempts"] else
@@ -221,6 +234,8 @@ def plan_next_round(progress):
                 remaining = recipe.get("sample_count") or recipe["tasks"]
             remaining_generation.append(remaining)
         generation_size = min(size, max(remaining_generation, default=0))
+    if shares_sft_goal(recipe) and "sft" in active:
+        active.append("multiturn")
     return ProductionRoundPlan(len(receipts) + 1, size, generation_size, generation_offset, active)
 
 
@@ -262,5 +277,5 @@ def advance_round(progress, previous):
     for target in config["goals"]:
         if previous["goals"][target]["stop_reason"]:
             production["goals"][target]["stop_reason"] = previous["goals"][target]["stop_reason"]
-    apply_stop_signals(config, receipts[-1], production, progress.low_rounds, progress.director_rounds,
+    apply_stop_signals(config, progress.goal_receipt(receipts[-1]), production, progress.low_rounds, progress.director_rounds,
         may_stop_expansion=progress.may_stop_expansion(covered), directed_targets=progress.directed_targets)

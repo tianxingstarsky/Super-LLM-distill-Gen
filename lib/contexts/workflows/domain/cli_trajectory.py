@@ -5,6 +5,7 @@ import re
 from lib.domain.workflow_quality import tool_error_flag
 from lib.domain.reasoning_fields import REASONING_FIELDS
 from lib.domain.training_surface import training_surface_internal_process_issue
+from .agent_execution import trajectory_counts
 from .agent_trajectory_optimization import recorded_action_pairs, recorded_agent_issue
 from .dialogue import dialogue_digest
 
@@ -144,9 +145,16 @@ def index_cli_turn(payload, *, target_existing_issue=False):
 def inspect_cli_trajectory(sample):
     """Public, read-only report. Keep each command and output in the source transcript."""
     report = {"id": sample.get("id", ""), "status": "invalid", "events": []}
+    messages = sample.get("messages")
+    # Partial windows may still have a measurable length. Never promote raw
+    # counts into paired observations or a successful execution.
+    if isinstance(messages, list) and messages and all(
+        isinstance(m, dict) and isinstance(m.get("role"), str)
+        and isinstance(m.get("tool_calls", m.get("toolCalls", [])), list) for m in messages
+    ):
+        report["trajectory"] = trajectory_counts(messages)
     if issue := recorded_agent_issue(sample, allow_observed_prefix=True):
         return {**report, "issue": issue}
-    messages = sample["messages"]
     events = cli_events(messages, recorded_action_pairs(messages))
     return {**report, "status": "indexed" if events else "no_cli", "events": events,
             "has_final_response": messages[-1]["role"] == "assistant",

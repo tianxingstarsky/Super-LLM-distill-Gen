@@ -7,6 +7,7 @@ from pathlib import Path
 from lib.contexts.workflows.application.cli_revision import measure_delivery
 from lib.contexts.workflows.application.measure_cli_maintenance import completed
 from lib.contexts.workflows.application.produce_cli_delivery import ProduceCliDelivery, recorded_candidate
+from lib.contexts.workflows.domain.agent_execution import valid_agent_call_limit
 from lib.contexts.workflows.domain.cli_exercises import EXERCISES, maintenance_project
 from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles, previous_run
 from lib.contexts.workflows.infrastructure.cli_python_probe import probe_delivery, validate_probe
@@ -142,7 +143,7 @@ def run_production(
     from lib.contexts.workflows.infrastructure.cli_production_run import consume_inbox
     from lib.io_utils import atomic_json
 
-    if not 1 <= max_calls <= 64 or watch_seconds < 0 or not model.strip():
+    if not valid_agent_call_limit(max_calls) or watch_seconds < 0 or not model.strip():
         raise ValueError("invalid_production_settings")
     source, root = Path(input).resolve(), Path(out).resolve()
     if source == root or root in source.parents or not source.exists():

@@ -65,6 +65,16 @@ def test_revision_zero_is_a_recoverable_draft_and_inherited_checks_need_fresh_re
     refine = _record(monkeypatch, tmp_path / "refine", [_TEST, regress, _FINISH], max_calls=3,
                      resume_draft=draft, exploration="refine")
     submission = json.loads((refine / "submission.json").read_bytes())
+    trace = json.loads((refine / "trace.json").read_bytes())
+    assert trace["inherited_dialogue_sha256"] == dialogue_digest(draft["dialogue"])
+    assert submission["activity"]["trace_sha256"] == dialogue_digest(trace)
+    assert trace["execution"] == dict(user_turns=1, assistant_turns=3, tool_calls=3, tool_results=3,
+                                      max_calls=3, stop_reason="submitted")
+    assert "private_holdout" not in str(trace)
+    assert trace["messages"][-2]["reasoning_content"] == "private_reasoning"
+    assert trace["messages"][-2]["tool_calls"][0]["function"]["name"] == "finish"
+    assert trace["messages"][-1]["role"] == "tool"
+    assert json.loads(trace["messages"][-1]["content"])["submitted"] is True
     assert submission["recovery"]["to_revision"] == 0 and submission["edits"] == draft["edits"]
     assert submission["answer"] and submission["evidence"]["checks"] == {"1": "passed"}
     request = json.loads((refine / "author/requests/01-assistant.json").read_bytes())["request"]

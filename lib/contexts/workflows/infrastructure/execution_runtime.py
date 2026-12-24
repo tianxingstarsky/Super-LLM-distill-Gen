@@ -12,6 +12,7 @@ from filelock import FileLock
 
 from ..application.execution_ports import PreparedBatch
 from ..domain.execution import BatchGenerationPlan, BatchOutcome, TargetOutcome, execution_route
+from ..domain.production import shares_sft_goal
 from ..domain.targets import STAGES, rlaif_feedback_issue
 from lib.domain.workflow_node_prompts import validate_node_prompt_snapshot
 from lib.domain.workflow_quality import canonical
@@ -331,4 +332,5 @@ class CheckpointedBatchRuntime:
                                          if any(row["status"] == "quarantined" for row in collections[target])),
             source_quarantined=inputs.get("source_cleaning", {}).get("quarantined", 0),
             input_quarantined=inputs["quarantined"], deferred_inputs=inputs["deferred"],
-            arithmetic_exhausted_cleanly=clean_arithmetic_exhaustion(runtime))
+            arithmetic_exhausted_cleanly=clean_arithmetic_exhaustion(runtime),
+            shared_sft_goal=shares_sft_goal(runtime.recipe))

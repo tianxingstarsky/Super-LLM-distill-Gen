@@ -492,7 +492,7 @@ def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tm
     assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
 
 
-def _run_source_dialogue(tmp_path, separate_user, *, discuss=False, **options):
+def _run_source_dialogue(tmp_path, separate_user, *, discuss=False, stop_after=2, **options):
     from lib.contexts.review.contracts import goal_example
     from test_separated_dialogue_generation import Questioner
 
@@ -507,7 +507,7 @@ def _run_source_dialogue(tmp_path, separate_user, *, discuss=False, **options):
                     post_discussion(runtime.path, request_id="conversation", speaker="supervisor",
                                     text="请复核追问中的前提。")
                 user_threads.append(messages)
-                return FOLLOWUP_QUESTION if len(user_threads) == 1 else "<END_DIALOGUE>"
+                return FOLLOWUP_QUESTION if len(user_threads) < stop_after else "<END_DIALOGUE>"
             return super().chat(messages, **options)
 
     class Reader(Workshop):
@@ -525,11 +525,29 @@ def _run_source_dialogue(tmp_path, separate_user, *, discuss=False, **options):
 
     user = SeparateUser()
     runtime, writer, *_ = make_run(tmp_path, writer=Reader(), questioner=user, brief="/goal 整理操作卡",
-        targets=["sft", "multiturn"], conversation_turns=3, **options, qa_director=config(
+        targets=["sft"] if options.get("adaptive_sft") else ["sft", "multiturn"],
+        conversation_turns=options.pop("conversation_turns", 3), **options, qa_director=config(
             learning_goal="knowledge_application", question_separation=separate_user))
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     return runtime, writer, user_threads, state["production_lead"]["goal"]["conversation"]
+
+
+@pytest.mark.parametrize("limit,stop_after", [(1, 1), (10, 1), (10, 2)])
+def test_adaptive_sft_delivers_each_opening_once(tmp_path, limit, stop_after):
+    runtime, writer, users, _ = _run_source_dialogue(
+        tmp_path, True, adaptive_sft=True, conversation_turns=limit, stop_after=stop_after)
+    counts = engine.verify_artifacts(runtime.path)["counts"]
+    assert counts["sft"] == int(stop_after == 1)
+    assert counts.get("multiturn", 0) == int(stop_after > 1)
+    assert len(users) == (0 if limit == 1 else stop_after)
+    first, = records(runtime.path)
+    if stop_after == 2:
+        multi, = records(runtime.path, "multiturn")
+        assert first["status"] == "continued" and first["continued_in"] == multi["id"]
+        assert multi["messages"][:len(first["messages"])] == first["messages"]
+    else:
+        assert first["status"] == "eligible"
 
 
 @pytest.mark.parametrize("legacy", [False, True])

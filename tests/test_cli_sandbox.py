@@ -130,3 +130,27 @@ def test_rejected_actions_missing_test_summary_and_stale_revision_cannot_pass():
     assert all(reply["exit_code"] is None for reply in replies[:3])
     assert calls == ["test", "test"] and report["answered"]
     assert not report["checks_passed"] and not report["tested_final_revision"]
+    assert report["execution"] == dict(user_turns=1, assistant_turns=5, tool_calls=5,
+                                      tool_results=5, max_calls=10, stop_reason="answered")
+
+
+def test_long_tool_execution_is_one_user_turn_and_does_not_invent_a_final_answer():
+    from lib.contexts.workflows.api import inspect_cli_trajectory
+
+    def decide(history, _actions):
+        call = dict(id=str(len(history)), function=dict(name="shell", arguments='{"command":"inspect"}'))
+        return dict(role="assistant", tool_calls=[call]), {}
+
+    result = dict(exit_code=0, stdout="observed", stderr="", truncated=False)
+    box = SimpleNamespace(exercise={"task": "inspect"}, actions={"inspect": "Read"}, environment={},
+                          digest="before", run=lambda name: dict(result, command=name), verify=lambda: result)
+    actor = SimpleNamespace(tools=[], version="fixture", decide=decide)
+    practice = RunCliPractice(box, actor)
+    trace, report = practice.execute("one", max_calls=256)
+    inspected = inspect_cli_trajectory(trace)
+    assert inspected["trajectory"] == dict(user_turns=1, assistant_turns=256,
+                                           tool_calls=256, tool_results=256)
+    assert not inspected["has_final_response"] and not report["answered"]
+    assert report["execution"]["stop_reason"] == "call_limit"
+    with pytest.raises(ValueError, match="cli_practice_call_limit"):
+        practice.execute("over", max_calls=257)

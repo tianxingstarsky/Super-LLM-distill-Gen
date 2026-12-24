@@ -452,6 +452,45 @@ def test_resume_uses_checkpointed_question_and_fit_without_reauthoring(tmp_path)
     assert records(workflow.path)[0]["messages"][0]["content"] == FIRST_QUESTION
 
 
+def test_adaptive_sft_retries_a_repeated_question_then_stops_at_ten_turns(tmp_path):
+    class RevisingQuestioner(Questioner):
+        def chat(self, messages, **kwargs):
+            if not self.calls:
+                return super().chat(messages, **kwargs)
+            self.calls.append(deepcopy(messages))
+            if len(self.calls) == 2:
+                return FIRST_QUESTION
+            return f"再给 {len(self.calls) - 1} 号设备写一张检查卡。"
+
+    state, path, writer, user, _ = run(tmp_path, adaptive_sft=True, conversation_turns=10,
+        questioner=RevisingQuestioner(), qa_director=config(learning_goal="knowledge_application"))
+    assert state["status"] == "completed", state.get("error")
+    assert len(user.calls) == 11 and len(writer.answers) == 10
+    assert user.calls[1][0] != user.calls[2][0]  # Same public history, fresh feedback.
+    assert engine.verify_artifacts(path)["counts"] == {"sft": 0, "multiturn": 1}
+    messages = json.loads((path / "artifacts/multiturn.jsonl").read_text(encoding="utf-8"))["messages"]
+    assert [message["role"] for message in messages] == ["user", "assistant"] * 10
+    assert len({message["content"] for message in messages[::2]}) == 10
+
+
+@pytest.mark.parametrize("turns", [1, 2])
+def test_adaptive_sft_preserves_imported_history_exactly_once_without_a_director(tmp_path, turns):
+    messages = [{"role": role, "content": text} for role, text in (
+        ("user", FIRST_QUESTION), ("assistant", FIRST_ANSWER),
+        ("user", FOLLOWUP_QUESTION), ("assistant", FOLLOWUP_ANSWER))][:turns * 2]
+    source = tmp_path / "recorded.jsonl"
+    source.write_text(json.dumps({"messages": messages}) + "\n", encoding="utf-8")
+    output = tmp_path / "out"
+    run_id = engine.create_run(output, sources=[source], targets=["sft"], adaptive_sft=True, conversation_turns=10)
+    writer = DirectorResponder()
+    workflow = engine.Workflow(output, run_id, tmp_path, generator=writer, jev=Reviewer())
+    state = workflow.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert not writer.calls and not records(workflow.path, "multiturn")
+    assert engine.verify_artifacts(workflow.path)["counts"] == {"sft": 1, "multiturn": 0}
+    assert json.loads((workflow.path / "artifacts/sft.jsonl").read_text(encoding="utf-8"))["messages"] == messages
+
+
 def test_multiturn_closed_followup_comes_from_blind_questioner_actual_visible_history(tmp_path):
     state, path, writer, questioner, _ = run(tmp_path, targets=["multiturn"], conversation_turns=6)
     assert state["status"] == "completed", state.get("error")

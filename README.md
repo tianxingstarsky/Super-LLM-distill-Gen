@@ -131,7 +131,7 @@ Start with one goal. Combine goals when your collection needs more than one form
 | Your goal | What you can create |
 | :--- | :--- |
 | **CPT** | Clean reading material for continued pretraining. |
-| **SFT** | Instructions and answers. Single-turn or multi-turn conversations. |
+| **SFT** | Set a limit of 1–10 turns. Conversations can end after the first reply. Imported sessions keep their original length. |
 | **[Open conversations](docs/open-conversations.md)** | Share the facts once. Replies adapt to each user's language, tone and follow-up questions. |
 | **DPO · ORPO** | Preferred and rejected answers for the same prompt. |
 | **RLAIF** | Examples with AI feedback. |
@@ -140,6 +140,8 @@ Start with one goal. Combine goals when your collection needs more than one form
 | **Arithmetic** | Template-based examples in GSM8K style. |
 
 [Explore the nine data goals](assets/showcase/data-goals.svg) · [View the full product flow](assets/showcase/workflow-map.svg)
+
+Ready to train? The [training handbook (Chinese)](docs/training-handbook.md) explains how to prepare DSH sessions, check loss masks, and evaluate a model with your own script.
 
 Optional developer checks compare local training results. The [data training check](docs/local-training-validation.md) runs separately from the desktop app. The [RL adapter](docs/local-grpo-validation.md) remains experimental.
 

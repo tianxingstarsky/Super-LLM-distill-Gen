@@ -66,6 +66,30 @@ def reviewed_opening(unit, rows, review_config):
     return deepcopy(messages), audit
 
 
+def adaptive_opening(unit, rows, recipe):
+    """Accept the current SFT author's actual first exchange, never an earlier draft."""
+    from .native_answer_examples import dialogue_turn_audit
+
+    if not rows or len(rows) != 1 or rows[0].get("status") != "eligible":
+        return None
+    row = rows[0]
+    if row.get("guided_review"):
+        return reviewed_opening(unit, rows, recipe["review_repair"])
+    messages = row.get("messages", [])
+    if (row.get("id") != unit["id"] or row.get("source_id") != unit["source_id"]
+            or row.get("qa_contract") != unit["qa_contract"]
+            or [m["role"] for m in messages if m["role"] != "system"] != ["user", "assistant"]
+            or messages[-1]["role"] != "assistant" or not messages[-1].get("content", "").strip()):
+        raise ValueError("sft_followup_opening_mismatch")
+    audit = {"turn": 1, "end_message_index": len(messages) - 1,
+             "repair_attempts": (row.get("review_repair") or {}).get("attempts", 0),
+             **{key: deepcopy(row[key]) for key in ("judge", "reasoning_origin", "reasoning_call",
+                 "reasoning_api_format", "provided_source_context", "generation_control") if key in row}}
+    if "native_generation" in row:
+        audit["native_generation"] = dialogue_turn_audit(row["native_generation"])
+    return deepcopy(messages), audit
+
+
 def participant_history(messages):
     """The simulated reader can see utterances, never an answerer's private fields."""
     return [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}

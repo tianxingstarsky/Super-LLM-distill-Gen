@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from ..domain.agent_execution import trajectory_counts, valid_agent_call_limit
+
 
 def _successful(record, count):
     return (record["exit_code"] == 0 and not record["truncated"] and not record["stderr"].strip()
@@ -95,12 +97,13 @@ class RunCliPractice:
             observation["style_advice"] = self.inspect_style(self.sandbox.source)
 
     def execute(self, name, max_calls=10, *, request=None):
-        if not 1 <= max_calls <= 64:
+        if not valid_agent_call_limit(max_calls):
             raise ValueError("cli_practice_call_limit")
         box = self.sandbox
         history = [{"role": "user", "content": box.exercise["task"] if request is None else request}]
         ids, costs, events = set(), [], []
         delivered, tested_revision = False, None
+        stop_reason = "call_limit"
         for _ in range(max_calls):
             message, usage = self.actor.decide(history, box.actions)
             costs.append(usage)
@@ -110,6 +113,7 @@ class RunCliPractice:
             calls = message.get("tool_calls") or []
             if not calls:
                 delivered = bool((message.get("content") or "").strip())
+                stop_reason = "answered" if delivered else "empty_response"
                 break
             for call in calls:
                 identifier = call.get("id")
@@ -128,6 +132,7 @@ class RunCliPractice:
         # Verify with two new environments. The author never sees the private
         # checks. A post-hoc pass does not prove the author ran its own tests.
         summary = {"mode": "model_practice", "environment": box.environment,
+                   "execution": dict(**trajectory_counts(history), max_calls=max_calls, stop_reason=stop_reason),
                    **check_submission(box), "answered": delivered,
                    "tested_final_revision": tested_revision == box.digest,
                    "semantic_status": "not_assessed", "events": events,

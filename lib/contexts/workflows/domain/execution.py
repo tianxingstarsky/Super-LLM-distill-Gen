@@ -66,11 +66,15 @@ class BatchOutcome:
     input_quarantined: int
     deferred_inputs: int
     arithmetic_exhausted_cleanly: bool
+    shared_sft_goal: bool = False
 
     @property
     def status(self) -> Literal["completed", "needs_attention"]:
+        delivered_dialogue = self.shared_sft_goal and any(
+            item.target in {"sft", "multiturn"} and item.eligible for item in self.targets)
         for outcome in self.targets:
-            empty_is_expected = outcome.target == "gsm8k" and self.arithmetic_exhausted_cleanly
+            empty_is_expected = ((outcome.target == "gsm8k" and self.arithmetic_exhausted_cleanly)
+                                 or (outcome.target in {"sft", "multiturn"} and delivered_dialogue))
             if ((not outcome.eligible and not empty_is_expected)
                     or outcome.negative or outcome.review_rejected):
                 return "needs_attention"

@@ -29,7 +29,7 @@ NUMBER_FIELDS = {
     'workflow-multiturn-checklist-version': (7, 7),
     'workflow-cot-evidence-policy': (0, 2),
     'workflow-count': (1, MAX_PRODUCTION_GOAL), 'workflow-max-units': (1, MAX_PRODUCTION_GOAL),
-    'workflow-turns': (2, 8), 'workflow-concurrency': (1, MAX_CONCURRENCY),
+    'workflow-turns': (1, 10), 'workflow-concurrency': (1, MAX_CONCURRENCY),
     'workflow-batch-size': (1, MAX_BATCH_SIZE), 'workflow-chunk-chars': (200, 20000),
     'workflow-web-research-count': (1, 5),
     'workflow-knowledge-limit': (1, 50),

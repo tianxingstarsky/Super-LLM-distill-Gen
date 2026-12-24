@@ -1442,7 +1442,13 @@ class WorkflowQADirector:
             self.check_cancel()
             item_key = ["item", index, _digest(unit)]
             opening = None
-            if sft_openings is not None and unit.get("kind") == "document" and unit.get("qa_contract"):
+            adaptive = self.recipe.get("adaptive_sft_version") == 1
+            if sft_openings is not None and adaptive and (unit.get("kind") == "conversation"
+                    or not unit.get("qa_contract") or not any(row.get("status") == "eligible"
+                        for row in sft_openings[index - offset])):
+                # Imported history and failed openings have no synthetic continuation.
+                return [], False
+            if sft_openings is not None and (adaptive or unit.get("kind") == "document") and unit.get("qa_contract"):
                 opening = sft_openings[index - offset]
                 item_key.extend(["sft_opening_v1", _digest(opening)])
             has_checkpoint = getattr(self, "checkpoint_has", None)
@@ -1553,7 +1559,8 @@ class WorkflowQADirector:
         handle.flush()
         metrics["batches_done"] += 1
         self.save()
-        if stage == "sft" and (self.recipe.get("production_lead") or {}).get("goal", {}).get("sft_followup_version") == 1:
+        if stage == "sft" and (self.recipe.get("adaptive_sft_version") == 1 or
+                (self.recipe.get("production_lead") or {}).get("goal", {}).get("sft_followup_version") == 1):
             # Preserve positions even for rejected inputs and recorded conversations.
             by_unit = iter(completed)
             return [list(islice(by_unit, len(ordered[i][0]))) for i in range(len(batch))]

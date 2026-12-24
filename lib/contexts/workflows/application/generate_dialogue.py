@@ -38,6 +38,9 @@ class GenerateMultiturnDialogue:
                 "policy": "single_pass_advisory", "scope": scope}
 
     def execute(self, unit, *, continuation=None, opening=None):
+        if self.recipe.get("adaptive_sft_version") and unit.get("kind") == "conversation":
+            # The SFT stage already owns this complete imported conversation.
+            return []
         native = native_generation_enabled(self.recipe, "multiturn") and unit.get("kind") != "conversation"
         from ..domain.reading_session import reading_session_enabled
         if reading_session_enabled(self.recipe):
@@ -192,16 +195,21 @@ class GenerateMultiturnDialogue:
             return [self._port.reject(unit, "observed_tool_error_not_multiturn")]
         dialogue = self._prepare(unit, style)
         if opening is not None:
-            from ..domain.reading_session import reviewed_opening
-            if continuation or not self._advisory_review or not native_generation_enabled(self.recipe, "multiturn"):
+            from ..domain.reading_session import adaptive_opening, reviewed_opening
+            adaptive = self.recipe.get("adaptive_sft_version") == 1
+            if continuation or not adaptive and (
+                    not self._advisory_review or not native_generation_enabled(self.recipe, "multiturn")):
                 raise ValueError("invalid_sft_followup_route")
-            seed = reviewed_opening(unit, opening, self.recipe["review_repair"])
+            seed = (adaptive_opening(unit, opening, self.recipe) if adaptive else
+                    reviewed_opening(unit, opening, self.recipe["review_repair"]))
             if seed is None:
-                return [self._port.reject(unit, "multiturn_no_reviewed_opening")]
+                return [] if adaptive else [self._port.reject(unit, "multiturn_no_reviewed_opening")]
             dialogue.messages, first_review = seed
-            dialogue.reviews.append({**first_review, "judge": self._deferred_review("assistant_turn"),
-                                     "semantic_status": "deferred", "training_eligible": False})
-            dialogue.quotes_by_turn.append([])
+            if self._advisory_review:
+                first_review = {**first_review, "judge": self._deferred_review("assistant_turn"),
+                                "semantic_status": "deferred", "training_eligible": False}
+            dialogue.reviews.append(first_review)
+            dialogue.quotes_by_turn.append(deepcopy(opening[0].get("quotes", [])) if adaptive else [])
             dialogue.raw_user_messages.append(dialogue.contract["question"])
             dialogue.followup = {"version": 1, "opening_id": opening[0]["id"],
                 "opening_sha256": digest(dialogue.messages), "user_simulation": []}
@@ -335,12 +343,14 @@ class GenerateMultiturnDialogue:
                 return [{**self._port.reject(unit, "multiturn_turn_rejected"), "failed_turn": turn_index + 1,
                          "turn_reviews": dialogue.reviews, "evidence_level": dialogue.evidence_level}]
 
-    def _followup_user(self, unit, dialogue, turn):
+    def _followup_user(self, unit, dialogue, turn, *, retry_reason=None):
         from ..domain.reading_session import participant_history
         from ..domain.public_experience import public_experience_text
         template = self._port.prompt_text("workflow.reading_user")
         system = "\n\n".join(filter(None, (template, self.recipe["qa_director"].get("question_rules"),
                                          public_experience_text(self.recipe, "question"))))
+        if retry_reason:
+            system += f"\n\n上次发言未送出，原因是{retry_reason}。请根据当前对话重新决定是否继续。"
         history = participant_history(dialogue.messages)
         task = {"messages": [{"role": "system", "content": system}, *history]}
         role = "question" if self._port.separated_questions() else "generation"
@@ -368,6 +378,7 @@ class GenerateMultiturnDialogue:
         for turn_index in range(len(dialogue.reviews), self.recipe.get("conversation_turns", 3)):
             feedback = None
             last_failed_candidate = None
+            accepted_followup = None
             # An explicit parent repair buys one revised answer. A failed
             # assessment keeps that draft; it cannot trigger a hidden rewrite.
             for attempt in range(1 if self._advisory_review or dialogue.diagnostic_continuation
@@ -376,10 +387,16 @@ class GenerateMultiturnDialogue:
                 current_dialogue_state = dialogue.dialogue_state
                 if dialogue.followup:
                     from ..domain.reading_session import END_DIALOGUE
-                    text = self._followup_user(unit, dialogue, turn_index + 1)
+                    # Retry only an invalid user utterance. If the answer fails,
+                    # the already accepted question stays exactly the same.
+                    text = accepted_followup or self._followup_user(unit, dialogue, turn_index + 1,
+                        retry_reason=feedback if self.recipe.get("adaptive_sft_version") else None)
                     if isinstance(text, str) and text.strip() == END_DIALOGUE:
                         dialogue.dialogue_end_reason = "natural_completion"
                         dialogue.finished_dialogue = True
+                        if turn_index == 1 and self.recipe.get("adaptive_sft_version") == 1:
+                            # The first exchange already has a complete SFT receipt.
+                            return []
                         break
                     user_data = {"message": text}
                 elif dialogue.contract is not None and turn_index == 0:
@@ -444,6 +461,8 @@ class GenerateMultiturnDialogue:
                 if surface_repetition and not dialogue.adaptive_dialogue:
                     feedback = "不能重复之前的用户问题"
                     continue
+                if dialogue.followup and self.recipe.get("adaptive_sft_version"):
+                    accepted_followup = user_text
                 if turn_index == 0 and continuation:
                     user_text = continuation["prompt_messages"][initial_user_index]["content"]
                 elif turn_index == 0 and dialogue.contract is not None:

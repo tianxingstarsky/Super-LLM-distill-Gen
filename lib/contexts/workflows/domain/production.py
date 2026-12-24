@@ -10,6 +10,21 @@ MAX_PRODUCTION_ATTEMPTS = 3_000_000
 MAX_PRODUCTION_ROUND_SIZE = 100_000
 
 
+def shares_sft_goal(recipe):
+    """One adaptive dialogue is delivered in exactly one of two files."""
+    return (recipe.get("adaptive_sft_version") == 1
+            and "sft" in recipe["targets"] and "multiturn" in recipe["targets"])
+
+
+def goal_counts(recipe, file_counts):
+    """Project file counts onto delivery goals without changing stored receipts."""
+    if not shares_sft_goal(recipe):
+        return file_counts
+    counts = dict(file_counts)
+    counts["sft"] = counts.get("sft", 0) + counts.pop("multiturn", 0)
+    return counts
+
+
 def validate_production(value, targets):
     if value is None:
         return None

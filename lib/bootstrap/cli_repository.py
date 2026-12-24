@@ -94,7 +94,11 @@ def _author(pack, job, options, max_calls, protocol, demonstrations, before_requ
         progress=progress,
     )
     submission = agent.run(pack.problem, max_calls)
+    trace = dict(id=dialogue_digest([pack.digest, dialogue.chain]), **agent.trace)
+    atomic_json(work / "trace.json", trace)
     submission["activity"] = dict(
+        execution=trace["execution"],
+        trace_sha256=dialogue_digest(trace),
         first_edit=first_edit,
         actions=dict(actions),
         tool_errors=errors,

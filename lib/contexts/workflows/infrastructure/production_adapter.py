@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack, closing
 from copy import deepcopy
 import sqlite3
-from ..domain.production import (validate_production, quality_first_production,
+from ..domain.production import (goal_counts, validate_production, quality_first_production,
     soft_expectation_production, evaluated_quality_stop)
 from ..domain.production_rounds import ProductionProgress, quality_assessment_valid
 from ..domain.targets import TARGETS, PREFERENCE_TARGETS
@@ -306,7 +306,8 @@ class FilesystemProductionAdapter:
         runtime._production_input_records(self._directory, progress.receipts)
 
     def completion_status(self, progress, counts, stop):
-        return arithmetic_completion_status(self._runtime, progress.config, counts, progress.recipe["targets"],
+        delivered = goal_counts(progress.recipe, counts)
+        return arithmetic_completion_status(self._runtime, progress.config, delivered, list(delivered),
             source_limited=stop == "source_limit_reached", attention_required=stop == "planning_failed_after_repair"
             or bool(progress.production.get("invalid_assessment_count")))
 

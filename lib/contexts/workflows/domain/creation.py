@@ -114,8 +114,9 @@ def validate_creation(*, targets=("cpt", "sft", "dpo"), max_units=100,
     trim = validate_reasoning_trim(reasoning_trim)
     if trim and trim["enabled"] and not set(targets) & {"sft", "cot"}:
         raise ValueError("reasoning_trim_requires_reasoning_target")
-    if type(conversation_turns) is not int or not 2 <= conversation_turns <= 8:
-        raise ValueError("多轮对话轮次必须为 2 到 8")
+    minimum = 2 if "multiturn" in targets else 1
+    if type(conversation_turns) is not int or not minimum <= conversation_turns <= 10:
+        raise ValueError(f"对话轮数必须为 {minimum} 到 10")
     if not isinstance(brief, str) or len(brief) > 20000:
         raise ValueError("需求必须是最多 20000 字符的文本")
     if brief and text_issue(brief):

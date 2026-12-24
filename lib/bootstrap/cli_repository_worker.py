@@ -15,6 +15,7 @@ from lib.contexts.workflows.application.run_repository_queue import (
     RepositoryStopRequested,
     RunRepositoryQueue,
 )
+from lib.contexts.workflows.domain.agent_execution import valid_agent_call_limit
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
 from lib.contexts.workflows.infrastructure.cli_production_jobs import JobFiles
 from lib.contexts.workflows.infrastructure.cli_production_run import (
@@ -206,7 +207,7 @@ def run_repository_worker(
 ):
     if not (
         model.strip()
-        and 1 <= max_calls <= 256
+        and valid_agent_call_limit(max_calls)
         and 0 <= watch_seconds <= 3600
         and MIN_OUTPUT <= max_tokens < context_tokens
         and (evolve_after == 0 or 2 <= evolve_after <= 32)

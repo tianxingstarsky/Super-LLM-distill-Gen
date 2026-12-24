@@ -13,7 +13,7 @@ from tests.test_workflow_draft import SCRIPT
 
 @pytest.mark.parametrize('key,value', [
     ('workflow-count:w', True), ('workflow-count:w', 1000001),
-    ('workflow-concurrency:w', 17), ('workflow-turns:w', 1),
+    ('workflow-concurrency:w', 17), ('workflow-turns:w', 0), ('workflow-turns:w', 11),
     ('workflow-targets:w:p', ['unknown']), ('workflow-sources:w:p', [123]),
     ('api-key:w', 'credential'), ('workflow-node-model:w', {'model': 'writer'}),
     ('workflow-web-research-enabled:w', True),

@@ -30,6 +30,12 @@ def _save_processing(workspace: str, save_field) -> None:
 
 def render_agent_processing(workspace: str, capabilities: dict, check_environment=None, *, save_field) -> bool:
     """Expose the frozen processing choice without adding a page or a scheduler."""
+    with st.expander(_tr("长程任务与轨迹检查", "Long-running tasks and trace inspection")):
+        st.write(_tr("此处处理已有轨迹，保留原始轮次。新任务可用独立的沙箱命令运行，单次最多允许 1～256 次模型调用，不受 SFT 的轮数限制。",
+                     "Imported traces keep their original turns. Run new tasks in the separate sandbox with a budget of 1–256 model calls, independent of the SFT turn limit."))
+        st.code("python -m lib.cli agent-sandbox --model LOCAL_MODEL_ID --backend linux --task pagination --out RUN --max-calls 64\n"
+                "python -m lib.cli agent-trace --input RUN/trace.jsonl", language="bash")
+        st.caption(_tr("轨迹检查只核对调用和回执配对，不执行工具。", "Trace inspection checks call and result pairing without executing tools."))
     optimizing = agent_optimization_snapshot(workspace)
     choice_key = f"workflow-agent-processing-choice:{workspace}"
     st.session_state[choice_key] = "optimize" if optimizing else "replay"

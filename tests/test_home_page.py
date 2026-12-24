@@ -58,8 +58,8 @@ def test_home_exposes_every_target_and_shortcuts_do_not_replace_other_draft_fiel
     ui.session_state['workflow-form-draft:fixture'] = draft
     ui.session_state['workflow-entry-target:other'] = 'cot'
     keys = {button.key for button in ui.button}
-    assert {f'overview-target:{target}' for target in TARGETS} <= keys
-    for target in TARGETS:
+    assert 'overview-target:multiturn' not in keys
+    for target in set(TARGETS) - {'multiturn'}:
         assert not re.search(r'[\u4e00-\u9fff]', ui.button(key=f'overview-target:{target}').label)
         ui.button(key=f'overview-target:{target}').click().run()
         assert not ui.exception

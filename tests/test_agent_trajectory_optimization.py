@@ -71,6 +71,10 @@ def test_cli_audit_pairs_parallel_observations_without_promoting_output_to_succe
         {"role": "tool", "tool_call_id": "d", "content": "ok", "exitCode": 1},
     ]}
     report = inspect_cli_trajectory(source)
+    assert report["trajectory"] == dict(user_turns=2, assistant_turns=3, tool_calls=4, tool_results=4)
+    partial = inspect_cli_trajectory({"messages": source["messages"][2:]})
+    assert partial["status"] == "invalid" and not partial["events"]
+    assert partial["trajectory"] == dict(user_turns=1, assistant_turns=2, tool_calls=2, tool_results=4)
     b, a, c, d = report["events"]
     assert b["tool_call_id"] == "b" and b["state"] == "zero_exit"
     assert a["state"] == "unknown" and a["log_lines"] == [1]

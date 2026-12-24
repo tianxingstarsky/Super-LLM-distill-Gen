@@ -369,7 +369,7 @@ def test_create_button_wires_exact_persisted_run_to_job(tmp_path, monkeypatch):
     app.run()
     assert not app.exception
     inputs = {widget.label: widget for widget in [*app.multiselect, *app.pills]}
-    inputs["训练目标"].set_value(["cpt", "multiturn"]).run()
+    inputs["训练目标"].set_value(["cpt", "sft"]).run()
     assert not app.exception
     inputs = {widget.label: widget for widget in [*app.multiselect, *app.pills]}
     inputs["本次使用的资料"].set_value([str(source)])
@@ -419,7 +419,10 @@ def test_create_button_wires_exact_persisted_run_to_job(tmp_path, monkeypatch):
     assert not any(item.label == "开始自动生成" for item in app.button)
     from lib.workflow import read_json, run_path
     recipe = read_json(run_path(ws.out(name), run_id) / "recipe.json")
-    assert set(recipe["node_models"]) == {"director", "multiturn", "review"}
+    assert recipe["adaptive_sft_version"] == 1
+    assert set(recipe["node_models"]) == {"director", "sft", "multiturn", "review"}
+    assert recipe["node_models"]["sft"] == recipe["node_models"]["multiturn"]
+    assert "multiturn" not in {node["id"] for node in canvas(app, f"live-canvas:{run_id}")["nodes"]}
     assert set(recipe["node_models"]["director"]) == {"generation", "question"}
     assert set(recipe["node_models"]["multiturn"]) == {"generation"}
     assert set(recipe["node_models"]["review"]) == {"generation", "jev"}
@@ -439,7 +442,7 @@ def test_quick_presets_keep_every_target_available_and_custom_choices_independen
     from lib.presentation.streamlit.workflow_page import TARGET_LABELS
     from streamlit.proto.ButtonGroup_pb2 import ButtonGroup
     # New workflows configure reasoning in SFT. Only restored legacy drafts have a CoT target.
-    assert target_picker.options == [TARGET_LABELS[target] for target in TARGETS if target != "cot"]
+    assert target_picker.options == [TARGET_LABELS[target] for target in TARGETS if target not in {"cot", "multiturn"}]
     assert target_picker.proto.style == ButtonGroup.PILLS
     assert target_picker.proto.click_mode == ButtonGroup.MULTI_SELECT
     target_picker.set_value(["orpo"]).run()
@@ -516,7 +519,8 @@ def test_english_workflow_controls_and_canvas_are_localized(tmp_path, monkeypatc
     assert not app.exception
     assert any(widget.label == "Sample limit" for widget in app.number_input)
     target_picker = app.pills(key=f"workflow-targets:{workspace}:自动推荐")
-    assert len(target_picker.options) == 8
+    assert len(target_picker.options) == 7
+    assert app.number_input(key=f"workflow-turns:{workspace}").label == "Maximum turns per conversation"
     assert not re.search(r"[\u4e00-\u9fff]", target_picker.label + " ".join(target_picker.options))
     assert any(button.key == "nav-button:系统设置" for button in app.sidebar.button)
     assert not any(button.key == "nav-button:模型与密钥" for button in app.sidebar.button)

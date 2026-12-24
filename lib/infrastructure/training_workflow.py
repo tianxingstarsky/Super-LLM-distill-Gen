@@ -211,7 +211,10 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
-               knowledge_edit=False, open_qa_facts=None, goal_coaching=None, reading_author_trial=None):
+               knowledge_edit=False, open_qa_facts=None, goal_coaching=None, reading_author_trial=None,
+               adaptive_sft=False):
+    if type(adaptive_sft) is not bool or adaptive_sft and repair_inputs:
+        raise ValueError("invalid_adaptive_sft")
     if type(knowledge_edit) is not bool:
         raise ValueError("invalid_knowledge_edit")
     if type(native_answer_examples) is not bool:
@@ -250,6 +253,17 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         cpt_processing=None if arithmetic_only else cpt_processing,
         review_repair=review_repair, repair_inputs=repair_inputs, agent_experience=agent_experience,
         reasoning_required=reasoning_required, preference_design=preference_design)
+    if adaptive_sft:
+        from lib.contexts.workflows.domain.dialogue_creation import adaptive_dialogue_targets, share_sft_settings
+        targets = adaptive_dialogue_targets(targets, conversation_turns, production)
+        if conversation_turns > 1:
+            node_models = share_sft_settings(node_models)
+            node_generation = share_sft_settings(node_generation)
+            node_control_text_configs = share_sft_settings(node_control_text_configs)
+            shared_prompts = {key: prompt for key, prompt in (node_prompts or {}).get("sft", {}).items()
+                              if key in ("workflow.jev_score", "workflow.style_check", "workflow.cot_native_joint")}
+            if shared_prompts:
+                node_prompts = {**node_prompts, "multiturn": {**node_prompts.get("multiturn", {}), **shared_prompts}}
     from lib.contexts.workflows.domain.production_goal import goal_command, prepare_goal_options, validate_goal_route
     objective, teacher_python, source_editor, reading_composition = goal_command(brief)
     if goal_coaching is not None and not objective:
@@ -378,7 +392,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe_version = 35
     if node_generation.get("cot", {}).get("answer_mode") == "native_joint":
         recipe_version = 40
-    if node_generation.get("multiturn", {}).get("reading_session"):
+    if node_generation.get("multiturn", {}).get("reading_session") or adaptive_sft and conversation_turns > 1:
         recipe_version = 41
     native_generation = any(config.get("enabled") is True and config.get("answer_mode") == "native_joint"
                             for stage, config in node_generation.items() if stage in {"sft", "multiturn"})
@@ -649,6 +663,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "judge_model": judge_model, "jev_backend": jev_backend, "jev_model": jev_model,
               "max_units": max_units, "chunk_chars": chunk_chars, "tasks": tasks,
               "conversation_turns": conversation_turns, "math_generator_version": 2,
+              **({"adaptive_sft_version": 1} if adaptive_sft else {}),
               **({"cpt_review_policy_version": 1} if "cpt" in targets and not repair_inputs else {}),
               **({"arithmetic_seed_protocol_version": 1, "arithmetic_registry_version": 1}
                  if "gsm8k" in targets and not repair_inputs else {}),
@@ -2292,7 +2307,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
         lead = getattr(self, "production_lead", None)
         if lead:
             self.pending_lead_delivery = lead.delivery(final=getattr(self, "_production_finalizing", False))
-        with self.qa_publication_guard() as qa_history:
+        from lib.contexts.workflows.infrastructure.dialogue_delivery import delivered_openings
+        with self.qa_publication_guard() as qa_history, delivered_openings(self.recipe) as openings:
             for target in self.recipe["targets"]:
                 self.check_cancel()
                 records = RowSpool(self.path / "stage-results" / f"package-{target}-records.jsonl")
@@ -2348,6 +2364,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                        and not (message.get("tool_calls") or message.get("toolCalls"))
                                        and not reasoning_text(message) for message in payload.get("messages", [])):
                                     row.update(status="quarantined", reason="training_reasoning_required")
+                            if openings and target == "sft" and row["status"] == "eligible":
+                                openings.mark_continued(row)
                             if row["status"] == "eligible":
                                 duplicate = self.final_qa_duplicate(row, target, qa_history)
                                 if duplicate:
@@ -2360,6 +2378,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                 if self.recipe.get("qa_agent_memory_version") == 1:
                                     self.register_final_qa_input(row, target)
                                 training.append(mark_training_control_text(admitted))
+                                if openings and target == "multiturn":
+                                    openings.record(row)
                         if lead:
                             self.pending_lead_delivery.observe(target, row)
                         records.append(row)

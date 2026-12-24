@@ -67,7 +67,7 @@ SFT 的 `reasoning_content`、`reasoning`、`thinking` 别名必须一致，训�
 
 ## 节点提示词
 
-对话任务可开启[对话指导员](qa-director.md)，在画布节点中设置自适应设计、线索策略、任务推进指令和完整提示词。规划、逐轮生成与评审共享实际目标和对话状态，并随运行保存。需要固定线索比例时可以切换指导方式；无线索输入不会自动附上教师验证资料。
+新生成的问答由[对话指导员](qa-director.md)设计。在画布节点中设置线索策略、任务推进指令和提示词。首答之后，模拟用户只根据实际可见的互动决定下一次发言。导入已有的完整对话无需重新出题。
 
 点击工作流节点，在右侧的**节点提示词**中选择当前处理步骤，即可查看并编辑实际采用的提示词正文。生成与质量评审分别配置，SFT 与 CoT 等节点互不串用。可以导入 UTF-8 TXT / Markdown 文件，也可以恢复当前步骤的内置提示词。未修改时沿用内置内容，不额外增加模型调用。
 
@@ -120,8 +120,7 @@ CPT 节点默认模型清洗与独立原文评审，模型、token 上限和清�
 | 目标 | 当前工作流行为 | 训练文件 schema |
 | --- | --- | --- |
 | CPT | 文档片段保留原文与来源定位，记录质量信号；本批次及同一工作区已发布的 CPT 版本做保守精确/近重复筛查；可选上传本地评测参照进行重叠隔离；开放需求生成合成知识语料并经 JEV 评审 | `{"text":"..."}` |
-| SFT | 根据文档、闭合对话记录或开放任务生成可训练问答；文档问答必须带可逐字匹配的来源证据 | `{"messages":[...]}` |
-| 多轮对话 | 开放需求或文档逐轮生成至少两轮用户与助手交互，每轮 JEV 评审后再检查全段一致性；导入完整对话仅评审、不改写原始消息 | `{"messages":[...],"tools":[...]}`（有定义时保留） |
+| SFT 指令对话 | 指导员设计首问，同一作者接着回答。模拟用户可根据实际回答继续或结束。导入的对话保留原始轮次 | `{"messages":[...],"tools":[...]}`（有定义时保留） |
 | Agent | 仅从已记录的完整工具轨迹派生；默认有限重放支持受限整数 `calculator` 与录制来源快照上的 `json_pointer`；管理员显式配置固定摘要的官方 Python 容器后，可重放受限 `sandbox_ledger` 状态任务，其他工具进入隔离 | `{"messages":[...],"tools":[...]}`（有定义时保留） |
 | DPO | 对通过 SFT 的同一上下文生成完整候选，用 JEV 比较；偏好差至少 2 分才输出 | `{"prompt":[...],"chosen":[...],"rejected":[...]}` |
 | RLAIF | 将同一偏好对转换为带排序、维度分数和评语的 AI 反馈记录，并另导出奖励模型可用的偏好三元组 | `{"prompt":[...],"responses":[...],"criterion":"correctness"}`；`trl_rlaif.jsonl` 为 `prompt/chosen/rejected` |
@@ -131,7 +130,9 @@ CPT 节点默认模型清洗与独立原文评审，模型、token 上限和清�
 
 GSM8K 格式当前由安全、确定性的基础整数算术模板生成，使用加减乘整除，不调用模型；它适合离线验证和小规模样例生成，不等同于完整 GSM8K 题库、自然语言数学推理覆盖或 benchmark。CoT 的 reasoning 字段保存可检查的可见解释，不声称恢复模型的隐藏思维。新草稿的文档 CPT 默认调用清洗与独立评审模型；选择仅本地检查时无需 CPT 模型；开放需求的 CPT 会调用生成模型和 JEV。DPO、RLAIF、ORPO 共用一次偏好比较，避免为每种格式重复生成候选。
 
-多轮目标使用独立的 `multiturn` 训练文件。开放需求与文档可设置 2–8 轮（默认 3 轮）；系统逐轮生成后分别检查回答，再检查整段是否自洽。文档回答需要逐字原文引文，首轮训练提示包含对应资料；开放需求不伪造外部引文。已导入的完整对话保持消息原样，逐轮评审和整段评审记录在 `multiturn.records.json`。来源记录区分合成对话、录制上下文与文档依据，并明确标记事实未经独立核实；导入对话中的工具调用目前尚未重放验证。
+新建 SFT 时设置「每段最多轮数」，可选 1～10，默认 3。设为 1 时不再请求追问。更高的上限允许首轮结束。用户仅看到公开对话，隐藏材料、作者推理和审核记录不作为用户发言。启用自动建议评审时，逐轮语义核查延后到整段评审，具体以任务冻结的策略为准。
+
+合格的单轮生成写入 `sft.jsonl`。完整多轮通过入库检查后写入 `multiturn.jsonl`，对应首答在 `sft.records.json` 标记为 `continued` 并保留引用，两份文件共用一个 SFT 数量目标。若后续对话未入库，首答仍要独立满足入库条件。已录制对话由 SFT 原样接收，不按生成上限截断。工具调用配对不能证明执行结果正确。
 
 Agent 正例要求录制的完整工具调用与观测，并在可重放的受限工具上逐轮核对调用闭合、结果和严格格式的最终回答；最后一轮正确不能掩盖前面错误的回答。默认本地重放执行无文件系统、网络或任意代码权限的确定性适配器，不能证明上传内容的真实性。`calculator` 只接受长度不超过 256 字符的受限整数表达式；`json_pointer` 只接受 `snapshot_id` 和 RFC 6901 `pointer`，读取同一 JSON/JSONL 来源记录顶层的 `tool_snapshots`，不读取调用参数内的临时文档、工作区文件或在线服务。该来源文件在创建运行时复制并由 SHA-256 固定；每次 JSON 查询的快照摘要保存在质量记录中。最多 16 个快照、合计 32768 字符、2048 个节点、深度 16，查询结果只支持 JSON 标量。同轮不同工具结果无法确认最终答案对应关系，会进入隔离。
 
@@ -204,13 +205,15 @@ CPT 自动候选可在同一审核工作区逐条确认。页面可查看来源�
 ```powershell
 python -m lib.cli workflow --input guide.pdf --targets cpt,sft,dpo --name "产品手册训练数据"
 python -m lib.cli workflow --input guide.pdf --targets cpt --evaluation-reference heldout.jsonl
-python -m lib.cli workflow --brief "为设备维护助手编写训练任务" --targets sft,multiturn,dpo,gsm8k --tasks 20 --conversation-turns 3 --jev-backend deepseek --jev-model deepseek-v4-pro
+python -m lib.cli workflow --brief "为设备维护助手编写训练任务" --targets sft,dpo --tasks 20 --conversation-turns 10
 python -m lib.cli workflow --brief "公开设备维护训练任务" --targets sft --web-search-query "设备维护安全规范" --web-search-results 5
 python -m lib.cli workflow --action list
 python -m lib.cli workflow --action resume --run-id <32位运行 ID>
 ```
 
-CLI 默认目标为 `cpt,sft,dpo`。Streamlit 新建工作流页的「自动推荐」预设默认选择 SFT，可逐项加入 CPT、ORPO、DPO；也可切换预训练、多轮对话、Agent 轨迹、偏好对齐或数学推理预设，并逐项增删目标。`--max-units` 默认 100，`--chunk-chars` 默认 2000，开放需求 `--tasks` 默认 10；这些上限可以控制单次处理量和模型费用。云端模型使用 `configs/backends.yaml` 配置的密钥与总预算，只有用户启动工作流后，来源内容才会发送到配置的模型服务。
+CLI 默认目标为 `cpt,sft,dpo`。选择 `sft` 并显式传入 `--conversation-turns 1` 至 `10` 会启用自适应对话。省略该参数或显式指定旧目标 `multiturn` 时沿用原来的独立目标逻辑。控制台的新建 SFT 直接使用自适应模式。Agent 轨迹独立处理，见[长程任务与回执](architecture/cli-sandbox.md#查看长程执行轨迹)。
+
+`--max-units` 默认 100，`--chunk-chars` 默认 2000，开放需求 `--tasks` 默认 10；这些上限可以控制单次处理量和模型费用。云端模型使用 `configs/backends.yaml` 配置的密钥与总预算，只有用户启动工作流后，来源内容才会发送到配置的模型服务。
 
 ## 参考依据与后续验收
 

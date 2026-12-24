@@ -90,8 +90,7 @@ PRESETS = {
     "自动推荐": ("sft",),
     "常用组合": ("cpt", "sft", "dpo"),
     "预训练语料": ("cpt",),
-    "多轮对话": ("sft", "multiturn"),
-    "Agent 轨迹": ("sft", "agent"),
+    "Agent 轨迹": ("agent",),
     "偏好对齐": ("sft", "orpo", "dpo", "rlaif"),
     "ORPO 数据生成": ("orpo",),
     "RLAIF 反馈数据": ("rlaif",),
@@ -502,6 +501,8 @@ def _stage_configuration(key, recipe, state):
                 details["原文核对方式"] = "多模态对照原页" if config.get("review_mode") == "vision" else "对照原文文字"
             if recipe.get("cpt_review_policy_version") == 1 and not recipe.get("repair_inputs") and "cpt" in targets:
                 details["CPT 导出路径"] = "清洗与基础检查后直接打包"
+        elif key == "sft" and recipe.get("adaptive_sft_version"):
+            details["每段最多轮数"] = recipe["conversation_turns"]
         elif key == "multiturn":
             adaptive = (recipe.get("qa_director") or {}).get("planning_mode") == "adaptive"
             details.update({"每段最多轮数" if adaptive else "每段对话轮数": recipe.get("conversation_turns", 3),
@@ -1069,7 +1070,17 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
                 if focus_node:
                     selected_stage = focus_node
                     st.session_state[selection_key] = focus_node
-            render_canvas(canvas_spec(recipe["targets"], state["stages"], selected_stage,
+            canvas_targets = recipe["targets"]
+            canvas_stages = state["stages"]
+            canvas_selection = selected_stage
+            shared_dialogue = recipe.get("adaptive_sft_version") and "multiturn" in graph_nodes
+            if shared_dialogue:
+                canvas_targets = [target for target in canvas_targets if target != "multiturn"]
+                if canvas_selection == "multiturn":
+                    canvas_selection = "sft"
+                if canvas_stages["sft"]["status"] == "completed":
+                    canvas_stages = {**canvas_stages, "sft": canvas_stages["multiturn"]}
+            render_canvas(canvas_spec(canvas_targets, canvas_stages, canvas_selection,
                                       GRAPH_LABELS, STAGE_GLYPHS, recipe.get("node_models"),
                                       language=st.session_state.get("ui_language", "zh"), live=True,
                                       review_advisory_policy_version=recipe.get("review_advisory_policy_version"),
@@ -1097,6 +1108,11 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
                           reveal_key=reveal_key, reveal_target_key=panel_keys["canvas"])
             if st.session_state.pop(f"canvas-feedback:live-canvas:{run_id}", None) is not None and human_application is not None:
                 _open_human_correction(human_application, run_id)
+        if shared_dialogue and canvas_selection == "sft" and not follow:
+            en = st.session_state.get("ui_language", "zh") == "en"
+            phases = {"sft": "Opening" if en else "首轮", "multiturn": "Follow-ups" if en else "后续对话"}
+            selected_stage = st.radio("SFT", tuple(phases), index=list(phases).index(selected_stage),
+                                      format_func=phases.get, horizontal=True, key=f"workflow-phase:{run_id}")
         selected_metrics = state["stages"][selected_stage]
         selected_status, done, total, percent = _stage_numbers(selected_metrics)
         if selected_stage not in active_stages:
@@ -1723,6 +1739,13 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             st.session_state[entry_key] = entry_value
             _save_draft_value(ws, entry_key)
     preset_key = f"workflow-preset:{ws}"
+    previous_draft = st.session_state.get(f"workflow-form-draft:{ws}", {})
+    if st.session_state.get(preset_key, previous_draft.get(preset_key)) == "多轮对话":
+        # Keep the user's other target choices when reopening an older draft.
+        legacy_targets = f"workflow-targets:{ws}:多轮对话"
+        st.session_state[preset_key] = "自选目标"
+        st.session_state[f"workflow-targets:{ws}:自选目标"] = st.session_state.get(
+            legacy_targets, previous_draft.get(legacy_targets, ["sft"]))
     _restore_selection(ws, preset_key, "自动推荐", PRESETS)
     source_key = f"workflow-source-mode:{ws}"
     source_modes = ("文档资料", "Agent 上下文", "知识库检索", "开放需求")
@@ -1755,20 +1778,24 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             except (OSError, ValueError):
                 unavailable_sources += 1
     with st.container(border=True, key="workbench-targets"):
-        target_heading, target_preset = st.columns([3, 1], gap="medium", vertical_alignment="center")
+        target_heading, turn_control, target_preset = st.columns([2, 1, 1], gap="medium", vertical_alignment="center")
         with target_heading:
             section_heading("选择训练目标", "可同时选择多类数据，流程随目标调整。", "◈")
         preset_labels = {value: _preset_label(value, ws) for value in PRESETS}
         with target_preset:
             preset = st.selectbox("快捷方案", tuple(PRESETS), key=preset_key,
-                format_func=preset_labels.__getitem__, label_visibility="collapsed",
+                format_func=preset_labels.__getitem__,
                 on_change=_save_draft_value, args=(ws, preset_key),
                 help="选择常用目标组合。下面仍可逐项增删训练目标。")
         target_key = f"workflow-targets:{ws}:{preset}"
         target_defaults = [target for target in PRESETS[preset] if target in TARGETS]
         _restore_selection(ws, target_key, target_defaults, TARGETS)
+        if "multiturn" in st.session_state[target_key]:
+            st.session_state[target_key] = list(dict.fromkeys(
+                "sft" if target == "multiturn" else target for target in st.session_state[target_key]))
+            _save_draft_value(ws, target_key)
         target_options = [target for target in TARGETS
-                          if target != "cot" or target in st.session_state[target_key]]
+                          if target != "multiturn" and (target != "cot" or target in st.session_state[target_key])]
         targets = st.pills(
             "训练目标", target_options, default=None,
             format_func=lambda target: TARGET_LABELS.get(target, target.upper()),
@@ -1800,6 +1827,16 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 recorded_conversations = bool(saved_sources) and set(saved_sources).issubset(recorded_paths)
         arithmetic_only = set(targets) == {"gsm8k"}
         cpt_only = set(targets) == {"cpt"}
+        adaptive_sft = "sft" in targets and source_mode != "Agent 上下文"
+        conversation_turns = 1
+        if adaptive_sft:
+            en = st.session_state.get("ui_language", "zh") == "en"
+            with turn_control:
+                conversation_turns = _draft_number(
+                    "每段最多轮数", 1, 10, 3, key=f"workflow-turns:{ws}",
+                    help=("One turn is one user message and its reply. Set 1 for single-turn only. "
+                          "With a higher limit, follow-ups depend on the actual reply. Each dialogue counts once."
+                          if en else "一次用户发言和一次回答算一轮。设为 1 只生成单轮。上限更高时，用户根据实际回答决定是否追问，整段对话只计一次。"))
         if "gsm8k" in targets:
             st.caption("模板算术题独立生成，不使用解析后的正文。文档中的数学问题请使用 SFT / CoT。")
             st.caption("跨任务查重记录保存在本机；生成空间用尽后停止。")
@@ -1823,7 +1860,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         package_review = package_review_snapshot(ws)
         review_repair = review_repair_snapshot(ws, targets if source_mode != "Agent 上下文" else ())
         source_cleaning = uses_shared_source_cleaning(targets, source_mode=source_mode)
-        draft_generation = generation_snapshot(ws, ["sft", "multiturn"])
+        draft_generation = generation_snapshot(ws, ["sft"])
         native_generation_version = int(any(config.get("answer_mode") == "native_joint" for config in draft_generation.values()))
         native_cot_conflict = "cot" in targets and draft_generation.get("sft", {}).get("answer_mode") == "native_joint"
         draft_recipe_version = 42 if native_generation_version else 20 if qa_director.get("question_separation") is True else 19
@@ -1843,11 +1880,12 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             st.caption("Agent 优化保留最终答案与工具证据；处理方式、模型和指令在 Agent 节点配置。"
                        if agent_optimization_snapshot(ws) else
                        "Agent 正例需要完整的已记录工具轨迹；请在 Agent 节点选择验证方式并查看支持范围。")
-        if "multiturn" in targets:
-            if generation_snapshot(ws, ["multiturn"]).get("multiturn", {}).get("reading_session"):
-                st.caption("阅读对话复用同一份资料和历史；独立评审结果与生成状态分开记录。")
+        if adaptive_sft:
+            if conversation_turns == 1:
+                st.caption("SFT · Single-turn only" if en else "SFT · 仅生成单轮问答")
             else:
-                st.caption("多轮目标逐轮及整段评审；合成内容会标记证据等级。")
+                st.caption(f"SFT · 1–{conversation_turns} turns per dialogue. Stop when the request is resolved."
+                           if en else f"SFT · 每段 1～{conversation_turns} 轮，按实际回答自然追问，需求满足即可结束。")
         if qa_director["enabled"] and source_mode == "Agent 上下文":
             st.caption("已有完整对话保留原文并绕过指导员；指导员只设计文档与开放需求生成的新互动。")
     model_issues = []
@@ -2066,6 +2104,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     render_director_rules(ws, save_field=_save_draft_value, prompt_library=prompt_library)
                 if not (agent_only_optimization and selected_node == "review"):
                     render_node_prompts(selected_node, model_source_mode, ws,
+                                        adaptive_followups=adaptive_sft and conversation_turns > 1,
                                         save_field=_save_draft_value, node_generation=generation_snapshot(ws, graph_nodes), package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,
                                         qa_director=qa_director, prompt_library=prompt_library,
                                         agent_trajectory_optimization=agent_trajectory_optimization)
@@ -2111,6 +2150,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     human_ready = human_enabled and not director_invalid and not human_mode_unavailable
     human_source_compatible = human_ready and set(targets) <= HUMAN_QA_TARGETS
     node_prompts = node_prompt_snapshot(ws, [node for node in graph_nodes if not (agent_only_optimization and node == "review")], model_source_mode,
+                                       adaptive_followups=adaptive_sft and conversation_turns > 1,
                                        node_generation=node_generation, package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,
                                        qa_director=qa_director, agent_trajectory_optimization=agent_trajectory_optimization) if targets else {}
     prompts_invalid = node_prompt_has_issue(node_prompts)
@@ -2317,13 +2357,6 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 sample_count, production = render_delivery_goal(
                     ws, targets, source_mode, TARGET_LABELS, _draft_number, _save_draft_value)
                 tasks = sample_count
-                adaptive_dialogue = qa_director.get("enabled") and qa_director.get("planning_mode") == "adaptive"
-                conversation_turns = (_draft_number("每段最多轮数" if adaptive_dialogue else "每段对话轮数",
-                                                      2, 8, 3, key=f"workflow-turns:{ws}",
-                                                      help=("根据真实回应推进，达到目的即可结束，不填满轮数；导入的完整对话保持原有轮次。"
-                                                            if adaptive_dialogue else
-                                                            "仅用于新生成的多轮对话；导入的完整对话保持原有轮次。"))
-                                      if "multiturn" in targets and not recorded_conversations else 3)
             with batch_col:
                 a, b = st.columns(2, gap="small")
                 with a:
@@ -2442,13 +2475,13 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         else:
                             st.caption(EXPERIENCE_LABELS[scope])
                             node, prompt_id = route
-                            _render_setup_issue(ws, node, "长期经验内容无效，点击编辑或恢复默认",
+                            _render_setup_issue(ws, "sft" if node == "multiturn" and adaptive_sft else node, "长期经验内容无效，点击编辑或恢复默认",
                                                 kind=f"experience:{scope}", tab="prompts", prompt_id=prompt_id)
                 for node, prompts in node_prompts.items():
                     invalid_prompt = next((prompt_id for prompt_id, body in prompts.items()
                                            if node_prompt_has_issue({node: {prompt_id: body}})), None)
                     if invalid_prompt is not None:
-                        _render_setup_issue(ws, node, "节点提示词尚未完成，点击编辑或恢复默认模板",
+                        _render_setup_issue(ws, "sft" if node == "multiturn" and adaptive_sft else node, "节点提示词尚未完成，点击编辑或恢复默认模板",
                                             kind="prompt", tab="prompts", prompt_id=invalid_prompt)
             cpt_vision_blocked = cpt_vision_unconfirmed(
                 cpt_processing or {}, bindings if targets else {}, endpoints if targets else {})
@@ -2583,6 +2616,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                         concurrency=int(concurrency), batch_size=int(batch_size),
                                         max_units=int(maximum), chunk_chars=int(chunk_chars), tasks=int(tasks),
                                         conversation_turns=int(conversation_turns),
+                                        **({"adaptive_sft": True} if adaptive_sft else {}),
                                         agent_replay_mode=agent_mode,
                                         agent_trajectory_optimization=agent_trajectory_optimization,
                                         sft_output_style=sft_output_style,

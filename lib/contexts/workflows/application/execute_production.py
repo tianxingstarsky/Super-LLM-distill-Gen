@@ -1,7 +1,7 @@
 """Coordinate committed production rounds and final validation through narrow ports."""
 from __future__ import annotations
 from .production_ports import ProductionPort
-from ..domain.production import quality_first_production, soft_expectation_production
+from ..domain.production import goal_counts, quality_first_production, soft_expectation_production
 from ..domain.production_rounds import (restore_stop_signals, plan_next_round,
     check_round_availability, advance_round)
 
@@ -57,7 +57,8 @@ class ExecuteProductionRounds:
         if stop == "source_exhausted" and any(item["stop_reason"] == "arithmetic_space_exhausted"
                                               for item in production["goals"].values()):
             stop = "arithmetic_space_exhausted"
-        unavailable = any(production["counts"][target] == 0 for target in recipe["targets"] if target not in config["goals"])
+        committed = goal_counts(recipe, production["counts"])
+        unavailable = any(not count for target, count in committed.items() if target not in config["goals"])
         if unavailable and stop == reached_reason:
             stop = "source_exhausted"
         production.update(stop_reason=stop, status=self._port.completion_status(progress, production["counts"], stop))
@@ -67,11 +68,11 @@ class ExecuteProductionRounds:
             elif not goal["stop_reason"]:
                 goal["stop_reason"] = stop
         counts = self._port.publish_final(progress)
-        final_loss = any(counts.get(target, 0) < production["counts"].get(target, 0)
-                         for target in config["goals"])
+        delivered = goal_counts(recipe, counts)
+        final_loss = any(delivered.get(target, 0) < committed.get(target, 0) for target in config["goals"])
         production["counts"] = counts
         for target, goal in production["goals"].items():
-            goal.update(eligible=counts[target], remaining=max(0, goal["goal"] - counts[target]))
+            goal.update(eligible=delivered[target], remaining=max(0, goal["goal"] - delivered[target]))
             if not goal["remaining"]:
                 goal["stop_reason"] = reached_reason
             elif goal["stop_reason"] in {None, reached_reason}:
@@ -86,7 +87,6 @@ class ExecuteProductionRounds:
                                                         for goal in production["goals"].values()):
             stop = low_reason
         production.pop("current_batch", None)
-        unavailable = any(counts[target] == 0 for target in recipe["targets"] if target not in config["goals"])
         production.update(status=self._port.completion_status(progress, counts, stop), stop_reason=stop)
         if soft:
             production["below_expectation"] = {target: goal["remaining"] for target, goal in production["goals"].items()

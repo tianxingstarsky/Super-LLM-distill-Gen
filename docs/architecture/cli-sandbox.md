@@ -28,6 +28,24 @@ python -m lib.cli agent-repository --project cases/calendar --dependencies cases
 - 批次 `summary.json` 逐题记录证据和调用量。用相同参数和输出目录恢复，已确认的响应按父记录和请求内容复用。遇到未确认请求、题包变化或依赖变化，排查原目录的收据，另开批次才能从头再测。保持输入目录只读，输出目录放在题包和依赖之外。
 - `checks_passed` 只代表所选测试通过，不保证修复覆盖所有语义，也不自动写入训练集。公开基准题保留为评测材料，避免污染后续训练。
 
+### 查看长程执行轨迹
+
+对话长度按用户发言计。用户只提一次要求时，Agent 仍可连续阅读、修改、测试和提交。SFT 的对话轮数设置不限制 Agent 执行，也不截短导入的会话。新任务在本机受控环境启动，直接查看已有轨迹不会重放任何工具。
+
+仓库任务结束后打开题目目录的 `trace.json`。独立练习用 `trace.jsonl`。可用同一条命令离线查看两种文件。
+
+```sh
+python -m lib.cli agent-trace --input .dataforge/repository-trials/calendar/trace.json
+```
+
+`trajectory` 分列用户发言数、助手回合数、工具请求数和回执数。一次模型响应可以请求多个工具。被拒绝的请求也有错误回执，因此回执数不能当成成功次数。报告中的 `no_cli` 仅表示未识别到终端命令，读文件和编辑等结构化操作仍计入工具请求。
+
+若导入的窗口从孤立回执开始，报告仍可显示原始消息数量，但标记为 `invalid` 并给出 `issue`。先找回完整会话，核对调用 ID 及实际返回。同一会话的重叠窗口不能按多项任务累计。
+
+在仓库的 `summary.json` 查看 `activity.execution`，在练习的 `report.json` 查看 `execution`。达到 `max_calls` 且未交付时，`stop_reason` 为 `call_limit`。实际请求用量以原始收据为准，恢复时不重复计入已复用的回合。
+
+仓库记录只包含本次作者实际操作、工具清单及回执，排除演示与隐藏验收。若该次续接前稿，`inherited_dialogue_sha256` 标明所依赖的前序对话，原始上下文保存在 `author/requests/`。不要将续接片段当成独立任务。仓库交卷保留真实的 `finish` 调用及其返回，交付文字在 `finish` 的 `answer` 参数中。工具提交成功、独立测试通过和可作为训练正例需要分别核实。
+
 ### 保留有效修改，检查原题
 
 新建任务使用 `repository-author/5`。开始前有四轮独立练习，分别讨论默认调用、副作用、退回有效版本和交卷。真实问题仍是最后一条用户消息。恢复时保留原任务的协议和请求，不能中途更换经验。
@@ -216,7 +234,7 @@ python -m lib.cli agent-sandbox --backend linux --task receipts --model LOCAL_MO
 python -m lib.cli agent-trace --input .dataforge/run-receipts/trace.jsonl
 ```
 
-替换 `LOCAL_MODEL_ID` 为本机服务实际模型名。默认连接回环地址的 8080 端口，只支持兼容本地教学工具协议的服务。默认请求 262144 上下文和 250000 输出容量，按本机容量调整 `--context-tokens` 与 `--max-tokens`。默认最多十次调用，含交付。可用 `--max-calls` 调整，用 `--no-coaching` 关闭多轮示范。
+替换 `LOCAL_MODEL_ID` 为本机服务实际模型名。默认连接回环地址的 8080 端口，只支持兼容本地教学工具协议的服务。默认请求 262144 上下文和 250000 输出容量，按本机容量调整 `--context-tokens` 与 `--max-tokens`。练习、接手及代码生产每个独立会话默认最多十次调用，含交付。可用 `--max-calls` 调整为 1 至 256，用 `--no-coaching` 关闭多轮示范。
 
 - 不加 `--write-code` 时，模型在已登记动作中自主选择，可查看源码、选择候选补丁并运行检查。此模式适配前两题。
 - 加入该选项时只在 Linux 容器执行，移除候选补丁。模型提交完整目标模块，下一次测试用全新容器载入。不会将模型代码作为宿主程序运行。
