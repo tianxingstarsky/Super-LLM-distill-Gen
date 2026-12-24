@@ -292,6 +292,7 @@ def editor_session(edited_reading, monkeypatch):
     port.production_lead = LeadProduction(port.recipe, SimpleNamespace(
         history_capacity=lambda *_: None, review_discussion=lambda *_: []))
     plan, requests = [], []
+    port.editor_menus = []
 
     def issue(key, role, messages, tools, **kwargs):
         _paired_tools(messages)
@@ -300,15 +301,51 @@ def editor_session(edited_reading, monkeypatch):
             calls = [("record_reading_basis", {"judgment": "检查前须断电，未给出事故概率。"})]
         else:
             requests.append(messages)
+            port.editor_menus.append(offered)
             calls = plan.pop(0)
         assert all(name in offered for name, _ in calls)
         return {"assistant": {"role": "assistant", "content": "", "reasoning_content": "核实后果。",
-                "tool_calls": [{"id": name, "type": "function", "function": {
-                    "name": name, "arguments": json.dumps(args)}} for name, args in calls]}}
+                "tool_calls": [{"id": f"{name}_{i}" if i and name == calls[0][0] else name,
+                                "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                               for i, (name, args) in enumerate(calls)]}}
 
     monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
                         lambda _: SimpleNamespace(prepared_tool_turn=issue))
     return port, first, plan, requests
+
+
+@pytest.mark.parametrize("limit,final_action", [(0, "hold"), (1, "hold"), (1, "admit")])
+def test_editor_last_local_write_is_applied_then_checked_without_offering_more_writes(
+        editor_session, limit, final_action):
+    port, first, plan, requests = editor_session
+    cfg = port.recipe["review_repair"]
+    cfg.update(reading_admission_version=2, guided_rounds=limit)
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    if limit:
+        for defect, replacement in (("R1.3", "带电检查有风险。带电检查有风险。"), ("R1.3-R1.4", "带电检查有风险。")):
+            plan.append([("edit_passage", dict(anchor="U1.2", defect=defect,
+                            retain="R1.2", replacement=replacement, reason="保留原文要求并检查后果表述。"))])
+    reason = "检查前需要断电。"
+    args = dict(reason=reason)
+    if final_action == "admit":
+        args.update(grade="A", checks=[dict(premise="U1.2", inference="R1.3", claim="A1.1", test=reason)])
+    plan.append([(final_action, args)])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not plan
+    assert not port.editor_menus[-1].intersection({"edit_passage", "delegate_revision", "rollback"})
+    assert {"admit", "hold"} <= port.editor_menus[-1]
+    if limit:
+        assert "delegate_revision" in port.editor_menus[0]
+        assert "delegate_revision" not in port.editor_menus[1] and "edit_passage" in port.editor_menus[1]
+        assert final["messages"][-1]["reasoning_content"].count("带电检查有风险。") == 1
+        assert final["messages"][-1]["content"] == first["messages"][-1]["content"]
+        assert json.loads(requests[-1][-2]["content"])["applied_edit"]["editor"] == "lead"
+        assert final["guided_review"]["attempts"][-1]["payload"]["messages"] == final["messages"]
+    else:
+        assert len(requests) == 1 and final["messages"] == first["messages"]
+    accepted = final_action == "admit"
+    assert final["status"] == ("eligible" if accepted else "quarantined")
+    assert guided_release_valid(final, port.payload("sft", final), cfg) is accepted
 
 
 def test_editor_learns_and_edits_in_one_turn_then_rechecks_the_actual_revision(editor_session):
@@ -337,6 +374,62 @@ def test_editor_learns_and_edits_in_one_turn_then_rechecks_the_actual_revision(e
     assert guided_release_valid(final, port.payload("sft", final), port.recipe["review_repair"])
     proposed["tool_call_id"] = "edit_passage"
     assert not review_history_messages([initial])
+
+
+def test_editor_replaces_one_contiguous_passage_after_conflicting_calls(editor_session):
+    port, first, plan, requests = editor_session
+    cfg = port.recipe["review_repair"]
+    cfg["reading_admission_version"] = 2
+    freeze_run_options(port.recipe, objective="解释操作顺序", reading_composition=True)
+    patch = dict(anchor="U1.2", defect="R1.2", retain="R1.1", replacement="先断电。", reason="保留操作条件。")
+    revised = "检查线路前须断电，带电检查有风险。"
+    plan.extend([
+        [("edit_passage", patch), ("edit_passage", {**patch, "defect": "R1.3", "replacement": "有风险。"})],
+        [("edit_passage", {**patch, "defect": "R1.2-R1.3", "replacement": revised})],
+        [("admit", dict(grade="A", reason="保留操作要求，已消除对后果的断言。", checks=[
+            dict(premise="U1.2", inference="R1.2", claim="A1.1", test="断电要求与事故后果分开。")]))],
+    ])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert not plan and len(requests) == 3
+    receipts = requests[1][-2:]
+    assert [r["tool_call_id"] for r in receipts] == ["edit_passage", "edit_passage_1"]
+    assert all("delegate_revision" in json.loads(r["content"])["unresolved"]["submission"] for r in receipts)
+    edit, approval = final["guided_review"]["attempts"]
+    change = edit["revision"]["passage_edit"]["change"]
+    assert change == {"old_text": "检查线路前要先断电。否则一定会烧毁设备。", "new_text": revised}
+    assert approval["payload"]["messages"] == final["messages"]
+    assert final["messages"][-1]["reasoning_content"] == "原文说“设备维护前必须断电”。" + revised
+    assert guided_release_valid(final, port.payload("sft", final), cfg)
+
+
+def test_direct_edit_binds_exact_multi_sentence_quote_and_protects_other_text():
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.domain.reading_commands import decision_command
+
+    turns = review_document([{"role": "user", "content": "怎么看平均值？"},
+                             {"role": "assistant", "content": "只看最后一列。",
+                              "reasoning_content": "先读表头。列末是均值。列末是均值。保留核算。"}], version=2)
+    quote = "列末是均值。列末是均值。"
+
+    def edit(defect, *, retain="R1.1", contiguous=True):
+        args = dict(anchor="U1.1", defect=defect, retain=retain, replacement="列末是均值。", reason="合并重复。")
+        return decision_command("edit_passage", args, turns, [], original=args, contiguous=contiguous)
+
+    selected = edit(quote)
+    assert selected["correction"][0]["defect"] == quote
+    assert [issue["references"] for issue in selected["watch"]] == [["R1.2"], ["R1.3"]]
+    assert edit("R1.2-R1.3")["correction"] == selected["correction"]
+    with pytest.raises(ValueError, match="unknown_defect_quote"):
+        edit(quote, contiguous=False)
+    with pytest.raises(ValueError, match="ambiguous"):
+        edit("列末是均值。")
+    with pytest.raises(ValueError, match="retained_text_changed"):
+        edit("R1.2-R1.3", retain="R1.3")
+    with pytest.raises(ValueError, match="full_rewrite"):
+        edit("R1.1-R1.4", retain="A1.1")
+    for span in ("R1.3-R1.2", "R1.2-A1.1", "R1.2-R2.3"):
+        with pytest.raises(ValueError, match="invalid_edit_range"):
+            edit(span)
 
 
 def test_editor_can_correct_joint_claim_ids_in_the_same_conversation(editor_session):

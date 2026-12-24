@@ -201,3 +201,17 @@ def reading_editor_v3(*, recall):
         editor["logic_rag"] = {"version": 1, "limit": 2,
                                "purpose": "过往复盘中的可选角度，是否适用看本题原文。"}
     return editor
+
+
+def reading_editor_v4(*, recall):
+    """Tie local revisions to the selected text and the real tools remaining."""
+    editor = reading_editor_v3(recall=recall)
+    editor["edition"] = 4
+    editor["review"] += (
+        "\n改稿时看清选区两侧还会留下哪些字。替换文字只覆盖选区，连在一起的重复内容可以一起选中。"
+        "收到回执后按新稿重新定位，连着前后文读一遍，确认改动没有重复、漏字或改变原意。")
+    editor["editing_notes"] = {
+        "local": "常规返修已用完。必要时可亲自完成最后一次局部修改或回退，随后复核实稿。也可以直接决定入库或暂存。",
+        "read_only": "当前只核对实稿。符合要求就按质量入库，仍有实质问题就暂存并说明原因。",
+    }
+    return editor

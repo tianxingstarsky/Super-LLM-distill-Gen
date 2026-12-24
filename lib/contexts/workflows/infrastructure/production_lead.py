@@ -112,11 +112,13 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
             graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
-            if recipe.get("review_repair", {}).get("reading_admission_version") == 1:
-                from lib.prompts.reading_editor import reading_editor_v3
+            admission = recipe.get("review_repair", {}).get("reading_admission_version")
+            if admission in (1, 2):
+                from lib.prompts.reading_editor import reading_editor_v3, reading_editor_v4
                 selected = policy["goal"]["conversation"]["coaching"].get("logic_sources")
                 recall = bool(selected) and os.getenv("DATAFORGE_READING_LOGIC_RAG", "1") != "0"
-                reading["reference_editor"] = reading_editor_v3(recall=recall)
+                make_editor = reading_editor_v4 if admission == 2 else reading_editor_v3
+                reading["reference_editor"] = make_editor(recall=recall)
                 reading["reference_editor"]["retained_group"] = 1
                 reading["numbered_direct_edit"] = 1
                 reading["excerpt_position"] = 1

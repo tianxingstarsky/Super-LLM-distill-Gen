@@ -28,7 +28,7 @@ def validate_review_repair(value):
             or value["admission_version"] != 1 or value.get("paired_answers") is not True):
         raise ValueError("invalid_guided_admission")
     if "reading_admission_version" in value and (
-            type(value["reading_admission_version"]) is not int or value["reading_admission_version"] != 1
+            type(value["reading_admission_version"]) is not int or value["reading_admission_version"] not in (1, 2)
             or value.get("admission_version") != 1 or value.get("goal_review") != 1):
         raise ValueError("invalid_reading_admission")
     if "goal_review" in value and (type(value["goal_review"]) is not int or value["goal_review"] != 1

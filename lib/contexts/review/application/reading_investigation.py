@@ -64,8 +64,13 @@ class ReadingInvestigation:
         self.allow_parallel_learning = allow_parallel_learning
 
     def editor_action(self, assistant):
-        call, = pending_review_calls([assistant, *self.lesson_receipts])
-        return call
+        decisions = pending_review_calls([assistant, *self.lesson_receipts])
+        if len(decisions) != 1:
+            guidance = "本次没有写入。请只提交一个决定。"
+            if self.editor_payload.get("edit_access", "full") == "full":
+                guidance += "若要同时修正多处，用 delegate_revision 的 defect 和 also_repair 一并指定。"
+            raise ValueError(guidance)
+        return decisions[0]
 
     def establish_basis(self, payload, ask):
         """Start from a positive projection. No candidate, schema refs, coaching or old verdicts."""

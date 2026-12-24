@@ -17,7 +17,7 @@
 
 阅读主编的逻辑检索沿用工作流的 `source_goal_coaching` 和 ReasoningBank。复盘输入、试用及隔离对照见[按题回忆阅读经验](../../lib/contexts/workflows/application/README.md#让主编按题回忆阅读经验)。检索入口由 `lib/bootstrap/review_evolution.py` 绑定，只在读者独立判断后提供可能相关的核查角度，采用、改稿和入库由主编调用原工具完成。
 
-新建 `/goal +cite` 并启用内置分级后，检查配方中的 `review_repair.reading_admission_version=1`。仅对 `document_reading` 的 SFT 稿及其同源投影生效。自定义模板、非阅读任务和已冻结的旧配方沿用各自的协议。模型须支持 Chat 工具。若能力缺失，检查 `reading_editor_tools_required` 和节点模型设置。
+新建 `/goal +cite` 并启用内置分级后，检查配方中的 `review_repair.reading_admission_version=2`。仅对 `document_reading` 的 SFT 稿及其同源投影生效。自定义模板、非阅读任务和已冻结的旧配方沿用各自的协议。模型须支持 Chat 工具。若能力缺失，检查 `reading_editor_tools_required` 和节点模型设置。
 
 新建任务的 `reference_editor.independent_reading.version=2` 让主编先拿到读者问题、原文节选和题源入口。初判以自由文本记录，不能授权入库。打开作者稿后，主编能沿用自己的初判和取证回执，也能根据相反证据改判。返修在原会话中进行，不为同一稿另做一次独立解读。
 
@@ -30,6 +30,10 @@
 | 留下可迁移经验 | `learn` | 当前尝试的经验提案，确认采用后供后续任务使用 |
 
 两次阅读都可以针对有分歧的关系用 `search_source(mode="rag")` 从当前论文召回相关片段，按原文术语检索更合适。这里使用本地 TF-IDF 余弦相似度，相关性不能证明结论成立。若回执范围是 `excerpt`，只能搜节选。需要全文时先确认当前题源与已绑定文档的摘要。查证和决策同轮发出时，先看回执，再决定。仅附带 `learn` 的单个决策可以直接处理。
+
+连续重复的文字可以一次改完。用 `edit_passage` 选同一栏的连续编号（如 `R1.2-R1.4`，含首尾）或唯一逐字原文。只写选区内的替换文字，同时保留选区外的 `retain`。两个写操作同时提交时两处均不落笔，工具会给每个调用返回原因。复查时请以最新稿件的编号为准。
+
+`guided_rounds=0` 表示只读。设置为正数时，常规返修轮次用完后，主编仍可亲自改一处或回退一次。只有实际修改了稿件才会追加只读复核。主编须对当前稿明确调用 `admit` 才能入库。若仍有实质问题，`hold` 保留待处理稿和原因。查看 `leader_request` 的 `edit_access` 可以区分常规、仅限直接修改和只读阶段。
 
 同一误解影响多处时，用 `delegate_revision` 的 `defect` 指出一处，把其余推导和答复编号交给 `also_repair`。核对 `revision.passage_edit` 确认改动已实际写入。发出委托或耗尽返修轮次都不算修好。主编可以整组撤销改动。交付核查会重放提交与改动，工具记录不进入训练正文。提案未获验证时不自动升为正例。核算质量要把实质误收和可用但高评分别统计，某一档没有样本时无法估算误收率。具体示例见 [主编对话](../../lib/prompts/reading_editor.py)，验证见 [阅读编辑测试](../../tests/test_reading_restore.py)。
 

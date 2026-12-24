@@ -111,7 +111,7 @@ class LeadProduction:
         pending.trial = None
         return pending
 
-    def review_context(self, target, candidate, *, initial_draft=None):
+    def review_context(self, target, candidate, *, initial_draft=None, fragment_version=1):
         goal = self.policy.get("goal", {})
         context = {"role": "production_reviewer",
                    "active": list(self.active), **self.progress.snapshot(),
@@ -121,7 +121,8 @@ class LeadProduction:
         # Only the full-draft reader sees R/A evidence. The independent delivery
         # check and the author's session never inherit this context.
         if goal.get("calculator") in (1, 2) and target in {"sft", "multiturn"}:
-            observation = calculator_context(review_document(candidate["messages"]), version=goal["calculator"])
+            document = review_document(candidate["messages"], version=fragment_version)
+            observation = calculator_context(document, version=goal["calculator"])
             if observation:
                 context["calculator"] = observation
         if initial_draft is not None and self.teacher_check:

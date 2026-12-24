@@ -63,13 +63,13 @@ def _selected_channel(current, hint):
         from lib.contexts.review.contracts import review_fragments
 
         span = hint["selected_span"]
-        if (not hint.get("lead_replacement") or related or span["version"] != 1
+        if (not hint.get("lead_replacement") or related or span["version"] != hint.get("fragment_version", 1)
                 or span["before"] != dialogue_digest(current) or channel != hint["primary_field"]
                 or span["ref"] == span["retain"]):
             raise ValueError("passage_selection_ambiguous")
         prefix = "R" if channel == "reasoning_content" else "A"
         position = 0
-        for index, part in enumerate(review_fragments(body), 1):
+        for index, part in enumerate(review_fragments(body, version=span["version"]), 1):
             if span["ref"] == f"{prefix}{hint['turn']}.{index}" and part.strip() == quote:
                 return channel, position + len(part) - len(part.lstrip())
             position += len(part)
@@ -176,7 +176,8 @@ def _check_linked_scope(current, hint, selections, replacements, *, require_unch
     if not retained.strip() or not any(retained in current[key] for key in ("content", "reasoning_content")):
         return
     fields = {"answer": ("A", current["content"]), "reasoning": ("R", current["reasoning_content"])}
-    sentences = {key: [part.strip() for part in review_fragments(body)] for key, (_, body) in fields.items()}
+    version = hint.get("fragment_version", 1)
+    sentences = {key: [part.strip() for part in review_fragments(body, version=version)] for key, (_, body) in fields.items()}
     conflicts = []
     for slot, selection in selections.items():
         prefix, body = fields[selection["field"]]
@@ -193,7 +194,7 @@ def _check_linked_scope(current, hint, selections, replacements, *, require_unch
         if new == old:
             conflicts.append({"ref": ref, "code": "unchanged"})
             continue
-        replacement = review_fragments(new.strip())
+        replacement = review_fragments(new.strip(), version=version)
         if ((index and parts[index - 1] == retained == replacement[0].strip())
                 or (index + 1 < len(parts) and parts[index + 1] == retained == replacement[-1].strip())):
             conflicts.append({"ref": ref, "code": "duplicate_retain"})
@@ -206,7 +207,7 @@ def _answer_block(current, hint, selections, replacements):
     from lib.contexts.review.contracts import review_fragments
 
     body = current["content"]
-    parts = review_fragments(body)
+    parts = review_fragments(body, version=hint.get("fragment_version", 1))
     positions = []
     if not hint.get("related") or not hint["preserve"].strip() or hint["preserve"] not in body:
         raise ValueError("passage_omission_unbound")

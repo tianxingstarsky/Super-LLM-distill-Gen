@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 
 from lib.contexts.models.contracts import ModelJSONError
 from ..application.review_dialogue import decide_in_conversation
-from ..domain.guided_review import guided_schema, parse_editor_submission
+from ..domain.guided_review import editor_action_allowed, guided_schema, parse_editor_submission
 from ..domain.reading_commands import editor_tools, validated_command
 from ..domain.review_dialogue import project_tool_ids
 
@@ -38,17 +38,22 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
     if previous and previous[-1].get("revision", {}).get("passage_edit"):
         restore = ["previous"]
     independent = bool(editor.get("independent_reading"))
+    contiguous = payload.get("fragment_version") == 2
+    access = payload.get("edit_access", "full")
     basis = investigation.history
     actions, observations = editor_tools(guided_schema(document)["properties"]["checks"], restore,
-                                         independent_reading=independent)
+                                         independent_reading=independent, contiguous=contiguous)
+    actions = [tool for tool in actions if editor_action_allowed(access, tool["function"]["name"])]
     investigation.enable_editor(observations, payload, allow_parallel_learning=independent)
     schemas = {a["function"]["name"]: Draft202012Validator(a["function"]["parameters"]) for a in actions}
     prefix = _lessons(editor, bool(practice["pairs"]))
     # Keep the full, paired prior calls on the wire. The current manuscript appears once.
     body = {k: v for k, v in payload.items() if k not in {
         "prior_revisions", "watch_subject", "revision_brief", "answer_lines", "draft_changes"}}
-    if restore:
+    if restore and "rollback" in schemas:
         body["available_rollbacks"] = list(restore)
+    if note := editor.get("editing_notes", {}).get(access):
+        body["editing_note"] = note
     current = {"role": "user", "content": _text(body)}
     client = runtime.client(role, stage="review")
     lead = getattr(runtime, "production_lead", None)
@@ -71,11 +76,13 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
         try:
             call = investigation.editor_action(assistant)
             name = call["function"]["name"]
+            if name not in schemas:
+                raise ValueError("未执行修改。请从本轮可用操作中选择：" + "、".join(schemas))
             arguments = json.loads(call["function"]["arguments"])
             if not call.get("id"):
                 raise ValueError("invalid_editor_arguments")
             raw = validated_command(name, arguments, document, investigation.lessons, schemas,
-                                    retained_group=editor.get("retained_group") == 1)
+                                    retained_group=editor.get("retained_group") == 1, contiguous=contiguous)
             if any(c.get("protected") for c in raw["correction"]):
                 details["reading_retained_group"] = 1
             if raw.get("selection"):

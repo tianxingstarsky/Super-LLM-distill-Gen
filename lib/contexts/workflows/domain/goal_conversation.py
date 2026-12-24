@@ -162,7 +162,8 @@ def reading_feedback_targets(row, findings):
         payload = attempt["payload"]
         if key != _digest(payload):
             raise ValueError("reading_feedback_candidate_changed")
-        candidate = {"turns": review_document(payload["messages"])}
+        version = attempt["observation"].get("response_details", {}).get("fragment_version", 1)
+        candidate = {"turns": review_document(payload["messages"], version=version)}
         if payload.get("tools"):
             candidate["tools"] = payload["tools"]
         yield key, _digest(candidate)

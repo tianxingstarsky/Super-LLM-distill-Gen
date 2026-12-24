@@ -838,7 +838,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             if admission := recipe["guided_review"].get("admission"):
                 recipe["review_repair"]["admission_version"] = admission["version"]
                 if reading_composition:
-                    recipe["review_repair"]["reading_admission_version"] = 1
+                    recipe["review_repair"]["reading_admission_version"] = 2
         if preference_review_version:
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1

@@ -12,6 +12,7 @@ from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
 from lib.infrastructure.workflow_stream_journal import review_stream_unit
 from ..domain.control_text_suggestions import build_control_text_review_context
+from ..domain.guided_review import editor_access, reading_protocol, review_document
 from .control_text_suggestions import request_with_control_suggestions
 from .review_evolution_request import uses_review_tools
 
@@ -37,6 +38,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     pair = target == "dpo" and runtime.recipe.get("preference_review_version") == 1
     lead = getattr(runtime, "production_lead", None)
     goal = (runtime.recipe.get("production_lead") or {}).get("goal") if guided else None
+    protocol = reading_protocol(runtime.recipe["review_repair"], target, row) if guided and not delivery else None
     if runtime.recipe.get("reading_excerpt_policy_version") == 1 and (target in {"sft", "multiturn", "cot"} or pair):
         excerpt = routed_reading_excerpt(runtime.recipe, row.get("qa_contract"), learner_messages(target, candidate))
         if excerpt is not None:
@@ -50,7 +52,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     if lead and not delivery:
         initial = goal and goal.get("teacher_python", {}).get("version") == 1 and not prior_attempts
         payload["production_context"] = lead.review_context(
-            target, candidate, **({"initial_draft": row} if initial else {}))
+            target, candidate, **({"initial_draft": row} if initial else {}),
+            **({"fragment_version": 2} if protocol == 2 else {}))
         if teacher_receipt:
             payload["production_context"]["teacher_python"] = teacher_receipt
     if pair:
@@ -93,7 +96,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         payload = {"assessment": "answer_delivery", "target": target, "candidate": candidate,
                    "source_evidence": (evidence or {}).get("teacher_evidence") or ""}
     elif guided:
-        from ..domain.guided_review import review_document
+        if protocol == 2:
+            limit = runtime.recipe["review_repair"]["guided_rounds"]
+            payload.update(fragment_version=2, edit_access=editor_access(limit, len(prior_attempts)))
         examples = guided
         payload.update(assessment="guided_review", submission_contract="guided_v1", instruction="")
         if goal:
@@ -179,7 +184,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 # Only the same case's grounded work follows a revision. Never
                 # forward a previous review to the independent delivery reader.
                 payload["prior_revisions"] = [{
-                    "draft": review_document(entry["payload"]["messages"]),
+                    "draft": review_document(entry["payload"]["messages"], version=protocol or 1),
                     "decision": entry["observation"]["raw_response"],
                     "delivery": entry.get("delivery", {}).get("raw_response"),
                     **({"teacher_python": receipt}
@@ -195,7 +200,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if admission := examples.get("admission"):
             # Apply after the lead has selected its task-specific rubric, never to the blind answer reader.
             examples = {**examples, "system": examples["system"] + "\n" + admission["instruction"]}
-        payload["candidate"] = {"turns": review_document(candidate["messages"])}
+        payload["candidate"] = {"turns": review_document(candidate["messages"], version=protocol or 1)}
         if payload.get("linked_reading_repair") and reading.get("answer_lines"):
             from ..domain.answer_delivery import answer_lines
             payload["answer_lines"] = [answer_lines(turn["answer"]) for turn in payload["candidate"]["turns"]]
@@ -218,8 +223,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
-    if (guided and not delivery and target == "sft" and runtime.recipe["review_repair"].get("reading_admission_version")
-            and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading"):
+    if protocol:
         if not investigation or editor.get("commands") != 1:
             return {"status": "invalid", "error": "reading_editor_tools_required"}
         examples["editor_commands"] = editor
@@ -326,6 +330,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     details["logic_memory"] = investigation.logic_receipt
             if payload.get("reading_editor_version") == 2:
                 details["reading_editor_version"] = 2
+            if payload.get("fragment_version") == 2:
+                details["fragment_version"] = 2
             if payload.get("linked_reading_repair") == 1:
                 details["linked_reading_repair"] = 1
             if draft_changes:

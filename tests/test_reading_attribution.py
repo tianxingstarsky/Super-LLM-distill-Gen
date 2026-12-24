@@ -5,6 +5,26 @@ from lib.contexts.review.domain.answer_delivery import review_document
 from lib.contexts.review.domain.reading_attribution import locate_reader_quote, trace_claims
 
 
+def test_table_abbreviations_keep_their_values_and_original_evidence_offsets():
+    prompt = "表 5。\r\n只取 Avg. 列，比较 Fig. 2。"
+    reason = "四行的 Avg. 列：80.65  80.22  68.56  76.57 是无监督 base。表头 Avg. 为平均列。"
+    answer = "Use the Avg. column in Fig. 2. Compare base vs. large.\n  结果为 76.57。"
+    messages = [{"role": "user", "content": prompt},
+                {"role": "assistant", "content": answer, "reasoning_content": reason}]
+    legacy, = review_document(messages)
+    assert legacy["reasoning"]["R1.1"] == "四行的 Avg."
+    current, = review_document(messages, version=2)
+    for field, original in (("user", prompt), ("reasoning", reason), ("answer", answer)):
+        assert "".join(current[field].values()) == original
+    assert current["reasoning"]["R1.1"] == "四行的 Avg. 列：80.65  80.22  68.56  76.57 是无监督 base。"
+    assert current["answer"]["A1.1"] == "Use the Avg. column in Fig. 2."
+    quote = "Avg. 列，比较 Fig. 2"
+    assert locate_reader_quote(current["user"], quote) == {
+        "ok": True, "refs": ["U1.2"], "quote": quote,
+        "start": prompt.index(quote), "end": prompt.index(quote) + len(quote),
+    }
+
+
 def test_reader_quote_preserves_original_offsets_across_sorted_fragment_keys():
     prefix = "甲。乙。丙。丁。戊。己。庚。辛。附录📝中，"
     original = "占比  10%。\r\n仅限 A 组"

@@ -1,6 +1,6 @@
 # 运行时与旧基础设施
 
-`training_workflow` 为新建且使用内置分级的 `/goal +cite` 冻结 `reading_admission_version=1`。阅读 SFT 的主编工具在审核域实现。未携带此标识的历史任务仍按原有收据恢复。
+`training_workflow` 为新建且使用内置分级的 `/goal +cite` 冻结 `reading_admission_version=2`。阅读 SFT 的主编工具在审核域实现。版本 1 和未携带此标识的历史任务仍按原有收据恢复。
 
 创建入口可显式接收 `dialogue_style_contexts=True`，仅新原生生成冻结风格上下文。指导员在原有请求中返回粗类别，完整上下文与已采用经验经组合根装配；目录卡片不携带教师事实。关闭及缺少标记的旧任务保持原路径，具体维护入口见 [对话风格上下文](../../docs/dialogue-style-contexts.md)。
 

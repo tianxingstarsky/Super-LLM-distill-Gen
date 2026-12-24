@@ -11,6 +11,7 @@ from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
     admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
     draft_was_revised, resolved_author_objection, review_score, same_assignment, unchanged_task,
+    editor_access, editor_action_allowed, reading_protocol,
 )
 
 
@@ -65,9 +66,14 @@ class ReviewGuidedAnswer:
                 allowed = {"teacher_evidence": excerpt}
         history, hints, seen = [], [], set()
         current = original
-        for step in range(self.config["guided_rounds"] + 1):
+        limit = self.config["guided_rounds"]
+        editor = reading_protocol(self.config, target, original) == 2
+        # A last local write has its own read-only inspection. It cannot
+        # commission another author or buy an open-ended series of repairs.
+        last_check = limit + int(editor and limit > 0)
+        for step in range(last_check + 1):
             seen.add(digest(payload))
-            carry = history and goal.get("conversation", {}).get("version") == 2
+            carry = history and (editor or goal.get("conversation", {}).get("version") == 2)
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
                 review_unit_id=review_unit_id,
                 **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
@@ -123,8 +129,11 @@ class ReviewGuidedAnswer:
             if feedback["verdict"]["keep"]:
                 stop = "approval_not_supported"
                 break
-            if step == self.config["guided_rounds"]:
+            if step == last_check:
                 stop = "round_limit"
+                break
+            if editor and not editor_action_allowed(editor_access(limit, step), observed["raw_response"]["command"]):
+                stop = "editor_action_unavailable"
                 break
             restore = None
             if action == "restore":
@@ -193,10 +202,10 @@ class ReviewGuidedAnswer:
                 note = (goal.get("reading_composition") or {}).get("scope_return")
                 if (not updated and target == "sft" and note and step + 1 < self.config["guided_rounds"]
                         and not any(a.get("scope_return") for a in history) and returned_reading_scope(entry)):
-                    editor = goal["reading_composition"].get("reference_editor") or {}
-                    if editor.get("scope_review") == 2 and stop == "author_deferred":
+                    reference = goal["reading_composition"].get("reference_editor") or {}
+                    if reference.get("scope_review") == 2 and stop == "author_deferred":
                         entry["scope_review"] = 2
-                        note = editor["objection"]
+                        note = reference["objection"]
                     entry["scope_return"] = note
                     continue
                 break

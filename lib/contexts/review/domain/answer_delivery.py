@@ -6,13 +6,47 @@ from lib.domain.workflow_quality import text_issue
 from .candidate_content import candidate_digest
 
 
-def review_fragments(text):
-    """Delimiters remain attached. Concatenating the values restores every character."""
-    return re.split(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])", text)
+_BOUNDARY = re.compile(r"(?<=[。？！\n])(?=\S)|(?<=[.!?])(?= [^\s])")
+_DOTTED_WORD = re.compile(r"(?<![a-z0-9])([a-z]+(?:\.[a-z]+)*)\.\Z", re.ASCII | re.I)
 
 
-def _numbered(text, prefix):
-    return {f"{prefix}.{i}": part for i, part in enumerate(review_fragments(text), 1)}
+def _continues_after_period(text, stop):
+    # pySBD covers titles, figures and numbered references. Its English
+    # vocabulary misses statistical column names in mixed-language tables.
+    from pysbd.lang.english import English
+
+    match = _DOTTED_WORD.search(text, max(0, stop - 24), stop)
+    if not match:
+        return False
+    word = match[1].lower()
+    following = text[stop + 1]  # The boundary guarantees one space and a non-space.
+    if word in English.Abbreviation.NUMBER_ABBREVIATIONS:
+        return following.isdigit()
+    if word in English.Abbreviation.PREPOSITIVE_ABBREVIATIONS or word in {"e.g", "i.e", "figs", "eq", "eqs"}:
+        return True
+    return word in {"avg", "std", "dev", "min", "max", "al", "etc", "ref", "refs"} and not following.isupper()
+
+
+def review_fragments(text, *, version=1):
+    """Keep exact source slices. Frozen reviews retain their original v1 IDs."""
+    if version == 1:
+        return _BOUNDARY.split(text)
+    if version != 2:
+        raise ValueError("unsupported_review_fragment_version")
+    parts = []
+    start = 0
+    for match in _BOUNDARY.finditer(text):
+        stop = match.start()
+        if text[stop - 1] == "." and _continues_after_period(text, stop):
+            continue
+        parts.append(text[start:stop])
+        start = stop
+    parts.append(text[start:])
+    return parts
+
+
+def _numbered(text, prefix, version):
+    return {f"{prefix}.{i}": part for i, part in enumerate(review_fragments(text, version=version), 1)}
 
 
 def answer_lines(answer):
@@ -27,7 +61,7 @@ def answer_lines(answer):
     return lines
 
 
-def review_document(messages):
+def review_document(messages, *, version=1):
     """Keep chronology, but separate each speaker and both native answer channels."""
     turns, context, user = [], [], None
     for message in messages:
@@ -38,9 +72,9 @@ def review_document(messages):
         elif message["role"] == "assistant" and not message.get("tool_calls"):
             n = len(turns) + 1
             turns.append({"turn": n, "context": context,
-                "user": _numbered(user["content"] if user else "", f"U{n}"),
-                "reasoning": _numbered(message.get("reasoning_content", ""), f"R{n}"),
-                "answer": _numbered(message["content"], f"A{n}")})
+                "user": _numbered(user["content"] if user else "", f"U{n}", version),
+                "reasoning": _numbered(message.get("reasoning_content", ""), f"R{n}", version),
+                "answer": _numbered(message["content"], f"A{n}", version)})
             context, user = [], None
         else:
             context.append(message)

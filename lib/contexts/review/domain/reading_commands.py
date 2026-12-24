@@ -5,6 +5,7 @@ import re
 from jsonschema import Draft202012Validator
 
 from lib.contexts.workflows.contracts import validate_proposed_memory_items
+from .reading_attribution import trace_claims
 from .review_dialogue import field_conflicts
 from .review_evolution import render_review_memory_item
 from .revision_issues import linked_selections
@@ -19,7 +20,7 @@ def _tool(name, description, **fields):
                            "additionalProperties": False}}}
 
 
-def editor_tools(checks, restore, *, independent_reading=False):
+def editor_tools(checks, restore, *, independent_reading=False, contiguous=False):
     """The editor selects a capability. There is no generic submit or implicit admission."""
     text = {"type": "string"}
     refs = {"type": "array", "items": text}
@@ -33,6 +34,9 @@ def editor_tools(checks, restore, *, independent_reading=False):
         delegate = ("请原作者局部修订。若同一问题影响推导 R 和答复 A，用 defect 选一处，"
                     "在 also_repair 里列出同轮其余要改的 R/A 编号，一次委托。用 retain 保护改动之外的正确原话。"
                     "每栏都要留有原文。改动整组生效或撤回，收到返稿后复核两栏。")
+    if contiguous:
+        edit = ("直接替换同一栏的一处连续原文。defect 可填单个编号、连续范围（如 R1.2-R1.4，含首尾）"
+                "或唯一的逐字片段。替换文字只覆盖选区，保留外侧上下文和 retain。")
     actions = [
         _tool("admit", "确认当前版本可以入库。指定等级，说明依据和已排除的疑点。",
               grade={"type": "string", "enum": ["S", "A", "B"]}, reason=text, checks=checks),
@@ -84,7 +88,7 @@ class InvalidEditorArguments(ValueError):
         self.conflicts = conflicts
 
 
-def validated_command(name, arguments, turns, lessons, schemas, *, retained_group=False):
+def validated_command(name, arguments, turns, lessons, schemas, *, retained_group=False, contiguous=False):
     """Normalize joint citations, never infer a missing source or broaden a write target."""
     fields = arguments
     if name == "admit" and isinstance(arguments, dict) and "checks" in arguments:
@@ -93,7 +97,8 @@ def validated_command(name, arguments, turns, lessons, schemas, *, retained_grou
             fields = {**arguments, "checks": checks}
     if conflicts := field_conflicts(schemas[name], fields):
         raise InvalidEditorArguments(conflicts)
-    return decision_command(name, fields, turns, lessons, original=arguments, retained_group=retained_group)
+    return decision_command(name, fields, turns, lessons, original=arguments,
+                            retained_group=retained_group, contiguous=contiguous)
 
 
 def _retained_group(value, parts, writable):
@@ -111,7 +116,52 @@ def _retained_group(value, parts, writable):
     return {key: parts[key].strip() for key in refs}
 
 
-def decision_command(name, fields, turns, lessons, *, original, retained_group=False):
+def _direct_passage(turn, value, retain):
+    """Resolve exactly one span on this draft, preserving whitespace between fragments."""
+    span = re.fullmatch(r"@?([RA]\d+\.\d+)(?:\s*[-–]\s*@?([RA]\d+\.\d+))?", value)
+    if span:
+        first, last = span.groups()
+        parts = turn["reasoning" if first.startswith("R") else "answer"]
+        if first not in parts or (last and last not in parts):
+            raise ValueError("invalid_edit_range")
+        left, right = (int(ref.split(".")[1]) for ref in (first, last or first))
+        if last and not left < right <= len(parts):
+            raise ValueError("invalid_edit_range")
+        refs = [f"{first[0]}{turn['turn']}.{i}" for i in range(left, right + 1)]
+        if not all(ref in parts for ref in refs):
+            raise ValueError("invalid_edit_range")
+        excerpt = "".join(parts[ref] for ref in refs)
+        text = excerpt.strip()
+        start = sum(len(part) for key, part in parts.items() if int(key.split(".")[1]) < left)
+        start += len(excerpt) - len(excerpt.lstrip())
+    else:
+        claim, = trace_claims(turn, [{"quote": value, "sources": []}], [])
+        if not claim["locations"] and not claim.get("ambiguous_sections"):
+            raise ValueError("unknown_defect_quote")
+        if claim.get("ambiguous_sections") or len(claim["locations"]) != 1:
+            raise ValueError("passage_selection_ambiguous")
+        location = claim["locations"][0]
+        if location["quote"] != value:
+            raise ValueError("unknown_defect_quote")
+        refs, text, start = location["refs"], value, location["start"]
+        parts = turn["reasoning" if refs[0].startswith("R") else "answer"]
+    ordered = sorted(parts, key=lambda key: int(key.split(".")[1]))
+    body = "".join(parts[key] for key in ordered)
+    if not text or not body.startswith(text, start) or (len(refs) > 1 and body.find(text) != body.rfind(text)):
+        raise ValueError("passage_selection_ambiguous")
+    if body.strip() == text.strip():
+        raise ValueError("knowledge_reasoning_editor_full_rewrite_forbidden")
+    protected_ref = retain.removeprefix("@")
+    if protected_ref in refs:
+        raise ValueError("passage_retained_text_changed")
+    if protected_ref not in turn["reasoning"] and protected_ref not in turn["answer"]:
+        protected = body.find(retain, max(0, start - len(retain) + 1))
+        if 0 <= protected < start + len(text):
+            raise ValueError("passage_retained_text_changed")
+    return refs, text
+
+
+def decision_command(name, fields, turns, lessons, *, original, retained_group=False, contiguous=False):
     """Preserve the call alongside the exact selections used by the existing revision branch."""
     action = ACTIONS[name]
     if any(isinstance(s, str) and (not s.strip() or "\x00" in s) for s in fields.values()):
@@ -131,6 +181,7 @@ def decision_command(name, fields, turns, lessons, *, original, retained_group=F
     elif action == "repair":
         current = turns[-1]
         selection = {}
+        edited = []
         correction = {"turn": current["turn"], "guidance": fields["reason"],
                       "also_repair": fields.get("also_repair", []), "replacement": fields.get("replacement", "")}
         for key in ("anchor", "defect", "retain"):
@@ -142,7 +193,10 @@ def decision_command(name, fields, turns, lessons, *, original, retained_group=F
                 if len(refs) > 1 and all(parts.get(k, "").strip() for k in refs):
                     ref = refs[0]
                     correction["guidance"] += "\n" + "\n".join(parts[k] for k in refs[1:])
-            if ref in parts:
+            if contiguous and name == "edit_passage" and key == "defect":
+                edited, value = _direct_passage(current, value, fields["retain"])
+                selection[key] = edited[0]
+            elif ref in parts:
                 selection[key] = ref
                 value = parts[ref].strip()
             else:
@@ -167,8 +221,9 @@ def decision_command(name, fields, turns, lessons, *, original, retained_group=F
             ref for ref in correction["also_repair"] if ref != selection.get("defect")))
         linked_selections(turns, correction)
         item.update(correction=[correction], selection=selection)
+        affected = edited or [selection.get("defect"), *correction["also_repair"]]
         item["watch"] = [{"impact": "material", "references": [ref], "concern": fields["reason"]}
-                         for ref in [selection.get("defect"), *correction["also_repair"]] if ref]
+                         for ref in affected if ref]
     return item
 
 
@@ -241,7 +296,9 @@ def matches_editor_call(raw, details, turns, checks, restore):
     call, = pending
     name = call["function"]["name"]
     fields = json.loads(call["function"]["arguments"])
-    actions, _ = editor_tools(checks, restore)
+    contiguous = details.get("fragment_version") == 2
+    actions, _ = editor_tools(checks, restore, contiguous=contiguous)
     schemas = {tool["function"]["name"]: Draft202012Validator(tool["function"]["parameters"]) for tool in actions}
     return raw == validated_command(name, fields, turns, _proposed_lessons(messages), schemas,
-                                    retained_group=details.get("reading_retained_group") == 1)
+                                    retained_group=details.get("reading_retained_group") == 1,
+                                    contiguous=contiguous)

@@ -27,6 +27,24 @@ from .review_evolution import (
 _FIELDS = ("turn", "anchor", "defect", "retain")
 
 
+def reading_protocol(config, target, row):
+    """Only document-reading SFT uses the manuscript editor, even in a mixed run."""
+    if target == "sft" and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading":
+        return config.get("reading_admission_version")
+
+
+def editor_access(limit, step):
+    """At the revision boundary the editor may finish a local change, then only inspect it."""
+    if step < limit:
+        return "full"
+    return "local" if limit and step == limit else "read_only"
+
+
+def editor_action_allowed(access, command):
+    return (command in ("admit", "hold") or access == "full"
+            or access == "local" and command in ("edit_passage", "rollback"))
+
+
 def requires_guided_review(recipe, target, row):
     """Use the same eligibility boundary at review, resume and export."""
     if not recipe.get("guided_review") or target not in {"sft", "cot", "multiturn"}:
@@ -169,7 +187,7 @@ def _parse_checks(items):
 def admission_grade(check, config):
     """Interpret one reviewer vote. Grounding, issue tracking and final delivery still apply."""
     if "editor_command" in check:
-        if (config.get("reading_admission_version") == 1 and check["editor_command"] == "admit"
+        if (config.get("reading_admission_version") in (1, 2) and check["editor_command"] == "admit"
                 and check["keep"] and check["grade"] in ("S", "A", "B")):
             return check["grade"]
         return None
@@ -191,11 +209,12 @@ def passes(observation, config, payload):
     check = observation.get("verdict")
     return bool(observation.get("status") == "observed" and check and admission_grade(check, config)
                 and not any(observation["focus"].values()) and not observation["task_notes"]
-                and checks_grounded(payload["messages"], observation["checks"]))
+                and checks_grounded(payload["messages"], observation["checks"],
+                                    version=observation.get("response_details", {}).get("fragment_version", 1)))
 
 
-def checks_grounded(messages, checks):
-    return _grounded_in_turns(review_document(messages), checks)
+def checks_grounded(messages, checks, *, version=1):
+    return _grounded_in_turns(review_document(messages, version=version), checks)
 
 
 def decision_conflict(assessment, config, payload):
@@ -427,7 +446,7 @@ def _numbered_edit(messages, observation):
     refs = [raw["arguments"].get(key, "").removeprefix("@") for key in ("defect", "retain")]
     if refs[0] == refs[1] or refs != [selection.get(key) for key in ("defect", "retain")]:
         return None
-    turns = review_document(messages)
+    turns = review_document(messages, version=details.get("fragment_version", 1))
     if json.loads(details["leader_request"]["content"])["candidate"]["turns"] != turns:
         return None
     current = turns[-1]
@@ -437,7 +456,8 @@ def _numbered_edit(messages, observation):
     if (not text or text != observation["focus"]["defect"] or retained != observation["focus"]["retain"]
             or sum(part.strip() == text for part in parts.values()) < 2):
         return None
-    return {"version": 1, "before": digest(messages[-1]), "ref": refs[0], "retain": refs[1]}
+    return {"version": details.get("fragment_version", 1), "before": digest(messages[-1]),
+            "ref": refs[0], "retain": refs[1]}
 
 
 def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
@@ -466,11 +486,14 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
             "preserve": focus["retain"]}
     if field := _primary_field(observation):
         hint["primary_field"] = field
+    if observation.get("response_details", {}).get("fragment_version") == 2:
+        hint["fragment_version"] = 2
     corrections = (observation.get("raw_response") or {}).get("correction")
     if corrections and corrections[0].get("also_repair"):
         if target != "sft" or observation.get("response_details", {}).get("linked_reading_repair") != 1:
             return None
-        hint["related"] = linked_selections(review_document(messages), corrections[0])
+        document = review_document(messages, version=hint.get("fragment_version", 1))
+        hint["related"] = linked_selections(document, corrections[0])
         if corrections[0].get("protected"):
             hint["protected"] = corrections[0]["protected"]
     elif (corrections and corrections[0].get("replacement") and target == "sft"
@@ -522,7 +545,7 @@ def resolved_author_objection(earlier, observed, payload):
         return False
     ordered = earlier["observation"]["raw_response"]
     correction, = ordered["correction"]
-    document = review_document(payload["messages"])
+    document = review_document(payload["messages"], version=earlier["hint"].get("fragment_version", 1))
     focus = correction["defect"]
     locations = [ref for turn in document for field in ("reasoning", "answer")
                  for ref, quote in turn[field].items() if focus in quote]
@@ -555,11 +578,14 @@ def _matches_passage_receipt(attempt, before, after):
             or edit["before"] != digest(before) or edit["after"] != digest(after)):
         return False
     observation = attempt["observation"]
+    version = observation.get("response_details", {}).get("fragment_version", 1)
+    if hint.get("fragment_version", 1) != version:
+        return False
     corrections = observation.get("raw_response", {}).get("correction")
     if corrections and corrections[0].get("also_repair"):
         if (observation.get("response_details", {}).get("linked_reading_repair") != 1
                 or corrections[0].get("protected") != hint.get("protected")
-                or linked_selections(review_document(attempt["payload"]["messages"]), corrections[0])
+                or linked_selections(review_document(attempt["payload"]["messages"], version=version), corrections[0])
                 != hint.get("related")):
             return False
         omission = edit.get("omit_answer_block") is True
@@ -607,6 +633,9 @@ def guided_release_valid(row, payload, config):
         receipt = row["review_repair"]
         archive = row["reviewed_first_draft"]
         history = audit["attempts"]
+        protocol = reading_protocol(config, audit["target"], row)
+        limit = config["guided_rounds"]
+        final_local = protocol == 2 and limit > 0
         observed = history[-1]["observation"]
         paired = config.get("paired_answers") is True
         grade = admission_grade(observed["verdict"], config) if config.get("admission_version") else None
@@ -618,7 +647,7 @@ def guided_release_valid(row, payload, config):
                 or receipt["review_status"] != ("accepted_with_caveat" if grade == "B" else "accepted")
                 or receipt["score"] != review_score(observed["verdict"])
                 or receipt["candidate_sha256"] != digest(payload) or receipt["config_sha256"] != digest(config)
-                or audit["archive_sha256"] != digest(archive) or not 1 <= len(history) <= config["guided_rounds"] + 1
+                or audit["archive_sha256"] != digest(archive) or not 1 <= len(history) <= limit + 1 + int(final_local)
                 or receipt["attempts"] != len(history) - 1 or audit["target"] not in ("sft", "multiturn")
                 or history[0]["payload"] != archive["payload"] or history[0]["observation"] != archive["observation"]
                 or any(row.get(k) != archive["record"].get(k) for k in (
@@ -650,10 +679,21 @@ def guided_release_valid(row, payload, config):
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
             goal = config.get("goal_review") == 1
-            if (config.get("reading_admission_version") == 1 and audit["target"] == "sft"
-                    and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading"):
+            if protocol in (1, 2):
                 from .reading_commands import matches_editor_call
-                turns = review_document(attempt["payload"]["messages"])
+                details = obs["response_details"]
+                if details.get("fragment_version", 1) != protocol:
+                    return False
+                if protocol == 2:
+                    access = editor_access(limit, i)
+                    request = json.loads(details["leader_request"]["content"])
+                    if (request.get("edit_access") != access or request.get("fragment_version") != protocol
+                            or not editor_action_allowed(access, obs["raw_response"]["command"])):
+                        return False
+                    if i == limit and i < len(history)-1 and obs["action"] == "repair":
+                        if attempt["revision"]["passage_edit"].get("editor") != "lead":
+                            return False
+                turns = review_document(attempt["payload"]["messages"], version=protocol)
                 restore = ["previous"] if i else (
                     (archive["record"].get("native_generation") or {}).get("reading_composition") or {}
                 ).get("draft_changes", {})
