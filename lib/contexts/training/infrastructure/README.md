@@ -15,7 +15,7 @@ identity. Vocabulary projection begins one position before the first target
 so shifted loss includes its prediction. LoRA covers the visual merger and
 language linear layers. See [usage](../README.md#学术裁图转录训练).
 
-New full-language SFT runs screen assistant targets before tokenization. The preflight lists the held count and up to sixteen source lines, turn indices and character spans. Source JSONL stays intact. A training run freezes this selection in `full-sft-target-policy.json`. An older run with an existing model training identity keeps its original selection. Full-SFT checks run in `tests/test_full_sft_cli.py`.
+New full-language SFT runs screen assistant targets before tokenization. The preflight lists the held count and up to sixteen source lines, turn indices and character spans. It reports `turns_by_effort` for included reasoning turns using the inclusive `reasoning_char_bounds`. Direct answers are counted separately. Source JSONL stays intact. A training run freezes this selection in `full-sft-target-policy.json`. An older run with an existing model training identity keeps its original selection. Full-SFT checks run in `tests/test_full_sft_cli.py`.
 
 `filesystem.py` freezes source and model identities, reuses the datasets API for
 encoding, authenticates completed stage artifacts and commits receipts before

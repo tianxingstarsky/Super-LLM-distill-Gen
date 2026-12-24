@@ -1,8 +1,10 @@
 """Explicit learner controls, independent of teacher request parameters."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from lib.contexts.models.contracts import STANDARD_REASONING_EFFORTS, STANDARD_REASONING_SCHEMA
@@ -10,6 +12,31 @@ from lib.contexts.models.contracts import STANDARD_REASONING_EFFORTS, STANDARD_R
 
 TRAINING_CONTROL_SCHEMA = "shujian.training-control/v1"
 TRAINING_EFFORTS = STANDARD_REASONING_EFFORTS
+
+
+@dataclass(frozen=True)
+class ReasoningLengthBands:
+    """Read-time labels for completed reasoning. The bounds are inclusive, never generation limits."""
+
+    upper_bounds: tuple[int, int, int, int] = (1000, 2000, 4000, 8000)
+
+    def __post_init__(self):
+        bounds = self.upper_bounds
+        if (not isinstance(bounds, tuple) or len(bounds) != len(TRAINING_EFFORTS) - 1
+                or any(type(n) is not int or n <= 0 for n in bounds)
+                or any(a >= b for a, b in zip(bounds, bounds[1:]))):
+            raise ValueError("invalid_reasoning_length_bounds")
+
+    def describe(self, reasoning: str | None) -> dict:
+        """Count one final assistant field, excluding layout whitespace and all other channels."""
+        if reasoning is not None and not isinstance(reasoning, str):
+            raise ValueError("invalid_training_reasoning")
+        chars = len("".join(reasoning.split())) if reasoning else 0
+        return {
+            "reasoning_chars": chars,
+            "effort": TRAINING_EFFORTS[bisect_left(self.upper_bounds, chars)] if chars else None,
+            "control_source": "reasoning_length" if chars else "answer_only",
+        }
 
 
 def validate_training_effort(effort: Any) -> str:
@@ -35,10 +62,10 @@ def validate_training_control(control) -> dict:
     return deepcopy(dict(control))
 
 
-def training_efforts_by_message(record, assistant_indices, *, default_effort=None):
+def training_efforts_by_message(record, assistant_indices, *, default_effort=None, allow_missing=False):
     """Resolve controls once at the loader boundary, without guessing gaps."""
     if "training_control" not in record:
-        if default_effort is None:
+        if default_effort is None and not allow_missing:
             raise ValueError("training_control_missing")
         return {index: default_effort for index in assistant_indices}
     control = validate_training_control(record["training_control"])
@@ -49,7 +76,7 @@ def training_efforts_by_message(record, assistant_indices, *, default_effort=Non
     resolved = {}
     for index in assistant_indices:
         effort = control["by_message"].get(str(index), default_effort)
-        if effort is None:
+        if effort is None and not allow_missing:
             raise ValueError(f"training_control_missing_for_message:{index}")
         resolved[index] = effort
     return resolved

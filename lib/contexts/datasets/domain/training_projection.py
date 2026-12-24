@@ -63,16 +63,18 @@ def admitted_questions(target, row, payload, recipe):
 def formal_answer_record(record):
     """Project the actual learner conversation, without private assistant channels."""
     visible = {"messages": sft_training_messages(record["messages"], drop=True)}
-    if record.get("tools"):
-        visible["tools"] = deepcopy(record["tools"])
+    for key in ("tools", "images"):
+        if record.get(key):
+            visible[key] = deepcopy(record[key])
     return without_control_text_metadata(visible)
 
 
 def paired_training_records(record):
     """One accepted draft, two loader modes. Never regenerate or edit visible content."""
     full = without_control_text_metadata({"messages": sft_training_messages(record["messages"])})
-    if record.get("tools"):
-        full["tools"] = deepcopy(record["tools"])
+    for key in ("tools", "images"):
+        if record.get(key):
+            full[key] = deepcopy(record[key])
     answers = [m for m in full["messages"] if m["role"] == "assistant" and not m.get("tool_calls")]
     if not answers or any(not m.get("reasoning_content", "").strip() or not m.get("content", "").strip()
                           for m in answers):

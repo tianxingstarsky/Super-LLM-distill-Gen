@@ -18,9 +18,9 @@ def export_tutor(runs, code_reports, decisions, output, render_reports=(), *, ge
     return write_tutor_dataset(deliveries, decisions, output)
 
 
-def qwen35_tutor_batches(directory, model_directory):
+def qwen35_tutor_batches(directory, model_directory, *, length_bands=None, on_target=None):
     """Load the local template and vision processor only. No weights or optimizer."""
     from transformers import AutoProcessor
 
     processor = AutoProcessor.from_pretrained(model_directory, local_files_only=True)
-    yield from iter_tutor_batches(directory, processor)
+    yield from iter_tutor_batches(directory, processor, length_bands=length_bands, on_target=on_target)

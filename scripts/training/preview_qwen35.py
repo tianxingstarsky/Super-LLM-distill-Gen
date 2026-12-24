@@ -15,7 +15,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from lib.contexts.datasets.api import iter_training_examples
-from lib.contexts.datasets.contracts import TRAINING_EFFORTS
+from lib.contexts.datasets.contracts import TRAINING_EFFORTS, ReasoningLengthBands
 
 
 def iter_jsonl_records(path: Path) -> Iterator[dict[str, Any]]:
@@ -47,8 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--take", type=_positive_integer, default=3, help="Assistant targets to preview (default: 3)")
     parser.add_argument("--max-length", type=_positive_integer,
                         help="Reject longer token sequences; never truncate them")
-    parser.add_argument("--default-effort", choices=TRAINING_EFFORTS,
+    effort = parser.add_mutually_exclusive_group()
+    effort.add_argument("--default-effort", choices=TRAINING_EFFORTS,
                         help="Explicit training condition for legacy rows without training_control")
+    effort.add_argument("--by-reasoning-length", action="store_true",
+                        help="Label each final reasoning by character count and keep direct answers separate")
     parser.add_argument("--effort-mapping", type=Path,
                         help="Small JSON map from all five canonical efforts to true/false or 1/0")
     parser.add_argument("--source-control-profile", choices=["deepseek-v4.1-flash-control/v1"],
@@ -101,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         examples = iter_training_examples(
             iter_jsonl_records(args.input), encoder, default_effort=args.default_effort,
+            length_bands=ReasoningLengthBands() if args.by_reasoning_length else None,
         )
         print(json.dumps({"adapter": encoder.provenance}, ensure_ascii=False, indent=2))
         count = 0

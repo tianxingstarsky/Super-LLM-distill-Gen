@@ -10,21 +10,10 @@ from tempfile import TemporaryFile
 from filelock import FileLock
 
 from lib.contexts.datasets.api import default_control_text_config, iter_training_examples
-from lib.contexts.datasets.contracts import TRAINING_EFFORTS, assistant_target_repetition
+from lib.contexts.datasets.contracts import TRAINING_EFFORTS, ReasoningLengthBands, assistant_target_repetition
 from lib.io_utils import atomic_json
 from ..domain.validation import validate_supervision
 from .qwen35_weights import weight_map
-
-
-class NativeAssistantTargets:
-    def __init__(self, encoder):
-        self.encoder = encoder
-
-    def encode_turn(self, messages, control, **options):
-        # The published loader normalizes assistant reasoning to `thinking`.
-        # These selectors drive the template switch, independent of source effort.
-        selector = "high" if messages[-1].get("thinking") else "low"
-        return self.encoder.encode_turn(messages, selector, **options)
 
 
 class IndexedExamples:
@@ -79,15 +68,15 @@ def prepare_full_sft(model, sft, output, *, max_length, for_training, encoder_fa
         raise ValueError("max length exceeds the model's native context")
     token_limit = max_length or native_limit
     tokenizer = tokenizer_factory(model)
-    switches = {effort: effort != "low" for effort in TRAINING_EFFORTS}
+    bands = ReasoningLengthBands()
     controls = default_control_text_config()
     controls["enabled"] = False
-    encoder = encoder_factory(tokenizer, max_length=token_limit, effort_mapping=switches, control_text_config=controls)
-    targets = NativeAssistantTargets(encoder)
+    encoder = encoder_factory(tokenizer, max_length=token_limit, control_text_config=controls)
     trailing = tokenizer.encode("\n", add_special_tokens=False)
     source_hash = hashlib.sha256()
     report = dict(status="preflight_passed", epochs=1, source_rows=0, assistant_turns=0,
                   thinking_turns=0, answer_only_turns=0, supervised_tokens=0,
+                  reasoning_char_bounds=list(bands.upper_bounds), turns_by_effort=dict.fromkeys(TRAINING_EFFORTS, 0),
                   maximum_input_tokens=0, max_length=token_limit, eos_token_id=tokenizer.eos_token_id)
     policy_file = output / "full-sft-target-policy.json"
     saved_policy = json.loads(policy_file.read_bytes()) if policy_file.is_file() else None
@@ -115,11 +104,13 @@ def prepare_full_sft(model, sft, output, *, max_length, for_training, encoder_fa
                         # The guided workflow marks approved exports as accepted.
                         row = {**row, "status": "eligible"}
                     selector = partial(accept_training_target, line_number=line_number, report=report) if screen_targets else None
-                    for turn in iter_training_examples([row], targets, default_effort="medium", accept_target=selector):
+                    for turn in iter_training_examples([row], encoder, length_bands=bands, accept_target=selector):
                         audit = validate_supervision(turn, eos_token_id=tokenizer.eos_token_id,
                                                      trailing_whitespace_ids=trailing)
                         mode = "thinking_turns" if turn["metadata"]["enable_thinking"] else "answer_only_turns"
                         report[mode] += 1
+                        if effort := turn["metadata"]["effort"]:
+                            report["turns_by_effort"][effort] += 1
                         report["assistant_turns"] += 1
                         if "guided_training_target" in row:
                             info = row["guided_training_target"]

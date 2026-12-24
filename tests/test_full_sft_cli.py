@@ -35,7 +35,9 @@ def test_native_sft_cli_preflight_and_explicit_run(tmp_path, monkeypatch, capsys
 
     class Encoder:
         def encode_turn(self, messages, selector, **_):
-            thinking = selector == "high"
+            # A short derivation is low effort and still has a supervised think block.
+            assert selector == ("low" if messages[-1].get("thinking") else None)
+            thinking = selector is not None
             assert thinking == bool(messages[-1].get("thinking"))
             ids = [1, 8, 5, 99, 10] if thinking else [1, 4, 99, 10]
             return dict(input_ids=ids, attention_mask=[1] * len(ids), labels=[-100, *ids[1:]],
@@ -58,6 +60,7 @@ def test_native_sft_cli_preflight_and_explicit_run(tmp_path, monkeypatch, capsys
     assert args.func(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["answer_only_turns"] == 2 and report["thinking_turns"] == 1
+    assert report["turns_by_effort"] == dict(low=1, medium=0, high=0, xhigh=0, max=0)
     assert report["supervised_tokens"] == 10 and report["source_rows"] == 3
     assert report["held_turns"] == 1 and report["held_examples"][0]["line"] == 3
     assert report["held_examples"][0]["field"] == "thinking"

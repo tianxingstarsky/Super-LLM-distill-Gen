@@ -115,9 +115,10 @@ not copy them into a download handler.
 `training_control.py` owns the explicit learner-control contract
 `shujian.training-control/v1`, with effort `low`, `medium`, `high`, `xhigh` or
 `max`. `with_training_control` makes a deep copy and rejects conflicting labels.
-Teacher request effort, response length and legacy explanation depth never imply
-a learner label. Missing controls fail unless a caller explicitly chooses a
-default for a read-only legacy view; malformed existing controls still fail.
+The explicit-control reader never infers labels. Callers can instead select
+`ReasoningLengthBands` to measure each final reasoning field independently.
+This view counts non-whitespace characters and keeps answer-only turns outside
+the five bands. Malformed recorded controls still fail.
 Legacy rows retain their existing projections, hashes and artifacts. Only rows
 with explicit versioned canonical controls opt into the new metadata.
 Verify control validation, immutable source records and legacy-default behavior

@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 from lib.contexts.datasets.api import iter_training_examples, with_training_control
+from lib.contexts.datasets.contracts import ReasoningLengthBands, paired_training_records
 
 
 def _dialogue_record():
@@ -52,6 +53,35 @@ def test_loader_is_lazy_and_does_not_read_a_later_record_to_yield_a_target():
     assert reads == ["first"]
     assert first["metadata"]["source_message_index"] == 1
     assert second["metadata"]["source_message_index"] == 3
+
+
+def test_length_labels_follow_each_final_assistant_turn_and_ignore_the_history_and_answer():
+    record = _dialogue_record()
+    record["messages"][0]["content"] = "old drafts " * 800
+    record["messages"][1].update(reasoning_content="甲 \n 乙", content="解答" * 3000)
+    record["messages"][3]["reasoning_content"] = "丙" * 9
+    record["messages"].extend([{"role": "user", "content": "结果？"}, {"role": "assistant", "content": "4"}])
+    original = deepcopy(record)
+    encoder = RecordingEncoder()
+    turns = list(iter_training_examples([record], encoder, length_bands=ReasoningLengthBands((2, 4, 6, 8))))
+    assert [call["control"] for call in encoder.calls] == ["low", "max", None]
+    assert [turn["metadata"]["reasoning_chars"] for turn in turns] == [2, 9, 0]
+    assert [turn["metadata"]["recorded_effort"] for turn in turns] == ["high"] * 3
+    assert record == original
+    record["training_control"]["schema"] = "broken"
+    with pytest.raises(ValueError, match="invalid_training_control"):
+        next(iter_training_examples([record], encoder, length_bands=ReasoningLengthBands()))
+
+
+def test_picture_is_shared_by_both_training_modes_but_not_mutable_through_the_other_view():
+    record = _dialogue_record()
+    record["images"] = ["images/figure.png"]
+    full, direct = paired_training_records(record)
+    assert direct["images"] == full["images"] == record["images"]
+    direct["images"].clear()
+    assert full["images"] == record["images"] == ["images/figure.png"]
+    assert "reasoning_content" not in direct["messages"][1]
+    assert full["messages"][1] == record["messages"][1]
 
 
 def test_every_assistant_reaches_encoder_with_reasoning_without_mutating_source():

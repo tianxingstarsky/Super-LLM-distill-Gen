@@ -170,14 +170,16 @@ class Qwen35TrainingEncoder:
         return self._render(self._prepare_messages(messages), generation=True,
                             enable_thinking=enable_thinking)
 
-    def encode_turn(self, messages: list[dict], control: str, *, tools=None,
+    def encode_turn(self, messages: list[dict], control: str | None, *, tools=None,
                     control_text_config: Mapping | None = None) -> dict:
-        enable_thinking = self._effort_mapping[validate_training_effort(control)]
+        enable_thinking = control is not None and self._effort_mapping[validate_training_effort(control)]
         controlled = self._prepare_messages(messages, tools)
         target = controlled[-1]
         if target["role"] != "assistant":
             raise ValueError("qwen35_assistant_target_required")
         reasoning = target.get("reasoning_content")
+        if control is None and reasoning:
+            raise ValueError("qwen35_answer_only_has_reasoning")
         if enable_thinking and (not isinstance(reasoning, str) or not reasoning.strip()):
             raise ValueError("qwen35_target_reasoning_missing")
         answer = target.get("content")

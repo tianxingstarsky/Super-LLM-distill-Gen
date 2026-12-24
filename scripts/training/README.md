@@ -30,7 +30,26 @@ python scripts/training/preview_tutor.py --release path/to/unpacked-release --mo
 每次返回一条含批维度的 CPU 张量字典。按本地模板屏蔽提示、图像和空思考前缀，
 只监督终稿与结束符。生成样本的审核仍须在导出前完成。
 
+### 图文题的推理与直答
+
+对已配好最终推理的单轮训练目录，运行以下预检。
+
+```powershell
+python scripts/training/preview_tutor.py --release path/to/visual-sft --model path/to/qwen35 --by-reasoning-length
+```
+
+目录内的 `train.jsonl` 每行含一问一答的 `messages`，可带 `training_control`。
+将题图按序置于 `images` 列表中，每个路径均为 `images/<文件内容的 SHA-256>.png` 或 `.jpg`。
+处理器会在问题文本后依次读入这些图片。只放作答前可见的图，解析图不要混入题干。
+助手可附最终的 `reasoning_content`。程序核对图片摘要、视觉网格、推理、答案与结束符，
+只监督助手的目标文本。旧版教学包只保存终稿，未提供推理的行按直答处理，不从审核记录补写。
+在独立训练脚本中向 `qwen35_tutor_batches` 传 `length_bands=ReasoningLengthBands()`，
+可用 `on_target` 回调接收每行的分档，模型输入仍只含张量。
+
 ## 通用文本训练记录
+
+加 `--by-reasoning-length` 按最终推理的非空白字数自动分档，支持混合直答与推理记录。
+分档时保持五档均开启思考的默认映射。预览会列出原档位和当前档位，详见[五档分界](../../docs/training-reasoning-control.md#按每轮最终推理的字数分档)。
 
 从仓库根目录运行，路径换成已有文件和本地 tokenizer 目录：
 

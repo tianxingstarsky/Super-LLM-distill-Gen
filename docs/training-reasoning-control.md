@@ -6,6 +6,40 @@
 
 本页提供训练加载入口。新节点显式采用统一控制后，生成回执中的实际控制归属会传入训练记录；原生 JSONL 保存带版本的 `training_control.by_message`，不另存目标模型副本。旧任务和没有新控制回执的记录不会猜测标签，其原有导出字段、缓存和哈希保持原样。
 
+## 按每轮最终推理的字数分档
+
+文本全参 SFT 的预检与训练读取自动统计各档。通用加载器与图文预览可显式选用同一策略。
+只统计当前助手轮最终保留的推理，按 Unicode 非空白字符计数，公式和标点也计入。
+不累计题干、图片、正式答案、历史草稿、工具回执和审查意见。披露过程中保留到最终推导的内容计一次。
+
+| 推理字符数 | 读取标签 |
+| --- | --- |
+| 无推理 | 直答，`effort=None` |
+| 1～1,000 | `low` |
+| 1,001～2,000 | `medium` |
+| 2,001～4,000 | `high` |
+| 4,001～8,000 | `xhigh` |
+| 8,001 及以上 | `max` |
+
+这些是初始分界点。它们描述推理篇幅，无法衡量推导质量或题目难度。多语言、公式密集的语料可以在独立脚本中按同一口径调整四个上界。分档不改变训练分布，不截断或扩写文字，也不向模型提供事先知道的答案长度。
+
+```python
+from lib.contexts.datasets.api import iter_training_examples
+from lib.contexts.datasets.contracts import ReasoningLengthBands
+
+bands = ReasoningLengthBands((1000, 2000, 4000, 8000))
+for turn in iter_training_examples(records, encoder, length_bands=bands):
+    audit = turn["metadata"]
+    print(audit["reasoning_chars"], audit["effort"], audit["recorded_effort"])
+```
+
+读取标签只在本次加载时生效。原有 `training_control` 保留在源记录中，加载器继续检查其合法性。
+分档模式与 `default_effort` 互斥。使用 Qwen3.5 时五个非空档均开启思考，直答使用空思考前缀。
+该模板只提供开关，五档共用同一思考模板。模型从不同长度的完整示范中学习何时结束，
+是否能自主选择合适篇幅须在未见题上验证。显式五档控制需要目标模型支持相应的训练和推理条件。
+
+图文输入和检查方法见[训练加载示例](../scripts/training/README.md#教学工作流的单轮终稿)。
+
 ## 在节点直接编辑控制文字
 
 点击 SFT、多轮或历史 CoT 节点 → **输出适配**。默认只读，点击编辑后可开关规则、

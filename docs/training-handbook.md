@@ -76,6 +76,8 @@ node import-conversations.mjs --input session.v4.jsonl.zstd --output conversatio
 
 ## 4. 在独立脚本中适配目标模型
 
+需要混合不同篇幅的推理时，可在读取时[按每轮最终推理的字数分档](training-reasoning-control.md#按每轮最终推理的字数分档)。有题图的样本使用[图文处理器](../scripts/training/README.md#教学工作流的单轮终稿)，保留图像作为输入。仅在解析中出现的答案图不能作为题图提供给模型。
+
 1. 固定模型、分词器和聊天模板版本。把角色、工具、推理字段逐项映射。DSH 导入保留 `reasoning_content`，项目的 TRL 转换使用 `thinking`。检查模板是否实际渲染该字段。对不支持的 `developer` 角色或并行调用 ID，先解决映射，不能悄悄丢弃。见[思考强度转换](training-reasoning-control.md)。
 2. 处理工具参数。DSH 原始调用的参数可以是 JSON 字符串，示例采用 Transformers 期望的对象。按目标模板解析一次，核对参数类型、工具名称和每条回执的归属。见 [Transformers 工具调用](https://huggingface.co/docs/transformers/en/chat_extras)。
 3. 使用[模型聊天模板](https://huggingface.co/docs/transformers/en/chat_templating)生成训练序列，完整对话通常使用 `add_generation_prompt=False`。核对特殊 token 没有重复插入，工具定义没有被漏掉。未经适配的纯文本训练器可能直接忽略结构化字段。

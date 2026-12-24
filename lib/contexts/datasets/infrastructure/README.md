@@ -4,7 +4,7 @@
 
 `tutor_release.py` 输出按题隔离的教学训练与评测集。`tutor_qwen.py` 单独适配其
 单轮终稿，可含一张原图。入口见 [图文预检](../../../../scripts/training/README.md#教学工作流的单轮终稿)。
-该入口不改变原有多轮文本、工具或原生推理的训练合同。
+显式传入 `length_bands` 可加载另行配对的单轮推理和多张题图。监督范围覆盖推理、答案及结束符，视觉输入只作上下文。旧版单图终稿仍严格校验。
 
 `qwen35_training.py` 使用调用方提供的 Hugging Face fast tokenizer 和实际 Qwen3.5 模板，
 把平台五档映射为目标的 `enable_thinking` 开关，默认全开；用户可提供0/1映射表。
