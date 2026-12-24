@@ -32,7 +32,7 @@
 - [规则加载](https://github.com/anomalyco/opencode/blob/ed74ec82ce1fe3a36da6c0815a935473ef4bb0fb/packages/core/src/session/instructions.ts) 根据可见历史记录已注入的路径，并处理并发读取。值得借鉴的是来源与状态清楚，而不是把所有规则反复塞进提示词。
 - [单元测试实践](https://github.com/anomalyco/opencode/blob/ed74ec82ce1fe3a36da6c0815a935473ef4bb0fb/.opencode/skills/unit-tests/SKILL.md) 明确使用受影响范围运行，避免真实等待和昂贵的重复进程启动。这不意味着取消必要的业务验证。
 
-按[官方规则文档](https://opencode.ai/docs/rules/)，OpenCode 读取项目根目录的 `AGENTS.md`；个人全局规则放在 `~/.config/opencode/AGENTS.md`，其他文件可通过 `opencode.json` 的 `instructions` 引用。本项目已有根规则，本次就地补充“改动与验证尺度”，不安装另一套全局约定。
+按[官方规则文档](https://opencode.ai/docs/rules/)，OpenCode 读取项目根目录的 `AGENTS.md`。个人全局规则放在 `~/.config/opencode/AGENTS.md`，其他文件可通过 `opencode.json` 的 `instructions` 引用。2026 年 10 月的这次调整只修改了当时的仓库规则，未安装全局约定。
 
 ## 验证边界
 

@@ -54,7 +54,7 @@ Beta 原生返工的协议、模型适配、生成及训练投影分别见 `test
 
 `test_cot_style_transfer.py` 覆盖 NeMo / OpenThoughts 导入合同、原答案不可改、语义拒绝保留、真实磁盘任务与恢复不重买调用。模型响应为离线替身，不能据此宣称线上质量或成本。已有报告测试覆盖原稿对照与训练字段隔离。
 
-`test_open_source_runtime.py` 验证 Tenacity 重试边界、Langfuse observation 故障隔离和 SDK 传输限制。`test_knowledge.py` 用本地模拟服务验证官方 Qdrant/embedding SDK 的真实报文；测试响应遵守上游结构。验证范围按根目录 `AGENTS.md` 选取，不默认运行整个测试目录。
+`test_open_source_runtime.py` 验证 Tenacity 重试边界、Langfuse observation 故障隔离和 SDK 传输限制。`test_knowledge.py` 用本地模拟服务验证官方 Qdrant/embedding SDK 的真实报文，测试响应遵守上游结构。
 
 `test_public_prompt_reference.py` 覆盖论文中公开提示方法的指代误杀及相邻真实泄漏对照，不把技术主题作为绕过正文检查的许可。
 
