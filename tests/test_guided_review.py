@@ -488,8 +488,16 @@ def test_dialogue_does_not_send_later_users_to_earlier_author(setup_guided):
     assert final["messages"][2:] == first["messages"][2:]
     assert final["review_observation"]["checks"][-1]["turn"] == 2
     assert guided_release_valid(final, port.payload("multiturn", final), port.recipe["review_repair"])
-    from lib.contexts.review.domain.guided_review import checks_grounded
+    from lib.contexts.review.domain.answer_delivery import review_document
+    from lib.contexts.review.domain.guided_review import checks_grounded, decision_conflict
     checks = deepcopy(final["review_observation"]["checks"])
+    # The second turn can cite the opening, but its review cannot replace the first.
+    checks[1].update(request="U2.1", premise="U1.1")
+    assessment = {**final["review_observation"], "action": "release", "checks": checks[1:]}
+    payload = {"candidate": {"turns": review_document(final["messages"])}}
+    config = port.recipe["review_repair"]
+    assert decision_conflict(assessment, config, payload)["missing_turns"] == [1]
+    assert decision_conflict({**assessment, "checks": checks}, config, payload) is None
     checks[0].update(request="U1.1", premise="U2.1")
     assert not checks_grounded(final["messages"], checks)
 

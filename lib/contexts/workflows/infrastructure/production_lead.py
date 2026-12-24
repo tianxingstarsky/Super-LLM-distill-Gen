@@ -127,6 +127,10 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                                       "practice": reading_review_practice_v6()})
             from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
             reading = policy["goal"]["reading_composition"]
+            guidance = (tuning.get("reading_guidance")
+                        if recipe["qa_director"]["learning_goal"] == "document_reading" else None)
+            if guidance:
+                policy["goal"]["director"] += "\n\n" + guidance["planner"]
             graded = (recipe.get("guided_review") or {}).get("admission", {}).get("version") == 1
             admission = recipe.get("review_repair", {}).get("reading_admission_version")
             if admission in (1, 2):
@@ -138,6 +142,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 if admission == 2 and tuning:
                     editor = tuning["reading_editor"]
                     reading["reference_editor"].update(editor_lesson=editor["dialogue"], practice=editor["practice"])
+                if guidance:
+                    reading["reference_editor"]["independent_reading"]["instruction"] += (
+                        "\n\n" + guidance["independent_reading"])
                 reading["reference_editor"]["retained_group"] = 1
                 reading["numbered_direct_edit"] = 1
                 reading["excerpt_position"] = 1

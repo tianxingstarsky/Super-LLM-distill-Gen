@@ -11,12 +11,26 @@ def workflow_practice(*, targets, examples, preference, objective, agent_edit, r
     if not (agent_edit or objective or (examples and authoring and not repair)):
         return {}
     profile = load_context_tuning()
-    return {**profile.examples(), "receipt": profile.receipt()}
+    practice = profile.examples()
+    if repair or not (examples or objective):
+        practice.pop("reading_guidance", None)
+    return {**practice, "receipt": profile.receipt()}
+
+
+def reading_director_defaults(director, tuning):
+    """Share the reading perspective across opening and continuation without replacing user rules."""
+    from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES, DEFAULT_QUESTION_RULES
+
+    guidance = tuning.get("reading_guidance")
+    if not guidance or director.get("learning_goal") != "document_reading":
+        return director
+    defaults = {"question_rules": DEFAULT_QUESTION_RULES, "answer_rules": DEFAULT_ANSWER_RULES}
+    return {**director, **{k: guidance[k].strip() for k, default in defaults.items() if director.get(k) == default}}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Check a multi-turn context profile without running a model.")
-    parser.add_argument("path", nargs="?", help="YAML file. Defaults to the selected profile.")
+    parser.add_argument("path", nargs="?", help="Bundled profile name or YAML path. Defaults to the selected profile.")
     args = parser.parse_args()
     try:
         profile = load_context_tuning(args.path)

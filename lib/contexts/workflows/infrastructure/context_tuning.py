@@ -9,6 +9,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StringConstraints, ValidationError
 
+from lib.domain.workflow_qa_director import MAX_DIRECTOR_RULE_CHARS
 from ..domain.experience_evolution import digest
 from .tutor_task_profile import validate_profile
 
@@ -108,6 +109,14 @@ class ReadingEditor(Section):
     practice: list[ToolPractice]
 
 
+class ReadingGuidance(Section):
+    """Optional defaults for a document reader, not a second set of tool protocols."""
+    question_rules: Text = Field(max_length=MAX_DIRECTOR_RULE_CHARS)
+    answer_rules: Text = Field(max_length=MAX_DIRECTOR_RULE_CHARS)
+    planner: Text
+    independent_reading: Text
+
+
 class Contrast(Section):
     answer: Text
     reasoning: Text
@@ -148,6 +157,7 @@ class ContextTuning(Section):
     open_author: OpenAuthor
     followup: Followup
     reading_design: Design
+    reading_guidance: ReadingGuidance | None = None
     review: Review
     dialogue_review: Review
     guided_review: Submissions
@@ -255,18 +265,41 @@ def _validate_practice(profile):
 
 
 @lru_cache(maxsize=4)
-def _parse(content: bytes):
-    # Cache only successful parses by actual content, never by filename or timestamp.
-    raw = yaml.load(content.decode("utf-8-sig"), Loader=_ProfileLoader)
+def _yaml(content: bytes):
+    return yaml.load(content.decode("utf-8-sig"), Loader=_ProfileLoader)
+
+
+@lru_cache(maxsize=4)
+def _parse(content: bytes, base: bytes | None):
+    # A specialty replaces whole sections. Never merge dialogue turns by index.
+    raw = _yaml(content)
+    if base is not None:
+        if not {"name", "schema_version", "revision"} <= raw.keys() or raw["name"] == DEFAULT_PROFILE:
+            raise ValueError("A derived profile needs its own name, schema_version and revision")
+        parent = _yaml(base)
+        if not isinstance(parent, dict) or parent.get("name") != DEFAULT_PROFILE or "extends" in parent:
+            raise ValueError(f"Expected a standalone {DEFAULT_PROFILE} base profile")
+        raw = {**parent, **raw}
+        del raw["extends"]
     profile = ContextTuning.model_validate(raw)
     _validate_practice(profile)
     return profile
 
 
 def load_context_tuning(path=None):
-    selection = path or os.environ.get("DATAFORGE_CONTEXT_PROFILE") or CONFIG_DIR / f"{DEFAULT_PROFILE}.yaml"
+    selection = path or os.environ.get("DATAFORGE_CONTEXT_PROFILE") or DEFAULT_PROFILE
     try:
-        return _parse(Path(selection).read_bytes()).model_copy(deep=True)
+        if str(selection) in {DEFAULT_PROFILE, "qwen4-law"}:
+            selection = CONFIG_DIR / f"{selection}.yaml"
+        content = Path(selection).read_bytes()
+        raw = _yaml(content)
+        base = None
+        if isinstance(raw, dict) and "extends" in raw:
+            # No user-controlled paths or recursive includes. Both files key the cache.
+            if raw["extends"] != DEFAULT_PROFILE:
+                raise ValueError(f"extends must name {DEFAULT_PROFILE}")
+            base = (CONFIG_DIR / f"{DEFAULT_PROFILE}.yaml").read_bytes()
+        return _parse(content, base).model_copy(deep=True)
     except ValidationError as exc:
         failure = exc.errors(include_input=False)[0]
         field = ".".join(map(str, failure["loc"]))

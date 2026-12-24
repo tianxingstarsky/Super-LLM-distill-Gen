@@ -218,7 +218,16 @@ def decision_conflict(assessment, config, payload):
         return {"action": assessment["action"], "minimum_per_dimension": minimum,
                 "below_minimum": {k: v for k, v in verdict["scores"].items() if v < minimum},
                 "unconfirmed": [k for k in ("grounded", "reasoning_valid") if not verdict[k]]}
-    if not _grounded_in_turns(payload["candidate"]["turns"], assessment["checks"]):
+    turns = payload["candidate"]["turns"]
+    checks = assessment["checks"]
+    if not _grounded_in_turns(turns, checks):
+        # Quoting the opening in a follow-up does not cover the opening answer.
+        # Tell the reviewer which turns are absent instead of echoing valid rows.
+        missing = sorted({turn["turn"] for turn in turns} - {check["turn"] for check in checks})
+        if missing and len(turns) > 1:
+            return {"action": assessment["action"], "missing_turns": missing,
+                    "issue": "缺少这些轮次的核对。引用前文只说明依据来自哪里。请核对遗漏轮次的提问、推导和回答，"
+                             "按整段重新决定。若放行，连同已核实的轮次一起提交 checks。"}
         return {"action": assessment["action"], "unresolved_references": assessment["checks"]}
     return None
 

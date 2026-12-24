@@ -13,6 +13,40 @@ Copy-Item -LiteralPath configs/normal-qwen4-35ba3b.yaml -Destination .dataforge/
 
 套件名称描述了调校时使用的模型。切换套件不会切换推理服务、模型权重、采样或思考强度。换模型时，可以从这份配置复制出一个独立版本，再用留验题核对效果。
 
+### 法律文书阅读
+
+[qwen4-law](../configs/qwen4-law.yaml) 是面向中文文书的多轮示范套件。可用于同案文书比对、争议事实归属、审级与裁判范围等阅读任务。它不包含法规库，也没有训练模型权重。默认套件仍是 `normal-qwen4-35ba3b`。
+
+在已启用项目虚拟环境的 PowerShell 中运行以下命令。配置只影响从这个终端新启动的进程。不要在同一个工作台进程内为不同用户改环境变量。
+
+```powershell
+$env:DATAFORGE_CONTEXT_PROFILE = "qwen4-law"
+$env:DATAFORGE_READING_WRITER = "adaptive"
+python -m lib.bootstrap.context_tuning
+python -m streamlit run lib/webapp.py
+```
+
+1. 导入一案的脱敏正文，保留标题、案号、文书类型、裁判理由和判项。合并公告、裁判与报道时保留各自的标题。只有节选时标明范围。
+2. 新建 SFT，指导员选文档阅读，启用多轮示范和自动评审。需要追问时同时选多轮。生成要求可写 `/goal +cite 围绕读者容易混淆的两处记载设计中文问答，让读者能从选段中核实判断。` 想使用本地模型时，另在对应节点选择模型。
+3. 首轮看实际选区。问到的金额或日期若只出现在选区外，先查看指导员的选段。主编检索到的全文不能替代学生看不到的材料。检查第二轮时，把读者新补充的信息和文书自身记载分开。
+4. 核对入库稿。读者问的每一项是否在正式回答中有着落？主张、认定、判项、实际履行有没有互换？“未见记载”是否被改写成“从未发生”？同一案件的不同稿件留在同一训练或评测分组内。自动评级不能替代专业复核。
+
+停用时在同一终端执行 `Remove-Item Env:DATAFORGE_CONTEXT_PROFILE, Env:DATAFORGE_READING_WRITER` 后重新启动。已有任务继续使用创建时的快照。
+
+**修改示范时先找对应角色**
+
+| 路径 | 改哪里 | 到实际请求里看什么 |
+| --- | --- | --- |
+| 文档阅读提问与回答 | `reading_guidance.question_rules` 和 `answer_rules` | 新任务只替换仍使用通用默认值的字段。自定义提问或回答规则分别保留 |
+| 目标式阅读 | `reading_guidance.planner` | `/goal +cite` 的第一条指导员请求，包含选区与补充证据的提示 |
+| 作者局部修订 | `reading_author.editing` | 打开 `adaptive` 时的 `write_reading` 和 `finish_reading` 练习。默认连续写稿用 `writing` |
+| 主编 | `reading_guidance.independent_reading`，随后是 `reading_editor` | 看稿前先给出自己的具体判断。看稿后才出现核查、修改、评级、暂存的工具示范 |
+| 接着首轮追问 | `question_rules` 与 `author.multiturn.document_reading` | 用户模拟只依据真实对话追问。回答者单独接收示范，示范不会进入用户的对话历史 |
+| 多轮成稿评审 | `guided_review` 和 `paired_review` | 追问可引用首轮原文。工具回执中的 `missing_turns` 指出哪些轮的提问、推导和回答还没有相应的核对记录。补齐编号后仍需核对每一项的实际含义 |
+| 普通文档任务 | `reading_design` 和 `followup` | 结构化出题与续轮模板各自使用的示范。目标式短表和用户模拟走上面的独立路径 |
+
+法律版通过 `extends: normal-qwen4-35ba3b` 复用通用套件。只支持这一层内置来源。派生文件须提供自己的 `schema_version`、`name`、`revision`。同名顶层节整体替换，例如改 `reading_editor` 时同时提供对话与工具练习。新任务记录合并后的摘要，所以更新通用套件后也应核对摘要。示范中的案件均为教学虚构，实际任务的案号和裁判事实只从用户材料获取。
+
 ### 校验、启用与恢复
 
 ```powershell

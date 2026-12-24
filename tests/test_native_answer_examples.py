@@ -76,6 +76,64 @@ def test_bad_example_is_reported_before_creating_a_run(tmp_path, monkeypatch):
     create(tmp_path, "sft", native_answer_examples=False)
 
 
+def test_specialty_replaces_whole_sections_and_tracks_the_base_file(tmp_path, monkeypatch):
+    from lib.contexts.workflows.infrastructure import context_tuning
+
+    normal = context_tuning.load_context_tuning(context_tuning.DEFAULT_PROFILE)
+    monkeypatch.setattr(context_tuning, "CONFIG_DIR", tmp_path)
+    base = tmp_path / f"{normal.name}.yaml"
+    variant = tmp_path / "test.yaml"
+    variant.write_text(f"extends: {normal.name}\nschema_version: 1\nname: test\nrevision: 1\n"
+                       "preservation: [[保留哪一句？, 已核实的那句。]]\n", encoding="utf-8")
+    base.write_text(normal.model_dump_json(exclude_none=True), encoding="utf-8")
+    first = context_tuning.load_context_tuning(variant)
+    assert first.preservation == [("保留哪一句？", "已核实的那句。")]
+    normal.review.opening = "单独核对。"
+    base.write_text(normal.model_dump_json(exclude_none=True), encoding="utf-8")
+    second = context_tuning.load_context_tuning(variant)
+    assert second.review.opening == normal.review.opening
+    assert first.receipt() != second.receipt()
+    variant.write_text("extends: ../other.yaml\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="extends must name"):
+        context_tuning.load_context_tuning(variant)
+
+
+def test_legal_reading_freezes_the_actual_role_prompts_and_preserves_overrides(tmp_path, monkeypatch):
+    from lib.contexts.workflows.infrastructure.context_tuning import load_context_tuning
+    from lib.domain.workflow_qa_director import DEFAULT_ANSWER_RULES
+
+    source = tmp_path / "notice.txt"
+    source.write_text("本案于五月立案，六月开庭。", encoding="utf-8")
+    monkeypatch.setenv("DATAFORGE_CONTEXT_PROFILE", "qwen4-law")
+    monkeypatch.setenv("DATAFORGE_READING_WRITER", "adaptive")
+    profile = load_context_tuning()
+    guidance = profile.reading_guidance
+
+    def start(**rules):
+        return engine.create_run(tmp_path, sources=[source], brief="/goal +cite 解释文书记载",
+            targets=["sft", "multiturn"], conversation_turns=2, native_answer_examples=True,
+            qa_director={"enabled": True, "learning_goal": "document_reading", **rules},
+            review_repair={"mode": "auto", "guided_rounds": 2})
+
+    law = start()
+    custom = start(answer_rules="按用户要求列出日程。")
+    monkeypatch.delenv("DATAFORGE_CONTEXT_PROFILE")
+    normal = start()
+    recipe, personal, baseline = [engine.read_json(engine.run_path(tmp_path, rid) / "recipe.json")
+                                  for rid in (law, custom, normal)]
+    assert recipe["context_tuning"] == profile.receipt()
+    assert recipe["qa_director"]["answer_rules"] == guidance.answer_rules
+    assert personal["qa_director"]["answer_rules"] == "按用户要求列出日程。"
+    assert personal["qa_director"]["question_rules"] == guidance.question_rules
+    assert baseline["qa_director"]["answer_rules"] == DEFAULT_ANSWER_RULES
+    goal = recipe["production_lead"]["goal"]
+    assert guidance.planner in goal["director"]
+    reading = goal["reading_composition"]
+    assert guidance.independent_reading in reading["reference_editor"]["independent_reading"]["instruction"]
+    assert profile.reading_author.editing[0].text in reading["author_practice"]["turns"][0]["content"]
+    assert guidance.independent_reading not in str(baseline)
+
+
 def test_goal_author_projects_only_the_current_task_without_losing_practice_or_history(tmp_path):
     from lib.bootstrap.workflow_requests import workflow_request_adapter
     from lib.contexts.workflows.domain.model_request import NodeModelRequest

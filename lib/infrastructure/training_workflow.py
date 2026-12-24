@@ -548,7 +548,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         # Freeze only the provider/protocol whose strict grammar is supported.
         # Historical runs and other providers retain their existing transport.
         recipe_version = 39
-    from lib.bootstrap.context_tuning import workflow_practice
+    from lib.bootstrap.context_tuning import reading_director_defaults, workflow_practice
     tuning = workflow_practice(targets=targets, examples=native_answer_examples, preference=preference_goal,
                                objective=objective, agent_edit=agent_trajectory_optimization, repair=bool(repair_inputs))
     path = run_path(output, run_id)
@@ -581,6 +581,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         repair=bool(repair_inputs))
     director_changed = prepared_director != qa_director
     qa_director = prepared_director
+    if not recorded_conversations and not repair_inputs and not human["enabled"]:
+        qa_director = reading_director_defaults(qa_director, tuning)
     goal_mix_parent = reanswer_parent
     parents = {}
     if repair_inputs and not reanswer_parent:
