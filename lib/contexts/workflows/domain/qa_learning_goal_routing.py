@@ -16,7 +16,7 @@ def validate_learning_goal_mix(value):
     return {"version": 1, "document_reading_probability": float(value["document_reading_probability"])}
 
 
-def learning_goal_route(recipe, candidate_id, *, reading_material_available):
+def learning_goal_route(recipe, candidate_id, *, reading_material_available, visual=False):
     policy = recipe.get("qa_director", {}).get("learning_goal_mix")
     if policy is None:
         return None
@@ -34,6 +34,8 @@ def learning_goal_route(recipe, candidate_id, *, reading_material_available):
         "reading_material_available": reading_material_available, "selected_learning_goal": selected,
         "learning_goal": "knowledge_application" if fallback else selected,
         "reason": "reading_material_unavailable" if fallback else "selected"}
+    if visual and recipe.get("visual_sft_version") == 1:
+        body.update(learning_goal="document_reading", reason="visual_source")
     return {**body, "sha256": dialogue_digest(body)}
 
 
@@ -49,6 +51,7 @@ def effective_learning_goal(recipe, contract=None):
     if not isinstance(receipt, dict):
         raise ValueError("invalid_qa_learning_goal_routing_receipt")
     expected = learning_goal_route(recipe, contract.get("id"),
+        visual=bool(contract.get("visual_images")),
         reading_material_available=receipt.get("reading_material_available"))
     if receipt != expected or contract.get("learning_goal") != expected["learning_goal"]:
         raise ValueError("invalid_qa_learning_goal_routing_receipt")
@@ -105,6 +108,12 @@ def routed_reading_excerpt(recipe, contract, messages):
     """Bind the task to text actually present in a learner user turn."""
     if not bound_reading_task(recipe, contract):
         return None
+    if recipe.get("visual_sft_version") == 1 and contract.get("visual_images"):
+        from .generation import learner_prompt
+        first = next((m for m in messages or () if isinstance(m, Mapping) and m.get("role") == "user"), None)
+        if first is None or first.get("content") != learner_prompt(contract):
+            raise ValueError("native_reading_context_missing_or_changed")
+        return "<image>" * len(contract["visual_images"])
     excerpt = contract.get("visible_context")
     if (not isinstance(excerpt, str) or not excerpt.strip() or not isinstance(messages, list)
             or not any(isinstance(message, Mapping) and message.get("role") == "user"
@@ -126,7 +135,7 @@ def reading_request_unit(recipe, unit):
     from copy import deepcopy
     from lib.domain.learner_context import learner_contract
     public = {**learner_contract(contract), **{key: deepcopy(contract[key]) for key in
-        ("id", "question", "visible_context", "learning_goal_routing", "dialogue_contexts") if key in contract}}
+        ("id", "question", "visible_context", "visual_images", "learning_goal_routing", "dialogue_contexts") if key in contract}}
     return {**{key: unit[key] for key in ("id", "kind", "source_id") if key in unit},
             "text": public.get("visible_context", ""), "qa_contract": public}
 

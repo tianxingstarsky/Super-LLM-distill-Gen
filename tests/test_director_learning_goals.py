@@ -179,6 +179,25 @@ def units(count):
             for i in range(count)]
 
 
+def test_default_mixed_dialogue_binds_original_image_instead_of_ocr(tmp_path):
+    from lib.contexts.workflows.domain.qa_learning_goal_routing import routed_reading_excerpt
+    planner = Planner(tmp_path, {"learning_goal": "mixed",
+        "learning_goal_mix": {"version": 1, "document_reading_probability": 0}})
+    planner.recipe.update(visual_sft_version=1, reading_excerpt_policy_version=1)
+    picture, = units(1)
+    picture["images"] = ["images/" + "a" * 64 + ".png"]
+    row, = planner._director_batch_plan([picture], 0, planner.recipe["qa_director"], None, None, ["sft"])
+    contract = row["qa_contract"]
+    assert effective_learning_goal(planner.recipe, contract) == "document_reading"
+    assert contract["visual_images"] == picture["images"]
+    prompt = learner_prompt(contract)
+    assert prompt == "<image>\n" + contract["question"] and SOURCE not in prompt
+    chat = [{"role": "user", "content": prompt}]
+    assert routed_reading_excerpt(planner.recipe, contract, chat) == "<image>"
+    with pytest.raises(ValueError, match="native_reading_context_missing_or_changed"):
+        routed_reading_excerpt(planner.recipe, contract, [{"role": "user", "content": contract["question"]}])
+
+
 def test_real_planner_request_constrains_knowledge_and_resumes_the_same_language_assignment(tmp_path):
     worker = Planner(tmp_path, {"learning_goal": "knowledge_application", "user_languages": ["zh", "en"]}, attempted=3)
     rows = worker._director_batch_plan(units(2), 0, worker.recipe["qa_director"], None, None, ["sft", "multiturn"])

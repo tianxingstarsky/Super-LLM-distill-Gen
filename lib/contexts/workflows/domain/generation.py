@@ -64,6 +64,10 @@ def directed_sft_instruction(recipe, contract):
 def learner_prompt(contract):
     """This is the only contract projection permitted in training messages."""
     question = contract["question"]
+    if images := contract.get("visual_images"):
+        # Transcription belongs to the audit record. The learner sees the
+        # actual image(s) and the user utterance, with no OCR answer key.
+        return "<image>\n" * len(images) + question
     if contract["visible_context"]:
         if contract.get("user_language") == "en":
             label = "User message:" if contract.get("dialogue_design") else "Question:"

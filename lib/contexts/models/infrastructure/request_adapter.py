@@ -1,9 +1,38 @@
 """Bridge admitted request use cases to SDK clients and shared runtime state."""
 from __future__ import annotations
 from contextlib import contextmanager
+import json
 
 from . import request_runtime
 from .telemetry import observe_request, observation_update
+
+
+def decode_stream_object(output):
+    """Decode one completed JSON value, including known text-only wrappers.
+
+    Some local chat templates print a JSON function label as text. A label
+    carries no authority to execute tools. Reject other names, extra values,
+    trailing prose and truncated JSON before the business schema is checked.
+    """
+    value = output.strip()
+    first, _, body = value.partition("\n")
+    if first.strip().lower() in {"```json", "```"} and body.endswith("```"):
+        value = body[:-3].strip()
+    elif first.strip() == "<tool_call>":
+        label, _, body = body.partition("\n")
+        if label.strip() == "<function=JSON>":
+            for suffix in ("```", "</function>\n</tool_call>", "</function></tool_call>"):
+                if body.endswith(suffix):
+                    value = body[:-len(suffix)].strip()
+                    break
+
+    def invalid_number(token):
+        raise json.JSONDecodeError("Non-finite number", value, value.find(token))
+
+    result = json.loads(value, parse_constant=invalid_number)
+    if not isinstance(result, dict):
+        raise json.JSONDecodeError("Expected a single JSON object", value, 0)
+    return result
 
 
 class ClientRequestAdmission:
@@ -123,11 +152,28 @@ class SDKModelRequestAdapter(ClientRequestAdmission):
 class ClientJSONResponseAdapter:
     def __init__(self, client):
         self.client = client
+        self._validate_local_object = False
 
     def chat(self, messages, **options):
+        # Strata buffers even the reasoning channel while validating structured
+        # output. Keep its object contract, but validate after consuming SSE.
+        self._validate_local_object = bool(options.get("on_stream") and options.get("json_mode")
+            and options.get("reasoning_prefix") is None
+            and getattr(self.client, "buffered_structured_stream", False) is True)
+        if self._validate_local_object:
+            instruction = ("Return exactly one JSON object containing all requested fields. "
+                           "Use the requested types and put no prose or Markdown outside the object.")
+            first = messages[0]
+            if first.get("role") == "system" and isinstance(first.get("content"), str):
+                messages = [{**first, "content": first["content"] + "\n" + instruction}, *messages[1:]]
+            else:
+                messages = [{"role": "system", "content": instruction}, *messages]
+            options.update(json_mode=False, allow_reasoning_fallback=False)
         return self.client.chat(messages, **options)
 
     def parse_json(self, output):
+        if self._validate_local_object:
+            return decode_stream_object(output)
         return request_runtime.parse_json_robust(output)
 
     def commit_details(self, target, details):

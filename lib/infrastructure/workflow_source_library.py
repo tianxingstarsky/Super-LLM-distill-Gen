@@ -117,6 +117,7 @@ class WorkflowSourceLibrary:
             mode = "native"
         if mode == "vision" and path.suffix not in {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"}:
             mode = "native"  # Plain text must never acquire an invented image modality.
+        visual_sft = mode == "vision" and self.recipe.get("visual_sft_version") == 1
         def status(receipt):
             self._source_library_status(source, receipt)
         def unit(index, **fields):
@@ -156,6 +157,11 @@ class WorkflowSourceLibrary:
             else:
                 chunks = chunk_text(text, self.recipe["chunk_chars"],
                                     source_processing_version=self.recipe.get("source_processing_version", 1))
+            if visual_sft and (part.get("document_reading") or {}).get("mode") == "vision":
+                from lib.contexts.workflows.infrastructure.visual_sources import pin_visual_source
+                image = pin_visual_source(self.path, library.path, path, source["sha256"], part)
+            else:
+                image = None
             for index, chunk in enumerate(chunks):
                 key = (f"{location}:parse:{part['parse_segment']}:chunk:{index}"
                        if "parse_segment" in part else f"{location}:chunk:{index}")
@@ -165,6 +171,8 @@ class WorkflowSourceLibrary:
                     row.update(status="quarantined", reason="oversized_source_block")
                 if "document_reading" in part:
                     row["document_reading"] = part["document_reading"]
+                if image:
+                    row["images"] = [image]
                 yield row
         try:
             if path.suffix in {".json", ".jsonl"}:
@@ -356,6 +364,9 @@ class WorkflowSourceLibrary:
                             self.invalidate_checkpoint(["call", key])
                             yield {"location": location, "status": "quarantined", "reason": "document_vision_uncertain"}
                             continue
+                        if visual_sft and path.suffix in {".pdf", ".docx"}:
+                            from lib.contexts.workflows.infrastructure.visual_sources import cache_visual_raster
+                            cache_visual_raster(library.path, part)
                         yield {"location": location, "text": result["text"], "document_reading": {
                             "mode": "vision", "image_sha256": part["image_sha256"], "parse_id": parse_key,
                             "evidence_level": "model_transcribed_visual_source"}}

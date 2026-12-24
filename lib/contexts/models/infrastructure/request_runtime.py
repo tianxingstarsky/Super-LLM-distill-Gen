@@ -9,6 +9,7 @@ import pathlib
 import time
 import uuid
 from contextlib import ExitStack
+from functools import cached_property
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
 
@@ -268,6 +269,30 @@ class BudgetGuard:
 
 class ChatClient:
     """Text client with bounded retries, normalized output and token accounting."""
+
+    @cached_property
+    def buffered_structured_stream(self) -> bool:
+        """Discover Strata on a direct local endpoint, once for this client."""
+        base = getattr(self, "base_url", "") or ""
+        parts = urlsplit(base)
+        if (getattr(self, "api_format", "") != "chat" or parts.scheme != "http"
+                or parts.hostname not in {"127.0.0.1", "::1", "localhost"}
+                or parts.path.rstrip("/") != "/v1" or parts.username or parts.password
+                or parts.query or parts.fragment):
+            return False
+        import httpx
+        try:
+            response = httpx.get(base.rstrip("/") + "/status", timeout=1.0,
+                                 trust_env=False, follow_redirects=False)
+            status = response.json() if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return False
+        if not isinstance(status, dict) or status.get("service") != "strata":
+            return False
+        protocol = status.get("structured_output")
+        return (isinstance(protocol, dict) and protocol.get("stream_buffered") is True
+                and protocol.get("method") == "prompt_and_validate"
+                and protocol.get("constrained_decoding") is False)
 
     def __init__(
         self,

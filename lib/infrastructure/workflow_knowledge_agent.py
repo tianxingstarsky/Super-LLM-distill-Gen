@@ -380,13 +380,20 @@ class WorkflowKnowledgeAgent:
                 try:
                     self.check_cancel()
                     streaming = {"on_stream": journal} if journal is not None else {}
+                    from lib.contexts.workflows.infrastructure.visual_requests import visual_messages
+                    outgoing = visual_messages(self, deepcopy(messages), "generation", "director")
                     if schemas:
-                        return client.tool_turn(deepcopy(messages), schemas,
+                        return client.tool_turn(outgoing, schemas,
                             max_tokens=binding.get("max_output_tokens", 32768), **streaming,
                             **({"tool_choice": tool_choice} if tool_choice != "auto" else {}))
                     details = {}
-                    text = client.chat(deepcopy(messages), json_mode=True, allow_reasoning_fallback=False,
-                        response_details=details, max_tokens=binding.get("max_output_tokens", 32768), **streaming)
+                    options = dict(allow_reasoning_fallback=False, response_details=details,
+                                   max_tokens=binding.get("max_output_tokens", 32768), **streaming)
+                    if journal is not None and client.buffered_structured_stream:
+                        from lib.llm_client import chat_json
+                        text = canonical(chat_json(client, outgoing, temperature=0.7, retries=1, **options))
+                    else:
+                        text = client.chat(outgoing, json_mode=True, **options)
                     return {"role": "assistant", "content": text,
                             **({"reasoning_content": details["reasoning_content"]} if details.get("reasoning_content") else {})}
                 finally:

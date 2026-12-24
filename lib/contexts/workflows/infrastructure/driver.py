@@ -111,6 +111,13 @@ class FilesystemWorkflowRunDriver:
     def state(self, run_id: str) -> dict:
         return read_json(run_path(self.output, run_id) / "state.json")
 
+    def visual_source(self, run_id: str, reference: str) -> bytes:
+        from lib.infrastructure.export_credentials import ExportCredentialGuard
+        from lib.infrastructure.workflow_store import read_visual_source
+        image = read_visual_source(run_path(self.output, run_id), reference)
+        ExportCredentialGuard.from_root(self.root).check_bytes(image)
+        return image
+
     def conversation(self, run_id: str, *, limit=40, before=None, item_id=None, overview=False) -> dict:
         from .run_conversation import read_run_conversation
         run = run_path(self.output, run_id)

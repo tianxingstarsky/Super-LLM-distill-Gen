@@ -83,6 +83,21 @@ class FilesystemDatasetDriver:
             raise ValueError("preview_file_changed")
         return rows
 
+    def artifact_image(self, run_id: str, reference: str) -> bytes:
+        from lib.infrastructure.export_credentials import ExportCredentialGuard
+        from lib.infrastructure.workflow_store import read_visual_source
+        from .verified_preview import inventory_identity, verified_snapshot
+
+        run = run_path(self.output, run_id)
+        manifest, identity = verified_snapshot(run)
+        if manifest["sha256"].get(reference) != Path(reference).stem:
+            raise ValueError("artifact_not_listed")
+        image = read_visual_source(run / "artifacts", reference)
+        ExportCredentialGuard.from_root(self.root).check_bytes(image)
+        if inventory_identity(run) != identity:
+            raise ValueError("preview_file_changed")
+        return image
+
     def _check_export_credentials(self, run_id: str) -> None:
         from lib.infrastructure.export_credentials import ExportCredentialGuard
         folder = run_path(self.output, run_id) / "artifacts"
@@ -140,13 +155,8 @@ class FilesystemDatasetDriver:
 
     @staticmethod
     def _verified_files(path: Path, manifest: dict) -> list[dict]:
-        files = []
-        for item in sorted((path / "artifacts").iterdir()):
-            if not item.is_file() or item.name == "manifest.json":
-                continue
-            files.append({"name": item.name, "bytes": item.stat().st_size,
-                          "sha256": manifest["sha256"].get(item.name, "")})
-        return files
+        return [{"name": name, "bytes": (path / "artifacts" / name).stat().st_size, "sha256": sha}
+                for name, sha in sorted(manifest["sha256"].items())]
 
     @staticmethod
     def _verified_quality(path: Path, manifest: dict) -> dict:

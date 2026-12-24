@@ -557,6 +557,8 @@ class CheckpointedModelRequest:
                 request_messages = self.messages(client, request)
                 if request.review_exchange:
                     request_messages = [*request_messages, *request.review_exchange]
+                from .visual_requests import visual_messages
+                outgoing = visual_messages(runtime, request_messages, role, model_stage)
                 visible_only = (capture or not allow_reasoning_fallback or prompt_id in {
                     "workflow.sft_styled", "workflow.cot_generate", "workflow.style_check",
                     "workflow.cot_rationale", "workflow.cot_native_answer", "workflow.cot_prefix_check",
@@ -578,7 +580,7 @@ class CheckpointedModelRequest:
                         details = {}
                         session = author_session(client, binding, request_messages, submission_tools,
                             stage=model_stage or runtime.stage, role=role, max_tokens=binding.get("max_output_tokens"))
-                        assistant = client.tool_turn(request_messages,
+                        assistant = client.tool_turn(outgoing,
                             submission_tools, strict=True,
                             max_tokens=binding.get("max_output_tokens"), temperature=0.2,
                             retries=request.structured_response_attempts or 1,
@@ -598,7 +600,7 @@ class CheckpointedModelRequest:
                 elif prompt_id in {"workflow.conversation_reasoning", "workflow.conversation_reasoning_hints"}:
                     # The provider writes only explanation prose. Field names,
                     # turn identity and provenance are owned by the application.
-                    visible = client.chat(request_messages, max_tokens=binding.get("max_output_tokens"),
+                    visible = client.chat(outgoing, max_tokens=binding.get("max_output_tokens"),
                         allow_reasoning_fallback=False, response_details=response_details,
                         retries=native_request_attempts or 1, **streaming)
                     field = "reasoning_hints" if prompt_id == "workflow.conversation_reasoning_hints" else "reasoning_content"
@@ -609,7 +611,7 @@ class CheckpointedModelRequest:
                     needs_reasoning = not (role == "question" and prompt_id == "workflow.reading_user")
                     if needs_reasoning and resolve_provider_reasoning(getattr(client, "reasoning", None)).get("mode") == "disabled":
                         raise ValueError("native_cot_thinking_disabled")
-                    visible = client.chat(request_messages, max_tokens=binding.get("max_output_tokens"),
+                    visible = client.chat(outgoing, max_tokens=binding.get("max_output_tokens"),
                         allow_reasoning_fallback=False, response_details=response_details,
                         retries=native_request_attempts or 1, **streaming)
                     value = {"answer": visible, "reasoning": response_details.get("reasoning_content", "")}
@@ -631,7 +633,7 @@ class CheckpointedModelRequest:
                     # Prefix completion returns the real visible answer,
                     # not a model-owned JSON envelope. No text is invented
                     # or decoded from native reasoning to fill an answer.
-                    visible = client.chat(request_messages, max_tokens=binding.get("max_output_tokens"),
+                    visible = client.chat(outgoing, max_tokens=binding.get("max_output_tokens"),
                         reasoning_prefix=reasoning_prefix, allow_reasoning_fallback=False,
                         response_details=response_details, **streaming,
                         **({"retries": native_request_attempts} if native_request_attempts is not None else {}))
@@ -652,7 +654,7 @@ class CheckpointedModelRequest:
                         raise ValueError("native_prefill_invalid_answer")
                     value = {"answer": visible}
                 else:
-                    value = chat_json(client, request_messages,
+                    value = chat_json(client, outgoing,
                         max_tokens=binding.get("max_output_tokens"), **streaming,
                         **({"retries": request.structured_response_attempts}
                            if request.structured_response_attempts is not None else {}),

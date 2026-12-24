@@ -1,11 +1,11 @@
-"""Strict Chat tool transport, assembled by the OpenAI SDK, never by JSON repair."""
+"""Native Chat tool streams assembled by the OpenAI SDK."""
 from copy import deepcopy
 from urllib.parse import urlsplit
 
 from openai.lib.streaming.chat import ChatCompletionStreamState
 
 
-def request_strict_tool_stream(client, kwargs, *, on_stream=None):
+def request_strict_tool_stream(client, kwargs, *, on_stream=None, check_cancel=None):
     # Scope the official beta route to this request; never mutate a shared
     # client, loosen strict mode, or forward credentials to another host.
     sdk = client.client
@@ -17,15 +17,22 @@ def request_strict_tool_stream(client, kwargs, *, on_stream=None):
     wire = {**deepcopy(kwargs), "stream": True, "stream_options": {"include_usage": True}}
     # No response_format or prose JSON parsing. The provider constrains the
     # tool arguments. SDK accumulation retains unknown reasoning_content too.
-    state = ChatCompletionStreamState()
     stream = sdk.chat.completions.create(**wire)
+    return consume_chat_tool_stream(stream, on_stream=on_stream, check_cancel=check_cancel or client.cancel_check)
+
+
+def consume_chat_tool_stream(stream, *, on_stream, check_cancel):
+    """Share accumulation and live deltas without sharing strict endpoint rules."""
+    state = ChatCompletionStreamState()
     seen = False
     incomplete = False
+    finished = False
+    usage = None
     try:
         iterator = iter(stream)
         while True:
-            if client.cancel_check:
-                client.cancel_check()
+            if check_cancel:
+                check_cancel()
             try:
                 chunk = next(iterator)
             except StopIteration:
@@ -35,8 +42,22 @@ def request_strict_tool_stream(client, kwargs, *, on_stream=None):
                     raise
                 incomplete = True
                 break
+            if chunk.usage is not None:
+                usage = chunk.usage.model_dump()
+            # Only the usage-only tail can follow a terminal choice. Reject
+            # malformed indices before the SDK can merge distinct decisions.
+            if (incomplete or len(chunk.choices) > 1
+                    or chunk.choices and (finished or chunk.choices[0].index != 0)):
+                incomplete = True
+                continue
+            try:
+                state.handle_chunk(chunk)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                incomplete = True
+                continue
             seen = True
-            state.handle_chunk(chunk)
+            if chunk.choices and chunk.choices[0].finish_reason:
+                finished = True
             if on_stream:
                 for choice in chunk.choices:
                     delta = choice.delta
@@ -51,6 +72,8 @@ def request_strict_tool_stream(client, kwargs, *, on_stream=None):
     finally:
         stream.close()
     response = state.current_completion_snapshot.model_dump() if seen else {"choices": [], "usage": {}}
+    if usage is not None:
+        response["usage"] = usage
     if incomplete or not seen or not response.get("choices") or any(not c.get("finish_reason") for c in response["choices"]):
         response["stream_incomplete"] = True
     return response

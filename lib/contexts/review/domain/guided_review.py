@@ -648,10 +648,11 @@ def guided_release_valid(row, payload, config):
                 or receipt["attempts"] != len(history) - 1 or audit["target"] not in ("sft", "multiturn")
                 or history[0]["payload"] != archive["payload"] or history[0]["observation"] != archive["observation"]
                 or any(row.get(k) != archive["record"].get(k) for k in (
-                    "source_id", "qa_contract", "source_context", "tools", "family_id"))):
+                    "source_id", "qa_contract", "source_context", "tools", "images", "family_id"))):
             return False
         tools = {"tools": row["tools"]} if row.get("tools") else {}
-        canonical = without_control_text_metadata({"messages": row["messages"], **tools})
+        media = {"images": row["images"]} if row.get("images") else {}
+        canonical = without_control_text_metadata({"messages": row["messages"], **tools, **media})
         if row.get("reasoning_route") == "sft_native_projection":
             messages = row["messages"]
             if audit["target"] != "sft" or payload != {**tools, "question": messages[:-1], "answer": messages[-1]["content"],

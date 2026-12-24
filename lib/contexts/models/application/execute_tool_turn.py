@@ -16,16 +16,15 @@ class ExecuteToolTurn:
                   strict=False):
         """Return a complete assistant/tool decision; never execute a function.
 
-        Legacy requests deliver complete channels once. Strict Chat submissions
-        stream native thoughts and tool arguments, but only a complete provider
-        response can be validated, checkpointed and returned to the caller.
+        Each channel is emitted once, either as native stream deltas or after
+        collection. Only complete decisions are returned to the caller.
         """
         port = self.port
         if response_details is not None:
             response_details.clear()
         reservation_usd = port.prepare_request(messages, tools, max_tokens=max_tokens,
             temperature=temperature, retries=retries, tool_choice=tool_choice,
-            **({"strict": True} if strict else {}))
+            **({"strict": True} if strict else {"stream_requested": True} if on_stream is not None else {}))
         callback_error = cancel_error = None
 
         def check_cancel():
@@ -64,7 +63,14 @@ class ExecuteToolTurn:
                         guard.check()
                 notify({"type": "start", "api_format": port.api_format})
                 request_started = True
-                response = port.request(**({"on_stream": notify} if strict else {}))
+                if strict or getattr(port, "streaming", False):
+                    response = port.request(on_stream=notify, check_cancel=check_cancel)
+                else:
+                    response = port.request()
+                # A provider may have explicitly declined streaming before
+                # generation. Follow the transport actually used for this turn.
+                streamed = strict or getattr(port, "streaming", False)
+                delivery = "stream" if streamed else "complete_response"
                 prompt, output = port.response_usage(response)
                 port.account_usage(prompt, output, reservations, reservation_usd)
                 # Bill completed provider responses before validating their content.
@@ -72,7 +78,7 @@ class ExecuteToolTurn:
                     result = port.complete_response(response, tool_choice=tool_choice,
                         **({"recover_arguments": True} if recover_arguments else {}))
                 except ValueError as error:
-                    if not strict and not isinstance(error, ModelStreamError):
+                    if not streamed and not isinstance(error, ModelStreamError):
                         raise
                     # Preserve diagnostics before propagating terminal failure.
                     # Partial tools are never returned or executed. No completed
@@ -81,21 +87,21 @@ class ExecuteToolTurn:
                     if response_details is not None:
                         response_details["incomplete_response"] = {"status": "incomplete", "details": partial}
                     reasoning = "".join(partial.get(key, "") for key in ("reasoning_content", "reasoning_summary"))
-                    if reasoning and not strict:
+                    if reasoning and not streamed:
                         notify({"type": "delta", "channel": "reasoning", "text": reasoning,
                                 "delivery": "complete_response", "incomplete": True})
-                    notify({"type": "response_incomplete", "delivery": "complete_response"})
+                    notify({"type": "response_incomplete", "delivery": delivery})
                     raise
                 check_cancel()
                 details = port.response_details(response)
                 reasoning = "".join(details.get(key, "") for key in ("reasoning_content", "reasoning_summary"))
-                for channel, text in (() if strict else (("reasoning", reasoning), ("text", result["content"]))):
+                for channel, text in (() if streamed else (("reasoning", reasoning), ("text", result["content"]))):
                     if text:
                         notify({"type": "delta", "channel": channel, "text": text,
                                 "delivery": "complete_response"})
                 notify({"type": "response_completed", "prompt_tokens": prompt, "completion_tokens": output,
                         "content": result["content"], "tool_calls": len(result["tool_calls"]),
-                        "delivery": "stream" if strict else "complete_response"})
+                        "delivery": delivery})
                 port.commit_details(response_details, details)
                 return result
             except BudgetExceeded:

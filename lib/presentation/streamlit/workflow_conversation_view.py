@@ -11,6 +11,7 @@ import streamlit.components.v1 as components
 from lib.domain.workflow_delivery import delivery_manifest_matches, has_deliverable_results
 
 from .workflow_monitor_data import supervision
+from .workflow_images import question_previews
 
 
 _panel = components.declare_component(
@@ -66,7 +67,8 @@ def _on_action(application, run_id, widget_key, view_key, monitor):
             view["pages"].clear()
         elif action == "detail" and event.get("id") in view.get("ids", []):
             rows = application.conversation(run_id, item_id=event["id"])["items"]
-            view["full"] = next(row for row in rows if row["id"] == event["id"])
+            item = next(row for row in rows if row["id"] == event["id"])
+            view["full"] = {**item, **question_previews(application, run_id, item, edge=768)}
         elif action == "note":
             # Never accept a model or supervisor identity from the iframe.
             application.advise(run_id, request_id=serial, speaker="user", text=event.get("text"),

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from lib.contexts.datasets.application.ports import DatasetPort
-from lib.contexts.workflows.contracts import TARGETS
+from lib.contexts.workflows.contracts import TARGETS, valid_visual_reference
 
 
 class DatasetApplication:
@@ -19,6 +19,12 @@ class DatasetApplication:
         if target not in TARGETS and target != "agent_negative":
             raise ValueError("unknown_training_target")
         return self._driver.artifact_preview(run_id, target, max(0, min(int(limit), 100)), max(0, int(offset)))
+
+    def artifact_image(self, run_id: str, reference: str) -> bytes:
+        """Preview an image from the verified delivery, independent of any draft."""
+        if not valid_visual_reference(reference):
+            raise ValueError("invalid_visual_source")
+        return self._driver.artifact_image(run_id, reference)
 
     def bundle(self, run_id: str) -> bytes:
         return self._driver.bundle(run_id)

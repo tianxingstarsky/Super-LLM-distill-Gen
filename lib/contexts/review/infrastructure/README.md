@@ -1,5 +1,7 @@
 # 审核持久化
 
+纯文本 JSON 接口有时将单轮回答的 `checks` 数组展开为一个对象。仅在交付检查确认只有一轮时，`request_json_review` 将该对象装回列表，在审查观察记录中保留原始提交。逐轮引用、结论和证据仍由 `inspect_delivery` 校验，多轮遗漏仍会进入待处理。
+
 `advisory_review` 将新建的分级阅读 SFT 交给 `reading_editor.request_reading_decision`。复用模型队列、工具调用与检查点。工具不可用时保留未决状态，可查 `reading_editor_tools_required`。核查实发的 `tool_calls[].function.name` 和对应回执，菜单第一项不代表所选动作。
 
 旧版分级阅读任务若同时启用 `require_menu=1` 和工具必选，实际请求会让模型从提交和取证工具中任选。检查请求的 `tool_choice` 和配对的工具消息，不能把 `submit_guided_review` 算成检索。单处建议在 `correction[].replacement` 保存。原对话提交漏写理由时，单份修订可复用其明确提供的 guidance。在未开放回退的回合只忽略空的 restore 数组。若 `checks` 被重复序列化，先解一层 JSON 数组再按完整合同校验。原始提交仍在 `original_submission`，不推断评分和动作。

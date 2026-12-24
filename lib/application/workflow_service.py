@@ -21,6 +21,9 @@ class WorkflowApplication(WorkflowRunApplication):
     def artifact_preview(self, run_id: str, target: str, limit: int = 3, offset: int = 0) -> list[dict]:
         return self.datasets.artifact_preview(run_id, target, limit, offset)
 
+    def artifact_image(self, run_id: str, reference: str) -> bytes:
+        return self.datasets.artifact_image(run_id, reference)
+
     def bundle(self, run_id: str) -> bytes:
         return self.datasets.bundle(run_id)
 

@@ -111,9 +111,11 @@ class CheckpointedReasoningAgent:
                 try:
                     # tool_turn already uses ExecuteToolTurn and the model's shared concurrency/cooldown limits.
                     details = {}
+                    from .visual_requests import visual_messages
+                    outgoing = visual_messages(runtime, deepcopy(prepared), role, model_stage)
                     if reasoning_prefix is not None:
                         try:
-                            content = client.chat(deepcopy(prepared),
+                            content = client.chat(outgoing,
                                 **request_options, reasoning_prefix=reasoning_prefix,
                                 reasoning_prefix_mode=reasoning_prefix_mode, response_details=details,
                                 allow_reasoning_fallback=False, on_stream=journal)
@@ -130,7 +132,7 @@ class CheckpointedReasoningAgent:
                         assistant = {"role": "assistant", "content": content,
                             "reasoning_content": details.get("reasoning_content", "")}
                     else:
-                        assistant = client.tool_turn(deepcopy(prepared), deepcopy(tools),
+                        assistant = client.tool_turn(outgoing, deepcopy(tools),
                             **(request_options if request_options is not None else
                                {"max_tokens": binding.get("max_output_tokens", 32768)}),
                             **({"recover_arguments": True} if recover_arguments else {}),

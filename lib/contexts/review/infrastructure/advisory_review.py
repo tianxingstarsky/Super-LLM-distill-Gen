@@ -343,7 +343,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         conversation = details.get("review_dialogue")
         if (conversation or investigation
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
-                or ((payload.get("watch_subject") or payload.get("reading_edit_refs"))
+                or ((delivery or payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):
             checkpoint.update(kind="review_observation", key=deepcopy(observation_key),
                               checkpoint_sha256=digest(observation_key))

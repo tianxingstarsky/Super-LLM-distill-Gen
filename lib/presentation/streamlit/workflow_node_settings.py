@@ -778,6 +778,7 @@ def render_document_parser(workspace, bindings, endpoints, *, backend_applicatio
         binding = bindings.get("ingest", {}).get("generation")
         return {"mode": "model", **({"binding": deepcopy(binding)} if binding else {})}
     st.caption("PDF 按页识别，图片直接识别，DOCX 保留文字并识别内嵌图片。所选资料会发送至节点模型服务。")
+    st.caption("图文 SFT 和多轮问答会将配图发给相关模型，并随完整 ZIP 导出。纯文字样本不附图。")
     render_node_models("ingest", "多模态文档", workspace, bindings, endpoints,
                        backend_application=backend_application)
     binding = bindings.get("ingest", {}).get("vision")

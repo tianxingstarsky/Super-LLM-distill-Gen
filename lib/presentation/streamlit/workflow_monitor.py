@@ -24,14 +24,18 @@ def _selection():
 def _category(item):
     if item.get("active") or item["status"] == "active":
         return "active"
-    if item["status"] in {"failed", "needs_attention", "cancelled", "interrupted", "unavailable"}:
+    if item["status"] == "needs_attention":
         return "attention"
+    if item["status"] == "cancelled":
+        return "cancelled"
+    if item["status"] in {"failed", "interrupted", "unavailable"}:
+        return "errors"
     return "completed" if item["status"] == "completed" else "other"
 
 
 def visible_page(rows, selection, layout):
     """Keep each live window in place across token updates, with new work ahead of history."""
-    counts = dict(all=len(rows), active=0, attention=0, completed=0, other=0)
+    counts = dict(all=len(rows), active=0, attention=0, completed=0, errors=0, cancelled=0, other=0)
     by_id = {}
     query = selection["query"].strip().casefold()
     for row in rows:
@@ -71,10 +75,18 @@ def _preview(application, row, cache):
             saved.update(signal=signal, sample=summary(application, run_id))
         preview["sample"] = saved["sample"]
         if requests:
-            # Do not flip between parallel workers as their latest tokens arrive.
-            current = next((r for r in active if r["id"] == saved.get("request_id")), None)
-            preview["request"] = current or (active or requests)[0]
+            # Prefer a worker with visible output. Stay with it across parallel token updates.
+            emitting = [r for r in active if r["text"] or r["reasoning"] or r["truncated"]]
+            choices = emitting or active
+            current = next((r for r in choices if r["id"] == saved.get("request_id")), None)
+            preview["request"] = current or (choices or requests)[0]
             saved["request_id"] = preview["request"]["id"]
+            if active and not emitting:
+                # Buffered responses can finish between polls. Keep the prior request
+                # readable during the next wait unless it is already the displayed draft.
+                previous = next((r for r in requests if r["status"] == "completed"), None)
+                if previous and previous["stage"] != preview["sample"].get("stage"):
+                    preview["previous"] = previous
     else:
         preview["sample"] = summary(application, run_id)
         if requests and not any(preview["sample"].get(k) for k in ("question", "answer", "review")):
@@ -126,10 +138,14 @@ def _snapshot(application, state):
                      or note["unit_id"] == request.get("candidate_unit_id")]
         current["activity"] = activity[-12:] + [op for op in activity[:-12] if op["status"] == "running"]
         current["notes"] = notes[-8:]
-        if request and request["truncated"]:
-            run_id = current["run"]["id"]
-            visible_streams.add((run_id, request["id"]))
-            current["request"] = request_channels(application, run_id, request, channels)
+        for key in ("request", "previous"):
+            stream = current.get(key)
+            if stream and stream["truncated"]:
+                visible_streams.add((run_id, stream["id"]))
+                current[key] = request_channels(application, run_id, stream, channels)
+        if previous := current.get("previous"):
+            current["previous"] = {"stage": previous["stage"], "text": previous["text"][-1200:],
+                                   "reasoning": previous["reasoning"][-1200:]}
     for key in set(channels) - visible_streams:
         del channels[key]
     readers = state.setdefault("readers", {})
@@ -164,7 +180,7 @@ def _action(application, ws, widget, state):
     if action == "layout" and type(value) is int and value in (2, 4, 6):
         choice["page"] = choice["page"] * state["layout"] // value
         state["layout"] = value
-    elif action == "filter" and value in ("all", "active", "attention", "completed"):
+    elif action == "filter" and value in ("all", "active", "attention", "completed", "errors", "cancelled"):
         choice.update(filter=value, page=0)
     elif action == "search" and isinstance(value, str):
         choice.update(query=value.strip()[:128], page=0)

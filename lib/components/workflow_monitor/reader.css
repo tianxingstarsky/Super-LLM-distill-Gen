@@ -27,6 +27,21 @@ article{container-type:inline-size}
 .journal-meta b{color:var(--ink);font-weight:600;white-space:nowrap}
 .journal-meta time{margin-left:auto}
 .journal-text.ask{color:#144981}
+.question-images{display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap}
+.line.ask .question-images{float:right;max-width:42%;margin:0 0 3px 10px}
+/* Reserve the thumbnail before decoding. A late height change would detach live auto-scroll. */
+.line.ask .question-images:has(img){width:clamp(140px,30cqw,280px)}
+.line.ask .question-images button{width:100%}
+.line.ask .question-images img{width:100%;height:clamp(84px,36cqh,152px)}
+.question-images button{padding:2px;border:var(--line);max-width:100%;cursor:zoom-in}
+.question-images button:hover{border-color:var(--blue)}
+.question-images img{display:block;max-width:100%;max-height:clamp(84px,36cqh,152px);object-fit:contain}
+.transcript .question-images{margin-bottom:8px}
+.transcript .question-images img{max-height:clamp(200px,38vh,420px)}
+.question-zoom{border:0;padding:5px 10px 10px;border-radius:8px}
+.question-zoom::backdrop{background:#13264196}
+.question-zoom button{margin:0 0 4px auto}
+.question-zoom img{display:block;max-width:92vw;max-height:82vh;cursor:zoom-out}
 .move{gap:1px;white-space:nowrap;flex-shrink:0}
 .bar .move button{min-width:28px;padding-inline:4px}
 .bar .move .timeline{margin-right:5px;margin-left:-4px}

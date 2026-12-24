@@ -375,6 +375,16 @@ def _workflow_error(error) -> str:
         "workflow_endpoint_pin_invalid": "本次任务的模型配置快照无效。请新建任务。",
         "workflow_endpoint_changed_create_new_run": "模型服务配置已改变。为避免任务使用不同服务，请新建任务。",
         "document_model_vision_not_confirmed": "模型尚未确认图片输入能力，请在输入节点核实并保存确认。",
+        "visual_sft_vision_required": "图文问答需要支持图片输入的模型。请在相关节点核实并保存图片能力。",
+        "invalid_visual_source": "配图缺失或校验失败，请检查本次任务的图片文件。",
+        "invalid_document_images": "图片引用无效，请检查本次任务的来源记录。",
+        "visual_sft_user_message_missing": "图文问答缺少用户消息，请检查本次任务的对话记录。",
+        "visual_repair_parent_changed": "原任务的图文配置校验失败，请重新选择返工样本。",
+        "visual_repair_incompatible_parents": "所选任务的图片解析配置不同，请分开返工。",
+        "training_image_binding_mismatch": "样本配图与来源不一致，请检查本次任务的来源记录。",
+        "training_image_placeholder_mismatch": "首轮提问的图片标记与配图数量不符，请检查样本。",
+        "invalid_training_image_reference": "图片引用无效，请检查本次任务的来源记录。",
+        "invalid_training_image_record": "图文样本结构无效，请检查本次任务的对话记录。",
         "document_vision_model_required": "请在输入节点选择多模态识别模型。",
         "document_text_model_required": "请在输入节点选择文档解析模型。",
         "document_text_requires_document_sources": "模型辅助解析需要文字文档；图片请使用多模态识别。",
@@ -2504,6 +2514,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     f" · 并发 {int(concurrency)} · 每批 {int(batch_size)}", language)
             if "sft" in targets:
                 run_summary += f" · SFT {style_summary}"
+            if document_parser.get("mode") == "vision" and {"sft", "multiturn"}.intersection(targets):
+                run_summary += " · " + translate("图文问答随包导出配图", language)
             if node_generation:
                 run_summary += " · " + generation_summary(node_generation, language)
             if reasoning_trim["enabled"]:

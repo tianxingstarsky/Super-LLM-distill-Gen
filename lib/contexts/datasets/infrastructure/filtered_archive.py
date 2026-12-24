@@ -5,14 +5,14 @@ import io
 import json
 from pathlib import Path
 from tempfile import TemporaryFile, TemporaryDirectory
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from filelock import FileLock
 
 from lib.contexts.workflows.contracts import TARGETS
 from lib.infrastructure.export_credentials import ExportCredentialGuard
 from lib.infrastructure.json_stream import iter_json_records
-from lib.infrastructure.workflow_store import digest, file_hash, is_active, read_json, verify_artifacts
+from lib.infrastructure.workflow_store import digest, file_hash, is_active, read_json, verify_artifacts, visual_source_path
 from lib.workspace import is_linked
 from ..application.training_views import reviewed_training_views
 from ..domain.delivery import require_packageable
@@ -39,7 +39,7 @@ def _guarded_source(run):
     return source
 
 
-def _write_target(archive, folder, target, source, recipe, output):
+def _write_target(archive, folder, target, source, recipe, output, images):
     names = {"native": f"{target}.jsonl"}
     listed = source["sha256"]
     trl = f"trl_{target}.jsonl"
@@ -66,6 +66,8 @@ def _write_target(archive, folder, target, source, recipe, output):
                 if not line or json.loads(line) != expected:
                     raise ValueError("training_view_mismatch")
                 masks[mode].write(b"0" if exclude else b"1")
+            if not exclude and target in {"sft", "multiturn"} and source.get("visual_sft_version") == 1:
+                images.update(views["native"].get("images", []))
         if masks["native"].tell() != source["counts"][target] or any(f.read(1) for f in files.values()):
             raise ValueError("training_view_mismatch")
         for mode, name in names.items():
@@ -106,8 +108,15 @@ def export_without_grade_b(run):
     with FileLock(str(delivery / ".archive.lock")), TemporaryDirectory(dir=delivery) as temporary:
         pending = Path(temporary) / ".archive.pending"
         with ZipFile(pending, "w", ZIP_DEFLATED) as archive:
+            images = set()
             for target in source["counts"]:
-                _write_target(archive, run / "artifacts", target, source, recipe, output)
+                _write_target(archive, run / "artifacts", target, source, recipe, output, images)
+            if source.get("visual_sft_version") == 1:
+                output["visual_sft_version"] = 1
+                for name in sorted(images):
+                    path = visual_source_path(run / "artifacts", name)
+                    archive.write(path, name, compress_type=ZIP_STORED)
+                    output["sha256"][name] = source["sha256"][name]
             archive.writestr("manifest.json", json.dumps(output))
         verify_archive(pending, output)
         if _source(run) != source:

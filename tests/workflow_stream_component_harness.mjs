@@ -947,6 +947,26 @@ scenario('manual_history_opens_at_top_while_active_and_latest_keep_following', p
   assert.equal(p.reader.scrollTop, 0);
   assert.equal(receipts(p).length, beforeReceipts + 1, 'the reading position does not replay a receipt');
   assert.equal(text(p), fullHistory.text);
+
+  // A fixed monitor request is opened from its array, not selected from node history.
+  const monitor = {context: 'monitor:history', monitor_request: true, follow_latest: false};
+  renderDelta(p, [fullHistory], 'history', delta('history', 0, 4, [token('First', 'reasoning')],
+    {status: 'completed'}), monitor);
+  assert.equal(p.reader.scrollTop, 200);
+  p.setHeight(500);
+  renderDelta(p, [fullHistory], 'history', delta('history', 4, 8, [token(fullHistory.text)],
+    {status: 'completed', done: true}), monitor);
+  assert.equal(p.reader.scrollTop, 400, 'the last page of the monitor replay is visible');
+  p.reader.scrollTop = 80;
+  p.reader.dispatchEvent(new p.w.Event('scroll'));
+  p.setHeight(750);
+  p.w.observeResize();
+  assert.equal(p.reader.scrollTop, 80, 'layout changes preserve a manual pause');
+  p.reader.scrollTop = 650;
+  p.reader.dispatchEvent(new p.w.Event('scroll'));
+  p.setHeight(900);
+  p.w.observeResize();
+  assert.equal(p.reader.scrollTop, 800, 'returning to the bottom resumes following through reflow');
 });
 
 console.log(JSON.stringify({scenarios: results}));

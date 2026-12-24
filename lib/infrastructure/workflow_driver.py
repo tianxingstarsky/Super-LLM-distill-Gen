@@ -14,6 +14,9 @@ class FilesystemWorkflowDriver(FilesystemWorkflowRunDriver):
     def artifact_preview(self, run_id: str, target: str, limit: int, offset: int = 0) -> list[dict]:
         return self._datasets.artifact_preview(run_id, target, limit, offset)
 
+    def artifact_image(self, run_id: str, reference: str) -> bytes:
+        return self._datasets.artifact_image(run_id, reference)
+
     def bundle(self, run_id: str) -> bytes:
         return self._datasets.bundle(run_id)
 

@@ -65,6 +65,10 @@ class WorkflowProduction:
             may_stop_expansion=may_stop_expansion, directed_targets=directed_targets)
 
     def run_item_safely(self, stage, unit, action):
+        if self.recipe.get("visual_sft_version") == 1 and stage in {"sft", "multiturn", "review"}:
+            from functools import partial
+            from .visual_requests import visual_item
+            action = partial(visual_item, self, stage, action=action)
         if not self.production_enabled():
             return action(unit)
         attempts = self.recipe["production"]["item_retries"] + 1

@@ -22,6 +22,52 @@ fixture, sdk_client, sse_response, unfinished = (_helpers.fixture, _helpers.sdk_
 MESSAGES = [{"role": "user", "content": "Return JSON"}]
 
 
+def test_buffered_local_json_is_validated_after_live_deltas(monkeypatch):
+    calls, events, probes = [], [], []
+
+    def status(url, **kwargs):
+        probes.append(url)
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return httpx.Response(200, json={"service": "strata", "structured_output": {
+            "stream_buffered": True, "method": "prompt_and_validate", "constrained_decoding": False}})
+
+    class DelayedAnswer(httpx.SyncByteStream):
+        def __iter__(self):
+            parts = fixture("chat").split(b"\n\n")
+            for part in parts:
+                if b'"content":' in part and b'reasoning_content' not in part and b'ok' in part:
+                    assert any(event.get("channel") == "reasoning" for event in events)
+                yield part + b"\n\n"
+
+    def handle(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=DelayedAnswer())
+
+    monkeypatch.setattr(httpx, "get", status)
+    client = sdk_client("chat", handle)
+    client.base_url = "http://127.0.0.1:8080/v1"
+    try:
+        assert chat_json(client, MESSAGES, on_stream=events.append) == {"answer": "ok"}
+        assert calls[0]["stream"] and "response_format" not in calls[0]
+        assert calls[0]["messages"][1:] == MESSAGES
+        assert client.buffered_structured_stream and probes == ["http://127.0.0.1:8080/v1/status"]
+        assert events[-1]["type"] == "response_completed"
+    finally:
+        client.client.close()
+
+
+def test_buffered_endpoint_decodes_only_one_json_object_not_executable_tools():
+    from lib.contexts.models.infrastructure.request_adapter import decode_stream_object
+    # A live local reviewer emitted this mixed wrapper after an otherwise
+    # complete stream. No missing fields or damaged JSON are filled in.
+    wrapper = '<tool_call>\n<function=JSON>\n{"keep": false}\n```'
+    assert decode_stream_object(wrapper) == {"keep": False}
+    for bad in ('[]', '{"answer":1} trailing', '{"answer":NaN}', wrapper.replace("JSON", "run"),
+                wrapper.replace("false}", "false"), wrapper.replace("false}", "false}{}")):
+        with pytest.raises(json.JSONDecodeError):
+            decode_stream_object(bad)
+
+
 @pytest.mark.parametrize("api", ["chat", "responses", "anthropic"])
 def test_actual_sdk_streaming_deltas_usage_and_request_format(api):
     calls, events = [], []

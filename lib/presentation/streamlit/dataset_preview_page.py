@@ -10,6 +10,7 @@ from lib.contexts.datasets.api import DatasetApplication
 from lib.domain.workflow_targets import TARGETS
 from lib.domain.workflow_delivery import has_deliverable_results, delivery_manifest_matches
 from lib.presentation.streamlit.sample_preview import render_sample_preview
+from lib.presentation.streamlit.workflow_images import render_published_images
 from lib.presentation.streamlit.shared import section_heading
 from lib.presentation.streamlit.i18n import UntranslatedText
 from lib.presentation.streamlit.review_navigation import review_choices, open_verified_review, open_package
@@ -127,5 +128,6 @@ def render_workflow_samples(application: DatasetApplication, workspace_id: str) 
         st.html('<div class="df-data-sample-head"><strong>'
                 + _safe("agent.negative.jsonl" if target == "agent_negative" else f"{target}.jsonl")
                 + '</strong><span>第 ' + str(position) + ' / ' + str(count) + ' 条</span></div>')
+        render_published_images(st, application, run_id, target, rows[0])
         render_sample_preview(target, rows[0], key=f"artifact-messages:{workspace_id}:{run_id}:{target}:{position}")
     return True

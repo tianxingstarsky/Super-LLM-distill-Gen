@@ -14,4 +14,8 @@ def write_paired_answer_files(directory, target, records, recipe):
             files[mode].write(canonical(record) + "\n")
 
         report = publish_paired_answers(target, records, recipe, append)
+    if not files and recipe.get("visual_sft_version") == 1:
+        # A resumed selection can lose every guided row from its partial export.
+        for mode in ("with-reasoning", "answer-only"):
+            (directory / f"{target}.{mode}.jsonl").unlink(missing_ok=True)
     return {**report, "files": {mode: f"{target}.{mode}.jsonl" for mode in files}}

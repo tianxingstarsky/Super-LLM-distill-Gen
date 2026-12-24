@@ -24,7 +24,7 @@ import threading
 import time
 
 from lib.infrastructure.workflow_store import (
-    now, digest, file_hash, read_json, run_path, list_runs, is_active, cancel, verify_artifacts,
+    MAX_FILE_BYTES, now, digest, file_hash, read_json, run_path, list_runs, is_active, cancel, verify_artifacts,
 )
 
 from lib.application.trainer_export_service import prepare_trl_export
@@ -52,13 +52,13 @@ from lib.domain.workflow_qa_director import validate_qa_director
 from lib.domain.review_repair import validate_review_repair, validate_repair_inputs
 from lib.domain.human_augmentation import human_design, human_generation_instruction
 from lib.domain.workflow_node_prompts import (
-    validate_node_prompts, snapshot_node_prompts, validate_node_prompt_snapshot,
+    IMAGE_TRANSCRIPTION_VERSION, validate_node_prompts, snapshot_node_prompts, validate_node_prompt_snapshot,
 )
 from lib.infrastructure.json_stream import iter_json_records, iter_source_json_records
 from lib.infrastructure.source_snapshot import snapshot_source
 from lib.infrastructure.generation_settings_file import preference_snapshot
 from lib.contexts.datasets.contracts import (admitted_questions, preferred_training_record, mark_training_control_text,
-                                            without_control_text_metadata, with_source_control_text)
+                                            unsupported_visual_derivative, without_control_text_metadata, with_source_control_text)
 from lib.contexts.workflows.contracts import director_delivery_audit
 from lib.infrastructure.brave_web_research import (
     search as search_web, validate_search_document, validate_search_topic_document,
@@ -92,7 +92,6 @@ from lib.contexts.workflows.domain.execution import WorkflowCancelled as Cancell
 
 
 EXTENSIONS = INPUT_EXTENSIONS
-MAX_FILE_BYTES = 50 * 1024 * 1024
 RECIPE_VERSION = 11
 PRODUCTION_RECIPE_VERSION = 12
 SOFT_PRODUCTION_RECIPE_VERSION = 13
@@ -810,6 +809,14 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "reasoning_trim_prompt": (trim_prompt(reasoning_trim) if (reasoning_trim or {}).get("enabled") else None),
               "generation_preferences": preferences, "sft_output_style": sft_output_style,
               "prompts": prompt_versions()}
+    if not repair_inputs and document_parser["mode"] == "vision":
+        if set(targets).intersection({"sft", "multiturn"}):
+            recipe["visual_sft_version"] = 1
+        if "workflow.document_vision" not in node_prompts.get("ingest", {}):
+            transcription = get("workflow.document_vision", version=IMAGE_TRANSCRIPTION_VERSION)
+            node_prompt_templates["ingest"][transcription.id] = render(transcription)
+            recipe["prompts"][transcription.id] = {
+                "version": transcription.version, "sha256": digest(transcription.template)}
     if production is not None:
         recipe["production"] = production
     if (knowledge_edit and native_generation and not repair_inputs and not recorded_conversations
@@ -893,6 +900,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe["cpt_processing"] = cpt_processing
     if endpoint_pins is not None:
         recipe["endpoint_pins"] = endpoint_pins
+    if repair_inputs:
+        from lib.contexts.workflows.infrastructure.visual_sources import inherit_visual_parser
+        inherit_visual_parser(output, recipe)
     if knowledge_retrieval is not None:
         recipe["knowledge_retrieval"] = validate_knowledge_receipt(knowledge_retrieval, snapshots)
     from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
@@ -1965,6 +1975,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     for index, original in enumerate(collections[target]):
                         self.check_cancel()
                         row = deepcopy(original)
+                        if row["status"] == "eligible" and unsupported_visual_derivative(target, row, self.recipe):
+                            row.update(status="quarantined", reason="visual_training_target_unsupported")
                         if row["status"] == "eligible" and (not self.skips_post_generation_review(target)
                                 or target == "agent" and self.recipe.get("agent_trajectory_optimization_version") == 1):
                             if issue := self.human_package_issue(row, target):
@@ -2491,6 +2503,12 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                 figures=write_document_figure_bundle(iter_json_records(input_records),destination/"source_figures.zip",
                     check_cancel=self.check_cancel)
                 if figures["figures"]:report["source_figures"]=figures
+            counts = {target: result["eligible"] for target, result in report["targets"].items()}
+            visual = self.recipe.get("visual_sft_version") == 1
+            training_images = {}
+            if visual:
+                from lib.bootstrap.datasets import publish_training_images
+                training_images = publish_training_images(self.path, destination, counts, self.check_cancel)
             _write_quality_report(destination / "quality.json", report,
                                   self.path / "input_records.json")
             self.state["quality"] = {"policy": report["policy"], "targets": report["targets"],
@@ -2514,12 +2532,16 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
             # manifest or QA-history publication can make it deliverable.
             from lib.infrastructure.export_credentials import ExportCredentialGuard
             ExportCredentialGuard.from_root(self.root).check_folder(destination)
-            files = {p.name: file_hash(p) for p in destination.iterdir() if p.is_file() and p.name != "manifest.json"}
+            from lib.infrastructure.workflow_store import artifact_files
+            files = {name: file_hash(path) for name, path in artifact_files(destination) if name != "manifest.json"}
+            if {name: sha for name, sha in files.items() if name.startswith("images/")} != training_images:
+                raise ValueError("artifact_integrity_error")
             if not getattr(self, "_production_collecting", False):
                 self.publish_qa_history(destination)
             atomic_json(destination / "manifest.json", {"status": "complete", "run_id": self.state["id"],
                         "recipe_hash": self.state["recipe_hash"], "policy": POLICY, "models": self.state.get("models", {}),
-                        "sources": self.recipe["sources"], "counts": {t: v["eligible"] for t, v in report["targets"].items()},
+                        "sources": self.recipe["sources"], "counts": counts,
+                        **({"visual_sft_version": 1} if visual else {}),
                         "credential_scan": {"status": "passed", "method": "exact_configured_model_credentials"},
                         "trainer_counts": {t: v["summary"]["compatible"] for t, v in report["trainer_exports"].items()
                                            if v["status"] == "ready"},

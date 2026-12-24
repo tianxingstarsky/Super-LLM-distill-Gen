@@ -44,6 +44,56 @@ def test_package_only_loads_selected_state_and_recovers_missing_selection():
     assert 'workflow-review-error:b' not in ui.session_state
 
 
+def test_package_shows_checked_questions_and_distinguishes_images_from_text():
+    script = '''
+import streamlit as st
+from io import BytesIO
+from hashlib import sha256
+from PIL import Image
+from lib.presentation.streamlit.package_page import render_package_page
+from lib.presentation.streamlit.i18n import install_streamlit_localization
+install_streamlit_localization()
+st.session_state.setdefault("ws", "demo")
+source = BytesIO()
+Image.new("RGB", (8, 8), "#2857b3").save(source, "PNG")
+digest = sha256(source.getvalue()).hexdigest()
+ref = f"images/{digest}.png"
+visual = st.session_state.get("visual", True)
+class Application:
+    def task_runs(self): return [dict(id="run", name="visual", status="completed", targets=["sft"])]
+    def state(self, run_id): return self.task_runs()[0]
+    def list_releases(self): return []
+    def bundle_job(self, run_id): return None
+    def package_contents(self, run_id):
+        hashes = {"sft.jsonl":"a"*64, "quality.json":"b"*64}
+        if visual: hashes[ref] = digest
+        return dict(manifest=dict(counts={"sft":1}, sha256=hashes, sources=[]),
+                    files=[dict(name=k, bytes=100, sha256=v) for k,v in hashes.items()],
+                    quality=dict(targets={"sft":dict(total=1, eligible=1)}),bundle=None)
+    def artifact_preview(self, run_id, target, limit):
+        return [dict(images=[ref] if visual else [], messages=[
+            {"role":"user", "content":("<image>" if visual else "")+"Question"},
+            {"role":"assistant", "content":"Answer"}])]
+    def artifact_image(self, run_id, reference):
+        assert reference == ref and run_id == "run" and visual
+        return source.getvalue()
+render_package_page(Application())
+'''
+    ui = AppTest.from_string(script).run()
+    assert not ui.exception and len(ui.image) == 1
+    assert any("完整 ZIP 含 1 张配图" in item.value for item in ui.caption)
+    ui.session_state["ui_language"] = "en"
+    ui.run()
+    assert not ui.exception and len(ui.image) == 1
+    assert any("Keep images/ beside the JSONL" in item.value for item in ui.caption)
+    markup = "".join(item.proto.body for item in ui.get("html"))
+    assert "Q&A images" in markup and "images/ × 1" in markup
+    ui.session_state["visual"] = False
+    ui.run()
+    assert not ui.exception and not ui.image
+    assert any("text-only Q&A" in item.value for item in ui.caption)
+
+
 RELEASE_SCRIPT = '''
 import streamlit as st
 from lib.presentation.streamlit.package_page import render_package_page

@@ -207,6 +207,13 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None)
         assistant = {"role": "assistant", "content": canonical(raw)}
         if "reasoning_content" in details:
             assistant["reasoning_content"] = details["reasoning_content"]
+        # Some text-only providers unwrap a singleton array. Preserve the
+        # wire value and let inspect_delivery validate the unmodified check.
+        if (payload.get("assessment") == "answer_delivery"
+                and len(payload["candidate"]["turns"]) == 1
+                and isinstance(raw.get("checks"), dict)):
+            details = {**details, "original_submission": dict(raw)}
+            raw = {**raw, "checks": [raw["checks"]]}
         return raw, details, assistant
 
     assessment, raw, details = review_in_context(key, payload, question, submit, parse)

@@ -20,6 +20,7 @@ import stat
 from lib.infrastructure import workflow_stream_journal as journal
 from lib.infrastructure.workflow_live_artifacts import _open
 from lib.infrastructure.workflow_store import digest
+from ..contracts import MAX_VISUAL_IMAGES, valid_visual_reference
 from ..domain.targets import STAGES, TARGETS
 
 
@@ -48,6 +49,15 @@ def _iso(seconds):
 
 def _string(value):
     return value if isinstance(value, str) else ""
+
+
+def _opening_images(row):
+    """Expose only content-addressed references from the candidate, never a model response."""
+    images = row.get("images")
+    if (isinstance(images, list) and 0 < len(images) <= MAX_VISUAL_IMAGES
+            and all(valid_visual_reference(ref) for ref in images)):
+        return {"images": images.copy()}
+    return {}
 
 
 def _visible(value):
@@ -283,14 +293,17 @@ class _Archive:
             self.items[key] = _item(key, at, role, "样本用户" if role == "user" else "回答者",
                                     "multiturn", _string(message.get("content")), unit=unit,
                                     turn_index=turn, revision=changed, order_key=f"{group}/{index:06d}",
+                                    **(_opening_images(row) if role == "user" and turn == 1 else {}),
                                     **(_channels(message) if role == "assistant" else {}))
 
     def _revision(self, draft, row, at, target, unit):
         """A repaired answer may have a new ID but reuse the original call receipt."""
         original = draft.get("messages") or []
         question = ""
+        turn = 0
         for i, message in enumerate(row.get("messages") or []):
             if message.get("role") == "user":
+                turn += 1
                 question = _string(message.get("content"))
             if message.get("role") != "assistant" or message.get("tool_calls"):
                 continue
@@ -303,6 +316,7 @@ class _Archive:
                 key = f"candidate-{target}-{unit}-revision-{i:06d}"
                 self.items[key] = _item(key, at, "repair", "修订稿", target, content,
                                         unit=unit, revision=True, question=_format(question),
+                                        **(_opening_images(row) if turn == 1 and target == "sft" else {}),
                                         **_channels(message))
 
     def exchange(self, observation, identity=None, final=None):
@@ -370,6 +384,8 @@ class _Archive:
                              target, content, unit=unit, **(_channels(message) if role == "assistant" else {}))
             else:
                 continue
+            if role == "user" and user_turn == 1 and target in ("sft", "multiturn"):
+                item.update(_opening_images(row))
             self.items[key] = item
 
     def checkpoint(self, path, at):

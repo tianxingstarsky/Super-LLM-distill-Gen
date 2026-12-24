@@ -173,8 +173,9 @@ class StreamingReviewCollectionsAdapter(CheckpointedReviewAdapter):
 
 
 class AuthenticatedRepairAdapter:
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, copy_images=None):
         self._runtime = runtime
+        self._copy_images = copy_images
 
     @property
     def run_id(self):
@@ -212,6 +213,9 @@ class AuthenticatedRepairAdapter:
     def prepare(self, inputs):
         from lib.infrastructure.workflow_rows import write_json_array
         runtime = self._runtime
+        visual = runtime.recipe.get("visual_sft_version") == 1
+        if visual:
+            self._copy_images(runtime.path, inputs)
         for stage, metrics in runtime.state["stages"].items():
             if stage not in {"review", "package"}:
                 metrics.update(status="skipped", done=0, total=0)
@@ -221,6 +225,7 @@ class AuthenticatedRepairAdapter:
             "skipped": 0, "deferred": 0, "generation_candidates": 0, "repair_candidates": len(inputs),
             "targets": list(runtime.recipe["targets"])}
         write_json_array(runtime.path / "input_records.json", [{"id": item["record"]["id"], "status": "ready",
+            **({"images": item["record"]["images"]} if visual and item["record"].get("images") else {}),
             "source_id": (item["revision_context"]["source_id"] if "revision_context" in item
                           else item["checkpoint_context"]["evidence"]["source_id"]),
             "kind": "checkpoint_review_candidate" if "checkpoint_context" in item else "repair_candidate"} for item in inputs])

@@ -1,5 +1,11 @@
 # 工作流运行适配
 
+`visual_requests.py` 在当前工作单元内绑定原图，按角色核验视觉能力，请求结束后恢复上层绑定。默认混合任务为带图输入选择读图分支。首轮用户消息使用 `<image>` 占位，多轮追问复用首轮的图。训练时请使用包含 `images/` 的完整 ZIP。显式闭卷知识问答保留纯文字输入。
+
+新建任务使用视觉解析并选择 SFT 或多轮时，配方冻结 `visual_sft_version=1`。`visual_sources.py` 在资料库转录完成或命中缓存时，为每个含图输入写入 `images` 相对路径。单张图片保留原始字节，JPEG 统一用 `.jpg` 后缀。PDF 每页和 DOCX 每个嵌图复用转录时的 PNG。纯文本块不附图。共享清洗保留图片引用，同一页的分块可共享转录依据，其他页不进入该图的资料窗口。
+
+运行目录下的 `images/<sha256>.<后缀>` 按文件内容命名。`load_visual_sources` 通过 `lib.infrastructure.workflow_store.read_visual_source` 检查相对路径、文件链接、内容摘要和实际编码，再组装请求所需的 data URI。返工任务沿用父任务的视觉解析配置和端点快照，核验全部父候选后仅复制所选图片。旧任务保留原有输入和提示词。离线验证见 [test_visual_sources.py](../../../../tests/test_visual_sources.py)。
+
 `run_activity.py` 复用 `run_discussion.py` 的任务归属校验与本地数据库，开始与结束各自提交，执行期间不占用写锁。读取时用进程和启动时间识别意外中断。只保留近期命令摘要，署名独立关联到讨论消息，不进入主审请求或训练数据。
 
 `dialogue_delivery.py` 用临时 SQLite 索引记录本次打包已经交付的完整对话。只有实际入库的多轮才替代对应首答。恢复打包时从已批准记录重建索引，无需把整个批次读入内存。

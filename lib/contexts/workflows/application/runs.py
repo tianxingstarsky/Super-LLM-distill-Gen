@@ -100,6 +100,10 @@ class WorkflowRunApplication:
     def state(self, run_id: str) -> dict:
         return self._driver.state(run_id)
 
+    def visual_source(self, run_id: str, reference: str) -> bytes:
+        """Read a verified image referenced by a saved candidate of this run."""
+        return self._driver.visual_source(run_id, reference)
+
     def conversation(self, run_id: str, *, limit: int = 40, before: str | None = None,
                      item_id: str | None = None, overview: bool = False) -> dict:
         """Read the activity timeline or the ordered conversation in a candidate."""

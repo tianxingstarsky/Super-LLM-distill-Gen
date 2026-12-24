@@ -6,6 +6,7 @@ import re
 
 from lib.domain.workflow_quality import SECRET
 from lib.domain.workflow_targets import STAGES
+from .workflow_images import question_previews
 
 
 _READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
@@ -58,7 +59,7 @@ def supervision(application, run_id):
     return activity, notes
 
 
-def _message(value, *, reasoning=False):
+def _message(value, *, reasoning=False, stage=""):
     """Extract visible response fields without forwarding the model's JSON envelope."""
     if not isinstance(value, str):
         return ""
@@ -82,6 +83,11 @@ def _message(value, *, reasoning=False):
         for field in fields:
             if visible := _safe(body.get(field)):
                 return visible
+        if not reasoning and stage == "director" and isinstance(body.get("tasks"), list):
+            # A completed plan contains both public questions and private author instructions.
+            return "\n".join(question for task in body["tasks"] if isinstance(task, dict)
+                             and task.get("role") not in ("system", "developer")
+                             and (question := _safe(task.get("question"))))
     return ""
 
 
@@ -152,7 +158,7 @@ def request_preview(request, *, preview_chars=_STREAM_PREVIEW) -> dict:
         raw = request.get(field) or ""
         count = request.get(field + "_chars")
         missing = count > len(raw) if count is not None else bool(request.get("truncated"))
-        visible = "" if missing else _message(raw, reasoning=field == "reasoning")
+        visible = "" if missing else _message(raw, reasoning=field == "reasoning", stage=row["stage"])
         row[field] = visible[-limit:]
         row[field + "_chars"] = count if count is not None else len(raw)
         row[field + "_truncated"] = missing or len(visible) > limit
@@ -179,6 +185,8 @@ def _conversation_row(item, *, full=False):
         row["stream_id"] = item["stream_id"]
     if item.get("revision"):
         row.update(revision=True, question=_message(item.get("question")))
+    if isinstance(item.get("images"), list) and item["images"]:
+        row["image_count"] = len(item["images"])
     field = "text"
     if row["kind"] == "verdict":
         row.update(target=_safe(item.get("target")), grade=_safe(item.get("grade")),
@@ -190,7 +198,7 @@ def _conversation_row(item, *, full=False):
         # Tool labels and arguments can appear together in the formatted text.
         # Only the assistant's own visible content belongs in this channel.
         field = "content"
-    row["text"] = _message(item.get(field)) if item.get("text_chars") != 0 else ""
+    row["text"] = _message(item.get(field), stage=row["stage"]) if item.get("text_chars") != 0 else ""
     row["reasoning"] = _message(item.get("reasoning"), reasoning=True)
     # The conversation API can truncate a private detail while all the visible
     # fields fit. Count only displayed channels against its page/detail limits.
@@ -226,7 +234,10 @@ def detail(application, run_id, item_id) -> dict | None:
         return None
     try:
         page = application.conversation(run_id, item_id=item_id)
-        return next((_conversation_row(item, full=True) for item in page["items"] if item["id"] == item_id), None)
+        item = next((row for row in page["items"] if row["id"] == item_id), None)
+        if item:
+            return {**_conversation_row(item, full=True), **question_previews(application, run_id, item)}
+        return None
     except _READ_ERRORS:
         return None
 
@@ -258,12 +269,14 @@ def _preview_field(preview, key, source, field, value=None):
 
 
 def _turn_preview(application, run_id, user, author):
+    images = question_previews(application, run_id, user)
+    user, author = _conversation_row(user), _conversation_row(author)
     turn = dict(ids={}, truncated=False, truncated_fields=[], revised=bool(author.get("revision")))
     _preview_field(turn, "question", user, "question" if user.get("revision") else "text",
                    _question(application, run_id, user))
     _preview_field(turn, "answer", author, "text")
     _preview_field(turn, "reasoning", author, "reasoning")
-    return turn
+    return {**turn, **images}
 
 
 def summary(application, run_id) -> dict:
@@ -288,16 +301,14 @@ def summary(application, run_id) -> dict:
         if index := row.get("turn_index"):
             grouped.setdefault(index, {})[row["kind"]] = row
     if grouped:
-        turns = [_turn_preview(application, run_id, _conversation_row(pair.get("user", {})),
-                               _conversation_row(pair.get("assistant", {}))) for pair in grouped.values()]
+        turns = [_turn_preview(application, run_id, pair.get("user", {}), pair.get("assistant", {}))
+                 for pair in grouped.values()]
         # Keep the last-turn shortcuts for existing readers. The review is sample-wide.
         preview.update(turns[-1], turns=turns, ids=turns[-1]["ids"].copy(),
                        truncated_fields=turns[-1]["truncated_fields"].copy())
     else:
-        author = _conversation_row(next((row for row in rows
-                                         if row.get("revision") or row.get("kind") == "assistant"), {}))
-        user = author if author.get("revision") else _conversation_row(
-            next((row for row in rows if row.get("kind") == "user"), {}))
+        author = next((row for row in rows if row.get("revision") or row.get("kind") == "assistant"), {})
+        user = author if author.get("revision") else next((row for row in rows if row.get("kind") == "user"), {})
         preview.update(_turn_preview(application, run_id, user, author))
     tool = verdict.get("tool") or next((row["tool"] for row in rows if row.get("tool")), "")
     review = _conversation_row(verdict)
@@ -350,4 +361,6 @@ def published_record(application, run_id, publication, selection):
         # Exclude that sidecar from both the reader and its JSONL view.
         from lib.contexts.workflows.contracts import training_record
         record = training_record("agent", record)
-    return {**publication, "target": target, "offset": offset, "record": record}
+    images = question_previews(application, run_id, record, published=True, edge=1280) if target in (
+        "sft", "multiturn") else {}
+    return {**publication, "target": target, "offset": offset, "record": record, **images}

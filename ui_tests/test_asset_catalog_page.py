@@ -142,3 +142,13 @@ def test_runtime_scope_reset_and_exact_task_handoff():
     assert not app.exception
     assert app.session_state["nav"] == "任务管理"
     assert app.session_state["workflow-open-run"] == {"workspace": "test", "run_id": "a" * 32}
+
+
+def test_jsonl_download_links_to_the_same_runs_portable_package():
+    app = AppTest.from_function(scoped_catalog_screen).run()
+    assert any("JSONL downloads exclude images" in item.value for item in app.caption)
+    next(button for button in app.button if button.key.startswith("asset-package:")).click().run()
+    assert not app.exception
+    assert app.session_state["nav"] == "输出打包"
+    assert app.session_state["package-run:test"] == "a" * 32
+    assert app.session_state["package-target:test:" + "a" * 32] == "sft"

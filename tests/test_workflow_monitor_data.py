@@ -1,9 +1,13 @@
 """Monitor summaries use the same persisted records as the full task inspector."""
+from base64 import b64decode
+from hashlib import sha256
+from io import BytesIO
 import json
 from types import SimpleNamespace
 
 import pytest
 from filelock import FileLock
+from PIL import Image
 
 from lib.bootstrap.workflows import workflow_application
 from lib.infrastructure.workflow_stream_journal import StreamJournal
@@ -61,6 +65,84 @@ def workflow(tmp_path):
     return workflow_application(tmp_path, tmp_path), run
 
 
+def _question_image(folder, extension):
+    stream = BytesIO()
+    Image.new("RGB", (1600, 800), "#2959a3").save(stream, "JPEG" if extension == "jpg" else extension.upper())
+    payload = stream.getvalue()
+    name = f"images/{sha256(payload).hexdigest()}.{extension}"
+    (folder / "images").mkdir(parents=True)
+    (folder / name).write_bytes(payload)
+    return name
+
+
+def _image_size(preview):
+    prefix, value = preview.split(",", 1)
+    assert prefix == "data:image/jpeg;base64"
+    with Image.open(BytesIO(b64decode(value, validate=True))) as image:
+        return image.size
+
+
+@pytest.mark.parametrize("target, extension", [("sft", "png"), ("multiturn", "webp"), ("sft", "jpg")])
+def test_question_image_follows_only_the_opening_and_is_checked_when_history_expands(workflow, target, extension):
+    app, run = workflow
+    ref = _question_image(run, extension)
+    messages = [{"role": "user", "content": "<image>\nWhich color?"}, {"role": "assistant", "content": "Blue."}]
+    if target == "multiturn":
+        messages.extend([{"role": "user", "content": "Are you sure?"}, {"role": "assistant", "content": "Yes."}])
+    row = {"id": "one", "images": [ref], "messages": messages}
+    stage = run / "stage-results"
+    stage.mkdir()
+    (stage / f"{target}.jsonl").write_text(json.dumps(row) + "\n", encoding="utf8")
+    sample = summary(app, run.name)
+    first = sample["turns"][0] if target == "multiturn" else sample
+    assert _image_size(first["image_previews"][0]) == (384, 192)
+    assert first["question"] == messages[0]["content"]
+    if target == "multiturn":
+        assert "image_previews" not in sample["turns"][1]
+    rows = history(app, run.name)["rows"]
+    question, = [item for item in rows if item.get("image_count")]
+    assert "image_previews" not in question and ref not in str(rows)
+    assert detail(app, run.name, question["id"])["image_previews"] == first["image_previews"]
+    (run / ref).write_bytes(b"corrupt")
+    broken = detail(app, run.name, question["id"])
+    assert broken["image_previews"] == [None] and broken["text"] == messages[0]["content"]
+
+
+def test_final_images_come_from_verified_artifacts_without_changing_the_training_record(workflow):
+    app, run = workflow
+    folder = run / "artifacts"
+    ref = _question_image(folder, "jpeg")
+    record = {"images": [ref], "messages": [
+        {"role": "user", "content": "<image>\nWhich color?"}, {"role": "assistant", "content": "Blue."}]}
+    (folder / "sft.jsonl").write_text(json.dumps(record) + "\n", encoding="utf8")
+    atomic_json(folder / "sft.records.json", [{**record, "status": "eligible"}])
+    files = {name: sha256((folder / name).read_bytes()).hexdigest()
+             for name in [ref, "sft.jsonl", "sft.records.json"]}
+    atomic_json(folder / "manifest.json", {"status": "complete", "sha256": files,
+                "counts": {"sft": 1}, "visual_sft_version": 1})
+    page = published_record(app, run.name, {"counts": {"sft": 1}}, {})
+    assert page["record"] == record
+    assert _image_size(page["image_previews"][0]) == (1280, 640)
+    with pytest.raises(ValueError, match="artifact_not_listed"):
+        app.artifact_image(run.name, "images/" + "0" * 64 + ".png")
+    (folder / ref).write_bytes(b"corrupt")
+    with pytest.raises(ValueError):
+        app.artifact_image(run.name, ref)
+
+
+@pytest.mark.parametrize("ref", ["../file.png", "images/../file.png", "https://example.org/file.png",
+                                 "file:///example/a.png", "data:image/png;base64,YQ==", 12])
+def test_invalid_image_references_cannot_be_read_or_used_as_a_preview(workflow, ref):
+    app, run = workflow
+    for read in (app.artifact_image, app.visual_source):
+        with pytest.raises(ValueError, match="invalid_visual_source"):
+            read(run.name, ref)
+    record = {"messages": [{"role": "user", "content": "Question"}], "images": [ref]}
+    reader = SimpleNamespace(artifact_preview=lambda *args, **kw: [record])
+    page = published_record(reader, run.name, {"counts": {"sft": 1}}, {})
+    assert page["record"] == record and page["image_previews"] == [None]
+
+
 def test_same_unit_parallel_previews_keep_separate_requests_and_bounded_channels(workflow):
     app, run = workflow
     with FileLock(run / ".run.lock"):
@@ -98,6 +180,64 @@ def test_streams_do_not_forward_request_envelopes_or_credentials():
     assert [row["id"] for row in rows] == ["second", "third", "first"]
     assert (rows[0]["unit"], rows[0]["text"]) == ("draft", "核对依据")
     assert "private" not in str(rows)
+
+
+def test_waiting_worker_keeps_the_previous_public_plan_until_any_parallel_stream_emits():
+    from lib.presentation.streamlit.workflow_monitor import _preview
+
+    streams = [
+        {"id": "wait", "status": "active", "stage": "sft"},
+        {"id": "parallel", "status": "active", "stage": "sft"},
+        {"id": "plan", "status": "completed", "stage": "director",
+         "text": json.dumps({"tasks": [{"question": "How many?", "guidance": "private"},
+                                       {"role": "developer", "question": "private"},
+                                       {"question": "Bearer private"}]})},
+    ]
+    app = SimpleNamespace(read_streams=lambda _: streams, conversation=lambda *a, **kw: {"items": []})
+    run = {"id": "run", "active": True, "status": "running", "updated_at": "", "calls": 1, "stage": "sft"}
+    cache = {}
+    first = _preview(app, run, cache)
+    assert first["request"]["id"] == "wait" and first["previous"]["text"] == "How many?"
+    assert "private" not in str(first)
+    streams[1]["reasoning"] = "First thought"
+    live = _preview(app, run, cache)
+    assert live["request"]["reasoning"] == "First thought" and "previous" not in live
+    streams[0]["text"] = "Other answer"
+    streams[1]["text"] = "Answer"
+    assert _preview(app, run, cache)["request"]["text"] == "Answer"
+
+
+def test_long_thinking_does_not_freeze_the_answer_cursor():
+    from lib.presentation.streamlit.workflow_monitor_reader import request_channels
+
+    def replay(run_id, request_id, *, stage, offset):
+        field, text = ("reasoning", "r" * 262144) if offset == 0 else ("text", "Visible answer")
+        return {"id": request_id, "legacy": False, "offset": offset, "next_offset": offset + 1,
+                "events": [{"channel": field, "text": text}], "done": offset == 1, "truncated": False}
+
+    app = SimpleNamespace(read_stream_delta=replay)
+    req = request_preview({"id": "long", "stage": "sft", "status": "active", "reasoning_chars": 262145,
+                           "text_chars": 14})
+    view = request_channels(app, "run", req, {})
+    assert view["text"] == "Visible answer"
+    assert view["reasoning_truncated"] and len(view["reasoning"]) == 262144
+
+
+def test_current_answer_is_visible_while_replaying_thoughts_and_never_replaces_newer_deltas():
+    from lib.presentation.streamlit.workflow_monitor_reader import request_channels
+
+    def replay(run_id, request_id, *, stage, offset):
+        field, text = ("reasoning", "r" * 4000) if offset < 4 else ("text", "Answer continued")
+        return {"id": request_id, "legacy": False, "offset": offset, "next_offset": offset + 1,
+                "events": [{"channel": field, "text": text}], "done": offset == 4, "truncated": False}
+
+    app, cache = SimpleNamespace(read_stream_delta=replay), {}
+    req = request_preview({"id": "long", "stage": "sft", "status": "active", "reasoning_chars": 16000,
+                           "text": "Answer"})
+    first = request_channels(app, "run", req, cache)
+    assert first["text"] == "Answer" and not first["text_truncated"]
+    latest = request_channels(app, "run", req, cache)
+    assert latest["text"] == "Answer continued" and not latest["text_truncated"]
 
 
 def test_truncated_json_is_only_projected_after_replaying_its_prefix(workflow):
@@ -307,8 +447,12 @@ def test_monitor_keeps_live_positions_across_updates_and_honours_pin_filter_and_
     visible_page(rows, state, 2)
     page, counts, matches, pages = visible_page(rows[::-1], state, 2)
     assert [row["id"] for row in page] == ["a", "b"]
-    assert (matches, pages, counts["active"], counts["attention"]) == (4, 2, 3, 1)
+    assert (matches, pages, counts["active"], counts["attention"], counts["cancelled"]) == (4, 2, 3, 0, 1)
     state.update(pins=["d"])
     assert [r["id"] for r in visible_page(rows, state, 2)[0]] == ["d", "a"]
     state.update(page=1, filter="active", query="B")
     assert visible_page(rows, state, 2)[0] == [rows[1]] and state["page"] == 0
+    rows.extend([dict(id="e", status="needs_attention"), dict(id="f", status="failed")])
+    state.update(query="", filter="attention")
+    selected, counts, _, _ = visible_page(rows, state, 2)
+    assert [r["id"] for r in selected] == ["e"] and counts["errors"] == 1

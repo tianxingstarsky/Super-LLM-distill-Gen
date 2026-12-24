@@ -15,6 +15,7 @@ from lib.domain.dataset_assets import DIRECT_DOWNLOAD_LIMIT_BYTES
 from lib.io_utils import atomic_json
 from lib.infrastructure.workflow_store import file_hash, read_json, verify_artifacts
 from lib.contexts.datasets.infrastructure.verified_preview import LEASE_SECONDS
+from lib.contexts.workflows.contracts import valid_visual_reference
 
 
 def fingerprint(manifest: dict) -> str:
@@ -181,7 +182,7 @@ def artifact_bytes(run: Path, filename: str, max_bytes: int) -> bytes:
     from lib.infrastructure.export_credentials import ExportCredentialGuard
     ExportCredentialGuard.from_root().check_folder(Path(run) / "artifacts")
     expected = manifest["sha256"].get(filename)
-    if not expected or Path(filename).name != filename:
+    if not expected or (Path(filename).name != filename and not valid_visual_reference(filename)):
         raise ValueError("artifact_not_listed")
     path = run / "artifacts" / filename
     with path.open("rb") as handle:

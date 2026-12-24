@@ -1178,6 +1178,29 @@ def test_reading_wire_keeps_contradictory_fields_visible_to_the_submission_valid
             parse_guided_submission(raw, goal=True)
 
 
+def test_text_delivery_can_unwrap_one_check_but_cannot_skip_a_turn_or_invent_a_quote():
+    from lib.contexts.models.contracts import ModelJSONError
+    from lib.contexts.review.infrastructure.review_evolution_request import request_answer_delivery
+
+    raw = {"checks": {"turn": 1, "ok": True, "quote": "A1.1", "test": "组数与图中读数相符。"},
+           "anchor": "", "retain": "", "guidance": ""}
+    runtime = SimpleNamespace(client=lambda *a, **kw: None, ask=lambda *a, **kw: raw)
+    turns = [{"role": "user", "content": "哪一档？"}, {"role": "assistant", "content": "32 组。"}]
+
+    def submit(messages):
+        payload = {"assessment": "answer_delivery", "candidate": {"messages": messages}}
+        return request_answer_delivery(runtime, [], "judge", payload, {"system": "", "version": "answer-delivery/3"})
+
+    check, normalized, details = submit(turns)
+    assert check["passed"] and normalized["checks"] == [raw["checks"]]
+    assert details["original_submission"] == raw
+    with pytest.raises(ModelJSONError):
+        submit(turns + turns)
+    raw["checks"]["quote"] = "A1.2"
+    with pytest.raises(ModelJSONError):
+        submit(turns)
+
+
 def test_frozen_delivery_practice_uses_separate_tool_and_never_inherits_review_reasoning(setup_guided):
     from lib.contexts.review.contracts import freeze_guided_review
     from lib.prompts import get, render

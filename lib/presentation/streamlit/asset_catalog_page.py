@@ -212,6 +212,13 @@ def render_asset_catalog(catalog: AssetCatalogApplication, workspace_id: str, sh
                 st.button("查看所属任务", key=f"asset-task:{workspace_id}:{selected.id}",
                           on_click=return_to_task, args=(selected.run_id,), width="stretch",
                           help=selected.run_id)
+                target = selected.name.partition(".")[0]
+                if (target in {"sft", "multiturn"} and selected.suffix == ".jsonl"
+                        and PurePosixPath(selected.relative_path).parent.name == "artifacts"):
+                    from lib.presentation.streamlit.review_navigation import open_package
+                    st.caption("单独下载 JSONL 不含图片。图文样本请下载完整 ZIP，保留 images/ 目录。")
+                    st.button("查看并打包本次训练数据", key=f"asset-package:{workspace_id}:{selected.id}",
+                              on_click=open_package, args=(selected.run_id, target), width="stretch")
             try:
                 generation_source_mode(selected)
             except ValueError:

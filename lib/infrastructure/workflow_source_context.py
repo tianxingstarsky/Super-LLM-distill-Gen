@@ -320,6 +320,7 @@ def prepare_source_context_packs(workflow, rows):
     capacity = context_capacity(workflow.recipe)
     numbered = workflow.recipe.get("source_line_protocol_version") == SOURCE_LINE_PROTOCOL_VERSION
     corpus_scope = workflow.recipe.get("source_context_scope_version") == 1
+    has_images = False
     source_hash = hashlib.sha256()
     source_hash.update(canonical({"version": VERSION, "capacity": capacity,
                                  **({"source_context_scope_version": 1} if corpus_scope else {}),
@@ -347,10 +348,19 @@ def prepare_source_context_packs(workflow, rows):
             # Never clip away the useful body of a source unit.
             if size + 512 > capacity:
                 raise ValueError("source_context_model_capacity_too_small")
+            source = unit["source_id"]
+            if workflow.recipe.get("visual_sft_version") == 1 and unit.get("images"):
+                # A question with one visible page can only use that page's
+                # transcript. Group all its chunks without indexing them for
+                # retrieval into other images or plain text questions.
+                has_images = True
+                source = "image/" + _digest([source, material["source_location"].get("record"), unit["images"]])
+                source_hash.update(source.encode("ascii"))
+            else:
+                database.execute("INSERT INTO search(rowid,terms) VALUES(?,?)",
+                                 (sequence, " ".join(_terms(material["text"], limit=4096))))
             database.execute("INSERT INTO units VALUES(?,?,?,?,?)",
-                             (sequence, unit["id"], unit["source_id"], encoded, size))
-            database.execute("INSERT INTO search(rowid,terms) VALUES(?,?)",
-                             (sequence, " ".join(_terms(material["text"], limit=4096))))
+                             (sequence, unit["id"], source, encoded, size))
         # Numbered requests carry only an address in the dynamic task; the full
         # body is already in source memory. Legacy recipes retain their exact
         # reserve; unnumbered requests still need a second complete body.
@@ -394,7 +404,7 @@ def prepare_source_context_packs(workflow, rows):
                 if used + row[4] <= material_bytes:
                     selected[row[0]] = row
                     used += row[4]
-            if used < min(4096, material_bytes * 0.6):
+            if not source.startswith("image/") and used < min(4096, material_bytes * 0.6):
                 query = " OR ".join(_terms("\n".join(json.loads(row[3])["text"] for row in base), limit=16))
                 if query:
                     related = database.execute("SELECT units.* FROM search JOIN units ON units.seq=search.rowid "
@@ -415,7 +425,7 @@ def prepare_source_context_packs(workflow, rows):
             pack_count += 1
 
         total_size, total_count = database.execute("SELECT COALESCE(SUM(size),0),COUNT(*) FROM units").fetchone()
-        shared_corpus = corpus_scope and 0 < total_count <= MAX_MATERIALS and total_size <= material_bytes
+        shared_corpus = corpus_scope and not has_images and 0 < total_count <= MAX_MATERIALS and total_size <= material_bytes
         if shared_corpus:
             # The selected input group is small enough to retain every accepted
             # fact. Fixed source order and original within-document order make

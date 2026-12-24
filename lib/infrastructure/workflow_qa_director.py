@@ -17,7 +17,7 @@ import json
 import re
 import sqlite3
 import uuid
-from itertools import islice
+from itertools import groupby, islice
 from filelock import FileLock, Timeout
 
 from lib.domain.workflow_qa_director import (
@@ -126,8 +126,9 @@ def _candidate_controls(config, offset, design=None, *, recipe=None, candidate=N
         controls["learning_goal"] = config["learning_goal"]
         if config.get("learning_goal_mix") is not None:
             from lib.contexts.workflows.domain.qa_learning_goal_routing import learning_goal_route
-            route = learning_goal_route(recipe, candidate["id"], reading_material_available=(
-                candidate.get("kind") == "document" and bool(candidate.get("teacher_evidence", "").strip())))
+            has_evidence = candidate.get("kind") == "document" and bool(candidate.get("teacher_evidence", "").strip())
+            route = learning_goal_route(recipe, candidate["id"], visual=bool(candidate.get("visual_source")),
+                reading_material_available=has_evidence)
             controls.update(learning_goal=route["learning_goal"], learning_goal_routing=route)
         controls["allowed_qa_types"] = list(learning_goal_types(config["learning_goal"]))
         if controls["learning_goal"] != config["learning_goal"]:
@@ -966,6 +967,8 @@ class WorkflowQADirector:
             text_limit = min(20_000, max(1000, 120_000 // len(guided)))
             data = {"candidates": [
                         {"id": unit["id"], "source_id": unit["source_id"], "kind": unit["kind"],
+                         **({"visual_source": True} if self.recipe.get("visual_sft_version") == 1
+                            and unit.get("images") else {}),
                          "teacher_evidence": (unit.get("text", "") if unit.get("source_context_pack")
                                               or self.recipe.get("qa_agent_memory_version") == 1
                                               else unit.get("text", "")[:text_limit]),
@@ -1232,6 +1235,10 @@ class WorkflowQADirector:
                             **self._dialogue_style_context_options(), **controls)
                         if candidate.get("learning_goal_routing") is not None:
                             contracts[candidate["id"]]["learning_goal_routing"] = deepcopy(candidate["learning_goal_routing"])
+                        if candidate.get("visual_source") and task["qa_type"] != "closed_book":
+                            contract = contracts[candidate["id"]]
+                            contract["visual_images"] = list(guided_by_id[candidate["id"]]["images"])
+                            contract["question"] = contract["question"].removeprefix("<image>").lstrip()
                         if context_selection is not None:
                             contracts[candidate["id"]]["dialogue_context_selection"] = context_selection
                         if (self.separated_questions(guided_by_id[candidate["id"]]) and task["qa_type"] == "closed_book"
@@ -1374,6 +1381,9 @@ class WorkflowQADirector:
                         "generation_failure_kind": "quality" if str(error) == "question_not_suitable" else "invalid_output"})
                     self.state["qa_director"]["feedback"][str(error)] = self.state["qa_director"]["feedback"].get(str(error), 0) + 1
                     continue
+            if unit.get("images") and self.recipe.get("visual_sft_version") == 1 and contract["qa_type"] == "closed_book":
+                # Explicit knowledge-only tasks keep their closed-book boundary.
+                unit = {k: v for k, v in unit.items() if k != "images"}
             result.append({**unit, "qa_contract": contract,
                            **({"question_routing": route} if (route := open_dialogue_question_route(self.recipe, unit)) else {}),
                            "family_id": _digest([unit["source_id"], contract["question"]]),
@@ -1567,6 +1577,7 @@ class WorkflowQADirector:
 
     def directed_generation(self, units, *, needs_sft, needs_multiturn):
         config = validate_qa_director(self.recipe.get("qa_director"))
+        visual = self.recipe.get("visual_sft_version") == 1
         if human := config.get("human_augmentation"):
             binding = self.recipe.get("node_models", {}).get("director", {}).get("generation", {})
             from lib.infrastructure.workflow_agent_experience import experience_system
@@ -1650,11 +1661,26 @@ class WorkflowQADirector:
                         batch = list(islice(iterator, config["batch_size"]))
                         if not batch:
                             break
-                        pending_batches.append(batch)
+                        # Keep the configured batch for text and repeated tasks
+                        # on one image. Never expose an unrelated page to a plan.
+                        if visual:
+                            pending_batches.extend(list(group) for _, group in
+                                groupby(batch, key=lambda item: item.get("images")))
+                            if len(pending_batches) > 1:
+                                guided_parts = sum(any(u["kind"] != "conversation" for u in part)
+                                                   for part in pending_batches)
+                                self.state["stages"]["director"]["batches_total"] += max(0, guided_parts - 1)
+                                for stage in stages:
+                                    self.state["stages"][stage]["batches_total"] += len(pending_batches) - 1
+                        else:
+                            pending_batches.append(batch)
                     batch = pending_batches.popleft()
                     self.check_cancel()
                     try:
-                        planned = self._director_batch_plan(batch, offset, config, local_history, published_history, stages)
+                        from lib.contexts.workflows.infrastructure.visual_requests import visual_scope
+                        images = batch[0].get("images") if visual else None
+                        with visual_scope(self, images) if images else nullcontext():
+                            planned = self._director_batch_plan(batch, offset, config, local_history, published_history, stages)
                     except DirectorBatchTooLarge:
                         midpoint = len(batch) // 2
                         first, second = batch[:midpoint], batch[midpoint:]

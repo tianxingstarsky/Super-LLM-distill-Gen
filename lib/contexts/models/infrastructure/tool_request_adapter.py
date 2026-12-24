@@ -1,4 +1,4 @@
-"""Complete-response tool protocol adapter; tool execution belongs to callers."""
+"""Tool decision transport and validation. Tool execution belongs to callers."""
 from __future__ import annotations
 import math
 from urllib.parse import urlsplit
@@ -11,7 +11,8 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
     def __init__(self, client):
         super().__init__(client, tool_transport)
 
-    def prepare_request(self, messages, tools, *, max_tokens, temperature, retries, tool_choice, strict=False):
+    def prepare_request(self, messages, tools, *, max_tokens, temperature, retries, tool_choice, strict=False,
+                        stream_requested=False):
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
             raise ValueError("max_tokens must be a positive integer")
         if type(retries) is not int or not 1 <= retries <= 10:
@@ -46,12 +47,25 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
         self._kwargs = self.runtime._request_kwargs(self.client, messages, tools, request_max, temperature, tool_choice=tool_choice)
         self._generation_control = reasoning_control_receipt(self.client.reasoning)
         self._names = {tool["function"]["name"] for tool in tools}
+        self.streaming = strict or (stream_requested and self.api_format == "chat"
+            and getattr(self.client, "stream_supported", None) is not False
+            and getattr(self.client, "buffered_structured_stream", False) is True)
         return reservation_usd
 
-    def request(self, *, on_stream=None):
+    def request(self, *, on_stream=None, check_cancel=None):
         if self._strict:
             from .strict_tool_stream import request_strict_tool_stream
-            return request_strict_tool_stream(self.client, self._kwargs, on_stream=on_stream)
+            return request_strict_tool_stream(self.client, self._kwargs, on_stream=on_stream, check_cancel=check_cancel)
+        if self.streaming:
+            from .strict_tool_stream import consume_chat_tool_stream
+            wire = {**self._kwargs, "stream": True, "stream_options": {"include_usage": True}}
+            response = self.runtime._request(self.client, wire)
+            # The ordinary SDK path negotiates parameter support only before
+            # generation. A refusal can yield a complete non-streamed reply.
+            self.streaming = wire.get("stream") is True
+            if self.streaming:
+                return consume_chat_tool_stream(response, on_stream=on_stream, check_cancel=check_cancel)
+            return response
         return self.runtime._request(self.client, self._kwargs)
 
     def response_usage(self, response):
@@ -68,10 +82,9 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
             raise ModelStreamError("model_stream_incomplete")
         result = self.runtime._assistant(response, self.client.api_format, self._names,
             **({"recover_arguments": True} if recover_arguments else {}))
-        if self._strict:
+        if self.streaming:
             # The SDK accumulator adds index/parsed_arguments bookkeeping.
-            # Keep that in strict_tool_response diagnostics, but replay only
-            # protocol fields; argument bytes and native reasoning are unchanged.
+            # Replay only protocol fields, retaining the exact argument bytes.
             result["tool_calls"] = [{"id": call["id"], "type": call["type"], "function": {
                 "name": call["function"]["name"], "arguments": call["function"]["arguments"]}}
                 for call in result["tool_calls"]]
@@ -89,7 +102,8 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
             details["strict_tool_protocol_version"] = 1
         api, get = self.client.api_format, self.runtime._get
         choices = get(response, "choices", []) or []
-        incomplete = (api == "chat" and choices and get(choices[0], "finish_reason") == "length"
+        incomplete = (get(response, "stream_incomplete")
+                      or api == "chat" and choices and get(choices[0], "finish_reason") == "length"
                       or api == "responses" and get(response, "status") == "incomplete"
                       or api == "anthropic" and get(response, "stop_reason") == "max_tokens")
         if incomplete:

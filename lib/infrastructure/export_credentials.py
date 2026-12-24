@@ -65,6 +65,11 @@ class ExportCredentialGuard:
                 raise ValueError("export_contains_configured_credential")
             tail = value[-self._overlap:] if self._overlap else b""
 
+    def check_bytes(self, payload: bytes):
+        """Inspect the same verified bytes that will be shown, without reopening a path."""
+        if any(secret in payload for secret in self._bytes):
+            raise ValueError("export_contains_configured_credential")
+
     def check_file(self, path):
         if not self._values:
             return
@@ -83,6 +88,6 @@ class ExportCredentialGuard:
     def check_folder(self, folder):
         if not self._values:
             return
-        for path in Path(folder).iterdir():
-            if path.is_file():
-                self.check_file(path)
+        from lib.infrastructure.workflow_store import artifact_files
+        for _, path in artifact_files(folder):
+            self.check_file(path)

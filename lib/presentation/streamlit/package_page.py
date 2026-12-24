@@ -8,11 +8,13 @@ from typing import Any
 import streamlit as st
 
 from lib.contexts.datasets.api import DatasetApplication
+from lib.contexts.workflows.contracts import valid_visual_reference
 from lib.domain.workflow_delivery import has_deliverable_results, delivery_manifest_matches
 from lib.domain.workflow_targets import TARGETS
 from lib.domain.dataset_assets import DIRECT_DOWNLOAD_LIMIT_BYTES
 from lib.presentation.file_sizes import format_file_size as _size
 from lib.presentation.streamlit.sample_preview import render_sample_preview
+from lib.presentation.streamlit.workflow_images import render_published_images
 from lib.presentation.streamlit.package_style import PACKAGE_STYLE
 from lib.presentation.streamlit.shared import format_task_time, page_header
 from lib.presentation.streamlit.selection_labels import unique_choice_labels
@@ -100,8 +102,13 @@ def _file_description(name: str) -> str:
 
 def _file_preview(files: list[dict]) -> str:
     rows = []
+    image_count = image_bytes = 0
     for row in files:
         name = str(row.get("name", "未知文件"))
+        if valid_visual_reference(name):
+            image_count += 1
+            image_bytes += int(row.get("bytes", 0))
+            continue
         suffix = name.rsplit(".", 1)[-1].upper() if "." in name else "FILE"
         digest = str(row.get("sha256", ""))
         rows.append(
@@ -111,6 +118,12 @@ def _file_preview(files: list[dict]) -> str:
             '<span>' + _safe(_file_description(name)) + '</span>'
             '<span>' + _safe(_size(int(row.get("bytes", 0)))) + '</span>'
             '<code title="' + _safe(digest) + '">' + _safe(digest[:12] + "…" if digest else "—") + '</code></div>'
+        )
+    if image_count:
+        rows.append(
+            '<div class="df-pack-file-row"><span class="df-pack-filename"><b>IMG</b>'
+            f'<strong>images/ × {image_count:,}</strong></span><span>问答配图</span>'
+            f'<span>{_safe(_size(image_bytes))}</span><code>manifest.json</code></div>'
         )
     rows.append(
         '<div class="df-pack-file-row"><span class="df-pack-filename"><b>JSON</b>'
@@ -285,6 +298,7 @@ def _render_quality(quality: dict, manifest: dict) -> None:
         total = int(summary.get("total", eligible))
         reasons = summary.get("reasons", {})
         reason_labels = {"package_ai_review_rejected": "AI 打包评审未通过",
+                         "visual_training_target_unsupported": "此训练格式不支持配图，请使用 SFT 或多轮问答",
                          "native_answer_missing_after_retry": "模型重试后仍未返回答案，已隔离该样本",
                          "invalid_multiturn_user_action": "用户发言或结束信号结构无效，已隔离该样本",
                          "invalid_multiturn_stop": "结束信号缺少有效理由或混入用户消息，已隔离该样本",
@@ -358,6 +372,7 @@ def _render_previews(application: DatasetApplication, run_id: str, state: dict, 
     st.caption(f"{choice[1]} · 展示 {len(rows)} 条，完整记录请下载 ZIP。")
     for index, row in enumerate(rows, start=1):
         st.html('<div class="df-pack-preview-index">样本 ' + str(index) + '</div>')
+        render_published_images(st, application, run_id, choice[0], row)
         render_sample_preview(choice[0], row, key=f"package-messages:{run_id}:{choice[0]}:{index}",
                               wrapper_class="df-package-sample")
 
@@ -406,9 +421,10 @@ def _render_format_cards(inventory: dict) -> None:
     names = [str(row["name"]) for row in inventory["files"]]
     native = sum(name.endswith(".jsonl") and not name.startswith("trl_") for name in names)
     trainer = sum(name.startswith("trl_") and name.endswith(".jsonl") for name in names)
-    evidence = len(names) - native - trainer + 1  # manifest.json is generated into the ZIP.
+    images = sum(map(valid_visual_reference, names))
+    evidence = len(names) - native - trainer - images + 1  # manifest.json is generated into the ZIP.
     cards = (
-        ("ZIP", "完整交付包", "训练文件、质量证据和来源清单", "推荐", "zip"),
+        ("ZIP", "完整交付包", "训练文件、配图、质量证据和来源清单" if images else "训练文件、质量证据和来源清单", "推荐", "zip"),
         ("{}" , "原生 JSONL", f"{native} 个实际文件", "已包含" if native else "无文件", "jsonl"),
         ("TRL", "训练器辅助格式", f"{trainer} 个实际文件", "已包含" if trainer else "无文件", "trl"),
         ("✓", "质量与来源证据", f"{evidence} 个文件（含清单）", "已包含", "proof"),
@@ -449,6 +465,9 @@ def _render_grade_export(application, run_id, quality, manifest):
             saved = None
         st.caption("Excludes only B. Ungraded rows and original files are preserved." if en else
                    "仅排除 B 级，保留未分级样本，原文件不变。")
+        if any(map(valid_visual_reference, manifest.get("sha256", {}))):
+            st.caption("The ZIP includes the images referenced by the retained rows." if en else
+                       "ZIP 随附保留样本引用的配图。")
         if not saved and st.button("Export without grade B" if en else "导出不含 B 级的训练包",
                                    key=f"exclude-b:{run_id}", icon=":material/filter_alt:", width="stretch"):
             st.session_state.pop(key, None)
@@ -601,6 +620,15 @@ def render_package_page(application: DatasetApplication) -> None:
                 st.caption("ZIP 尚未生成；下方按钮会重新校验所有文件与打包内容。")
         with st.container(border=True):
             st.html(_heading("◈", "操作", "下载前生成并核对完整压缩包"))
+            images = sum(map(valid_visual_reference, manifest.get("sha256", {})))
+            en = st.session_state.get("ui_language") == "en"
+            if images:
+                st.caption(f"The full ZIP includes {images:,} {'image' if images == 1 else 'images'}. Keep images/ beside the JSONL files "
+                           "after extraction. JSONL alone only stores image paths." if en else
+                           f"完整 ZIP 含 {images:,} 张配图。JSONL 只记录图片路径，解压后请将 images/ 与 JSONL 放在同一目录。")
+            elif any(manifest.get("counts", {}).get(target) for target in ("sft", "multiturn")):
+                st.caption("This package contains text-only Q&A. No image files are included." if en else
+                           "本包为纯文字问答，不含配图。")
             if package is not None:
                 st.caption("数据包已保存到本地，刷新页面后仍可使用。")
                 st.code(package["path"], language=None)

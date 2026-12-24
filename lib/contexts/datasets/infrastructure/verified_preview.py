@@ -5,20 +5,19 @@ from pathlib import Path
 import hashlib
 import time
 
+from lib.infrastructure.workflow_store import artifact_files
+
 LEASE_SECONDS = 30
 
 
 def inventory_identity(run: Path) -> tuple:
     items = []
-    for path in sorted((run / "artifacts").iterdir()):
-        if path.is_symlink():
-            raise ValueError("artifact_integrity_error")
-        if path.is_file():
-            stat = path.stat()
-            items.append((path.name, stat.st_mtime_ns, stat.st_ctime_ns,
-                          stat.st_size, stat.st_ino,
-                          hashlib.sha256(path.read_bytes()).hexdigest()
-                          if path.name == "manifest.json" else None))
+    for name, path in sorted(artifact_files(run / "artifacts")):
+        stat = path.stat()
+        items.append((name, stat.st_mtime_ns, stat.st_ctime_ns,
+                      stat.st_size, stat.st_ino,
+                      hashlib.sha256(path.read_bytes()).hexdigest()
+                      if name == "manifest.json" else None))
     return tuple(items)
 
 

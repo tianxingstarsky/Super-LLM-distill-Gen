@@ -6,6 +6,7 @@ from lib.domain.workflow_package_review import validate_package_review, package_
 
 
 MAX_NODE_PROMPT_CHARS = 32_768
+IMAGE_TRANSCRIPTION_VERSION = "1.0.1"
 # The exact version 9 catalog remains separate from later additions so that
 # older immutable recipe snapshots can still be validated without migration.
 LEGACY_NODE_PROMPT_IDS = {
@@ -64,6 +65,8 @@ def builtin_node_prompt(prompt_id: str, *, conversation_reasoning_version=None) 
     """Return editable text, with JSON braces already rendered exactly once."""
     if not any(prompt_id in ids for ids in NODE_PROMPT_IDS.values()):
         raise ValueError("invalid_node_prompt_id")
+    if prompt_id == "workflow.document_vision":
+        return render(get(prompt_id, version=IMAGE_TRANSCRIPTION_VERSION))
     if prompt_id == "workflow.conversation_reasoning" and conversation_reasoning_version is not None:
         return render(get(prompt_id, version={1: "1.1.0", 2: "2.0.0", 3: "2.1.0"}[conversation_reasoning_version]))
     if prompt_id == "workflow.conversation_reasoning_hints" and conversation_reasoning_version is not None:
@@ -302,6 +305,9 @@ def snapshot_node_prompts(value: dict | None, *, recipe_version: int = 11, learn
             type(claim_repair_feedback_version) is not int or claim_repair_feedback_version != 1):
         raise ValueError("invalid_claim_repair_feedback_version")
     def default_body(prompt_id):
+        if prompt_id == "workflow.document_vision":
+            # Docling and existing catalogs retain their region/review protocol.
+            return render(get(prompt_id, version="1.3.0"))
         if prompt_id == "workflow.cot_native_joint":
             return render(get(prompt_id, version="1.7.0" if native_context_contract_version == 1 else "1.6.0"))
         if prompt_id == "workflow.qa_director":

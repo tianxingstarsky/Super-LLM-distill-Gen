@@ -122,6 +122,7 @@ REASON_LABELS = {
     "native_answer_missing_after_retry": "模型重试后仍未返回答案，已隔离该样本",
     "reasoning_trim_failed_after_repair": "修订后推理修剪仍未通过",
     "package_ai_review_rejected": "AI 打包评审未通过",
+    "visual_training_target_unsupported": "此训练格式不支持配图，请使用 SFT 或多轮问答",
     "duplicate_qa_contract": "问题与可见条件重复",
     "duplicate_qa_contract_in_batch": "同批问答任务重复",
     "released_qa_contract_duplicate": "与历史合格问答重复",

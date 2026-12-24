@@ -1,5 +1,7 @@
 # 模型配置与请求适配
 
+本地 Chat 端点首次发起流式结构化请求时，客户端查询一次本机 `/v1/status`。只有 Strata 明确声明等待全文、仅按提示校验且未启用约束解码时，才把单个 JSON 对象的解析移到 SSE 接收完成之后。这样推理与正文能在生成中显示。保留原始分片，解析仅接受单个对象和已知的文本包装，不执行正文里的工具标签。网络中断、截断和业务字段错误仍按原有流程处理。
+
 严格 Chat 工具请求中，单项提交沿用 `required`。调用方能够处理所有候选工具时可用内部选项 `required_any`，适配器在校验工具集合后以标准 `tool_choice=required` 发包。可用 `tests/test_strict_authored_submission.py` 检查实际发包与重复工具名拒绝行为。
 
 文本、流式及工具请求在实际参数映射后，将 canonical 思考档位与供应商实际选择保存到可信 `response_details.generation_control`。收据只说明这次请求的配置；正文 JSON 同名字段不能覆盖它，工具或评审请求也不自动成为样本标签。未选 canonical 协议的旧请求不增加字段。
@@ -13,6 +15,8 @@
 `provider_failures.py` 用 OpenAI/Anthropic SDK 与 HTTPX 的真实异常类型识别传输失败，并统一读取响应头。重试边界遵循上游 `x-should-retry: false`，优先读取毫秒等待信息，再读取 Retry-After 秒数／日期；显式允许重试不覆盖额度、认证和质量校验等终止条件。SDK 内部重试仍关闭，次数、取消、共享冷却和结算仍由现有请求用例负责。验证见 `test_model_request_reliability.py`、`test_model_stream_transport_recovery.py`。
 
 `strict_tool_stream.py` 为显式严格 Chat 工具提交提供真实流式传输，使用 OpenAI SDK 累积完整响应。官方 DeepSeek 请求局部切换 beta 地址，不改变共享客户端或关闭思考。工具参数、原生推理与使用量完整保留；缺结束标记、截断和无效参数不作为完整候选，不降级为正文 JSON。验证见 `tests/test_strict_authored_submission.py`。
+
+确认本机 Strata 缓冲结构化响应后，使用观察器的普通 Chat 工具回合也通过 `consume_chat_tool_stream` 合并原生 SSE。普通请求保留原端点、工具定义和参数协商，按索引聚合每次工具调用。推理、正文和参数在收到分片时立即通知，结束后读取单独的用量分片。明确拒绝流式时使用实际回退响应的交付方式。验证见 `tests/test_model_tool_calls.py`。
 
 工具通道 `recover_arguments=True` 仅恢复完整 Chat 响应：损坏 JSON 留在 `tool_argument_errors`，回放参数包装为不可执行的错误对象，调用方返回 tool 诊断。同一次响应只计费一次；不补参数语义、不删推理。默认仍严格拒绝，Responses/Anthropic 签名不改写。工具的 length 终止映射到 `ModelOutputLimitError`，不当断线重试。
 

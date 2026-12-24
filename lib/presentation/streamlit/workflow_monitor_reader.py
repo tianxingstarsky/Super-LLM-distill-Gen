@@ -33,7 +33,7 @@ def request_channels(application, run_id, request, cache):
     key = (run_id, rid)
     parts = cache.setdefault(key, dict(text="", reasoning="", offset=0))
     stamp = (request["updated_at"], request["status"])
-    if parts.get("capped") or (parts.get("stamp") == stamp and parts.get("ready")):
+    if parts.get("stamp") == stamp and parts.get("ready"):
         return {**parts["view"], "status": request["status"], "updated_at": request["updated_at"]}
     try:
         for _ in range(4):
@@ -42,11 +42,10 @@ def request_channels(application, run_id, request, cache):
                 return request
             for event in page["events"]:
                 field = event["channel"]
-                if field in {"text", "reasoning"}:
-                    parts[field] += event["text"]
-            if max(len(parts["text"]), len(parts["reasoning"])) >= limit:
-                parts["capped"] = True
-            if page["done"] or parts.get("capped") or page["next_offset"] == parts["offset"]:
+                if field in {"text", "reasoning"} and len(parts[field]) < limit:
+                    # One long thought must not prevent a later answer from arriving.
+                    parts[field] += event["text"][:limit - len(parts[field])]
+            if page["done"] or page["next_offset"] == parts["offset"]:
                 parts["offset"] = page["next_offset"]
                 break
             parts["offset"] = page["next_offset"]
@@ -58,7 +57,13 @@ def request_channels(application, run_id, request, cache):
         for channel in ("text", "reasoning"):
             size = channel + "_chars"
             view[size] = max(request[size], len(parts[channel]))
-            view[channel + "_truncated"] = view[size] > len(raw[channel])
+            if len(parts[channel]) < request[size] and not request[channel + "_truncated"] and request[channel]:
+                # The current slot can have a complete answer before its older thought
+                # has finished replaying. It has already passed the public-field filter.
+                view[channel] = request[channel]
+                view[channel + "_truncated"] = False
+            else:
+                view[channel + "_truncated"] = view[size] > len(raw[channel])
         view["truncated"] = view["text_truncated"] or view["reasoning_truncated"] or page["truncated"]
         parts.update(stamp=stamp, view=view, ready=page["done"])
         return view

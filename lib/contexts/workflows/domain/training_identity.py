@@ -26,4 +26,7 @@ def actual_qa_input_messages(row, target=None):
 
 def actual_qa_input_identity(row, target=None):
     messages = actual_qa_input_messages(row, target)
-    return hashlib.sha256(canonical(messages).encode("utf-8")).hexdigest() if messages is not None else None
+    if messages is None:
+        return None
+    visible = {"messages": messages, "images": row["images"]} if row.get("images") else messages
+    return hashlib.sha256(canonical(visible).encode("utf-8")).hexdigest()

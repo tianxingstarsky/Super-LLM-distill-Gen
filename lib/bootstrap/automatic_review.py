@@ -25,7 +25,8 @@ def repair_branch(runtime):
     """Build explicit rework; execution authenticates all selected parent versions."""
     from lib.contexts.review.api import ExecuteRepairBranch
     from lib.contexts.review.infrastructure.automatic_adapter import AuthenticatedRepairAdapter
-    return ExecuteRepairBranch(AuthenticatedRepairAdapter(runtime), runtime.recipe)
+    from lib.contexts.workflows.infrastructure.visual_sources import copy_visual_repair_sources
+    return ExecuteRepairBranch(AuthenticatedRepairAdapter(runtime, copy_images=copy_visual_repair_sources), runtime.recipe)
 
 
 def claim_windows(runtime, **options):

@@ -504,3 +504,182 @@ def test_cancellation_before_admission_is_propagated_without_network():
         assert client.usage["calls"] == 0
     finally:
         client.client.close()
+
+
+def _tool_chunk(delta=None, finish=None):
+    value = {"id": "chat-local", "object": "chat.completion.chunk", "created": 1, "model": "writer"}
+    if delta is None:
+        value.update(choices=[], usage={"prompt_tokens": 17, "completion_tokens": 8, "total_tokens": 25})
+    else:
+        value["choices"] = [{"index": 0, "delta": delta, "finish_reason": finish}]
+    return ("data: " + json.dumps(value, ensure_ascii=False) + "\n\n").encode()
+
+
+def _tool_delta(arguments, *, start=False, index=0):
+    function = {"arguments": arguments}
+    call = {"index": index, "function": function}
+    if start:
+        function.update(name="source_read")
+        call.update(id=f"call-{index + 1}", type="function")
+    return _tool_chunk({"tool_calls": [call]})
+
+
+def test_buffered_structured_chat_streams_native_tools_and_final_text_once():
+    events, wire = [], []
+
+    class LiveBody(httpx.SyncByteStream):
+        def __iter__(self):
+            yield _tool_chunk({"role": "assistant", "content": ""})
+            yield _tool_chunk({"reasoning_content": "确认"})
+            # The next provider chunk does not exist yet.
+            assert events[-1]["text"] == "确认" and events[-1]["channel"] == "reasoning"
+            yield _tool_chunk({"reasoning_content": "来源"})
+            if len(wire) == 1:
+                yield _tool_delta("", start=True)
+                yield _tool_delta('{"start":')
+                assert events[-1]["tool_arguments"] and events[-1]["text"] == '{"start":'
+                yield _tool_delta("1}")
+                yield _tool_delta('{"start":2}', start=True, index=1)
+                yield _tool_chunk({}, "tool_calls")
+            else:
+                yield _tool_chunk({"content": "已经"})
+                assert events[-1]["text"] == "已经"
+                yield _tool_chunk({"content": "确认"}, "stop")
+            yield _tool_chunk()
+            yield b"data: [DONE]\n\n"
+
+    def handle(request):
+        wire.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=LiveBody())
+
+    client = sdk_client("chat", handle)
+    client.buffered_structured_stream = True
+    details = {}
+    try:
+        first = client.tool_turn(MESSAGES, TOOLS, response_details=details, on_stream=events.append)
+        assert first["reasoning_content"] == details["reasoning_content"] == "确认来源"
+        assert "strict_tool_response" not in details
+        assert first["tool_calls"] == [{"id": f"call-{n}", "type": "function", "function": {
+            "name": "source_read", "arguments": '{"start":' + str(n) + "}"}} for n in (1, 2)]
+        assert "".join(e["text"] for e in events if e.get("tool_arguments")) == '{"start":1}{"start":2}'
+        assert events[-1]["tool_calls"] == 2
+        history = [*MESSAGES, first, *[{"role": "tool", "tool_call_id": call["id"], "content": "ok"}
+                                       for call in first["tool_calls"]]]
+        answer = client.tool_turn(history, [], tool_choice="none", on_stream=events.append)
+        assert answer["content"] == "已经确认" and answer["tool_calls"] == []
+        assert wire[0]["tools"] == TOOLS and wire[0]["tool_choice"] == "auto"
+        assert "tools" not in wire[1] and "tool_choice" not in wire[1]
+        assert all(body["stream"] and body["stream_options"]["include_usage"] for body in wire)
+        assert "".join(e["text"] for e in events if e.get("channel") == "reasoning") == "确认来源" * 2
+        assert "".join(e["text"] for e in events if e.get("channel") == "text"
+                       and not e.get("tool_arguments")) == "已经确认"
+        assert all(e.get("delivery") == "stream" for e in events if e["type"] in {"delta", "response_completed"})
+        assert len([e for e in events if e["type"] == "response_completed"]) == 2
+        assert client.usage == {"calls": 2, "prompt_tokens": 34, "completion_tokens": 16}
+    finally:
+        client.client.close()
+
+
+@pytest.mark.parametrize("finish,argument,code", [
+    ("length", '{"start":', "model_stream_incomplete"),
+    (None, '{"start":1}', "model_stream_incomplete"),
+    ("stop", '{"start":1}', "model_stream_incomplete"),
+    ("tool_calls", '{"start":', "invalid_model_tool_arguments"),
+])
+def test_native_tool_failures_preserve_usage_without_replay_or_repurchase(finish, argument, code):
+    events, requests, details = [], [], {}
+    def handle(request):
+        requests.append(request)
+        return _helpers.sse_response(_tool_chunk({"role": "assistant"}) +
+            _tool_chunk({"reasoning_content": THOUGHT}) + _tool_delta(argument, start=True)
+            + _tool_chunk({}, finish) + _tool_chunk() + b"data: [DONE]\n\n")
+    client = sdk_client("chat", handle)
+    client.buffered_structured_stream = True
+    try:
+        with pytest.raises(ValueError, match=code):
+            client.tool_turn(MESSAGES, TOOLS, response_details=details, on_stream=events.append, retries=3)
+        assert len(requests) == 1 and client.usage == {"calls": 1, "prompt_tokens": 17, "completion_tokens": 8}
+        assert details["incomplete_response"]["details"]["reasoning_content"] == THOUGHT
+        assert [e["text"] for e in events if e.get("channel") == "reasoning"] == [THOUGHT]
+        assert not any(e["type"] == "response_completed" for e in events)
+        assert events[-1] == {"type": "response_incomplete", "delivery": "stream"}
+    finally:
+        client.client.close()
+
+
+def test_buffered_structured_chat_without_observer_stays_nonstreamed():
+    requests = []
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=reply("chat"))
+    client = sdk_client("chat", handle)
+    client.buffered_structured_stream = True
+    try:
+        assert client.tool_turn(MESSAGES, TOOLS)["tool_calls"]
+        assert len(requests) == 1 and not requests[0].get("stream")
+    finally:
+        client.client.close()
+
+
+@pytest.mark.parametrize("failure", ["observer", "cancel", "disconnected"])
+def test_native_tool_stream_interruptions_close_transport_without_retry(failure):
+    from lib.contexts.models.domain.request_errors import ModelStreamError
+    events, requests, closed = [], [], []
+
+    class Interrupted(Exception):
+        pass
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            yield _tool_chunk({"role": "assistant"})
+            yield _tool_chunk({"reasoning_content": THOUGHT})
+            raise httpx.ReadError("interrupted stream")
+
+        def close(self):
+            closed.append(True)
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+
+    def observe(event):
+        events.append(event)
+        if failure == "observer" and event["type"] == "delta":
+            raise Interrupted
+
+    def check_cancel():
+        if failure == "cancel" and any(event["type"] == "delta" for event in events):
+            raise Interrupted
+
+    client = sdk_client("chat", handle)
+    client.buffered_structured_stream = True
+    client.cancel_check = check_cancel
+    try:
+        with pytest.raises(ModelStreamError if failure == "disconnected" else Interrupted):
+            client.tool_turn(MESSAGES, TOOLS, retries=3, on_stream=observe)
+        assert closed and len(requests) == 1
+        assert not any(event["type"] == "response_completed" for event in events)
+    finally:
+        client.client.close()
+
+
+def test_explicit_tool_stream_refusal_falls_back_before_generation():
+    events, wire = [], []
+    def handle(request):
+        body = json.loads(request.content)
+        wire.append(body)
+        if body.get("stream"):
+            return httpx.Response(400, json={"error": {"message": "stream is not supported"}})
+        return httpx.Response(200, json=reply("chat", calls=False))
+
+    client = sdk_client("chat", handle)
+    client.buffered_structured_stream = True
+    try:
+        answer = client.tool_turn(MESSAGES, TOOLS, on_stream=events.append)
+        assert answer["content"] == ANSWER
+        assert len(wire) == 2 and wire[0]["stream"] and "stream" not in wire[1]
+        assert "stream_options" not in wire[1] and wire[1]["tools"] == TOOLS
+        assert [event["text"] for event in events if event["type"] == "delta"] == [THOUGHT, ANSWER]
+        assert events[-1]["delivery"] == "complete_response" and client.usage["calls"] == 1
+    finally:
+        client.client.close()
