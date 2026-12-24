@@ -101,10 +101,10 @@ class WorkflowRunApplication:
         return self._driver.state(run_id)
 
     def conversation(self, run_id: str, *, limit: int = 40, before: str | None = None,
-                     item_id: str | None = None) -> dict:
-        """Page through actual workflow activity without invoking a model."""
+                     item_id: str | None = None, overview: bool = False) -> dict:
+        """Read the activity timeline or the ordered conversation in a candidate."""
         return self._driver.conversation(run_id, limit=min(max(1, int(limit)), 80),
-                                         before=before, item_id=item_id)
+                                         before=before, item_id=item_id, overview=overview)
 
     def discussion(self, run_id: str, *, limit: int = 80) -> list[dict]:
         return self._driver.discussion(run_id, limit=limit)

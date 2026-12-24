@@ -88,7 +88,7 @@ def _channels(message, details=None):
 
 
 def _order(item):
-    return item["at"], item["id"]
+    return item["at"], item.get("order_key", item["id"])
 
 
 def _signature(path, *, folder=False):
@@ -209,7 +209,8 @@ def _tool_item(key, at, stage, assistant, calls):
 class _Archive:
     """Join by checkpoint or tool-call identity, never by the proximity of concurrent calls."""
 
-    def __init__(self):
+    def __init__(self, overview=False):
+        self.overview = overview
         self.items = {}
         self.tools = {}
         self.replies = {}
@@ -233,10 +234,13 @@ class _Archive:
         for record in (draft, row):
             if record.get("messages"):
                 self.candidates[digest(record["messages"])] = record.get("id")
-        self.dialogue(draft, at, target)
-        if draft is not row:
-            self._revision(draft, row, at, target, unit)
         review = row.get("review_repair") or row.get("package_review")
+        if self.overview and target == "multiturn" and row.get("messages"):
+            self._overview_dialogue(row, draft, at, unit, reviewed=isinstance(review, dict))
+        else:
+            self.dialogue(draft, at, target)
+            if draft is not row:
+                self._revision(draft, row, at, target, unit)
         if not isinstance(review, dict):
             return
         observation = row.get("review_observation") or {}
@@ -258,6 +262,28 @@ class _Archive:
         for attempt in (row.get("guided_review") or {}).get("attempts", []):
             self.exchange(attempt.get("observation", {}), digest(attempt.get("payload", {}).get("messages")))
         self.exchange(observation, final=key if verdict else None)
+
+    def _overview_dialogue(self, row, draft, at, unit, *, reviewed):
+        """Keep the reused SFT opening and the edits in their saved dialogue order."""
+        original = draft.get("messages") or []
+        # A whole JSONL batch can share one timestamp. Page each dialogue next to
+        # its verdict so a wall of verdicts cannot push all questions off the page.
+        group = f"verdict-multiturn-{unit}" if reviewed else f"dialogue-multiturn-{unit}"
+        turn = 0
+        for index, message in enumerate(row["messages"]):
+            role = message.get("role")
+            if role == "user":
+                turn += 1
+            elif role != "assistant" or message.get("tool_calls") or not turn:
+                continue
+            key = f"dialogue-multiturn-{unit}-{index:06d}"
+            old = original[index] if index < len(original) else {}
+            changed = role == "assistant" and draft is not row and any(
+                old.get(field) != message.get(field) for field in ("content", "reasoning_content"))
+            self.items[key] = _item(key, at, role, "样本用户" if role == "user" else "回答者",
+                                    "multiturn", _string(message.get("content")), unit=unit,
+                                    turn_index=turn, revision=changed, order_key=f"{group}/{index:06d}",
+                                    **(_channels(message) if role == "assistant" else {}))
 
     def _revision(self, draft, row, at, target, unit):
         """A repaired answer may have a new ID but reuse the original call receipt."""
@@ -450,9 +476,9 @@ def _bound(item, full=False):
 
 
 @lru_cache(maxsize=6)
-def _archive(directories, fallback, end, limit, item_id):
+def _archive(directories, fallback, end, limit, item_id, overview):
     """Keep a bounded window of projected messages between one-second polls."""
-    archive = _Archive()
+    archive = _Archive(overview)
     for path, identity in fallback:
         at = _iso(identity[-1] / 1e9)
         # Older imported runs can have rows but no per-request checkpoint tree.
@@ -474,8 +500,8 @@ def _archive(directories, fallback, end, limit, item_id):
         for i, (modified, path) in enumerate(catalog):
             if item_id == f"{path.parent.name}-{path.stem}":
                 break
-            if item_id.startswith(("verdict-", "candidate-", "0-")):
-                probe = _Archive()
+            if item_id.startswith(("verdict-", "candidate-", "dialogue-", "0-")):
+                probe = _Archive(overview)
                 probe.checkpoint(path, _iso(modified))
                 if item_id in probe.items:
                     break
@@ -495,7 +521,7 @@ def _archive(directories, fallback, end, limit, item_id):
             if not item_id or key == item_id}
 
 
-def _saved(run, end, limit, item_id):
+def _saved(run, end, limit, item_id, overview):
     if item_id and item_id.startswith(("event-", "stream-", "task")):
         return {}
     base = run / "checkpoints"
@@ -512,7 +538,7 @@ def _saved(run, end, limit, item_id):
             path = results / f"{stage}.jsonl"
             if stage != "cpt" and stage not in stages and (info := _signature(path)):
                 fallback.append((path, info))
-    return dict(_archive(tuple(directories), tuple(fallback), end, limit, item_id))
+    return dict(_archive(tuple(directories), tuple(fallback), end, limit, item_id, overview))
 
 
 def _streams(run, items, active, attempt, item_id):
@@ -562,23 +588,29 @@ def _streams(run, items, active, attempt, item_id):
             text_chars=row["text_chars"], reasoning_chars=row["reasoning_chars"], stream_id=row["id"])
 
 
-def read_run_conversation(run: Path, *, limit=40, before=None, active=False, item_id=None) -> dict:
+def read_run_conversation(run: Path, *, limit=40, before=None, active=False, item_id=None, overview=False) -> dict:
     """Return oldest-to-newest turns in a reverse page. Cursors never address files."""
     run = Path(run)
     if not _signature(run, folder=True) or not _signature(run / "state.json"):
         raise ValueError("control_run_not_found")
     end = ("~", "") if not before else (before.partition("|")[0], before.partition("|")[2])
     limit = min(max(1, int(limit)), 80)
-    state = _read(run / "state.json")
-    items = _saved(run, end, limit, item_id)
-    signatures = _signature(run / "events.jsonl"), _signature(run / "lead-learning", folder=True)
-    for event in _events(run, signatures, end, limit, item_id):
-        items[event["id"]] = event
-    goal = (state.get("production_lead") or {}).get("goal") or {}
-    task = _string(goal.get("objective")) or _string(_read(run / "recipe.json").get("brief"))
-    if task:
-        items["task"] = _item("task", state.get("created_at", ""), "task", "任务目标", "", task)
-    _streams(run, items, active, state.get("attempt", 0), item_id)
+    if item_id and item_id.startswith("dialogue-"):
+        overview = True
+    items = _saved(run, end, limit, item_id, overview)
+    if overview:
+        items = {key: item for key, item in items.items() if item.get("unit_id") and
+                 (item["kind"] in ("user", "assistant", "verdict") or item.get("revision"))}
+    else:
+        state = _read(run / "state.json")
+        signatures = _signature(run / "events.jsonl"), _signature(run / "lead-learning", folder=True)
+        for event in _events(run, signatures, end, limit, item_id):
+            items[event["id"]] = event
+        goal = (state.get("production_lead") or {}).get("goal") or {}
+        task = _string(goal.get("objective")) or _string(_read(run / "recipe.json").get("brief"))
+        if task:
+            items["task"] = _item("task", state.get("created_at", ""), "task", "任务目标", "", task)
+        _streams(run, items, active, state.get("attempt", 0), item_id)
     rows = sorted((item for key, item in items.items() if not item.get("superseded")
                    and (not item_id or key == item_id) and _order(item) < end), key=_order)
     more = len(rows) > limit

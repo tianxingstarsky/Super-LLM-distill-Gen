@@ -72,8 +72,11 @@ def read_pane(application, state, pane, action, item_id=None):
     readers = state.setdefault("readers", {})
     cursor = readers.setdefault(run_id, {"stack": []})
     if action == "message":
-        offered = (pane.get("sample") or {}).get("ids", {})
-        if not item_id or item_id not in (*offered.values(), *cursor.get("ids", ())):
+        sample = pane.get("sample") or {}
+        offered = set(sample.get("ids", {}).values())
+        for turn in sample.get("turns", ()):
+            offered.update(turn["ids"].values())
+        if not item_id or item_id not in offered and item_id not in cursor.get("ids", ()):
             return None
         return {"item": detail(application, run_id, item_id)}
     stack = cursor["stack"].copy()

@@ -1,6 +1,7 @@
 # 工作流用例
 
 工作台从 `runs.py` 的 `conversation` 读取工作记录，通过 `discussion`、`advise` 查看与追加任务讨论。
+阵列传入 `overview=True` 读取稿件中的有序问答和评审。默认模式仍按时间展示工作过程。
 `production_lead.py` 负责绑定本轮适用留言与评审回复。消息不会作为新一轮样本用户输入。
 
 ### 按片段定稿

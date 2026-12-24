@@ -2,6 +2,9 @@
 article{container-type:inline-size}
 .buffer{scrollbar-color:#94aac6 #f5f8fc;overflow-anchor:none}
 .readout{padding-block:11px 17px}
+.line[data-turn] b{white-space:nowrap}
+.line[data-turn]:not(:first-child),.line.stream:not(:first-child):not(.stream+.stream){
+  border-top:1px solid #dfe7f2;padding-top:10px;margin-top:3px}
 .line .expand,.line .cut{grid-column:2}
 .readout .expand,.readout .marker button,.timeline{color:var(--blue);font-size:12px}
 .readout .expand{width:fit-content;min-height:22px;padding:1px 3px}

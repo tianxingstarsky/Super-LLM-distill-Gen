@@ -208,13 +208,33 @@ def _question(application, run_id, turn):
     return text[:_CARD_PREVIEW]
 
 
+def _preview_field(preview, key, source, field, value=None):
+    text = source.get(field, "")
+    preview[key] = text[:_CARD_PREVIEW] if value is None else value
+    clipped = field in source["truncated_fields"] or preview[key] != text
+    if source["id"] and (text or clipped):
+        preview["ids"][key] = source["id"]
+    if clipped:
+        preview["truncated_fields"].append(key)
+        preview["truncated"] = True
+
+
+def _turn_preview(application, run_id, user, author):
+    turn = dict(ids={}, truncated=False, truncated_fields=[], revised=bool(author.get("revision")))
+    _preview_field(turn, "question", user, "question" if user.get("revision") else "text",
+                   _question(application, run_id, user))
+    _preview_field(turn, "answer", author, "text")
+    _preview_field(turn, "reasoning", author, "reasoning")
+    return turn
+
+
 def summary(application, run_id) -> dict:
-    """Use one candidate and target, excluding unattached streams and other reviewers."""
+    """Keep each saved turn together and attach the verdict once to its own candidate."""
     preview = dict(question="", answer="", reasoning="", review="", review_reasoning="",
                    grade="", score=None, scores={}, decision="", unit="", stage="", tool="",
-                   ids={}, truncated=False, truncated_fields=[])
+                   ids={}, turns=[], truncated=False, truncated_fields=[])
     try:
-        page = application.conversation(run_id, limit=80)
+        page = application.conversation(run_id, limit=80, overview=True)
         recent = [item for item in reversed(page["items"]) if item.get("unit_id") and not item.get("stream_id")]
     except _READ_ERRORS:
         return preview
@@ -224,31 +244,33 @@ def summary(application, run_id) -> dict:
         return preview
     unit = candidate["unit_id"]
     stage = candidate.get("target") or candidate.get("stage", "")
-    turns = [row for row in recent if row["unit_id"] == unit and row.get("stage") == stage]
-    author = _conversation_row(next((row for row in turns
-                                     if row.get("revision") or row.get("kind") == "assistant"), {}))
-    user = author if author.get("revision") else _conversation_row(
-        next((row for row in turns if row.get("kind") == "user"), {}))
-    tool = verdict.get("tool") or next((row["tool"] for row in turns if row.get("tool")), "")
+    rows = [row for row in recent if row["unit_id"] == unit and row.get("stage") == stage]
+    grouped = {}
+    for row in reversed(rows):
+        if index := row.get("turn_index"):
+            grouped.setdefault(index, {})[row["kind"]] = row
+    if grouped:
+        turns = [_turn_preview(application, run_id, _conversation_row(pair.get("user", {})),
+                               _conversation_row(pair.get("assistant", {}))) for pair in grouped.values()]
+        # Keep the last-turn shortcuts for existing readers. The review is sample-wide.
+        preview.update(turns[-1], turns=turns, ids=turns[-1]["ids"].copy(),
+                       truncated_fields=turns[-1]["truncated_fields"].copy())
+    else:
+        author = _conversation_row(next((row for row in rows
+                                         if row.get("revision") or row.get("kind") == "assistant"), {}))
+        user = author if author.get("revision") else _conversation_row(
+            next((row for row in rows if row.get("kind") == "user"), {}))
+        preview.update(_turn_preview(application, run_id, user, author))
+    tool = verdict.get("tool") or next((row["tool"] for row in rows if row.get("tool")), "")
     review = _conversation_row(verdict)
-    preview.update(unit=_safe(unit), stage=stage, tool=_safe(tool)[:_CARD_PREVIEW], revised=bool(author.get("revision")))
+    preview.update(unit=_safe(unit), stage=stage, tool=_safe(tool)[:_CARD_PREVIEW])
     for key in ("grade", "score", "scores", "decision"):
         if key in review:
             preview[key] = review[key]
             if review["id"] and (review[key] or review[key] == 0):
                 preview["ids"][key] = review["id"]
-    for key, source, field in (
-            ("question", user, "question" if author.get("revision") else "text"),
-            ("answer", author, "text"), ("reasoning", author, "reasoning"),
-            ("review", review, "text"), ("review_reasoning", review, "reasoning")):
-        value = source.get(field, "")
-        preview[key] = _question(application, run_id, user) if key == "question" else value[:_CARD_PREVIEW]
-        clipped = field in source["truncated_fields"] or preview[key] != value
-        if source["id"] and (value or clipped):
-            preview["ids"][key] = source["id"]
-        if clipped:
-            preview["truncated_fields"].append(key)
-    preview["truncated"] = bool(preview["truncated_fields"])
+    _preview_field(preview, "review", review, "text")
+    _preview_field(preview, "review_reasoning", review, "reasoning")
     return preview
 
 

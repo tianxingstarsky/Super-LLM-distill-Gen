@@ -111,11 +111,11 @@ class FilesystemWorkflowRunDriver:
     def state(self, run_id: str) -> dict:
         return read_json(run_path(self.output, run_id) / "state.json")
 
-    def conversation(self, run_id: str, *, limit=40, before=None, item_id=None) -> dict:
+    def conversation(self, run_id: str, *, limit=40, before=None, item_id=None, overview=False) -> dict:
         from .run_conversation import read_run_conversation
         run = run_path(self.output, run_id)
         return read_run_conversation(run, limit=limit, before=before, item_id=item_id,
-                                     active=run_is_active(run))
+                                     active=run_is_active(run), overview=overview)
 
     def discussion(self, run_id: str, *, limit=80) -> list[dict]:
         from .run_discussion import read_discussion

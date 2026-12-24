@@ -182,6 +182,61 @@ def test_repaired_grade_uses_revised_answer_and_all_paragraphs_of_the_followup(w
     assert "首稿" in [item["text"] for item in app.conversation(run.name)["items"]]
 
 
+def test_followup_recovers_its_own_opening_and_full_reasoning_without_a_separate_sft_record(workflow):
+    from lib.presentation.streamlit.workflow_monitor_reader import read_pane
+    app, run = workflow
+    folder = run / "stage-results"
+    folder.mkdir()
+    reasoning = "核对初始条件。" * 400 + "首轮推理末尾"
+    dialogue = {"id": "followup", "sft_followup": {"version": 1, "opening_id": "original-sft"},
+                "messages": [{"role": "user", "content": "检查前先做什么？"},
+                             {"role": "assistant", "content": "先断电。", "reasoning_content": reasoning},
+                             {"role": "user", "content": "接下来呢？"},
+                             {"role": "assistant", "content": "确认断电。", "reasoning_content": "再次核对。"}],
+                "review_repair": {"status": "accepted", "grade": "A", "verdict": {"reason": "整段已核对"}}}
+    other = {"id": "another", "messages": [{"role": "user", "content": "别的问题"},
+                                           {"role": "assistant", "content": "别的回答"}],
+             "review_repair": {"status": "rejected", "verdict": {"reason": "别的评语"}}}
+    # A batch with more verdicts than a page must still show the opening.
+    neighbours = [dict(other, id=f"another-{i:03d}") for i in range(90)]
+    (folder / "multiturn.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in [*neighbours, dialogue]), encoding="utf8")
+    sample = summary(app, run.name)
+    first, second = sample["turns"]
+    assert (sample["unit"], sample["grade"], sample["review"]) == ("followup", "A", "整段已核对")
+    assert (first["question"], first["answer"]) == ("检查前先做什么？", "先断电。")
+    assert (second["question"], second["answer"], second["reasoning"]) == ("接下来呢？", "确认断电。", "再次核对。")
+    assert "reasoning" in first["truncated_fields"]
+    pane = {"run": {"id": run.name}, "sample": sample}
+    full = read_pane(app, {}, pane, "message", first["ids"]["reasoning"])["item"]
+    assert (full["text"], full["reasoning"]) == ("先断电。", reasoning)
+
+
+def test_changed_dialogue_id_only_marks_the_edited_turn_and_keeps_other_answers(workflow):
+    app, run = workflow
+    folder = run / "stage-results"
+    folder.mkdir()
+    messages = [{"role": "system", "content": "内部要求"},
+                {"role": "user", "content": "首问"}, {"role": "assistant", "content": "首答"},
+                {"role": "user", "content": "追问"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "lookup", "function": {"name": "search_source", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "lookup", "content": "内部回执"},
+                {"role": "assistant", "content": "旧答", "reasoning_content": "旧依据"},
+                {"role": "user", "content": "末问"}, {"role": "assistant", "content": "末答"}]
+    revision = {"id": "new", "reviewed_first_draft": {"record": {"id": "old", "messages": messages}},
+                "messages": [*messages[:6], {"role": "assistant", "content": "新答", "reasoning_content": "新依据"},
+                             *messages[7:]],
+                "native_generation": {"author_session": {"messages": [{"role": "user", "content": "内部示例"}]}},
+                "review_repair": {"status": "accepted", "grade": "A"}}
+    (folder / "multiturn.jsonl").write_text(json.dumps(revision) + "\n", encoding="utf8")
+    sample = summary(app, run.name)
+    assert sample["unit"] == "new"
+    assert [(turn["question"], turn["answer"], turn["revised"]) for turn in sample["turns"]] == [
+        ("首问", "首答", False), ("追问", "新答", True), ("末问", "末答", False)]
+    assert sample["turns"][1]["reasoning"] == "新依据" and "内部" not in str(sample["turns"])
+
+
 def test_monitor_follows_real_history_cursor_to_earlier_turns(workflow):
     from lib.presentation.streamlit.workflow_monitor_reader import read_pane
     app, run = workflow
@@ -190,6 +245,8 @@ def test_monitor_follows_real_history_cursor_to_earlier_turns(workflow):
     turns = [{"role": role, "content": f"{role} {number}"} for number in range(24)
              for role in ("user", "assistant")]
     (folder / "multiturn.jsonl").write_text(json.dumps({"id": "one", "messages": turns}) + "\n", encoding="utf8")
+    preview = summary(app, run.name)
+    assert [turn["question"] for turn in preview["turns"]] == [f"user {number}" for number in range(24)]
     recent = history(app, run.name)
     assert recent["before"] and recent["rows"][-1]["text"] == "assistant 23"
     earlier = history(app, run.name, before=recent["before"])
