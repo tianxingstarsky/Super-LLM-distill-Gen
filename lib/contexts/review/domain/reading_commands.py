@@ -14,6 +14,24 @@ ACTIONS = {"admit": "release", "hold": "hold", "edit_passage": "repair",
            "delegate_revision": "repair", "rollback": "restore"}
 
 
+def reading_protocol(config, target, row):
+    """Only document-reading SFT uses the manuscript editor, even in a mixed run."""
+    if target == "sft" and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading":
+        return config.get("reading_admission_version")
+
+
+def editor_access(limit, step):
+    """At the revision boundary the editor may finish a local change, then only inspect it."""
+    if step < limit:
+        return "full"
+    return "local" if limit and step == limit else "read_only"
+
+
+def editor_action_allowed(access, command):
+    return (command in ("admit", "hold") or access == "full"
+            or access == "local" and command in ("edit_passage", "rollback"))
+
+
 def _tool(name, description, **fields):
     return {"type": "function", "function": {"name": name, "description": description, "strict": True,
             "parameters": {"type": "object", "properties": fields, "required": list(fields),

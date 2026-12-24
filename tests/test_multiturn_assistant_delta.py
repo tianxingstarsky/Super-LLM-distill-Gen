@@ -11,7 +11,7 @@ from lib.infrastructure import training_workflow as engine
 from lib.prompts import get, render
 from lib.prompts.workflow_repair import REVIEW_REPAIR_V1_7
 from lib.prompts.workflow_repair import REVIEW_REPAIR_V1_8
-from review_legacy_fixtures import legacy_review_runs  # noqa: F401 -- frozen v1.7 delta semantics
+from review_legacy_fixtures import legacy_scored_runs  # noqa: F401 -- joint author and scored v1.7 delta
 from tests.test_review_repair_engine import ROOT, NoCalls, check, create_child
 from tests.test_workflow_production import model_request_data
 

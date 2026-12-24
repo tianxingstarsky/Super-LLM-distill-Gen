@@ -159,7 +159,7 @@ class Probe(WorkflowQADirector):
         self.events.append((args, kwargs))
 
     def execute_step(self, *, runtime=True, unit=None):
-        return self._next_dialogue_plan(["test"], {}, ("trusted",) if runtime else None,
+        return self._next_dialogue_plan(["test"], {"completed_turns": 1}, ("trusted",) if runtime else None,
             unit or {"qa_contract": task(brief(["request a revision"]))}, MESSAGES, {})
 
 

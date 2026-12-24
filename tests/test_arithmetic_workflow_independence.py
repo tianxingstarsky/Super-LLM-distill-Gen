@@ -6,7 +6,7 @@ import pytest
 
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
-from tests.test_workflow_production import model_request_data, Reviewer
+from tests.test_workflow_production import create_legacy_production, model_request_data, Reviewer
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -139,6 +139,8 @@ def test_exhausted_open_planning_does_not_stop_independent_math_batches(tmp_path
 
 
 class CountingWriter:
+    """Count one joint question/answer request per source in the original production contract."""
+
     model = "offline-bounded-generation"
 
     def __init__(self, *, short_first=False):
@@ -172,7 +174,7 @@ def test_large_arithmetic_goal_cannot_expand_paid_generation_window(tmp_path, do
             source = tmp_path / f"{name}.txt"
             source.write_text(text, encoding="utf-8")
             sources.append(source)
-    run_id = engine.create_run(tmp_path, sources=sources, brief="" if documents else "Maintenance examples.",
+    run_id = create_legacy_production(tmp_path, sources=sources, brief="" if documents else "Maintenance examples.",
         targets=["sft", "gsm8k"], production={"version": 2, "quantity_policy": policy,
             "goals": {"sft": 2, "gsm8k": 1000}, "round_size": 100, "max_rounds": 1, "max_attempts": 100})
     writer = CountingWriter()
@@ -193,7 +195,7 @@ def test_large_arithmetic_goal_cannot_expand_paid_generation_window(tmp_path, do
 
 @pytest.mark.parametrize("policy", ["quality_first", "bounded_replenishment"])
 def test_short_generation_window_resumes_with_its_own_offset_and_no_repeated_answers(tmp_path, policy):
-    run_id = engine.create_run(tmp_path, brief="Maintenance examples.", targets=["sft", "gsm8k"],
+    run_id = create_legacy_production(tmp_path, brief="Maintenance examples.", targets=["sft", "gsm8k"],
         production={"version": 2, "quantity_policy": policy, "goals": {"sft": 3, "gsm8k": 8},
                     "round_size": 4, "max_attempts": 12, "max_rounds": 4})
     writer = CountingWriter(short_first=True)

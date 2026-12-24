@@ -181,13 +181,19 @@ def build(ref: str, work: Path) -> Path:
         source = str(path).replace('"', '""')
         directory = str(relative.parent)
         destination = "{app}" + ("\\" + directory if directory != "." else "")
-        if relative.as_posix().startswith(("configs/", "data/")):
+        if relative.as_posix() == "configs/pipelines/commands.yaml":
+            flags = "ignoreversion uninsneveruninstall"
+            condition = "; Check: CommandRegistryNeedsUpdate"
+        elif relative.as_posix().startswith(("configs/", "data/")):
             flags = "onlyifdoesntexist uninsneveruninstall"
             condition = ""
         else:
             flags = "ignoreversion"
             argument = str(relative).replace("'", "''")
-            condition = f"; Check: FileNeedsUpdate('{argument}', '{sha256(path)}')"
+            check = "FileNeedsUpdate"
+            if path.parent == python_home and path.name in {"vcruntime140.dll", "vcruntime140_1.dll"}:
+                check = "PrivateRuntimeNeedsUpdate"
+            condition = f"; Check: {check}('{argument}', '{sha256(path)}')"
         entries.append(f'Source: "{source}"; DestDir: "{destination}"; Flags: {flags}{condition}')
     install_files = work / ("files-" + payload.name + ".iss")
     install_files.write_text("\n".join(entries) + "\n", encoding="utf-8")

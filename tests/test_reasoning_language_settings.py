@@ -255,6 +255,7 @@ def test_old_recipe_and_opening_old_draft_do_not_invent_language(monkeypatch):
 
 def test_real_node_control_preserves_disabled_choice_after_switching():
     ui = AppTest.from_string(SCRIPT).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-language:fixture:sft"
     enabled = "workflow-generation-enabled:fixture:sft"
     assert ui.selectbox(key=key).value == "auto"
@@ -275,6 +276,7 @@ def test_real_widget_autosave_restores_language_after_application_restart(tmp_pa
     app = creation_draft_application(tmp_path)
     code = persistent_script(tmp_path)
     ui = AppTest.from_string(code).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     enabled = "workflow-generation-enabled:fixture:sft"
     key = "workflow-generation-reasoning-language:fixture:sft"
     ui.toggle(key=enabled).set_value(True).run()
@@ -294,6 +296,7 @@ def test_personal_template_roundtrip_and_old_template_neutral_default(tmp_path):
     old_payload = {"style": "custom", "instruction": "Keep the decisive evidence."}
     old = library.save_template(scope, "Existing template", old_payload)
     ui = workbench(tmp_path)
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-language:fixture:sft"
     ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(True).run()
     ui.selectbox(key=key).set_value("zh_en").run()
@@ -307,6 +310,7 @@ def test_personal_template_roundtrip_and_old_template_neutral_default(tmp_path):
     saved = next(row for row in library.list_templates(scope) if row["name"] == "Bilingual explanation")
     assert library.get_template(saved["id"], scope)["payload"] == {**old_payload, "reasoning_language": "zh_en"}
     fresh = workbench(tmp_path)
+    fresh.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     fresh.selectbox(key=library_key(scope, "selection")).set_value(saved["id"]).run()
     assert fresh.selectbox(key=key).value == "zh_en"
     fresh.button(key=library_key(scope, "restore")).click().run()
@@ -330,8 +334,11 @@ def test_optional_language_is_valid_only_in_generation_templates():
 def test_multiturn_style_does_not_enable_cot_only_answer_transport():
     with pytest.raises(ValueError, match="invalid_cot_answer_mode"):
         validate_node_generation({"multiturn": {"style": "default", "answer_mode": "joint"}})
+    # The editor stores a mode choice. Standard generation omits it on the wire.
+    draft = {"workflow-generation-answer-mode:w:multiturn": "joint"}
+    assert validate_creation_draft(draft) == draft
     with pytest.raises(ValueError, match="invalid_creation_draft"):
-        validate_creation_draft({"workflow-generation-answer-mode:w:multiturn": "joint"})
+        validate_creation_draft({"workflow-generation-answer-mode:w:multiturn": "draft_then_finalize"})
 
 
 @pytest.mark.parametrize("goal", ["knowledge_application", "document_reading", "mixed"])

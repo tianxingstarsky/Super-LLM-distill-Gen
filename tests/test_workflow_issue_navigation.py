@@ -4,6 +4,7 @@ import re
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from lib.domain.workflow_qa_director import DEFAULT_TYPE_WEIGHTS
 from tests.test_workflow_draft import SCRIPT
 
 
@@ -191,7 +192,8 @@ def test_director_issue_opens_settings_or_rules_for_the_actual_failure(invalid_r
     else:
         ui.selectbox(key="workflow-director-learning-goal:fixture").set_value("mixed").run()
         ui.selectbox(key="workflow-director-mode:fixture").set_value("balanced").run()
-        for name in ("closed_book", "grounded", "partial", "multi_source", "distractor"):
+        # Mixed goals use a separate probability for closed-book questions.
+        for name in set(DEFAULT_TYPE_WEIGHTS) - {"closed_book"}:
             ui.number_input(key=f"workflow-director-weight:fixture:{name}").set_value(0).run()
     ui.button(key="fixture-node:sft").click().run()
     ui.button(key="workflow-config-fix:fixture:director:director").click().run()

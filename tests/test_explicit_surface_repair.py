@@ -9,6 +9,7 @@ from lib.infrastructure.workflow_review_repair import WorkflowReviewRepair
 from tests.test_review_repair_engine import ROOT, SOURCE, RIGHT, NoCalls, check, create_child
 from tests.test_workflow_production import model_request_data
 from tests.review_protocol_fixtures import source_condition_response
+from tests.review_legacy_fixtures import freeze_claim_workflow
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -54,6 +55,7 @@ def sealed_parent(tmp_path, monkeypatch, body):
     source.write_text(SOURCE, encoding="utf-8")
     output = tmp_path / "output"
     run_id = engine.create_run(output, sources=[source], targets=["cot"], review_repair={"mode": "human"})
+    freeze_claim_workflow(output, run_id, protocol="conditions")
     monkeypatch.setattr(engine.Workflow, "sft", lambda self, unit: [{"id": unit["id"],
         "source_id": unit["source_id"], "status": "eligible", "source_context": deepcopy(unit),
         "evidence_level": "source_text", "messages": [{"role": "user", "content": "When should power be isolated?"},
@@ -74,6 +76,7 @@ def test_authenticated_parent_surface_failure_is_repaired_then_fully_checked(tmp
     output, parent_id, parent_path, parent = sealed_parent(tmp_path, monkeypatch, body)
     original = (parent_path / "artifacts/cot.records.json").read_bytes()
     child_id = create_child(output, parent_id, parent, target="cot", max_rounds=1)
+    freeze_claim_workflow(output, child_id, protocol="conditions")
     client = SurfaceClient(**({} if fixed else {"body": body}))
     workflow = engine.Workflow(output, child_id, ROOT, generator=client)
     state = workflow.execute()
@@ -100,6 +103,7 @@ def test_authenticated_parent_surface_failure_is_repaired_then_fully_checked(tmp
 def test_authenticated_correction_still_rejects_new_personal_data(tmp_path, monkeypatch):
     output, parent_id, _, parent = sealed_parent(tmp_path, monkeypatch, SURFACES[0][0])
     child_id = create_child(output, parent_id, parent, target="cot", max_rounds=1)
+    freeze_claim_workflow(output, child_id, protocol="conditions")
     client = SurfaceClient(answer="Call 13793636584 to arrange inspection.")
     state = engine.Workflow(output, child_id, ROOT, generator=client).execute()
     assert state["status"] == "needs_attention"

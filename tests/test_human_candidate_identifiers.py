@@ -1,7 +1,5 @@
 """Stable candidate IDs are identity data; QA bodies still receive PII checks."""
 from copy import deepcopy
-from pathlib import Path
-import shutil
 
 import pytest
 
@@ -11,6 +9,7 @@ from lib.domain.human_session import validate_feedback, validate_issue_selection
 from lib.domain.workflow_quality import text_issue
 from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.human_revision import verified_revision_parent
+from test_human_sessions import copy_defaults
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -83,7 +82,7 @@ def test_source_hash_session_id_and_parent_identity_checks_remain_strict():
 
 
 def test_save_issues_feedback_and_repair_child_keep_the_original_hash_id(tmp_path, monkeypatch):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs", dirs_exist_ok=True)
+    copy_defaults(tmp_path)
     source = tmp_path / "manual.txt"
     source.write_text(A, encoding="utf-8")
     output = tmp_path / "out"
@@ -93,6 +92,8 @@ def test_save_issues_feedback_and_repair_child_keep_the_original_hash_id(tmp_pat
                  "source_context": deepcopy(unit), "messages": [{"role": "user", "content": Q},
                     {"role": "assistant", "content": A}], "reasoning_origin": "source", "quotes": [unit["text"]]}]
     monkeypatch.setattr(engine.Workflow, "sft", imported)
+    # The supplied record already has the exact candidate ID under test.
+    monkeypatch.setattr(engine.Workflow, "directed_generation", lambda self, units, **options: None)
     class NeverCalled:
         usage = {}
         def chat(self, *args, **kwargs):

@@ -21,12 +21,18 @@ def mock_llm_server():
 
 def pending_native_flow(tmp_path, monkeypatch, *, mode="assumption", severity="minor"):
     workflow, item, client, reviewer, sent, original = selected_parent(tmp_path, monkeypatch)
+    # This native branch predates single-pass reviews. Its two independent
+    # checkpoints bind the challenge and adjudication to the same candidate.
+    workflow.recipe.pop("claim_review_schedule_version", None)
+    workflow.recipe.pop("review_advisory_policy_version", None)
     workflow.recipe.update(claim_review_protocol_version=2,
         claim_review_adversarial_protocol_version=1, claim_review_condition_contract_version=1,
         claim_review_wire_schema_version=1, claim_review_focus_version=1)
     workflow.recipe["review_repair"]["max_rounds"] = 3
     for prompt_id, version in (("workflow.review_reference", "2.1.0"), ("workflow.review_score", "1.19.0")):
-        workflow.recipe["node_prompt_templates"]["review"][prompt_id] = render(get(prompt_id, version))
+        prompt = get(prompt_id, version)
+        workflow.recipe["prompts"][prompt_id] = {"version": version, "sha256": engine.digest(prompt.template)}
+        workflow.recipe["node_prompt_templates"]["review"][prompt_id] = render(prompt)
     ordinary_chat = reviewer.chat
     reviews = []
     def chat(wire, **kwargs):

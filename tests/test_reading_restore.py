@@ -400,6 +400,10 @@ def test_editor_replaces_one_contiguous_passage_after_conflicting_calls(editor_s
     assert approval["payload"]["messages"] == final["messages"]
     assert final["messages"][-1]["reasoning_content"] == "原文说“设备维护前必须断电”。" + revised
     assert guided_release_valid(final, port.payload("sft", final), cfg)
+    # A first-round direct edit cannot be replayed as an author's revision.
+    assert edit["revision"]["passage_edit"].pop("editor") == "lead"
+    final["review_repair"]["guided_sha256"] = dialogue_digest(final["guided_review"])
+    assert not guided_release_valid(final, port.payload("sft", final), cfg)
 
 
 def test_direct_edit_binds_exact_multi_sentence_quote_and_protects_other_text():

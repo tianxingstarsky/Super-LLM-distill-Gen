@@ -48,7 +48,8 @@ def test_versioned_complete_contract_has_shared_guidance_once(name, version, bod
 
 def test_latest_director_retains_participant_contract_with_adaptive_multiturn_design():
     prompt = get("workflow.qa_director")
-    assert prompt.version == "1.15.0"
+    assert prompt.version == "1.16.0"
+    assert "dialogue_style_context_version=1" in render(prompt)
     assert render(get("workflow.qa_director", "1.11.0")) == QA_DIRECTOR_V1_11
     assert render(prompt).count(PARTICIPANT_UTTERANCE_GUIDANCE) == 1
     assert render(prompt).count(ADAPTIVE_USER_EXPRESSION_V2) == 1
@@ -113,13 +114,21 @@ class ObservedExpert(Expert):
 def test_grounded_planning_and_next_turn_share_protocol_and_existing_review_call(tmp_path, monkeypatch):
     output, run_id, path, expert, worker, reviewer, _ = make_run(tmp_path, monkeypatch, ObservedExpert())
     recipe = engine.read_json(path / "recipe.json")
-    assert recipe["prompts"]["workflow.qa_director"]["version"] == "1.15.0"
+    # The registry records the latest version. This recipe has no style-context opt-in.
+    latest = get("workflow.qa_director")
+    assert recipe["prompts"]["workflow.qa_director"]["version"] == latest.version
+    assert "dialogue_style_context_version" not in recipe
     assert recipe["dialogue_constraint_provenance_version"] == 1
     before = deepcopy(recipe["node_prompt_templates"])
+    frozen = before["director"]["workflow.qa_director"]
+    assert frozen == render(get("workflow.qa_director", "1.15.0"))
     state = engine.Workflow(output, run_id, tmp_path, jev=reviewer).execute()
     assert state["status"] == "completed", state.get("error")
     phases = [request_data(messages).get("request_phase") for messages in expert.calls]
     assert "batch_design" in phases and "next_turn" in phases
+    for messages in expert.calls:
+        assert messages[0]["role"] == "system"
+        assert frozen in messages[0]["content"] and render(latest) not in messages[0]["content"]
     checks = [messages for messages in reviewer.calls if PARTICIPANT_UTTERANCE_REVIEW in messages[0]["content"]]
     assert checks and all('"adherence"' in messages[0]["content"] for messages in checks)
     assert len(worker.calls) == 2

@@ -9,6 +9,7 @@ from lib.domain.reasoning_candidates import assessment_from_verdict, select_reas
 from lib.domain.workflow_node_prompts import snapshot_node_prompts
 from lib.domain.workflow_quality import accepted, canonical
 from lib.infrastructure import training_workflow as engine
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from tests.test_claim_review_workflow import Probe, SOURCE, grade, response, sample
 from tests.test_workflow_production import model_request_data
 
@@ -230,40 +231,11 @@ def worker(tmp_path, client):
 
 
 def freeze_pre_anchor(output, run_id):
-    """Replay the completed protocol-two contract, not the new unit protocol."""
-    from lib.prompts import get, render
-    path = engine.run_path(output, run_id)
-    recipe = engine.read_json(path / "recipe.json")
-    recipe.pop("claim_review_anchor_protocol_version", None)
-    recipe.pop("claim_review_adversarial_protocol_version", None)
-    recipe.pop("claim_review_condition_contract_version", None)
-    frozen = get("workflow.review_score", "1.16.0")
-    recipe["node_prompt_templates"]["review"]["workflow.review_score"] = render(frozen)
-    recipe["prompts"]["workflow.review_score"] = {"version": frozen.version, "sha256": engine.digest(frozen.template)}
-    reference = get("workflow.review_reference", "1.0.1")
-    recipe["node_prompt_templates"]["review"]["workflow.review_reference"] = render(reference)
-    recipe["prompts"]["workflow.review_reference"] = {"version": reference.version, "sha256": engine.digest(reference.template)}
-    engine.atomic_json(path / "recipe.json", recipe)
-    state = engine.read_json(path / "state.json")
-    state["recipe_hash"] = engine.digest(recipe)
-    engine.atomic_json(path / "state.json", state)
+    freeze_claim_workflow(output, run_id, protocol="blind")
 
 
 def freeze_pre_adversarial(output, run_id):
-    """Keep protocol three's previously submitted bodies and wire contract."""
-    from lib.prompts import get, render
-    path = engine.run_path(output, run_id)
-    recipe = engine.read_json(path / "recipe.json")
-    recipe.pop("claim_review_adversarial_protocol_version", None)
-    recipe.pop("claim_review_condition_contract_version", None)
-    for prompt_id, version in (("workflow.review_score", "1.17.0"), ("workflow.review_reference", "1.0.1")):
-        frozen = get(prompt_id, version)
-        recipe["node_prompt_templates"]["review"][prompt_id] = render(frozen)
-        recipe["prompts"][prompt_id] = {"version": frozen.version, "sha256": engine.digest(frozen.template)}
-    engine.atomic_json(path / "recipe.json", recipe)
-    state = engine.read_json(path / "state.json")
-    state["recipe_hash"] = engine.digest(recipe)
-    engine.atomic_json(path / "state.json", state)
+    freeze_claim_workflow(output, run_id, protocol="anchored")
 
 
 def test_real_ask_preserves_one_system_source_and_blind_reuse_after_current_draft_edit(tmp_path):

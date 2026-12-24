@@ -73,6 +73,7 @@ def test_legacy_and_reset_snapshot_do_not_add_a_depth_requirement(monkeypatch):
 
 def test_node_depth_is_opt_in_and_survives_hide_disable_and_reset():
     ui = AppTest.from_string(SCRIPT).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-depth:fixture:sft"
     enabled = "workflow-generation-enabled:fixture:sft"
     assert ui.selectbox(key=key).value == "auto"
@@ -94,6 +95,7 @@ def test_node_depth_is_opt_in_and_survives_hide_disable_and_reset():
 def test_actual_widget_autosave_restores_depth_after_restart(tmp_path):
     code = persistent_script(tmp_path)
     ui = AppTest.from_string(code).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-depth:fixture:sft"
     ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(True).run()
     ui.selectbox(key=key).set_value("mixed").run()
@@ -109,6 +111,7 @@ def test_personal_depth_template_and_legacy_reset_preserve_saved_records(tmp_pat
     old_payload = {"style": "custom", "instruction": "Keep the decisive evidence."}
     old = library.save_template(scope, "Legacy style", old_payload)
     ui = workbench(tmp_path)
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-depth:fixture:sft"
     ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(True).run()
     ui.selectbox(key=key).set_value("deep").run()
@@ -121,6 +124,7 @@ def test_personal_depth_template_and_legacy_reset_preserve_saved_records(tmp_pat
     saved = next(row for row in library.list_templates(scope) if row["name"] == "Detailed explanation")
     assert library.get_template(saved["id"], scope)["payload"]["reasoning_depth"] == "deep"
     fresh = workbench(tmp_path)
+    fresh.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     fresh.selectbox(key=library_key(scope, "selection")).set_value(saved["id"]).run()
     assert fresh.selectbox(key=key).value == "deep"
     fresh.button(key=library_key(scope, "restore")).click().run()
@@ -146,6 +150,7 @@ def test_personal_template_allows_depth_only_in_generation_scope(depth, node):
 
 def test_depth_labels_help_and_summary_have_english_translations(tmp_path):
     ui = workbench(tmp_path, english=True)
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     key = "workflow-generation-reasoning-depth:fixture:sft"
     assert ui.selectbox(key=key).label == "Authored reasoning depth"
     assert "Deep · full explanation" in ui.selectbox(key=key).options

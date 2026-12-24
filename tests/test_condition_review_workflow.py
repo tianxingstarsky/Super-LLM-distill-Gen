@@ -9,6 +9,7 @@ import pytest
 from lib.domain.reasoning_candidates import assessment_from_verdict, select_reasoning_candidate
 from lib.domain.workflow_quality import accepted, canonical
 from lib.infrastructure import training_workflow as engine
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from lib.prompts import get, render
 from tests.test_blind_claim_workflow import OfflineBlindClient
 from tests.test_claim_review_workflow import SOURCE, sample
@@ -30,6 +31,10 @@ def flow(tmp_path, client, *, max_rounds=0, node_prompts=None, node_generation=N
         reasoning_required=True, sft_output_style="separated", node_prompts=node_prompts,
         node_generation=node_generation,
         review_repair={"mode": "auto", "max_rounds": max_rounds})
+    catalog = engine.read_json(engine.run_path(output, run_id) / "recipe.json")["prompts"]
+    current_score = get("workflow.review_score")
+    assert catalog[current_score.id] == {"version": current_score.version, "sha256": engine.digest(current_score.template)}
+    freeze_claim_workflow(output, run_id, protocol="conditions")
     result = engine.Workflow(output, run_id, ROOT, generator=client)
     result.stage = "review"
     return result
@@ -84,7 +89,7 @@ def test_factory_sends_two_condition_contexts_per_turn_and_preserves_full_source
     workflow = flow(tmp_path, client)
     assert workflow.recipe["claim_review_condition_contract_version"] == 1
     assert workflow.recipe["prompts"]["workflow.review_reference"]["version"] == "2.2.0"
-    current_score = get("workflow.review_score")
+    current_score = get("workflow.review_score", "1.22.0")
     assert workflow.recipe["prompts"]["workflow.review_score"] == {
         "version": current_score.version, "sha256": engine.digest(current_score.template)}
     check = workflow._review_claim_score("multiturn", row, evidence(), ["candidate"])
@@ -212,15 +217,8 @@ def test_an_explicit_refutation_still_uses_the_existing_bounded_repair_branch(tm
     output = tmp_path / "output"
     run_id = engine.create_run(output, sources=[source], targets=["sft"], reasoning_required=True,
         review_repair={"mode": "auto", "max_rounds": 1}, sft_output_style="separated")
-    # This fixture supplies the known faulty candidate directly, so keep the
-    # historical no-director generation route and exercise the actual repair path.
-    path = engine.run_path(output, run_id)
-    recipe = engine.read_json(path / "recipe.json")
-    recipe["qa_director"]["enabled"] = False
-    engine.atomic_json(path / "recipe.json", recipe)
-    state = engine.read_json(path / "state.json")
-    state["recipe_hash"] = engine.digest(recipe)
-    engine.atomic_json(path / "state.json", state)
+    freeze_claim_workflow(output, run_id, protocol="conditions")
+
     def generate(self, unit):
         row = sample()
         row["messages"][1]["content"] = "WRONG_DRAFT: Inspect with power on."

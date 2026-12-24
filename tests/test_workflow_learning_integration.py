@@ -12,6 +12,7 @@ from lib.domain.workflow_node_prompts import _prompt_catalog, active_node_prompt
 from lib.domain.workflow_quality import accepted, canonical
 from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.workflow_node_messages import split_node_rules
+from tests.review_legacy_fixtures import freeze_aggregate_review
 from tests.test_workflow_prompt_library import library_key, workbench
 from tests.test_workflow_styled_generation import model_task_data
 from tests.test_turn_review_and_reasoning_repair import grade, reviewed
@@ -60,6 +61,8 @@ class OfflineClient:
             value = {"continue": True, "user_message": SECOND, "reason": "Continue with the remaining operation.",
                      "dialogue_state": {"progress": "Preparation has been explained."},
                      "question_brief": {"topic": "Equipment inspection", "communication_goal": "Ask what to do afterward."}}
+            if data.get("dialogue_constraint_provenance_version") == 1:
+                value["user_constraint_refs"] = [0]
         elif "adherence" in system:
             value = {"keep": True, "adherence": 5, "reason": "The actual task, English reply, and mixed explanation agree."}
         elif "question_brief" in data and "qa_contract" in data:
@@ -90,22 +93,7 @@ def prepare(tmp_path, *, review=False, style_node="multiturn", separated=True, m
     # contracts. Independent claim and anchor review have their own real-wire
     # integration tests; do not accidentally feed them an aggregate-only mock.
     if review:
-        from lib.io_utils import atomic_json
-        from lib.prompts import get, render
-        path = engine.run_path(output, run_id)
-        recipe = engine.read_json(path / "recipe.json")
-        for name in tuple(recipe):
-            if name.startswith("claim_review_") or name in {
-                    "claim_refutation_release_version", "claim_reference_policy_version"}:
-                recipe.pop(name)
-        prompt = get("workflow.review_score", version="1.11.0")
-        recipe["prompts"][prompt.id] = {"version": prompt.version, "sha256": engine.digest(prompt.template)}
-        recipe["node_prompt_templates"]["review"].pop("workflow.review_reference", None)
-        recipe["node_prompt_templates"]["review"][prompt.id] = render(prompt)
-        atomic_json(path / "recipe.json", recipe)
-        state = engine.read_json(path / "state.json")
-        state["recipe_hash"] = engine.digest(recipe)
-        atomic_json(path / "state.json", state)
+        freeze_aggregate_review(output, run_id)
     client = OfflineClient(missing_reasoning=missing_reasoning)
     worker = engine.Workflow(output, run_id, tmp_path, generator=client, jev=client, questioner=client)
     worker.stage = "multiturn"
@@ -327,6 +315,7 @@ def test_multiturn_only_node_can_save_language_and_restore_its_own_template(tmp_
     ui = workbench(tmp_path)
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["multiturn"]).run()
     ui.button(key="fixture-node:multiturn").click().run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:multiturn").set_value("joint").run()
     enabled = "workflow-generation-enabled:fixture:multiturn"
     key = "workflow-generation-reasoning-language:fixture:multiturn"
     assert ui.selectbox(key=key).disabled

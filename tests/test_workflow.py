@@ -9,6 +9,9 @@ import pytest
 
 from lib.workflow import Workflow, cancel, create_run, list_runs, read_json, resume, run_path, verify_artifacts
 from lib.workflow_quality import conversation_issue, verdict
+from lib.prompts import get, render
+from tests.review_legacy_fixtures import freeze_claim_workflow
+from tests.test_workflow_production import create_legacy_production
 
 
 TEXT = "设备启动前必须检查电源连接。发现故障时应先断电，再检查线路。维护结束后记录检查结果。"
@@ -136,10 +139,12 @@ class RecordedConversationReviewer(Judge):
 
 
 def make_run(tmp_path, **kwargs):
+    """Generator returns a question and answer together, before director planning."""
     source = tmp_path / "source.txt"
     source.write_text(TEXT, encoding="utf-8")
     output = tmp_path / "output"
-    rid = create_run(output, sources=[source], **kwargs)
+    targets = kwargs.pop("targets", ("cpt", "sft", "dpo"))
+    rid = create_legacy_production(output, sources=[source], targets=targets, **kwargs)
     return output, rid, source
 
 
@@ -447,7 +452,11 @@ def recorded_tool_run(tmp_path, with_reasoning, *, observation="电源已断开"
     source.write_text(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False), encoding="utf-8")
     rid = create_run(tmp_path, sources=[source], targets=["sft"],
         review_repair={"mode": "auto", "max_rounds": 0},
+        node_prompts={"review": {"workflow.review_score": render(get("workflow.review_score", "1.22.0"))}},
         package_review={"enabled": True, "mode": "all", "node": "jev"})
+    # The tool fixture checks inventory and adjudication of both assistant
+    # messages, including schema retry receipts from the frozen v4 protocol.
+    freeze_claim_workflow(tmp_path, rid, protocol="conditions", joint_author=False)
     return rid, messages, tools
 
 
@@ -512,7 +521,7 @@ def test_recorded_review_missing_coverage_fails_after_bounded_retry(tmp_path, wi
     assert not (run_path(tmp_path, rid) / "artifacts/sft.jsonl").exists()
 
 
-def test_recorded_review_rejects_legacy_aggregate_score_in_current_protocol(tmp_path):
+def test_recorded_review_rejects_aggregate_score_in_condition_protocol(tmp_path):
     rid, _, _ = recorded_tool_run(tmp_path, True)
     judge = Judge()
     state = execute(tmp_path, rid, Generator(), judge)

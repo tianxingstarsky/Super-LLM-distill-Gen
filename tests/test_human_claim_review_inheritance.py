@@ -1,7 +1,6 @@
 """Real review-only workspaces preserve editable review prompts across rework."""
 from copy import deepcopy
-from pathlib import Path
-import shutil
+import json
 
 import pytest
 
@@ -11,6 +10,8 @@ from lib.infrastructure import training_workflow as engine
 from lib.prompts import get, render
 from tests.test_blind_claim_workflow import OfflineBlindClient, freeze_pre_adversarial
 from tests.test_claim_review_workflow import SOURCE, grade, sample
+from tests.review_protocol_fixtures import source_condition_response
+from test_human_sessions import copy_defaults
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -18,8 +19,19 @@ def mock_llm_server():
     yield
 
 
+class RevisionClient(OfflineBlindClient):
+    def chat(self, wire, **kwargs):
+        request = json.loads(wire[-1]["content"])
+        if request.get("claim_review_protocol_version") != 6:
+            return super().chat(wire, **kwargs)
+        self.calls.append({"wire": deepcopy(wire), "data": request})
+        self.usage["calls"] += 1
+        return json.dumps(source_condition_response(wire, request, grade(), quote=SOURCE,
+            derivation="The correction retains the source requirement to power off before inspection."))
+
+
 def parent_run(tmp_path, monkeypatch, *, custom=False, legacy=False, previous_anchor=False):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs", dirs_exist_ok=True)
+    copy_defaults(tmp_path)
     source = tmp_path / "source.txt"
     source.write_text(SOURCE, encoding="utf-8")
     output = tmp_path / "output"
@@ -33,6 +45,7 @@ def parent_run(tmp_path, monkeypatch, *, custom=False, legacy=False, previous_an
         freeze_pre_adversarial(output, run_id)
     if legacy:
         recipe = engine.read_json(path / "recipe.json")
+        recipe.pop("claim_review_schedule_version")
         for marker in ("claim_review_protocol_version", "claim_review_format_feedback_version", "claim_refutation_release_version",
                        "claim_review_quote_matching_version", "claim_reference_policy_version", "claim_review_experience_scope_version",
                        "claim_review_anchor_protocol_version", "claim_review_adversarial_protocol_version",
@@ -52,6 +65,7 @@ def parent_run(tmp_path, monkeypatch, *, custom=False, legacy=False, previous_an
         return [{**sample(), "id": unit["id"], "source_id": unit["source_id"],
             "source_context": deepcopy(unit), "quotes": [SOURCE], "judge": grade()}]
     monkeypatch.setattr(engine.Workflow, "sft", generate)
+    monkeypatch.setattr(engine.Workflow, "directed_generation", lambda self, units, **options: None)
     client = OfflineBlindClient()
     result = engine.Workflow(output, run_id, tmp_path, generator=client).execute()
     assert result["status"] == "completed", result.get("error")
@@ -87,7 +101,7 @@ def test_application_review_only_issue_rework_keeps_parent_text_and_adds_current
             assert "claim_review_adversarial_protocol_version" not in parent_recipe
             assert parent_recipe["prompts"]["workflow.review_score"]["version"] == "1.17.0"
         assert templates["workflow.review_reference"] == render(get("workflow.review_reference", "2.2.0"))
-        assert templates["workflow.review_score"] == render(get("workflow.review_score", "1.22.0"))
+        assert templates["workflow.review_score"] == render(get("workflow.review_score", "1.26.0"))
     else:
         assert templates == parent_recipe["node_prompt_templates"]["review"]
     candidate, = app.results(session_id)["rows"]
@@ -106,21 +120,22 @@ def test_application_review_only_issue_rework_keeps_parent_text_and_adds_current
     assert child_recipe["claim_review_adversarial_protocol_version"] == 1
     assert child_recipe["claim_review_wire_schema_version"] == 1
     assert child_recipe["claim_review_focus_version"] == 1
-    assert child_recipe["prompts"]["workflow.review_score"]["version"] == "1.22.0"
+    assert child_recipe["claim_review_schedule_version"] == 1
+    assert "review_advisory_policy_version" not in child_recipe
     assert child_recipe["prompts"]["workflow.review_reference"]["version"] == "2.2.0"
     assert child_recipe["node_prompt_templates"]["review"] == templates
     assert child_recipe["repair_inputs"][0]["record"] == candidate["record"]
-    client = OfflineBlindClient()
+    client = RevisionClient()
     state = engine.Workflow(output, child["run_id"], tmp_path, generator=client).execute()
     assert state["status"] == "completed", state.get("error")
     assert state["stages"]["sft"]["status"] == "skipped"
-    assert len(client.calls) == 3
-    challenge_call = next(call for call in client.calls if call["data"].get("phase") == "claim_challenge")
-    assert templates["workflow.review_reference"] in challenge_call["wire"][0]["content"]
-    grade_call = next(call for call in client.calls if call["data"].get("phase") == "claim_adjudication")
+    repair, grade_call = client.calls
+    assert "review_feedback" in repair["data"]
+    assert grade_call["data"]["phase"] == "consolidated_claim_review"
+    assert templates["workflow.review_reference"] not in grade_call["wire"][0]["content"]
     assert templates["workflow.review_score"] in grade_call["wire"][0]["content"]
     result, = app.results(session_id, round_id=child["id"])["rows"]
-    assert result["record"]["claim_review"]["version"] == 4
+    assert result["record"]["claim_review"]["version"] == 6
     assert result["record"]["messages"][1]["reasoning_content"] == "Inspection requires power-off."
     assert (parent_path / "recipe.json").read_bytes() == parent_recipe_bytes
     assert (parent_path / "artifacts/sft.records.json").read_bytes() == parent_records_bytes

@@ -11,8 +11,8 @@ from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
     admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
     draft_was_revised, resolved_author_objection, review_score, same_assignment, unchanged_task,
-    editor_access, editor_action_allowed, reading_protocol,
 )
+from ..domain.reading_commands import editor_access, editor_action_allowed, reading_protocol
 
 
 class ReviewGuidedAnswer:

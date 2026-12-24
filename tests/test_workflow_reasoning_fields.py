@@ -103,10 +103,13 @@ def test_export_projection_does_not_rewrite_review_evidence_and_drops_every_alia
 
 
 def test_final_package_rechecks_cached_sft_reasoning_instead_of_exporting_a_conflict(tmp_path):
+    from tests.test_workflow_production import create_legacy_production
+
     source = tmp_path / "source.txt"
     source.write_text("检查操作前应确认前提。", encoding="utf-8")
     output = tmp_path / "output"
-    run_id = create_run(output, sources=[source], targets=["sft"])
+    # This saved SFT record was produced before the separate question designer.
+    run_id = create_legacy_production(output, sources=[source], targets=["sft"])
 
     class CachedConflict(Workflow):
         def sft(self, unit):

@@ -8,6 +8,7 @@ from lib.domain.workflow_node_prompts import snapshot_node_prompts
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
 from tests.test_review_repair_engine import create_child
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from tests.test_workflow_styled_generation import run, records, Generator, Reviewer, ANSWER, model_task_data, score
 
 
@@ -95,6 +96,7 @@ def test_final_ai_assessment_releases_imported_independent_cot_in_human_design_m
     writer, reviewer = Generator(), IndependentReviewer()
     # The unified review's generation role uses an offline scoring client.
     if review:
+        freeze_claim_workflow(output, run_id, protocol="conditions", joint_author=False)
         original = writer.chat
         def generate_or_score(messages, **kwargs):
             if "source_evidence" in json.dumps(messages, ensure_ascii=False):

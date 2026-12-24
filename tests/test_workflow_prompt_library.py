@@ -35,8 +35,8 @@ def library_key(scope, action):
 def test_save_restore_and_reuse_prompt_in_fresh_workbench(tmp_path):
     ui = workbench(tmp_path)
     assert not ui.exception
-    scope = "node:sft:workflow.sft"
-    prompt_key = "workflow-node-prompt:fixture:sft:workflow.sft"
+    scope = "node:sft:workflow.cot_native_joint"
+    prompt_key = "workflow-node-prompt:fixture:sft:workflow.cot_native_joint"
     body = 'Use concise explanations. Keep {literal} and {"answer":"complete"}.\n'
     ui.text_area(key=prompt_key).set_value(body).run()
     ui.text_input(key=library_key(scope, "name")).set_value("My writer").run()
@@ -45,8 +45,8 @@ def test_save_restore_and_reuse_prompt_in_fresh_workbench(tmp_path):
     library = prompt_library_application(root=tmp_path)
     saved = library.list_templates(scope)[0]
     assert library.get_template(saved["id"], scope)["payload"] == {"text": body}
-    ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft").click().run()
-    assert ui.text_area(key=prompt_key).value == builtin_node_prompt("workflow.sft")
+    ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.cot_native_joint").click().run()
+    assert ui.text_area(key=prompt_key).value == builtin_node_prompt("workflow.cot_native_joint")
     assert ui.selectbox(key=library_key(scope, "selection")).value is None
     assert library.get_template(saved["id"], scope)["payload"]["text"] == body
     fresh = workbench(tmp_path)
@@ -65,7 +65,7 @@ def test_director_rules_can_be_reused_and_restored_without_changing_node_prompt(
     saved = library.save_template(scope, "Boundary questions", {
         "question_rules": "Cover missing conditions.", "answer_rules": "Ask one clear follow-up."})
     ui = workbench(tmp_path)
-    ui.toggle(key="workflow-director-enabled:fixture").set_value(True).run()
+    assert ui.session_state["workflow-director-enabled:fixture"] is True
     ui.button(key="fixture-node:director").click().run()
     prompt_key = "workflow-node-prompt:fixture:director:workflow.qa_director"
     original = ui.text_area(key=prompt_key).value
@@ -81,11 +81,11 @@ def test_director_rules_can_be_reused_and_restored_without_changing_node_prompt(
 
 
 def test_save_click_includes_the_latest_uncommitted_textarea_edit(tmp_path):
-    scope = "node:sft:workflow.sft"
+    scope = "node:sft:workflow.cot_native_joint"
     ui = workbench(tmp_path)
     ui.text_input(key=library_key(scope, "name")).set_value("Latest edit").run()
     latest = "Use the newest text when editing and saving in one widget batch."
-    ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.sft").set_value(latest)
+    ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.cot_native_joint").set_value(latest)
     ui.button(key=library_key(scope, "save")).click().run()
     library = prompt_library_application(root=tmp_path)
     saved = library.list_templates(scope)[0]
@@ -103,6 +103,7 @@ def test_style_and_cleanup_templates_restore_their_own_fields(tmp_path):
         "template": "custom", "instruction": "Keep necessary formulas.",
         "custom_prompt": "Remove repeated setup text. Preserve the final answer."})
     ui = workbench(tmp_path)
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     ui.selectbox(key=library_key(style_scope, "selection")).set_value(style["id"]).run()
     assert ui.toggle(key="workflow-generation-enabled:fixture:sft").value is True
     assert ui.selectbox(key="workflow-generation-style:fixture:sft").value == "custom"
@@ -126,7 +127,9 @@ def test_exploratory_style_can_be_edited_saved_and_reused_without_preset_duplica
     from lib.domain.workflow_generation import STYLE_PRESETS, style_for_sample
 
     ui = workbench(tmp_path)
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cot"]).run()
+    ui.session_state["workflow-form-draft:fixture"] = {
+        **ui.session_state["workflow-form-draft:fixture"], "workflow-targets:fixture:自选目标": ["cot"]}
+    ui.selectbox(key="workflow-preset:fixture").set_value("自选目标").run()
     ui.button(key="fixture-node:cot").click().run()
     ui.toggle(key="workflow-generation-enabled:fixture:cot").set_value(True).run()
     style_key = "workflow-generation-style:fixture:cot"
@@ -157,15 +160,15 @@ def test_exploratory_style_can_be_edited_saved_and_reused_without_preset_duplica
 
 def test_english_controls_keep_user_template_names_literal(tmp_path):
     library = prompt_library_application(root=tmp_path)
-    scope = "node:sft:workflow.sft"
+    scope = "node:sft:workflow.cot_native_joint"
     saved = library.save_template(scope, "我的原名", {"text": "Keep my wording."})
     ui = workbench(tmp_path, english=True)
     picker = ui.selectbox(key=library_key(scope, "selection"))
     assert picker.label == "My prompt templates"
     assert "我的原名" in picker.options
     picker.set_value(saved["id"]).run()
-    assert ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.sft").value == "Keep my wording."
-    assert ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft").label == "Restore default"
+    assert ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.cot_native_joint").value == "Keep my wording."
+    assert ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.cot_native_joint").label == "Restore default"
     assert not ui.exception
 
 

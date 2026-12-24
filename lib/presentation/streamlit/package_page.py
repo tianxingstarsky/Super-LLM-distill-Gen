@@ -14,7 +14,7 @@ from lib.domain.dataset_assets import DIRECT_DOWNLOAD_LIMIT_BYTES
 from lib.presentation.file_sizes import format_file_size as _size
 from lib.presentation.streamlit.sample_preview import render_sample_preview
 from lib.presentation.streamlit.package_style import PACKAGE_STYLE
-from lib.presentation.streamlit.shared import page_header
+from lib.presentation.streamlit.shared import format_task_time, page_header
 from lib.presentation.streamlit.selection_labels import unique_choice_labels
 from lib.presentation.streamlit.i18n import UntranslatedText
 from lib.presentation.streamlit.workflow_package_review_report import package_review_report_html
@@ -66,7 +66,7 @@ def _safe(value: Any) -> str:
 
 
 def _stamp(value: Any) -> str:
-    return str(value or "")[:19].replace("T", " ") or "—"
+    return format_task_time(value, include_zone=False, seconds=True) or "—"
 
 
 def _heading(icon: str, title: str, subtitle: str = "") -> str:

@@ -262,8 +262,10 @@ class FilesystemHumanSessionDriver:
         # v22 templates or a newly configured multiturn style review.
         prompt_version = (22 if (parent or {}).get("version", 0) >= 22
                           or "workflow.style_check" in node_prompts.get("multiturn", {}) else 21)
+        auto_generation = not review_only and (blueprint.get("review_repair") or {}).get("mode") == "auto"
         blueprint["node_prompts"] = snapshot_node_prompts(node_prompts,
             recipe_version=prompt_version, learner_context_review_version=1,
+            claim_review_schedule_version=1, review_advisory_policy_version=1 if auto_generation else None,
             claim_review_protocol_version=2, claim_review_format_feedback_version=2,
             claim_refutation_release_version=1, claim_reference_policy_version=1, claim_review_anchor_protocol_version=1,
             claim_review_adversarial_protocol_version=1, claim_review_wire_schema_version=1, claim_review_focus_version=1,
@@ -489,13 +491,16 @@ class FilesystemHumanSessionDriver:
             blueprint["qa_director"] = {**blueprint["qa_director"],
                                         "enabled": blueprint["qa_director"]["enabled"] if continue_native else False,
                                         "human_augmentation": {"enabled": False}}
-            if continue_native:
+            if not human_review:
                 # A new child adopts current registered defaults; authored
                 # rules remain exact. The parent's frozen catalog is untouched.
                 from lib.prompts import registry_versions, render
                 registered = registry_versions()
-                for stage, prompt_id in (("director", "workflow.qa_director"),
-                                         ("multiturn", "workflow.cot_native_joint")):
+                defaults = [("review", "workflow.review_score")]
+                if continue_native:
+                    defaults.extend([("director", "workflow.qa_director"),
+                                     ("multiturn", "workflow.cot_native_joint")])
+                for stage, prompt_id in defaults:
                     overrides = (blueprint.get("node_prompts") or {}).get(stage, {})
                     text = overrides.get(prompt_id)
                     if isinstance(text, str) and any(text == render(spec)

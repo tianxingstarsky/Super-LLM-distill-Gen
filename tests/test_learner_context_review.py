@@ -10,6 +10,7 @@ from lib.domain.workflow_quality import accepted, canonical
 from lib.infrastructure import training_workflow as engine
 from lib.prompts import get, render
 from test_review_repair_engine import check
+from tests.review_legacy_fixtures import freeze_aggregate_review
 from tests.test_workflow_production import model_request_data
 
 
@@ -55,24 +56,11 @@ def setup(tmp_path, *, legacy=False, custom=None):
     rid = engine.create_run(output, sources=[source], targets=["multiturn"],
         review_repair={"mode": "auto", "max_rounds": 0}, package_review={"enabled": True, "node": "jev"},
         **({"node_prompts": {"review": {"workflow.learner_context_check": custom}}} if custom else {}))
+    # Fresh workflow objects in the retry tests must reopen the same review contract.
+    freeze_aggregate_review(output, rid, turn_review=False, dedicated_context=not legacy)
     reviewer = Reviewer()
     workflow = engine.Workflow(output, rid, tmp_path, jev=reviewer)
     workflow.stage = "review"
-    # This suite isolates the existing context-only judge from its historic
-    # aggregate factual score. Prefix/claim scoring has a separate end-to-end
-    # suite; retain the exact old role, request and raw-score assertions here.
-    workflow.recipe.pop("claim_review_protocol_version")
-    workflow.recipe.pop("turn_review_protocol_version")
-    workflow.recipe["node_prompt_templates"]["review"]["workflow.review_score"] = render(
-        get("workflow.review_score", version="1.11.0"))
-    if legacy:
-        workflow.recipe.pop("learner_context_review_version")
-    # A format-retry test opens a fresh Workflow from this same historical
-    # run. Freeze the deliberately isolated contract on disk as well, so a
-    # resume cannot silently reload the current claim-review defaults.
-    engine.atomic_json(workflow.path / "recipe.json", workflow.recipe)
-    workflow.state["recipe_hash"] = engine.digest(workflow.recipe)
-    engine.atomic_json(workflow.path / "state.json", workflow.state)
     question = "资料中写了 relminxid。PostgreSQL 18 该怎么检查冻结边界？"
     row = {"id": "row", "status": "eligible", "source_id": "source", "messages": [
         {"role": "user", "content": question},

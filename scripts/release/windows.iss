@@ -63,6 +63,18 @@ Type: filesandordirs; Name: "{app}\.runtime"
 [Code]
 var
   RuntimeSetupFailed: Boolean;
+  PreviousPayload: AnsiString;
+
+function CommandRegistryNeedsUpdate: Boolean;
+var
+  RegistryFile: String;
+begin
+  RegistryFile := ExpandConstant('{app}\configs\pipelines\commands.yaml');
+  Result := not FileExists(RegistryFile);
+  if (not Result) and (PreviousPayload <> '') then
+    Result := Pos('"configs/pipelines/commands.yaml": "' +
+      Lowercase(GetSHA256OfFile(RegistryFile)) + '"', String(PreviousPayload)) > 0;
+end;
 
 function FileNeedsUpdate(RelativePath, ExpectedSha256: String): Boolean;
 var
@@ -74,6 +86,29 @@ begin
     Result := CompareText(GetSHA256OfFile(Destination), ExpectedSha256) <> 0
   else
     Result := True;
+end;
+
+function HasCompatibleRuntime(FileName: String): Boolean;
+var
+  Upper, Lower: Cardinal;
+begin
+  { Both x64 runtime files in the pinned CPython package are 14.29.30153.0. }
+  Result := GetVersionNumbers(ExpandConstant('{sys}\') + FileName, Upper, Lower) and
+    ((Upper shr 16) = 14) and
+    (((Upper and $FFFF) > 29) or (((Upper and $FFFF) = 29) and ((Lower shr 16) >= 30153)));
+end;
+
+function PrivateRuntimeNeedsUpdate(RelativePath, ExpectedSha256: String): Boolean;
+var
+  PythonDir: String;
+begin
+  { Keep the private pair on upgrades and repair either file if damaged. }
+  PythonDir := ExtractFilePath(ExpandConstant('{app}\') + RelativePath);
+  Result := (FileExists(PythonDir + 'vcruntime140.dll') or
+             FileExists(PythonDir + 'vcruntime140_1.dll') or
+             not HasCompatibleRuntime('vcruntime140.dll') or
+             not HasCompatibleRuntime('vcruntime140_1.dll')) and
+            FileNeedsUpdate(RelativePath, ExpectedSha256);
 end;
 
 function RuntimeReady: Boolean;
@@ -98,6 +133,10 @@ begin
   AppDir := ExpandConstant('{app}');
   OwnedInstallation := LoadStringFromFile(AppDir + '\INSTALLATION.json', ExistingManifest)
     and (Pos('"product_id": "shujian-cube"', String(ExistingManifest)) > 0);
+  { Save the old seed hashes before Setup replaces PAYLOAD.json. }
+  PreviousPayload := '';
+  if OwnedInstallation then
+    LoadStringFromFile(AppDir + '\PAYLOAD.json', PreviousPayload);
   if DirExists(AppDir + '\.git') or FileExists(AppDir + '\.git') then
     Result := 'Choose a dedicated application folder. A Git checkout cannot be used as the installation folder.'
   else if (DirExists(AppDir + '\.venv') or DirExists(AppDir + '\.runtime')) and not OwnedInstallation then

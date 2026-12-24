@@ -5,7 +5,6 @@ module renders the data-workflow tab without duplicating workflow execution.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from heapq import nlargest
 import html
 import re
@@ -17,6 +16,7 @@ from lib.domain.workflow_delivery import has_deliverable_results
 
 from lib.application.workflow_service import WorkflowApplication
 from lib.domain.workflow_graph import execution_graph
+from lib.presentation.streamlit.shared import format_task_time
 from lib.presentation.streamlit.task_management_styles import task_management_styles
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
 from lib.presentation.streamlit.workflow_page import EVENT_LABELS, LABELS, TARGET_LABELS, render_run, _run_activity
@@ -31,7 +31,6 @@ FILTER_STATUSES = {
 STATUS_GLYPHS = {"queued": "○", "running": "◉", "completed": "✓", "failed": "!",
                  "cancelled": "■", "needs_attention": "◇"}
 MARKDOWN_META = re.compile(r"([\\`*_{}\[\]()#+.!|>~-])")
-LOCAL_TIMEZONE = timezone(timedelta(hours=8))
 QUICK_SWITCH_LIMIT = 3
 ACTIVE_STATUSES = frozenset({"queued", "running"})
 ATTENTION_STATUSES = frozenset({"failed", "cancelled", "needs_attention"})
@@ -44,18 +43,6 @@ TARGET_SHORT_LABELS = {
 def _button_text(value: object) -> str:
     """Keep user-provided task names literal inside Streamlit Markdown labels."""
     return MARKDOWN_META.sub(r"\\\1", str(value).replace("\r", " ").replace("\n", " "))
-
-
-def _display_time(value: object) -> str:
-    """Label persisted UTC timestamps in the operator's local time zone."""
-    try:
-        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        if moment.tzinfo is not None:
-            moment = moment.astimezone(LOCAL_TIMEZONE)
-            return moment.strftime("%Y-%m-%d %H:%M") + " 北京时间"
-        return moment.strftime("%Y-%m-%d %H:%M")
-    except ValueError:
-        return str(value or "")[:16].replace("T", " ")
 
 
 def _stage_progress(run: dict) -> tuple[int, int]:
@@ -115,7 +102,7 @@ def _run_card_html(run: dict, *, language: str = "zh") -> tuple[str, str]:
                  f'<span class="df-task-sr-only">{remaining}</span></span>')
     if not tags:
         tags = '<span>未指定目标</span>'
-    moment = _display_time(run.get("updated_at") or run.get("created_at"))
+    moment = format_task_time(run.get("updated_at") or run.get("created_at"))
     compact_moment = html.escape(moment.replace(" 北京时间", ""))
     heading = (f'<div class="df-task-card-top"><span class="df-task-status" data-status="{safe_status}">'
                f'<i>{STATUS_GLYPHS.get(status, "?")}</i>{html.escape(LABELS.get(status, status))}</span>'
@@ -169,7 +156,7 @@ def _recent_events_html(run: dict) -> str:
                       str(stages.get(stage_key, {}).get("label", stage_key or "工作流")))
         kind = str(event.get("kind", "event"))
         label = EVENT_LABELS.get(kind, kind.replace("_", " "))
-        moment = _display_time(event.get("at"))
+        moment = format_task_time(event.get("at"))
         rows.append('<div class="df-task-activity-event">'
                     f'<i data-kind="{html.escape(kind, quote=True)}"></i>'
                     f'<span><b>{html.escape(stage_name)}</b> · <span>{html.escape(label)}</span></span>'
@@ -191,8 +178,8 @@ def _filtered_runs(runs: list[dict], status_filter: str, search: str) -> list[di
                              " ".join(str(target) for target in run.get("targets", [])),
                              " ".join(str(name) for name in run.get("source_names", [])),
                              str(run.get("source_brief", "")),
-                             _display_time(run.get("created_at")),
-                             _display_time(run.get("updated_at"))]).casefold()
+                             format_task_time(run.get("created_at")),
+                             format_task_time(run.get("updated_at"))]).casefold()
         if needle and needle not in haystack:
             continue
         result.append(run)

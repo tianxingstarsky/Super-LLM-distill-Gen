@@ -14,6 +14,7 @@ from lib.prompts.answer_delivery import (
 )
 from .answer_delivery import inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
+from .reading_commands import editor_access, editor_action_allowed, reading_protocol
 from .reading_restore import restore_reading_draft, undo_editor_revision
 from .revision_issues import linked_quote_confirmation, linked_selections, unchecked_reading_issues
 from lib.prompts.workflow_guided_review import (
@@ -25,24 +26,6 @@ from .review_evolution import (
 )
 
 _FIELDS = ("turn", "anchor", "defect", "retain")
-
-
-def reading_protocol(config, target, row):
-    """Only document-reading SFT uses the manuscript editor, even in a mixed run."""
-    if target == "sft" and (row.get("qa_contract") or {}).get("learning_goal") == "document_reading":
-        return config.get("reading_admission_version")
-
-
-def editor_access(limit, step):
-    """At the revision boundary the editor may finish a local change, then only inspect it."""
-    if step < limit:
-        return "full"
-    return "local" if limit and step == limit else "read_only"
-
-
-def editor_action_allowed(access, command):
-    return (command in ("admit", "hold") or access == "full"
-            or access == "local" and command in ("edit_passage", "rollback"))
 
 
 def requires_guided_review(recipe, target, row):
@@ -690,8 +673,10 @@ def guided_release_valid(row, payload, config):
                     if (request.get("edit_access") != access or request.get("fragment_version") != protocol
                             or not editor_action_allowed(access, obs["raw_response"]["command"])):
                         return False
-                    if i == limit and i < len(history)-1 and obs["action"] == "repair":
-                        if attempt["revision"]["passage_edit"].get("editor") != "lead":
+                    if obs["raw_response"]["command"] == "edit_passage":
+                        edit = attempt["revision"]["passage_edit"]
+                        if (edit.get("editor") != "lead" or "expanded_from" in edit
+                                or details.get("reading_selection") != obs["raw_response"]["selection"]):
                             return False
                 turns = review_document(attempt["payload"]["messages"], version=protocol)
                 restore = ["previous"] if i else (

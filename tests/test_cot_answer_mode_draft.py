@@ -46,7 +46,7 @@ def test_reusing_a_recipe_persists_the_original_answer_mode(tmp_path, mode):
 
 
 @pytest.mark.parametrize("key, value", [
-    ("workflow-generation-answer-mode:w:sft", "joint"),
+    ("workflow-generation-answer-mode:w:sft", "draft_then_finalize"),
     ("workflow-generation-answer-mode:w:trim", "native_prefill"),
     ("workflow-generation-answer-mode:w", "joint"),
     ("workflow-generation-answer-mode:w:cot:extra", "joint"),
@@ -92,8 +92,11 @@ def test_inactive_native_mode_remains_a_draft_but_is_not_submitted(monkeypatch):
 def test_real_widget_autosave_restores_native_selection_and_prompt_labels(tmp_path):
     script = persistent_script(tmp_path)
     app = creation_draft_application(tmp_path)
+    # Separate CoT nodes are restored from existing drafts. Fresh SFT integrates reasoning.
+    app.update({"workflow-targets:fixture:自动推荐": ["sft", "cot"],
+                "workflow-generation-answer-mode:fixture:sft": "joint"})
     ui = AppTest.from_string(script).run()
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cot"]).run()
+    assert ui.pills(key="workflow-targets:fixture:自动推荐").value == ["sft", "cot"]
     ui.button(key="fixture-node:cot").click().run()
     ui.toggle(key="workflow-generation-enabled:fixture:cot").set_value(True).run()
     key = "workflow-generation-answer-mode:fixture:cot"

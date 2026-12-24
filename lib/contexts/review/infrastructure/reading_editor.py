@@ -6,8 +6,8 @@ from jsonschema import Draft202012Validator
 
 from lib.contexts.models.contracts import ModelJSONError
 from ..application.review_dialogue import decide_in_conversation
-from ..domain.guided_review import editor_action_allowed, guided_schema, parse_editor_submission
-from ..domain.reading_commands import editor_tools, validated_command
+from ..domain.guided_review import guided_schema, parse_editor_submission
+from ..domain.reading_commands import editor_action_allowed, editor_tools, validated_command
 from ..domain.review_dialogue import project_tool_ids
 
 

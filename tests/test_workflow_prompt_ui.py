@@ -12,12 +12,18 @@ from lib.presentation.streamlit.workflow_reuse import recipe_to_draft
 from tests.test_workflow_draft import SCRIPT
 
 
+def _ordinary_sft_workbench(script=SCRIPT):
+    ui = AppTest.from_string(script).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
+    return ui
+
+
 def test_ordinary_sft_prompt_is_node_local_and_survives_step_and_node_changes():
-    ui = AppTest.from_string(SCRIPT).run()
+    ui = _ordinary_sft_workbench()
     selection = "workflow-node-prompt-selection:fixture:sft"
-    prompt = "workflow-node-prompt:fixture:sft:workflow.sft"
-    assert ui.selectbox(key=selection).value == "workflow.sft"
-    assert ui.text_area(key=prompt).value == builtin_node_prompt("workflow.sft")
+    prompt = "workflow-node-prompt:fixture:sft:workflow.sft_answer"
+    assert ui.selectbox(key=selection).value == "workflow.sft_answer"
+    assert ui.text_area(key=prompt).value == builtin_node_prompt("workflow.sft_answer")
     custom = 'Keep each answer grounded. Return {"answer":"full answer","reasoning":"brief basis","quotes":[]}.'
     ui.text_area(key=prompt).set_value(custom).run()
     ui.selectbox(key=selection).set_value("workflow.jev_score").run()
@@ -26,7 +32,7 @@ def test_ordinary_sft_prompt_is_node_local_and_survives_step_and_node_changes():
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["sft", "dpo"]).run()
     ui.button(key="fixture-node:preference").click().run()
     ui.button(key="fixture-node:sft").click().run()
-    ui.selectbox(key=selection).set_value("workflow.sft").run()
+    ui.selectbox(key=selection).set_value("workflow.sft_answer").run()
     assert ui.text_area(key=prompt).value == custom
     assert ui.session_state["workflow-form-draft:fixture"][prompt] == custom
     ui.checkbox(key="fixture-show").uncheck().run()
@@ -36,23 +42,33 @@ def test_ordinary_sft_prompt_is_node_local_and_survives_step_and_node_changes():
 
 
 def test_style_toggle_switches_active_prompt_without_losing_ordinary_prompt():
-    ui = AppTest.from_string(SCRIPT).run()
-    prompt = "workflow-node-prompt:fixture:sft:workflow.sft"
+    ui = _ordinary_sft_workbench()
+    prompt = "workflow-node-prompt:fixture:sft:workflow.sft_answer"
     ui.text_area(key=prompt).set_value("Original distillation instructions.").run()
     ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(True).run()
     selection = ui.selectbox(key="workflow-node-prompt-selection:fixture:sft")
-    assert selection.value == "workflow.sft_styled"
+    assert selection.value == "workflow.sft_answer"
     assert "风格符合度核验" in selection.options
-    styled = "workflow-node-prompt:fixture:sft:workflow.sft_styled"
-    ui.text_area(key=styled).set_value("Write the requested styled answer.").run()
+    selection.set_value("workflow.style_check").run()
+    styled = "workflow-node-prompt:fixture:sft:workflow.style_check"
+    ui.text_area(key=styled).set_value("Check the requested answer style.").run()
     ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(False).run()
-    assert ui.selectbox(key=selection.key).value == "workflow.sft"
+    assert ui.selectbox(key=selection.key).value == "workflow.sft_answer"
+    assert "风格符合度核验" not in ui.selectbox(key=selection.key).options
     assert ui.text_area(key=prompt).value == "Original distillation instructions."
+    ui.toggle(key="workflow-generation-enabled:fixture:sft").set_value(True).run()
+    ui.selectbox(key=selection.key).set_value("workflow.style_check").run()
+    assert ui.text_area(key=styled).value == "Check the requested answer style."
     assert not ui.exception
 
 
 def test_node_prompts_are_shown_only_for_actual_model_processing_steps():
-    ui = AppTest.from_string(SCRIPT).run()
+    ui = AppTest.from_string(SCRIPT)
+    ui.session_state["workflow-form-draft:fixture"] = {
+        "workflow-targets:fixture:自选目标": ["cot"],
+        "workflow-generation-answer-mode:fixture:sft": "joint",
+    }
+    ui.run()
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cpt", "sft"]).run()
     ui.button(key="fixture-node:ingest").click().run()
     assert ui.selectbox(key="workflow-node-prompt-selection:fixture:ingest").value == "workflow.document_parse"
@@ -66,23 +82,24 @@ def test_node_prompts_are_shown_only_for_actual_model_processing_steps():
     assert not any(row.key.startswith("workflow-node-prompt:") for row in ui.text_area)
     ui.segmented_control(key="workflow-source-mode:fixture").set_value("开放需求").run()
     assert ui.selectbox(key="workflow-node-prompt-selection:fixture:ingest").value == "workflow.plan"
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cot"]).run()
+    ui.selectbox(key="workflow-preset:fixture").set_value("自选目标").run()
     ui.button(key="fixture-node:cot").click().run()
     assert ui.selectbox(key="workflow-node-prompt-selection:fixture:cot").value == "workflow.rationale_check"
-    assert len(ui.selectbox(key="workflow-node-prompt-selection:fixture:cot").options) == 1
+    assert ui.selectbox(key="workflow-node-prompt-selection:fixture:cot").options == [
+        "推理正确性核验", "CoT 问答契约检查"]
     assert not ui.exception
 
 
 def test_empty_prompt_blocks_submission_until_restored():
-    ui = AppTest.from_string(SCRIPT).run()
-    prompt = "workflow-node-prompt:fixture:sft:workflow.sft"
+    ui = _ordinary_sft_workbench()
+    prompt = "workflow-node-prompt:fixture:sft:workflow.sft_answer"
     ui.text_area(key=prompt).set_value("  ").run()
     assert "节点提示词尚未完成" in ui.button(key="workflow-config-fix:fixture:prompt:sft").label
     assert ui.button(key="workflow-create:fixture").disabled
-    ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft").click().run()
-    assert ui.text_area(key=prompt).value == builtin_node_prompt("workflow.sft")
+    ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft_answer").click().run()
+    assert ui.text_area(key=prompt).value == builtin_node_prompt("workflow.sft_answer")
     assert not any(row.key == "workflow-config-fix:fixture:prompt:sft" for row in ui.button)
-    assert ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft").disabled
+    assert ui.button(key="workflow-node-prompt-reset:fixture:sft:workflow.sft_answer").disabled
     assert not ui.exception
 
 
@@ -179,13 +196,13 @@ def test_workbench_submits_active_node_prompt_overrides():
                             "        st.session_state['fixture-created'] = values\n"
                             "        return 'fixture-run'\n"
                             "    def task_runs(self): return []")
-    ui = AppTest.from_string(script).run()
+    ui = _ordinary_sft_workbench(script)
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["sft"]).run()
     ui.segmented_control(key="workflow-source-mode:fixture").set_value("开放需求").run()
     ui.text_area(key="workflow-open-brief:fixture").set_value("Generate maintenance examples.").run()
     ui.button(key="fixture-node:sft").click().run()
-    ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.sft").set_value("Use the selected sources to answer.").run()
+    ui.text_area(key="workflow-node-prompt:fixture:sft:workflow.sft_answer").set_value("Use the selected sources to answer.").run()
     ui.button(key="workflow-create:fixture").click().run()
     assert ui.session_state["fixture-created"]["node_prompts"] == {
-        "sft": {"workflow.sft": "Use the selected sources to answer."}}
+        "sft": {"workflow.sft_answer": "Use the selected sources to answer."}}
     assert not ui.exception

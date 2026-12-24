@@ -78,6 +78,7 @@ def test_missing_canonical_output_still_fails_closed(tmp_path):
 
 def test_production_counts_only_successful_linked_outputs_after_trim_and_review_failures(tmp_path, monkeypatch):
     from tests.test_review_repair_engine import SOURCE, RIGHT, WRONG, ROOT, generated, Client, NoCalls
+    from tests.review_legacy_fixtures import freeze_claim_workflow
     from lib.infrastructure import training_workflow as engine
     document = tmp_path / "source.txt"
     document.write_text(SOURCE, encoding="utf-8")
@@ -85,6 +86,7 @@ def test_production_counts_only_successful_linked_outputs_after_trim_and_review_
     run_id = engine.create_run(output, sources=[document], targets=["sft", "cot"],
         review_repair={"mode": "auto", "max_rounds": 0}, reasoning_trim={"enabled": True, "template": "leakage"},
         production={"goals": {"sft": 1, "cot": 1}, "round_size": 1, "max_rounds": 3, "min_acceptance_rate": 0})
+    freeze_claim_workflow(output, run_id, protocol="conditions")
     turns = {"cot": 0, "trim": 0}
     def sft(self, unit):
         row = generated(unit)[0]

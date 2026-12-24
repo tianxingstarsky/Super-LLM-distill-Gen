@@ -45,9 +45,9 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
         if st.toggle("Guided revision and final review" if en else "逐步引导与复核",
                      key=guided, on_change=save_field, args=(workspace, guided)):
             if native:
-                st.caption("The default review admits S, A and B automatically. Grade B allows a local reasoning error "
-                           "when the answer is correct. Exclude B from both versions in Export."
-                           if en else "默认评审自动保留 S、A、B 级。答案正确、仅推理旁支有误时记为 B 级。可在「输出打包」同时排除含推理版和直答版中的 B 级。")
+                st.caption("For document-reading SFT, the editor chooses a grade and decides whether to admit the draft. "
+                           "The score threshold applies to scored reviews. You can exclude B from both versions in Export."
+                           if en else "资料阅读 SFT 由主审决定等级和是否入库。最低分只用于打分评审。可在「输出打包」同时排除含推理版和直答版中的 B 级。")
             else:
                 st.caption("Only approved drafts can be exported." if en else "通过复核的稿件才可导出。")
             limit = f"workflow-review-repair-guided-rounds:{workspace}"
@@ -60,8 +60,12 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
                 st.number_input("Score per dimension (%)" if en else "各项最低分（%）", min_value=0,
                                 max_value=100, step=5, key=threshold, on_change=save_field, args=(workspace, threshold),
                                 help="Minimum 4/5. For grade B, only reasoning may score 3/5." if en else "各项至少 4/5。仅 B 级允许推理单项为 3/5。")
-            st.caption((f"Up to {count} targeted revisions. Stop on acceptance, missing evidence or repeated output.") if en else
-                       f"最多定点重答 {count} 次，每稿重新核对。通过、证据不足或内容重复时停止。")
+            st.caption((f"Up to {count} targeted revisions. Each revised draft is checked again.") if en else
+                       f"最多定点重答 {count} 次，每稿重新核对。")
+            if native and count:
+                st.caption("After the last revision, the reading editor can make one local edit or undo a change. "
+                           "The final check is read-only." if en else
+                           "最后一次重答后，阅读主审还可局部修改或撤回一次。随后只读复核，决定入库或暂存。")
             return review_repair_snapshot(workspace)
         st.caption("Review once. For native SFT, accept the first answer or improve it once if needed, without another review. "
                    "The same review can also supply reusable experience. Other formats retain advisory delivery."

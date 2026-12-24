@@ -131,7 +131,8 @@ def test_same_run_review_and_repair_get_full_verified_neighbor_context(tmp_path)
 def test_director_default_designs_roles_common_ground_and_progress_without_quotas():
     current = get("workflow.qa_director")
     assert "conversational_frame" in render(current)
-    assert "已发生的真实回应" in render(current)
+    assert "已发生的真实回应" in render(get("workflow.qa_director", version="1.13.0"))
+    assert "以dialogue_messages中实际说话者、话语层级和已发生的回应为准" in render(current)
     assert "只换人名、语气、同义词不是新增价值" in render(current)
     assert "不是固定类别" in render(current)
     assert "https://aclanthology.org/2022.emnlp-main.714/" in current.source

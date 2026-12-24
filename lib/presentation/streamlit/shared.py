@@ -1,11 +1,26 @@
 """Shared page-level presentation primitives for the ShuJian Cube console."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import html
 
 import streamlit as st
 
 from lib.presentation.streamlit.brand_art import STUDIO_ART_URI, studio_art_url
+
+
+def format_task_time(value: object, *, include_zone: bool = True, seconds: bool = False) -> str:
+    """Show task timestamps in Beijing time without shifting legacy local times."""
+    raw = str(value or "")
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(timezone(timedelta(hours=8)))
+            stamp = moment.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+            return stamp + " 北京时间" if include_zone else stamp
+    except ValueError:
+        pass
+    return raw[:19 if seconds else 16].replace("T", " ")
 
 
 def page_header(title: str, description: str, tag: str = "", *, variant: str = "standard",

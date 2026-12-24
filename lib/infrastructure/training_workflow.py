@@ -408,10 +408,12 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         and review_repair and review_repair["mode"] == "auto" and not repair_inputs else None)
     if preference_review_version:
         contrastive_enabled = True
-    # Same-task native regeneration scores the new answer and binds an
-    # accepted/rejected receipt. Its reviewer and package must agree on that contract.
+    # A selected revision needs the repair instruction, parent identity and a
+    # scored receipt. Advisory review would return before binding any of them.
+    # Checkpoint-only reviews and planned SFT reanswers keep their own route.
+    selected_revision = any("revision_context" in item for item in repair_inputs or ())
     review_advisory_policy_version = (1 if review_repair and review_repair["mode"] == "auto"
-        and not review_repair.get("native_regeneration") else None)
+        and not selected_revision and not review_repair.get("native_regeneration") else None)
     node_prompt_templates = snapshot_node_prompts(node_prompts, recipe_version=recipe_version,
         preference_review_version=preference_review_version,
         preference_review_transport_version=preference_review_version,

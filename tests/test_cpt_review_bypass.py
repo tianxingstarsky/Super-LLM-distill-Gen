@@ -9,6 +9,7 @@ import pytest
 
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from tests.test_cpt_model_processing import Cleaner, Reviewer, ORIGINAL, CLEAN, MODEL_CONFIG
 from tests.test_review_repair_engine import create_child
 from tests.test_workflow_production import model_request_data
@@ -46,8 +47,7 @@ class Approve:
             "scores": {name: 5 for name in ("correctness", "reasoning", "grounding", "instruction", "safety")},
             "reason": "The answer preserves the source conditions."}
         if data.get("claim_review_protocol_version") == 4:
-            # Mixed new workflows use the current per-unit contract; legacy
-            # package-only and unversioned CPT cases below retain their score.
+            # Mixed workflows here exercise the two-stage condition review.
             assert data["target"] == "sft" and data["condition_contract_version"] == 1
             assert data["scope"]["message_index"] == 1
             assert data["target_fields"] == {"content": "Disconnect the power supply before inspection."}
@@ -86,6 +86,10 @@ def make_run(tmp_path, *, targets=("cpt",), text=SOURCE, batch=False, **options)
                    "max_attempts": 1, "max_rounds": 1, "round_size": 1} if batch else None)
     run_id = engine.create_run(output, sources=[source], targets=list(targets),
                                production=production, **options)
+    if "sft" in targets:
+        # generated_sft supplies a complete candidate and Approve scores it
+        # under the pre-consolidation contract. Keep the CPT policy intact.
+        freeze_claim_workflow(output, run_id, protocol="conditions")
     path = engine.run_path(output, run_id)
     assert engine.read_json(path / "recipe.json")["cpt_review_policy_version"] == 1
     return output, run_id, path

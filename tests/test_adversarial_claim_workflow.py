@@ -12,6 +12,7 @@ from lib.domain.reasoning_candidates import assessment_from_verdict
 from lib.domain.workflow_node_prompts import snapshot_node_prompts, validate_node_prompt_snapshot
 from lib.domain.workflow_quality import accepted, canonical
 from lib.infrastructure import training_workflow as engine
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from lib.prompts import get, render
 from tests.test_blind_claim_workflow import (OfflineBlindClient, adversarial_grade_response, challenge_response)
 from tests.test_claim_review_workflow import Probe, SOURCE, grade, sample
@@ -27,17 +28,7 @@ def workflow(tmp_path, client):
     output = tmp_path / "output"
     run_id = engine.create_run(output, brief="Arrange safe inspection.", targets=["sft"],
         reasoning_required=True, review_repair={"mode": "auto", "max_rounds": 0})
-    path = engine.run_path(output, run_id)
-    recipe = engine.read_json(path / "recipe.json")
-    recipe.pop("claim_review_condition_contract_version")
-    for prompt_id, version in (("workflow.review_reference", "2.0.1"), ("workflow.review_score", "1.18.0")):
-        spec = get(prompt_id, version)
-        recipe["node_prompt_templates"]["review"][prompt_id] = render(spec)
-        recipe["prompts"][prompt_id] = {"version": version, "sha256": engine.digest(spec.template)}
-    engine.atomic_json(path / "recipe.json", recipe)
-    state = engine.read_json(path / "state.json")
-    state["recipe_hash"] = engine.digest(recipe)
-    engine.atomic_json(path / "state.json", state)
+    freeze_claim_workflow(output, run_id, protocol="adversarial")
     flow = engine.Workflow(output, run_id, Path(__file__).resolve().parents[1], generator=client)
     flow.stage = "review"
     return flow
@@ -209,6 +200,8 @@ def test_true_factory_repair_rechallenges_changed_body_and_preserves_full_reason
     output = tmp_path / "output"
     run_id = engine.create_run(output, sources=[source], targets=["sft"], reasoning_required=True,
         review_repair={"mode": "auto", "max_rounds": 1}, sft_output_style="separated")
+    freeze_claim_workflow(output, run_id, protocol="adversarial")
+
     def generate(self, unit):
         row = sample()
         row["messages"][1]["content"] = "WRONG_DRAFT: Inspect with power on."

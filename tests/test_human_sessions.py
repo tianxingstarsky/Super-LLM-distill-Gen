@@ -10,6 +10,7 @@ from lib.bootstrap.workflows import human_augmentation_application
 from lib.domain.human_augmentation import HUMAN_CHECK_FIELDS, validate_human_augmentation
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
+from lib.prompts import get, render
 from tests.test_human_augmentation import human_request_data
 from tests.review_protocol_fixtures import source_condition_response
 
@@ -40,7 +41,7 @@ class Writer:
         data = human_request_data(messages)
         self.calls.append(deepcopy(data))
         self.usage["calls"] += 1
-        if data.get("claim_review_protocol_version") == 4:
+        if data.get("claim_review_protocol_version") in {4, 6}:
             return json.dumps(source_condition_response(messages, data, review_verdict(data), quote=A,
                 derivation="The manual source requires disconnection before inspection and recording afterwards; the current reply retains those conditions."))
         if "你是实际对话上下文与角色边界审查员" in messages[0]["content"]:
@@ -120,14 +121,14 @@ class Writer:
 
 
 def review_verdict(data):
-    candidate = {"messages": data["messages"]} if data.get("claim_review_protocol_version") == 4 else data.get("candidate", {})
+    candidate = data if data.get("claim_review_protocol_version") in {4, 6} else data.get("candidate", {})
     answers = [m.get("content", "") for m in candidate.get("messages", []) if m.get("role") == "assistant"]
     if "answer" in candidate:
         answers.append(candidate["answer"])
     instruction = (data.get("review_requirements") or {}).get("revision_instruction", data.get("instruction", ""))
     requested = 3 if "第三轮" in instruction else 2 if "第二轮" in instruction else 1
     keep = (not instruction or len(answers) >= requested and "安全提醒：" in answers[requested - 1])
-    if data.get("claim_review_protocol_version") == 4 and len(answers) < requested:
+    if data.get("claim_review_protocol_version") in {4, 6} and len(answers) < requested:
         # A later-turn edit must not reject an earlier unchanged prefix.
         keep = True
     return {"keep": keep, "grounded": True, "reasoning_valid": True, "correctness": 5 if keep else 2,
@@ -145,7 +146,7 @@ class Reviewer:
         data, prompt = human_request_data(messages), messages[0]["content"]
         self.calls.append(deepcopy(data))
         self.usage["calls"] += 1
-        if data.get("claim_review_protocol_version") == 4:
+        if data.get("claim_review_protocol_version") in {4, 6}:
             return json.dumps(source_condition_response(messages, data, review_verdict(data), quote=A,
                 derivation="The manual source places power-off before inspection and recording after it; review the current reply under these actual conditions."))
         if "你是实际对话上下文与角色边界审查员" in prompt:
@@ -172,8 +173,15 @@ class Reviewer:
             "reason": "来源和回答通过模型核对。"})
 
 
+def copy_defaults(tmp_path):
+    directory = tmp_path / "configs"
+    directory.mkdir(exist_ok=True)
+    for name in ("backends.yaml", "preferences.yaml"):
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "configs" / name, directory / name)
+
+
 def application(tmp_path, *, sources=(), targets=("sft",), max_revision_depth=3, production=None, package_review=None, node_models=None):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs", dirs_exist_ok=True)
+    copy_defaults(tmp_path)
     app = human_augmentation_application(tmp_path, tmp_path / "out")
     session_id = app.create_session(name="安全设备人工增强", targets=list(targets), sources=list(sources),
         qa_director={"enabled": True, "planning_mode": "adaptive", "batch_size": 1},
@@ -202,7 +210,7 @@ def revise(app, session_id, parent, candidate, output, root, *, instruction="使
 
 
 def test_empty_working_window_and_incomplete_draft_are_durable_without_a_run(tmp_path):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs")
+    copy_defaults(tmp_path)
     app = human_augmentation_application(tmp_path, tmp_path / "out")
     session_id = app.create_session(targets=["sft"], qa_director={"enabled": True})
     state = app.session(session_id)
@@ -291,6 +299,8 @@ def test_actual_generation_feedback_and_same_question_revision_preserve_the_pare
     assert context["parent_run_id"] == first["run_id"] and context["depth"] == 1
     assert writer.calls[0]["candidate"] == {"messages": candidate["record"]["messages"]}
     child = engine.read_json(engine.run_path(output, second["run_id"]) / "recipe.json")
+    assert "review_advisory_policy_version" not in child
+    assert current["record"]["review_repair"]["attempts"] == 1
     assert child["repair_inputs"][0]["revision_context"] == context
     assert child["qa_director"].get("human_augmentation", {"enabled": False}) == {"enabled": False}
     assert state["stages"]["sft"]["status"] == "skipped"
@@ -298,7 +308,7 @@ def test_actual_generation_feedback_and_same_question_revision_preserve_the_pare
     assert all(("learner_messages" in call and "source_evidence" not in call)
                if call.get("learner_context_only") else
                ("messages" in call and "target_units" in call and "source_evidence_ref" in call)
-               if call.get("claim_review_protocol_version") == 4 else ("candidate" in call and "source_evidence" in call)
+               if call.get("claim_review_protocol_version") == 6 else ("candidate" in call and "source_evidence" in call)
                for call in writer.calls)
     assert first["run_id"] != second["run_id"] and len(app.list_sessions()) == 1
 
@@ -311,6 +321,25 @@ def test_feedback_must_actually_be_applied_before_a_revision_is_exported(tmp_pat
     assert state["status"] == "needs_attention", state.get("error")
     assert app.results(sid)["rows"][0]["record"]["status"] == "quarantined"
     assert not (engine.run_path(output, second["run_id"]) / "artifacts/sft.jsonl").read_text(encoding="utf-8").strip()
+
+
+def test_revision_from_saved_score_template_uses_grouped_review_without_editing_parent(tmp_path):
+    copy_defaults(tmp_path)
+    output = tmp_path / "out"
+    app = human_augmentation_application(tmp_path, output)
+    prior = render(get("workflow.review_score", "1.22.0"))
+    sid = app.create_session(targets=["sft"], qa_director={"enabled": True}, initial_draft=design(),
+        node_prompts={"review": {"workflow.review_score": prior}})
+    first, _, _ = generate(app, sid, output, tmp_path)
+    parent = engine.run_path(output, first["run_id"]) / "recipe.json"
+    before = parent.read_bytes()
+    assert engine.read_json(parent)["node_prompt_templates"]["review"]["workflow.review_score"] == prior
+    child, state, _, _ = revise(app, sid, first, app.results(sid)["rows"][0], output, tmp_path)
+    assert state["status"] == "completed", state.get("error")
+    recipe = engine.read_json(engine.run_path(output, child["run_id"]) / "recipe.json")
+    assert recipe["node_prompt_templates"]["review"]["workflow.review_score"] == render(get("workflow.review_score", "1.26.0"))
+    assert app.session(sid)["blueprint"]["node_prompts"]["review"]["workflow.review_score"] == prior
+    assert parent.read_bytes() == before
 
 
 def test_revision_depth_bounds_are_per_lineage_and_cannot_overwrite_results(tmp_path):
@@ -355,12 +384,15 @@ def test_multiturn_revision_receives_full_selected_dialogue_and_final_feedback_c
     current = app.results(sid, target="multiturn")["rows"][0]
     assert current["lineage"]["messages"] == candidate["messages"]
     assert len(current["messages"]) == 4 and current["messages"][3]["content"].startswith("安全提醒：")
-    final = [call for call in writer.calls if call.get("phase") == "claim_adjudication"]
+    assert current["messages"][:3] == candidate["messages"][:3]
+    final = [call for call in writer.calls if call.get("phase") == "consolidated_claim_review"]
     assert [call["scope"]["message_index"] for call in final] == [1, 3]
     assert all(call["messages"] == current["messages"][:call["scope"]["message_index"] + 1] for call in final)
-    blind = [call for call in writer.calls if call.get("learner_context_only")]
-    assert len(blind) == 1 and blind[0]["learner_messages"] == current["messages"]
-    assert "candidate" not in blind[0] and "source_evidence" not in blind[0]
+    assert all(call["review_requirements"]["revision_instruction"] == current["lineage"]["instruction"]
+               for call in final)
+    # The grouped protocol reviews each actual prefix without another aggregate call.
+    assert len(writer.calls) == 3 and writer.calls[0]["candidate"]["messages"] == candidate["messages"]
+    assert current["record"]["claim_review"]["version"] == 6
 
 
 def test_ending_multiturn_early_cannot_bypass_feedback_on_a_later_turn(tmp_path):
@@ -416,7 +448,8 @@ def test_real_feedback_revision_returns_to_jev_and_keeps_rejected_and_passed_ver
         def chat(self, messages, **kwargs):
             data = human_request_data(messages)
             response = super().chat(messages, **kwargs)
-            if self.reject and data.get("target") == "sft" and data.get("phase") == "claim_adjudication":
+            if self.reject and data.get("target") == "sft" and data.get("phase") in {
+                    "claim_adjudication", "consolidated_claim_review"}:
                 value = json.loads(response)
                 value["verdict"].update(keep=False, correctness=2, reason="请在回答中明确检查开始前断电。")
                 value["verdict"]["scores"] = {key: 2 for key in value["verdict"]["scores"]}
@@ -517,7 +550,7 @@ def test_manual_service_scores_and_edits_one_candidate_without_any_model_request
 
 
 def test_manual_cpt_service_imports_and_reviews_corpus_without_a_qa_design(tmp_path, monkeypatch):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs")
+    copy_defaults(tmp_path)
     source = tmp_path / "manual.txt"
     source.write_text(A, encoding="utf-8")
     output = tmp_path / "out"
@@ -562,7 +595,7 @@ def test_manual_cpt_service_imports_and_reviews_corpus_without_a_qa_design(tmp_p
 
 def test_manual_review_does_not_depend_on_unused_model_endpoint_configuration(tmp_path, monkeypatch):
     binding = {"sft": {"generation": {"backend": "offline-service", "model": "offline-model"}}}
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs")
+    copy_defaults(tmp_path)
     (tmp_path / "configs/backends.local.yaml").write_text(json.dumps({"budget": {"max_total_usd": 0, "hard_stop": False}, "backends": {
         "offline-service": {"base_url": "http://127.0.0.1:9/v1", "models": ["offline-model"]}}}), encoding="utf-8")
     output = tmp_path / "out"

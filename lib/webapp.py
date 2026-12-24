@@ -609,9 +609,10 @@ def page_task_manager():
     with st.container(key="task-manager-navigation"):
         modes, watch, drafts = st.columns([5, 1.2, 1.2], gap="small", vertical_alignment="center")
         with modes:
+            view_key = f"task-view:{st.session_state['ws']}"
             area = st.segmented_control(
                 "任务视图", ("数据工作流", "人工增强工作", "命令管线", "运行日志"),
-                default="数据工作流", key=f"task-view:{st.session_state['ws']}",
+                default=None if view_key in st.session_state else "数据工作流", key=view_key,
                 format_func=lambda value: translate_label(
                     {"命令管线": "高级单项工具", "运行日志": "命令日志"}.get(value, value),
                     st.session_state.get("ui_language", "zh")),

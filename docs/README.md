@@ -10,7 +10,8 @@
 
 - [Beta 原生 CoT 续写](architecture/native-prefix-continuation-2026-11-15.md)：已有推理和评审复用、一次续写、来源与费用证据。
 
-- [V0.0.4 发布说明](release-v0.0.4.md)：当前预览、混合知识问答、Agent 轨迹编辑及安装边界。
+- [V0.0.5 发布说明](release-v0.0.5.md)介绍当前预览的任务监视、阅读返修、入库记录及安装升级。
+- [V0.0.4 发布说明](release-v0.0.4.md)记录混合知识问答、Agent 轨迹编辑及安装边界。
 - [V0.0.2 发布说明](release-v0.0.2.md)：缺失推理补写的历史验证与社区参与方向。
 - [V0.0.1 发布说明](release-v0.0.1.md)：初始预览的历史验证记录。
 - [Agent 功能维护地图](architecture/agent-features.md)：按功能查找提示词、用例、状态和共享设施。

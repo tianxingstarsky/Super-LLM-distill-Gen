@@ -12,7 +12,8 @@ from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
 from lib.infrastructure.workflow_stream_journal import review_stream_unit
 from ..domain.control_text_suggestions import build_control_text_review_context
-from ..domain.guided_review import editor_access, reading_protocol, review_document
+from ..domain.answer_delivery import review_document
+from ..domain.reading_commands import editor_access, reading_protocol
 from .control_text_suggestions import request_with_control_suggestions
 from .review_evolution_request import uses_review_tools
 

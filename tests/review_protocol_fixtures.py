@@ -9,7 +9,7 @@ import json
 
 
 def source_condition_response(wire, request, verdict, *, quote, derivation, refuted_text=None):
-    assert request["claim_review_protocol_version"] == 4
+    assert request["claim_review_protocol_version"] in {4, 6}
     assert request["condition_contract_version"] == 1
     memories = []
     for message in wire:
@@ -32,14 +32,20 @@ def source_condition_response(wire, request, verdict, *, quote, derivation, refu
     common = {"claim_review_protocol_version": 4, "scope_sha256": request["scope"]["scope_sha256"]}
     units = request["target_units"]
     premises = [{"origin": "source", "use": "support", "quote": quote, "source_path": ["teacher_evidence"]}]
+    def check(unit):
+        return {"status": "refuted" if refuted_text and refuted_text in unit["text"] else "supported",
+                "severity": "material", "premises": deepcopy(premises),
+                "basis": {"kind": "source", "evidence": [{"quote": quote, "source_path": ["teacher_evidence"]}],
+                          "derivation": derivation}}
+
+    if request["claim_review_protocol_version"] == 6:
+        selected = set(request["review_unit_ids"])
+        groups = [{"unit_ids": [unit["id"]], **check(unit)} for unit in units if unit["id"] in selected]
+        return {"coverage": "complete", "groups": groups, "limitations": [], "verdict": deepcopy(verdict)}
     if request["phase"] == "claim_challenge":
         return {**common, "phase": "claim_challenge", "issues": [], "limitations": [],
                 "condition_ledger": [{"unit_id": unit["id"], "premises": []} for unit in units]}
     assert request["phase"] == "claim_adjudication"
     return {**common, "coverage": "complete", "checked_unit_ids": [unit["id"] for unit in units],
-        "claim_checks": [{"unit_id": unit["id"], "status":
-            "refuted" if refuted_text and refuted_text in unit["text"] else "supported",
-            "severity": "material", "premises": deepcopy(premises),
-            "basis": {"kind": "source", "evidence": [{"quote": quote, "source_path": ["teacher_evidence"]}],
-                      "derivation": derivation}} for unit in units],
+        "claim_checks": [{"unit_id": unit["id"], **check(unit)} for unit in units],
         "challenge_checks": [], "verdict": deepcopy(verdict)}

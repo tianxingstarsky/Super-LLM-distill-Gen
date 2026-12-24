@@ -146,12 +146,14 @@ def test_prompt_config_is_independent_and_literal_braces_are_not_interpolated(tm
 def test_all_allowed_steps_are_scoped_to_their_own_node(tmp_path):
     overrides = {stage: {prompt_id: f"NODE_{stage}_{prompt_id} {{literal}}"
                          for prompt_id in ids} for stage, ids in NODE_PROMPT_IDS.items()}
-    output, rid, path = make_run(tmp_path, node_prompts=overrides,
+    output, rid, path = make_run(tmp_path, targets=["sft", "agent"], agent_trajectory_optimization=True,
+                                 node_prompts=overrides,
                                  package_review={"enabled": False, "node": "jev"}, review_repair={"mode": "auto"})
     writer = Writer()
     workflow = engine.Workflow(output, rid, tmp_path, generator=writer)
     recipe = engine.read_json(path / "recipe.json")
     frozen_templates = recipe["node_prompt_templates"]
+    assert frozen_templates["agent"] == overrides["agent"]
     assert {"workflow.reading_scene", "workflow.reading_user", "workflow.reading_answer"}.isdisjoint(
         frozen_templates["multiturn"])
     assert "workflow.cot_native_joint" not in frozen_templates["cot"]

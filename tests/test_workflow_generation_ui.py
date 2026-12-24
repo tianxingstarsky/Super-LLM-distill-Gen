@@ -11,8 +11,19 @@ from lib.presentation.streamlit import workflow_generation_settings as settings
 from lib.presentation.streamlit.workflow_reuse import recipe_to_draft
 
 
+def _separate_cot_draft(script=SCRIPT, *, targets=("cot",)):
+    """Only a saved draft still exposes CoT as a separate stage."""
+    ui = AppTest.from_string(script)
+    ui.session_state["workflow-form-draft:fixture"] = {
+        "workflow-targets:fixture:自动推荐": list(targets),
+        "workflow-generation-answer-mode:fixture:sft": "joint",
+    }
+    return ui.run()
+
+
 def test_generation_is_opt_in_and_file_format_remains_independent():
     ui = AppTest.from_string(SCRIPT).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     enabled = "workflow-generation-enabled:fixture:sft"
     style = "workflow-generation-style:fixture:sft"
     instruction = "workflow-generation-instruction:fixture:sft"
@@ -37,6 +48,7 @@ def test_generation_is_opt_in_and_file_format_remains_independent():
 
 def test_custom_style_requires_instruction_only_while_enabled():
     ui = AppTest.from_string(SCRIPT).run()
+    ui.radio(key="workflow-generation-answer-mode:fixture:sft").set_value("joint").run()
     enabled = "workflow-generation-enabled:fixture:sft"
     ui.toggle(key=enabled).set_value(True).run()
     ui.selectbox(key="workflow-generation-style:fixture:sft").set_value("custom").run()
@@ -48,8 +60,7 @@ def test_custom_style_requires_instruction_only_while_enabled():
 
 
 def test_incomplete_cot_custom_style_is_editable_without_crashing_model_controls():
-    ui = AppTest.from_string(SCRIPT).run()
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cot"]).run()
+    ui = _separate_cot_draft()
     ui.button(key="fixture-node:cot").click().run()
     ui.toggle(key="workflow-generation-enabled:fixture:cot").set_value(True).run()
     ui.selectbox(key="workflow-generation-style:fixture:cot").set_value("custom").run()
@@ -62,8 +73,7 @@ def test_incomplete_cot_custom_style_is_editable_without_crashing_model_controls
 
 
 def test_cot_and_sft_keep_separate_style_drafts_after_page_and_goal_changes():
-    ui = AppTest.from_string(SCRIPT).run()
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cot"]).run()
+    ui = _separate_cot_draft()
     ui.button(key="fixture-node:cot").click().run()
     assert ui.selectbox(key="node-model:fixture:cot:generation:backend").value == "local"
     assert not any(row.key == "node-model:fixture:cot:jev:backend" for row in ui.selectbox)
@@ -224,8 +234,7 @@ def test_workbench_submits_active_node_styles_and_optional_trim_with_body():
         "        return 'fixture-run'\n"
         "    def task_runs(self): return []",
     )
-    ui = AppTest.from_string(source).run()
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["sft", "cot"]).run()
+    ui = _separate_cot_draft(source, targets=("sft", "cot"))
     ui.segmented_control(key="workflow-source-mode:fixture").set_value("开放需求").run()
     ui.text_area(key="workflow-open-brief:fixture").set_value("Generate maintenance examples.").run()
     ui.button(key="fixture-node:cot").click().run()
@@ -250,7 +259,7 @@ def test_workbench_submits_active_node_styles_and_optional_trim_with_body():
         "enabled": True, "template": "custom", "instruction": "",
         "custom_prompt": "Remove only redundant framing.",
     }
-    assert set(created["node_models"]) == {"ingest", "sft", "cot", "trim", "review"}
+    assert set(created["node_models"]) == {"ingest", "director", "sft", "cot", "trim", "review"}
 
 
 def test_legacy_cot_details_handle_optional_none_settings_without_invented_writer(monkeypatch):

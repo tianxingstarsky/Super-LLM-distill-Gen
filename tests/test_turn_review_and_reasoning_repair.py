@@ -316,27 +316,9 @@ def test_protocol_one_real_engine_keeps_revised_reasoning_and_reuses_paid_checkp
     output = tmp_path / "output"
     run_id = engine.create_run(output, sources=[source], targets=["sft"], reasoning_required=True,
         review_repair={"mode": "auto", "max_rounds": 1}, sft_output_style="separated")
-    path = engine.run_path(output, run_id)
-    recipe = engine.read_json(path / "recipe.json")
-    from lib.prompts import get, render
-    # Replay the historical review route with the recorded candidate below.
-    # This client intentionally implements review/repair, not the new director tools.
-    recipe["qa_director"]["enabled"] = False
-    recipe["claim_review_protocol_version"] = 1
-    recipe.pop("claim_review_quote_matching_version", None)
-    recipe.pop("claim_reference_policy_version", None)
-    recipe.pop("claim_review_experience_scope_version", None)
-    recipe.pop("claim_review_anchor_protocol_version", None)
-    recipe.pop("claim_review_adversarial_protocol_version", None)
-    recipe["node_prompt_templates"]["review"].pop("workflow.review_reference", None)
-    frozen_score = get("workflow.review_score", version="1.12.0")
-    recipe["node_prompt_templates"]["review"]["workflow.review_score"] = render(frozen_score)
-    recipe["prompts"]["workflow.review_score"] = {"version": frozen_score.version,
-                                                 "sha256": engine.digest(frozen_score.template)}
-    engine.atomic_json(path / "recipe.json", recipe)
-    state = engine.read_json(path / "state.json")
-    state["recipe_hash"] = engine.digest(recipe)
-    engine.atomic_json(path / "state.json", state)
+    from tests.review_legacy_fixtures import freeze_claim_workflow
+    freeze_claim_workflow(output, run_id, protocol="field")
+
     def generate(self, unit):
         return [{**row(), "id": unit["id"], "source_id": unit["source_id"], "source_context": deepcopy(unit),
                  "quotes": [SOURCE], "evidence_level": "source_and_model_assessed"}]

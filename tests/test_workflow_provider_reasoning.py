@@ -15,6 +15,7 @@ import pytest
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
 from lib.llm_client import ChatClient
+from tests.test_workflow_node_prompts import freeze_legacy_optional_director
 from tests.test_workflow_qa_director_engine import Writer as DirectorFixture, config as director_config
 from tests.test_workflow_styled_generation import model_task_data
 
@@ -142,7 +143,12 @@ def new_run(tmp_path, **options):
     source.write_text(SOURCE, encoding="utf-8")
     output = tmp_path / "output"
     rid = engine.create_run(output, sources=[source], targets=options.pop("targets", ["sft"]), **options)
-    return output, rid, engine.run_path(output, rid)
+    path = engine.run_path(output, rid)
+    if "qa_director" not in options:
+        # The ordinary SDK cases exercise the saved v20 joint-author request.
+        # Explicitly directed cases keep their question plan and separate answer.
+        freeze_legacy_optional_director(path)
+    return output, rid, path
 
 
 def execute(output, rid, root, provider, *, reviewer=None):
@@ -164,6 +170,7 @@ def test_native_reasoning_beats_json_explanation_and_exports_by_node_policy(tmp_
     try:
         state = execute(output, rid, tmp_path, provider)
         assert state["status"] == "completed", state.get("error")
+        assert bool(provider.director.calls) is directed
         row = record(path)
         assert row["reasoning_origin"] == "provider_reasoning"
         assert row["messages"][-1]["reasoning_content"] == NATIVE

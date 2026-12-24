@@ -297,6 +297,7 @@ def vision_draft(output=None):
             "workflow-cpt-processing-mode:fixture": "native",
             "workflow-document-parse-mode:fixture": "vision", "workflow-node-bindings:fixture": {
                 "ingest": {"vision": binding},
+                "director": {"generation": binding, "question": binding},
                 "review": {"generation": binding},
                 "sft": {"generation": binding, "jev": {**binding, "model": "judge"}}}}
 
@@ -306,6 +307,7 @@ def test_fresh_workbench_restores_vision_binding_before_start_validation(tmp_pat
     ui = AppTest.from_function(vision_workbench_screen, args=(str(tmp_path), True)).run()
     assert not ui.exception
     assert ui.session_state["workflow-setup-node:fixture"] == "sft"
+    assert ui.session_state["workflow-director-enabled:fixture"] is True
     assert not ui.button(key="workflow-create:fixture").disabled
 
 

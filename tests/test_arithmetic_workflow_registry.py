@@ -8,7 +8,7 @@ from lib.infrastructure import arithmetic_registry as registry_module
 from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.arithmetic_registry import ArithmeticRegistry
 from tests.test_arithmetic_workflow_independence import NoModels, CountingWriter, production
-from tests.test_workflow_production import Reviewer
+from tests.test_workflow_production import create_legacy_production, Reviewer
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -140,7 +140,7 @@ def test_resuming_after_last_available_batch_cannot_refill_exhausted_space(tmp_p
 
 def test_exhausted_arithmetic_does_not_block_other_generation_targets(tmp_path, monkeypatch):
     registry = consume_space(tmp_path, monkeypatch, 8)
-    run_id = engine.create_run(tmp_path, targets=["sft", "gsm8k"], brief="Maintenance practice.",
+    run_id = create_legacy_production(tmp_path, targets=["sft", "gsm8k"], brief="Maintenance practice.",
         production={"version": 2, "quantity_policy": "quality_first", "goals": {"sft": 2, "gsm8k": 5},
                     "round_size": 2, "max_attempts": 10, "max_rounds": 5})
     writer = CountingWriter()

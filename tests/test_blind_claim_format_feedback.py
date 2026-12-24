@@ -28,6 +28,7 @@ def workflow(tmp_path, client, *, enabled=True):
     recipe = engine.read_json(path / "recipe.json")
     assert recipe["claim_review_format_feedback_version"] == 2
     # Freeze the first diagnostic version exercised by this historical file.
+    recipe.pop("claim_review_schedule_version", None)
     recipe.pop("claim_reference_policy_version")
     recipe.pop("claim_review_experience_scope_version")
     recipe.pop("claim_review_anchor_protocol_version")

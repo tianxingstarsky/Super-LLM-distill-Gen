@@ -1667,6 +1667,7 @@ numpy==2.4.6 \
     --hash=sha256:f74a575920ab21fe304421a3fc28793d82e299cae9eccb37084e9fc7f3617c20
     # via
     #   -c scripts/release/validated-windows-x64.txt
+    #   -r requirements.txt
     #   datasets
     #   pandas
     #   pydeck
@@ -2369,6 +2370,11 @@ pypdfium2==4.30.0 \
     #   -c scripts/release/validated-windows-x64.txt
     #   -r requirements.txt
     #   pdfplumber
+pysbd==0.3.4 \
+    --hash=sha256:cd838939b7b0b185fcf86b0baf6636667dfb6e474743beeff878e9f42e022953
+    # via
+    #   -c scripts/release/validated-windows-x64.txt
+    #   -r requirements.txt
 pytest==9.1.1 \
     --hash=sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313 \
     --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c

@@ -15,6 +15,7 @@ from lib.infrastructure.workflow_rows import WorkflowRows, write_jsonl
 from lib.infrastructure.workflow_source_context import load_context_pack, prepare_source_context_packs
 from lib.io_utils import atomic_json
 from source_memory_fixtures import memory_protocol_versions
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from tests.review_protocol_fixtures import source_condition_response
 
 
@@ -110,6 +111,8 @@ def review_fixture(tmp_path, *, selections=((2, 3),), numbered=True, quotes=None
     output = tmp_path / "output"
     run_id = engine.create_run(output, sources=[source], targets=["sft"],
                                review_repair={"mode": "auto", "max_rounds": 1})
+    # Replay the separate challenge and adjudication against the same selected lines.
+    freeze_claim_workflow(output, run_id, protocol="conditions", joint_author=False)
     client = ReviewClient([POWER_RULE] if quotes is None else quotes)
     workflow = engine.Workflow(output, run_id, ROOT, generator=client, judge=client)
     if memory_version is not None:
@@ -327,6 +330,8 @@ def sealed_parent(tmp_path, monkeypatch):
     output = tmp_path / "sealed-output"
     parent_id = engine.create_run(output, sources=[source], targets=["sft"],
         cpt_processing={"mode": "native"}, review_repair={"mode": "human"}, chunk_chars=1000)
+    # selected_sample supplies the frozen question and ranges from the original source pack.
+    freeze_claim_workflow(output, parent_id, protocol="conditions")
 
     def selected_sample(workflow, unit):
         pack = load_context_pack(workflow.path, unit["source_context_pack"])
@@ -372,6 +377,7 @@ def registered_child(output, parent_id, record):
     child_id = engine.create_run(output, targets=["sft"], review_repair={"mode": "auto", "max_rounds": 1},
         repair_inputs=[{"target": "sft", "record": record, "revision_context": context,
                         "instruction": context["instruction"]}])
+    freeze_claim_workflow(output, child_id, protocol="conditions", joint_author=False)
     atomic_json(output / "human-sessions" / session_id / "session.json", {"rounds": [{"run_id": child_id,
         "kind": "revision", "status": "prepared", "parent_results": [{"run_id": parent_id, "round_id": round_id,
             "target": "sft", "candidate_id": record["id"], "content_sha256": engine.digest(record)}]}]})

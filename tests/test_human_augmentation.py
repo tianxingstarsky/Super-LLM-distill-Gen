@@ -126,6 +126,7 @@ class DerivedWriter(Writer):
             done = data["completed_turns"] >= 2
             return json.dumps({"continue": not done, "user_message": "检查结束以后呢？" if not done else "",
                                "reason": "确认完成后的记录步骤。" if not done else "当前目标已完成。",
+                               **({"user_constraint_refs": []} if data.get("dialogue_constraint_provenance_version") == 1 else {}),
                                "dialogue_state": {"user_intent": "完成检查并记录", "progress": "已确认断电前提。"}})
         if "messages" in data and "qa_contract" in data:
             self.calls.append(deepcopy(data))

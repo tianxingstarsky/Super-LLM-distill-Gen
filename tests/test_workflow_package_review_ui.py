@@ -42,7 +42,7 @@ def test_review_roles_prompts_and_policy_survive_node_and_mode_changes():
     score = 'workflow-node-prompt:fixture:review:workflow.review_score'
     repair = 'workflow-node-prompt:fixture:review:workflow.review_repair'
     ui.number_input(key='workflow-review-repair-threshold:fixture').set_value(85).run()
-    ui.number_input(key='workflow-review-repair-rounds:fixture').set_value(3).run()
+    ui.number_input(key='workflow-review-repair-guided-rounds:fixture').set_value(3).run()
     ui.text_area(key=score).set_value('Custom scoring instructions.').run()
     ui.selectbox(key='workflow-node-prompt-selection:fixture:review').set_value('workflow.review_repair').run()
     ui.text_area(key=repair).set_value('Correct only the flagged facts.').run()
@@ -55,7 +55,7 @@ def test_review_roles_prompts_and_policy_survive_node_and_mode_changes():
     assert not any(w.key.startswith('node-model:fixture:review:') for w in ui.selectbox)
     ui.segmented_control(key='workflow-review-repair-mode:fixture').set_value('auto').run()
     assert ui.number_input(key='workflow-review-repair-threshold:fixture').value == 85
-    assert ui.number_input(key='workflow-review-repair-rounds:fixture').value == 3
+    assert ui.number_input(key='workflow-review-repair-guided-rounds:fixture').value == 3
     ui.selectbox(key='workflow-node-prompt-selection:fixture:review').set_value('workflow.review_repair').run()
     assert ui.text_area(key=repair).value == 'Correct only the flagged facts.'
     ui.selectbox(key='workflow-node-prompt-selection:fixture:review').set_value('workflow.review_score').run()
@@ -157,7 +157,7 @@ st.session_state['ui_language'] = 'en' ''', 1)
     assert ui.toggle(key='workflow-package-review-enabled:fixture').label == 'Add JEV scoring'
     controls = [ui.segmented_control(key='workflow-review-repair-mode:fixture'),
                 ui.number_input(key='workflow-review-repair-threshold:fixture'),
-                ui.number_input(key='workflow-review-repair-rounds:fixture')]
+                ui.number_input(key='workflow-review-repair-guided-rounds:fixture')]
     assert all(item.label and not re.search(r'[\u4e00-\u9fff]', item.label) for item in controls)
     assert not any(widget.key == 'fixture-node:jev' for widget in ui.button)
     assert not ui.exception
@@ -172,7 +172,7 @@ def test_submission_pins_unified_review_roles_policy_limits_and_custom_prompts(t
     ui.button(key='fixture-node:review').click().run()
     ui.toggle(key='workflow-package-review-enabled:fixture').set_value(True).run()
     ui.number_input(key='workflow-review-repair-threshold:fixture').set_value(85).run()
-    ui.number_input(key='workflow-review-repair-rounds:fixture').set_value(3).run()
+    ui.number_input(key='workflow-review-repair-guided-rounds:fixture').set_value(3).run()
     ui.selectbox(key='node-model:fixture:review:jev:model:local').set_value('judge').run()
     ui.number_input(key='node-model:fixture:review:jev:context:local:judge').set_value(262144).run()
     ui.number_input(key='node-model:fixture:review:jev:output:local:judge').set_value(40000).run()
@@ -183,7 +183,7 @@ def test_submission_pins_unified_review_roles_policy_limits_and_custom_prompts(t
     ui.button(key='workflow-create:fixture').click().run()
     assert not ui.exception
     saved = ui.session_state['fixture-submitted']
-    assert saved['review_repair'] == {'mode': 'auto', 'max_rounds': 3, 'score_threshold': .85}
+    assert saved['review_repair'] == {'mode': 'auto', 'max_rounds': 0, 'guided_rounds': 3, 'score_threshold': .85}
     assert saved['package_review']['enabled'] is True and saved['package_review']['mode'] == 'all'
     assert saved['node_models']['review']['jev'] == {'backend': 'local', 'model': 'judge',
         'context_window_tokens': 262144, 'max_output_tokens': 40000}

@@ -247,6 +247,7 @@ def test_agent_node_retains_verification_choice_and_blocks_unconfigured_start(tm
     next(widget for widget in app.pills if widget.label == "训练目标").set_value(["agent"]).run()
     app.session_state[component_key(app, f"setup-canvas:{name}")] = {"node": "agent", "serial": "agent-1"}
     app.run()
+    app.radio(key=f"workflow-agent-processing-choice:{name}").set_value("replay").run()
     next(widget for widget in app.selectbox if widget.label == "轨迹验证方式").set_value("isolated").run()
     assert not app.exception
     assert next(button for button in app.button if button.key == f"workflow-create:{name}").disabled
@@ -437,7 +438,8 @@ def test_quick_presets_keep_every_target_available_and_custom_choices_independen
     from lib.domain.workflow_targets import TARGETS
     from lib.presentation.streamlit.workflow_page import TARGET_LABELS
     from streamlit.proto.ButtonGroup_pb2 import ButtonGroup
-    assert target_picker.options == [TARGET_LABELS[target] for target in TARGETS]
+    # New workflows configure reasoning in SFT. Only restored legacy drafts have a CoT target.
+    assert target_picker.options == [TARGET_LABELS[target] for target in TARGETS if target != "cot"]
     assert target_picker.proto.style == ButtonGroup.PILLS
     assert target_picker.proto.click_mode == ButtonGroup.MULTI_SELECT
     target_picker.set_value(["orpo"]).run()
@@ -514,7 +516,7 @@ def test_english_workflow_controls_and_canvas_are_localized(tmp_path, monkeypatc
     assert not app.exception
     assert any(widget.label == "Sample limit" for widget in app.number_input)
     target_picker = app.pills(key=f"workflow-targets:{workspace}:自动推荐")
-    assert len(target_picker.options) == 9
+    assert len(target_picker.options) == 8
     assert not re.search(r"[\u4e00-\u9fff]", target_picker.label + " ".join(target_picker.options))
     assert any(button.key == "nav-button:系统设置" for button in app.sidebar.button)
     assert not any(button.key == "nav-button:模型与密钥" for button in app.sidebar.button)
@@ -681,7 +683,8 @@ def test_source_mode_switches_to_open_brief_without_file_controls(tmp_path, monk
     source_mode.set_value("开放需求").run()
 
     assert not app.exception
-    assert any(widget.label == "开放性需求" for widget in app.text_area)
+    assert app.text_area(key=f"workflow-open-brief:{name}").label == "对话目标"
+    assert app.text_area(key=f"workflow-open-facts:{name}").label == "已确认事实（可选）"
     assert not any(widget.label == "本次使用的资料" for widget in app.multiselect)
 
 

@@ -14,7 +14,7 @@ class Application:
     def bundle_job(self,run_id): return None
     def state(self,run_id):
         st.session_state['state_calls']=st.session_state.get('state_calls',[])+[run_id]
-        return dict(id=run_id,status='completed',targets=['rlaif'], stages={})
+        return dict(id=run_id,status='completed',targets=['rlaif'], stages={},updated_at='2026-09-27T23:57:34+00:00')
     def package_inventory(self,run_id): return self.package_contents(run_id)
     def package_contents(self,run_id):
         return dict(manifest=dict(counts={'rlaif':1},sha256={'rlaif.jsonl':'a'*64},sources=[]),
@@ -29,6 +29,7 @@ def test_package_only_loads_selected_state_and_recovers_missing_selection():
     ui=AppTest.from_string(SCRIPT.encode('ascii','backslashreplace').decode('ascii')).run()
     assert not ui.exception
     assert ui.session_state['state_calls']==['a']
+    assert '2026-09-28 07:57:34' in ''.join(item.proto.body for item in ui.get('html'))
     ui.selectbox(key='package-run:fixture').set_value('b').run()
     assert ui.session_state['state_calls']==['a','b']
     ui.selectbox(key='package-run:fixture').set_value('a').run()

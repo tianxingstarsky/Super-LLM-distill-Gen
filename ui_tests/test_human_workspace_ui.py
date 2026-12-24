@@ -211,17 +211,22 @@ def test_review_node_keeps_human_controls_and_both_jev_model_roles_together(tmp_
     assert not fresh.session_state.filtered_state.get(f"workflow-draft-error:{WORKSPACE}", False)
 
 
-@pytest.mark.parametrize("mode,jev_enabled,expected", [
-    ("human", True, "人工评分与修正"),
-    ("auto", True, "JEV 评分 + 模型修正"),
-    ("auto", False, "单模型评分与修正"),
+@pytest.mark.parametrize("mode,jev_enabled,guided,expected", [
+    ("human", True, None, "人工评分与修正"),
+    ("auto", True, True, "逐步引导与复核"),
+    ("auto", False, True, "逐步引导与复核"),
+    ("auto", True, False, "一次建议评审，随后输出"),
+    ("auto", False, False, "一次建议评审，随后输出"),
 ])
-def test_run_summary_describes_actual_review_mode_instead_of_dormant_jev_setting(tmp_path, mode, jev_enabled, expected):
+def test_run_summary_describes_actual_review_mode_instead_of_dormant_jev_setting(
+        tmp_path, mode, jev_enabled, guided, expected):
     ui = entry(tmp_path)
     ui.session_state[f"workflow-setup-node:{WORKSPACE}"] = "review"
     ui.run()
     ui.toggle(key=f"workflow-package-review-enabled:{WORKSPACE}").set_value(jev_enabled).run()
     ui.segmented_control(key=f"workflow-review-repair-mode:{WORKSPACE}").set_value(mode).run()
+    if guided is not None:
+        ui.toggle(key=f"workflow-review-repair-guided:{WORKSPACE}").set_value(guided).run()
     assert not ui.exception
     summary = next(item.proto.body for item in ui.get("html") if 'class="df-wb-submit-summary"' in item.proto.body)
     assert expected in summary
@@ -494,14 +499,16 @@ def test_normal_workflow_with_only_rejected_candidates_still_opens_correction_br
     first, _ = complete_round(tmp_path, session_id, record_extra={"status": "quarantined", "reason": "quality_rejected"})
     ui = AppTest.from_function(workflow_result_screen, args=(str(tmp_path), first["run_id"]), default_timeout=15).run()
     assert not ui.exception
-    spec = next(json.loads(item.proto.json_args)["spec"] for item in ui.get("component_instance"))
-    assert spec["feedback_branch"]["phase"] == "needs_revision"
-    assert spec["feedback_branch"]["actionable"]
-    ui.button(key=f"workflow-human-reflow:{first['run_id']}").click().run()
+    reflow = ui.button(key=f"workflow-human-reflow:{first['run_id']}")
+    assert not reflow.disabled
+    reflow.click().run()
     assert not ui.exception and not ui.error
     opened = ui.session_state["human-open-session"]
     saved = application.session(opened["session_id"])
     assert len(saved["rounds"]) == 1 and saved["rounds"][0]["run_id"] == first["run_id"]
+    review = studio(tmp_path, opened["session_id"])
+    assert any("未通过 · 进入修正分支" in item.proto.body for item in review.get("html"))
+    assert not button(review, "修正答案并重新评分").disabled
     assert len(application.session(session_id)["rounds"]) == 1
 
 

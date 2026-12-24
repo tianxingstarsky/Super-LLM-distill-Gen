@@ -11,6 +11,25 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 
+def system_runtime_files(python_home: Path) -> set[Path]:
+    """Accept the system runtime only as a complete pair from Windows System32."""
+    import ctypes
+
+    private = {python_home / name for name in ("vcruntime140.dll", "vcruntime140_1.dll")}
+    if any(path.exists() for path in private):
+        return set()
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    name = ctypes.create_unicode_buffer(32768)
+    if not kernel.GetSystemDirectoryW(name, len(name)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    for path in private:
+        system = Path(name.value) / path.name
+        if not system.is_file():
+            raise FileNotFoundError(system)
+        ctypes.WinDLL(str(system), winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    return private
+
+
 def main() -> int:
     expected_python = ROOT / ".runtime/python/cpython-3.11.9-windows-x86_64-none"
     if (sys.version_info[:3] != (3, 11, 9)
@@ -19,11 +38,14 @@ def main() -> int:
         raise ValueError("Verification must use this app's private Python environment")
     payload = json.loads((ROOT / "PAYLOAD.json").read_text(encoding="utf-8"))
     files = payload["files"]
+    system_files = system_runtime_files(expected_python)
     for relative, expected in files.items():
         source = PurePosixPath(relative)
         if source.is_absolute() or ".." in source.parts:
             raise ValueError("Invalid installed-file path")
         target = ROOT.joinpath(*source.parts)
+        if target in system_files:
+            continue
         with target.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual != expected:
@@ -44,6 +66,9 @@ def main() -> int:
         "lib/webapp.py", "lib/components/editable_chat/index.html",
         "lib/components/review_workspace/index.html",
         "lib/components/workflow_stream/index.html",
+        "lib/components/workflow_conversation/index.html", "lib/components/workflow_conversation/panel.js",
+        "lib/components/workflow_monitor/index.html", "lib/components/workflow_monitor/board.js",
+        "lib/components/workflow_monitor/publication.js", "lib/components/workflow_monitor/settlement.js",
         "lib/presentation/streamlit/workflow_canvas_frontend/index.html",
         "scripts/start_all.vbs", "scripts/release/start_browser.vbs",
         "configs/backends.yaml", "configs/preferences.yaml",
@@ -56,12 +81,17 @@ def main() -> int:
         "lib.contexts.datasets.api", "lib.contexts.review.api", "lib.contexts.documents.api",
     ):
         importlib.import_module(name)
+    # The reading editor imports its sentence boundary vocabulary lazily.
+    from lib.contexts.review.contracts import review_fragments
+    if review_fragments("Avg. 列为均值。下一行。", version=2) != ["Avg. 列为均值。", "下一行。"]:
+        raise RuntimeError("The installed reading editor split a column abbreviation")
     receipt = {
         "version": manifest["version"], "source_tree": manifest["source_tree"],
         "requirements_sha256": manifest["requirements_sha256"],
         "python_version": sys.version.split()[0],
         "python_executable": sys.executable, "status": "runtime_verified",
-        "verified_payload_files": len(files),
+        "verified_payload_files": len(files) - len(system_files),
+        "system_runtime_files": sorted(path.name for path in system_files),
         "preserved_seed_files": len(payload.get("initial_seeds", {})),
         "model_api_calls": 0,
     }

@@ -90,13 +90,15 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
 def render_pinned_experience(recipe, prompt_id, run_id):
     if recipe.get("agent_experience_version") != 1:
         return
-    scope = experience_scope(prompt_id, version=recipe["agent_experience"]["version"])
+    # Older snapshots store the edition on the recipe only.
+    experience = recipe.get("agent_experience") or {}
+    scope = experience_scope(prompt_id, version=experience.get("version", recipe["agent_experience_version"]))
     if scope is None:
         return
     agent_editor = (prompt_id == "workflow.agent_trajectory_optimization"
                     and recipe.get("agent_trajectory_optimization_version") == 1)
     pinned = (recipe.get("agent_reasoning_memory", {}) if agent_editor
-              else recipe.get("agent_experience", {}).get("scopes", {}).get(scope, {}))
+              else experience.get("scopes", {}).get(scope, {}))
     if pinned.get("enabled") is not True:
         st.caption("评审补充规则已关闭" if scope == "review" else "长期经验已关闭")
         return

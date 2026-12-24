@@ -8,7 +8,7 @@ from lib.presentation.file_sizes import format_file_size
 from lib.application.workflow_service import WorkflowApplication
 from lib.presentation.streamlit.home_style import HOME_STYLE
 from lib.presentation.streamlit.brand_art import studio_art_url
-from lib.presentation.streamlit.shared import page_header, section_heading
+from lib.presentation.streamlit.shared import format_task_time, page_header, section_heading
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
 from lib.presentation.streamlit.workflow_page import TARGET_LABELS
 
@@ -138,7 +138,7 @@ def render_overview(application: WorkflowApplication, ws, inventory, source_tota
                     for index, row in enumerate(recent_runs):
                         status = str(row.get("status", "未知"))
                         targets = "、".join(str(target).upper() for target in row.get("targets", [])) or "—"
-                        updated = str(row.get("updated_at") or row.get("created_at") or "")[:16].replace('T', ' ') or "—"
+                        updated = format_task_time(row.get("updated_at") or row.get("created_at"), include_zone=False) or "—"
                         with st.container(key=f"home-task-row-{index}"):
                             task, action = st.columns([4, 1], gap="small", vertical_alignment="center")
                             with task:

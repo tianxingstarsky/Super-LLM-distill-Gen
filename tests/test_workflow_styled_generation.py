@@ -8,6 +8,7 @@ import pytest
 
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
+from tests.test_workflow_production import create_legacy_production
 
 
 TEXT = "设备维护前必须断电。断电后检查线路，完成维护后记录检查结果。"
@@ -134,7 +135,9 @@ def run(tmp_path, *, targets=("sft", "cot"), conversation=False,
     else:
         source.write_text(TEXT, encoding="utf-8")
     output = tmp_path / "output"
-    rid = engine.create_run(output, sources=[source], targets=targets, **options)
+    # Text fixtures use a joint author. Recorded dialogues already supply the user turn.
+    create = engine.create_run if conversation or "qa_director" in options else create_legacy_production
+    rid = create(output, sources=[source], targets=targets, **options)
     return output, rid, engine.run_path(output, rid)
 
 
@@ -398,7 +401,7 @@ def test_recipe_pins_style_and_trim_instructions_before_execution(tmp_path, monk
     assert "CHANGED_STYLE_SENTINEL" not in str(generator.calls[0])
     assert "CHANGED_TRIM_SENTINEL" not in str(generator.calls[-1])
     recipe = engine.read_json(path / "recipe.json")
-    assert recipe["version"] == engine.SOURCE_CLEANING_RECIPE_VERSION and recipe["reasoning_trim"]["template"] == "leakage"
+    assert recipe["version"] == 20 and recipe["reasoning_trim"]["template"] == "leakage"
 
 
 def test_trim_keeps_answers_and_upstream_rows_but_does_not_duplicate_original_chain_in_bundle(tmp_path):

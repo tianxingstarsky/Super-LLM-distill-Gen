@@ -222,7 +222,8 @@ def test_multiturn_depth_preserves_real_turn_indices_and_every_reviewed_prefix(t
     writer = DialogueWriter()
     workflow, _, reviewer, _ = _workflow(tmp_path, targets=("multiturn",), writer=writer,
         node_generation={"multiturn": {"enabled": True, "style": "default", "reasoning_depth": "deep"}},
-        conversation_turns=2, qa_director={"enabled": separated, "question_separation": separated})
+        conversation_turns=2, qa_director={"enabled": True, "question_separation": separated})
+    assert workflow.separated_questions() is separated
     row, = workflow.multiturn(_unit("dialogue-depth"))
     assert row["status"] == "eligible", row
     assert row["turn_count"] == 2

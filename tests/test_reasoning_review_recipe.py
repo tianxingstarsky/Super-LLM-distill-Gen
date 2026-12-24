@@ -5,6 +5,7 @@ import pytest
 
 from lib.application.workflow_service import WorkflowApplication
 from lib.infrastructure import training_workflow as engine
+from lib.prompts import get, render
 
 
 def test_new_recipe_freezes_reasoning_review_contracts(tmp_path):
@@ -28,7 +29,12 @@ def test_new_recipe_freezes_reasoning_review_contracts(tmp_path):
     assert recipe["claim_review_wire_schema_version"] == 1
     assert recipe["claim_review_focus_version"] == 1
     assert recipe["reasoning_depth_contract_version"] == 1
-    assert recipe["prompts"]["workflow.review_score"]["version"] == "1.22.0"
+    assert recipe["review_advisory_policy_version"] == recipe["claim_review_schedule_version"] == 1
+    registry_score = get("workflow.review_score")
+    assert recipe["prompts"]["workflow.review_score"] == {
+        "version": registry_score.version, "sha256": engine.digest(registry_score.template)}
+    assert recipe["node_prompt_templates"]["review"]["workflow.review_score"] == render(
+        get("workflow.review_score", "1.28.0"))
     assert recipe["claim_review_transport_version"] == 1
     assert recipe["prompts"]["workflow.review_reference"]["version"] == "2.2.0"
     assert "workflow.review_reference" in recipe["node_prompt_templates"]["review"]

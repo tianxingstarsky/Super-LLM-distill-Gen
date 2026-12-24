@@ -19,6 +19,7 @@ from lib.prompts import get, render
 from lib.prompts.workflow_adversarial_review import (
     CONDITION_ADJUDICATION_BODY, CONDITION_DEPTH_ADJUDICATION_BODY,
 )
+from tests.review_legacy_fixtures import freeze_claim_workflow
 from tests.test_blind_claim_workflow import OfflineBlindClient
 from tests.test_claim_review_workflow import Probe, SOURCE, grade, sample
 from tests.test_workflow_production import model_request_data
@@ -42,11 +43,13 @@ def pure_worker(depth="deep", *, version=1):
 
 
 def workflow(tmp_path, client, *, depth="deep", max_rounds=0, node_prompts=None):
+    """Replay the two-request condition review spoken by OfflineBlindClient."""
     output = tmp_path / "output"
     run_id = engine.create_run(output, brief="Arrange a safe inspection.", targets=["sft"],
         reasoning_required=True, sft_output_style="separated", node_prompts=node_prompts,
         node_generation={"sft": {"enabled": True, "style": "concise", "reasoning_depth": depth}},
         review_repair={"mode": "auto", "max_rounds": max_rounds})
+    freeze_claim_workflow(output, run_id, protocol="conditions", joint_author=False)
     result = engine.Workflow(output, run_id, ROOT, generator=client)
     result.stage = "review"
     return result
@@ -169,6 +172,8 @@ def test_real_claim_wire_gets_current_depth_and_complete_rubric_in_two_existing_
     worker = workflow(tmp_path, client, depth=depth)
     assert worker.recipe["reasoning_depth_contract_version"] == 1
     assert worker.recipe["prompts"]["workflow.review_score"]["version"] == "1.22.0"
+    assert worker.recipe["node_prompt_templates"]["review"]["workflow.review_score"] == render(
+        get("workflow.review_score", "1.22.0"))
     original = deepcopy(row)
     result = worker._review_claim_score("sft", row, evidence(), ["candidate"])
     assert accepted(result) and len(client.calls) == 2

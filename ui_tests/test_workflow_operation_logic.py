@@ -11,6 +11,7 @@ MODE = "workflow-creation-mode:fixture"
 SOURCE = "workflow-source-mode:fixture"
 PRESET = "workflow-preset:fixture"
 DIRECTOR = "workflow-director-enabled:fixture"
+DIRECTOR_MODE = "workflow-director-mode:fixture"
 
 
 def _script(source):
@@ -130,6 +131,8 @@ def test_mode_roundtrip_restores_both_choices_after_navigation_and_restart(tmp_p
     ui.selectbox(key=PRESET).set_value("自选目标").run()
     ui.pills(key="workflow-targets:fixture:自选目标").set_value(["cpt", "sft", "dpo"]).run()
     ui.multiselect(key="workflow-sources:fixture:文档资料").set_value([str(source)]).run()
+    ui.button(key="fixture-node:director").click().run()
+    ui.selectbox(key=DIRECTOR_MODE).set_value("balanced").run()
     ui.segmented_control(key=MODE).set_value("人工问答增强").run()
     assert not ui.exception
     assert ui.segmented_control(key=SOURCE).value == "开放需求"
@@ -141,24 +144,28 @@ def test_mode_roundtrip_restores_both_choices_after_navigation_and_restart(tmp_p
     assert ui.segmented_control(key=SOURCE).value == "文档资料"
     assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["cpt", "sft", "dpo"]
     assert ui.multiselect(key="workflow-sources:fixture:文档资料").value == [str(source)]
-    assert not ui.toggle(key=DIRECTOR).value
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR_MODE] == "balanced"
     ui.checkbox(key="fixture-show").uncheck().run()
     ui.checkbox(key="fixture-show").check().run()
     ui.segmented_control(key=MODE).set_value("人工问答增强").run()
     assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["multiturn"]
     assert ui.segmented_control(key=SOURCE).value == "文档资料"
-    assert ui.toggle(key=DIRECTOR).value
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR_MODE] == "adaptive"
     saved = deepcopy(ui.session_state["fixture-durable"])
     fresh = AppTest.from_string(code)
     fresh.session_state["fixture-durable"] = saved
     fresh.run()
     assert not fresh.exception
     assert fresh.segmented_control(key=MODE).value == "人工问答增强"
+    assert fresh.session_state["workflow-form-draft:fixture"][DIRECTOR_MODE] == "adaptive"
     fresh.segmented_control(key=MODE).set_value("自动生成").run()
     assert not fresh.exception
     assert fresh.pills(key="workflow-targets:fixture:自选目标").value == ["cpt", "sft", "dpo"]
     assert fresh.segmented_control(key=SOURCE).value == "文档资料"
     assert fresh.multiselect(key="workflow-sources:fixture:文档资料").value == [str(source)]
+    assert fresh.session_state["workflow-form-draft:fixture"][DIRECTOR_MODE] == "balanced"
 
 
 def test_unchanged_rerender_does_not_resave_draft_but_failed_save_retries(tmp_path):
@@ -208,10 +215,10 @@ def test_recorded_conversations_bypass_director_without_forgetting_document_sett
     source.write_text('{"messages": [{"role": "user", "content": "Hello"}, '
                       '{"role": "assistant", "content": "Hello!"}]}\n', encoding="utf-8")
     ui = AppTest.from_string(_script(source)).run()
-    ui.toggle(key=DIRECTOR).set_value(True).run()
     ui.button(key="fixture-node:director").click().run()
     ui.selectbox(key="node-model:fixture:director:generation:backend").set_value(None).run()
     ui.selectbox(key="node-model:fixture:director:question:backend").set_value(None).run()
+    assert ui.button(key="workflow-config-fix:fixture:model:director")
     assert ui.button(key="workflow-create:fixture").disabled
     ui.session_state["conversation-import:fixture:confirmed"] = {
         "target": "sft", "rows": [{"path": str(source)}]}
@@ -228,7 +235,7 @@ def test_recorded_conversations_bypass_director_without_forgetting_document_sett
     assert not any(widget.key == "workflow-turns:fixture" for widget in ui.number_input)
     ui.segmented_control(key=SOURCE).set_value("文档资料").run()
     assert not ui.exception
-    assert ui.toggle(key=DIRECTOR).value
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
     assert any(button.key == "fixture-node:director" for button in ui.button)
     assert any(button.key.startswith("workflow-config-fix:fixture:model:director") for button in ui.button)
     assert ui.number_input(key="workflow-turns:fixture")
@@ -242,7 +249,7 @@ def test_mixed_or_unconfirmed_json_does_not_skip_document_guidance(tmp_path):
     code = _script(recorded).replace("'label':'Fixture source'}]",
         "'label':'Fixture source'}, {'path':" + repr(str(other)) + ",'label':'Other source'}]")
     ui = AppTest.from_string(code).run()
-    ui.toggle(key=DIRECTOR).set_value(True).run()
+    assert ui.session_state["workflow-form-draft:fixture"][DIRECTOR] is True
     ui.segmented_control(key=SOURCE).set_value("Agent 上下文").run()
     ui.multiselect(key="workflow-sources:fixture:Agent 上下文").set_value([str(recorded)]).run()
     assert any(button.key == "fixture-node:director" for button in ui.button)
@@ -287,9 +294,16 @@ def test_adjacent_node_controls_keep_the_draft_and_stop_at_graph_boundaries(tmp_
 def test_cot_mode_link_opens_prompt_controls_without_enabling_authoring(tmp_path):
     source = tmp_path / "source.txt"
     source.write_text("A source for reasoning configuration.", encoding="utf-8")
-    ui = AppTest.from_string(_script(source)).run()
-    ui.selectbox(key=PRESET).set_value("自选目标").run()
-    ui.pills(key="workflow-targets:fixture:自选目标").set_value(["cot"]).run()
+    # New drafts integrate reasoning into SFT. Restore a separate CoT stage
+    # from a saved draft to exercise its verification-only configuration link.
+    ui = AppTest.from_string(_script(source))
+    ui.session_state["fixture-durable"] = {
+        PRESET: "自选目标",
+        "workflow-targets:fixture:自选目标": ["cot"],
+        "workflow-generation-answer-mode:fixture:sft": "joint",
+    }
+    ui.run()
+    assert ui.pills(key="workflow-targets:fixture:自选目标").value == ["cot"]
     bindings = deepcopy(ui.session_state["workflow-node-bindings:fixture"])
     ui.button(key="workflow-cot-mode:fixture").click().run()
     assert not ui.exception

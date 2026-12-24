@@ -1,8 +1,6 @@
 """Sealed cross-paragraph source packs survive authenticated review-only rework."""
 from copy import deepcopy
 import json
-from pathlib import Path
-import shutil
 
 import pytest
 
@@ -12,7 +10,7 @@ from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.human_revision import revision_evidence, verified_revision_batch, verified_revision_parent
 from lib.infrastructure.workflow_source_context import load_context_pack
 from test_human_sessions import Writer as LegacyRepairWriter, Reviewer as LegacyReviewer
-from test_human_sessions import review_verdict
+from test_human_sessions import copy_defaults, review_verdict
 from tests.review_protocol_fixtures import source_condition_response
 from tests.test_workflow_qa_director_engine import request_data, source_materials
 from source_memory_fixtures import memory_protocol_versions
@@ -45,7 +43,7 @@ def memory_materials(messages):
 class RepairWriter(LegacyRepairWriter):
     def chat(self, messages, **kwargs):
         current = request_data(messages)
-        if current.get("claim_review_protocol_version") == 4:
+        if current.get("claim_review_protocol_version") in {4, 6}:
             self.calls.append(deepcopy(current))
             self.usage["calls"] += 1
             return json.dumps(source_condition_response(messages, current, review_verdict(current), quote=QUOTE,
@@ -65,7 +63,7 @@ class RepairWriter(LegacyRepairWriter):
 class Reviewer(LegacyReviewer):
     def chat(self, messages, **kwargs):
         current = request_data(messages)
-        if current.get("claim_review_protocol_version") == 4:
+        if current.get("claim_review_protocol_version") in {4, 6}:
             self.calls.append(deepcopy(current))
             self.usage["calls"] += 1
             return json.dumps(source_condition_response(messages, current, review_verdict(current), quote=QUOTE,
@@ -95,7 +93,7 @@ class ParentWriter:
 
 
 def prepared(tmp_path):
-    shutil.copytree(Path(__file__).resolve().parents[1] / "configs", tmp_path / "configs", dirs_exist_ok=True)
+    copy_defaults(tmp_path)
     source = tmp_path / "manual.txt"
     source.write_text(PREPARATION + "\n\n" + COMPLETION, encoding="utf-8")
     output = tmp_path / "output"

@@ -9,6 +9,7 @@ commands:
   doc2corpus:    { help: 文档→CPT 语料（知识注入层，零 LLM）, gates: [], g0: false, group: 知识注入 }
   doc2data:      { help: 文档→问答 SFT（--mode cross 跨块综合）, gates: [G0], g0: true, group: 知识注入 }
   identity-gen:  { help: 身份问答零参考训练集, gates: [G0], g0: true, group: 生成管线 }
+  open-conversations: { help: 用本机模型按已确认事实和用户语境生成开放式单轮与多轮问答, gates: [], g0: false, group: 生成管线 }
   translate:     { help: 中英互译+回译校验, gates: [G0], g0: true, group: 生成管线 }
   vision:        { help: 多模态图文数据管线, gates: [G0], g0: true, group: 生成管线 }
   agent-gen:     { help: Agent 工具使用零参考轨迹, gates: [G0], g0: true, group: 生成管线 }

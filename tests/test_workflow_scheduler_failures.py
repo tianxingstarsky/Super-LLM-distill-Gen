@@ -9,6 +9,7 @@ from lib.infrastructure import training_workflow as engine
 from lib.llm_client import BudgetGuard, ChatClient
 from lib.model_request_reliability import ModelJSONError, ModelRequestError
 from lib.model_request_scheduler import ModelQueueTimeout
+from tests.test_workflow_production import create_legacy_production
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -60,7 +61,9 @@ def make_workflow(tmp_path, *, generator=None, jev=None, size=3):
     source = tmp_path / "source.txt"
     source.write_text(TEXT, encoding="utf-8")
     output = tmp_path / "out"
-    run_id = engine.create_run(output, sources=[source], targets=["sft"], concurrency=1,
+    # Only the historical Writer returns the question and answer in one request.
+    create = create_legacy_production if isinstance(generator, Writer) else engine.create_run
+    run_id = create(output, sources=[source], targets=["sft"], concurrency=1,
         production={"version": 2, "quantity_policy": "bounded_replenishment", "goals": {"sft": size},
                     "round_size": size, "max_attempts": size * 3, "max_rounds": 3, "item_retries": 5})
     workflow = engine.Workflow(output, run_id, tmp_path, generator=generator, jev=jev or Reviewer())

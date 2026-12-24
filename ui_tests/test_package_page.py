@@ -218,7 +218,7 @@ def test_verified_workflow_outputs_can_be_prepared_for_download(tmp_path, monkey
     assert any(item.value == "输出打包" for item in app.title)
     assert any("包内容预览" in str(item.value) for item in app.get("html"))
     assert any("设备检查前应先断电" in str(item.value) for item in app.get("html"))
-    assert any("合格产出率" in str(item.value) and "100%" in str(item.value)
+    assert any("入库率" in str(item.value) and "100%" in str(item.value) and "1 / 1 候选" in str(item.value)
                for item in app.get("html"))
     assert any('data-kind="zip"' in str(item.value) and "原生 JSONL" in str(item.value)
                for item in app.get("html"))

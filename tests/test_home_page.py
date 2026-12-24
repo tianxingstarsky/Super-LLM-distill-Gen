@@ -14,7 +14,7 @@ st.session_state['ui_language']='en'
 install_streamlit_localization()
 class Application:
     def task_runs(self):
-        return [{'id':str(i),'name':'工作流','status':status,'targets':['orpo'],'updated_at':'2026-09-27'}
+        return [{'id':str(i),'name':'工作流','status':status,'targets':['orpo'],'updated_at':'2026-09-27T23:57:00Z'}
                 for i,status in enumerate(['completed','failed','needs_attention','queued','running','cancelled'])]
     def list_runs(self):
         raise AssertionError('Home must use task summaries')
@@ -45,6 +45,7 @@ def test_home_uses_real_summaries_and_preserves_user_names():
     rendered=''.join(item.proto.body for item in ui.get('html'))
     assert '<small>Total workflows</small><strong>6</strong>' in rendered
     assert '<strong data-user-content>工作流</strong>' in rendered
+    assert 'ORPO · 2026-09-28 07:57' in rendered
     assert '工作流.txt' in rendered
     assert ui.button(key='overview-target:orpo')
 

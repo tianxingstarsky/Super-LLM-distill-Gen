@@ -113,9 +113,10 @@ def test_new_math_reasoning_preset_uses_source_based_sft_and_cot():
     ui = AppTest.from_string(_script()).run()
     ui.selectbox(key="workflow-preset:fixture").set_value("数学推理").run()
     assert not ui.exception
-    assert ui.pills(key="workflow-targets:fixture:数学推理").value == ["sft", "cot"]
+    assert ui.pills(key="workflow-targets:fixture:数学推理").value == ["sft"]
+    assert ui.radio(key="workflow-generation-answer-mode:fixture:sft").value == "native_joint"
     assert any(button.key == "fixture-node:ingest" for button in ui.button)
-    assert not any(button.key == "fixture-node:gsm8k" for button in ui.button)
+    assert not any(button.key in {"fixture-node:gsm8k", "fixture-node:cot"} for button in ui.button)
 
 
 @pytest.mark.parametrize("preset", ["数学推理", "自选目标"])
