@@ -26,7 +26,7 @@ from lib.domain.workflow_report import content_digest, report_sample
 from lib.infrastructure.json_stream import iter_json_records
 from lib.infrastructure.jsonl_preview import read_rows
 from lib.infrastructure.workflow_store import file_hash, read_json, run_path
-from lib.contexts.datasets.contracts import preferred_training_record
+from lib.contexts.datasets.contracts import admitted_questions, mark_training_control_text, preferred_training_record
 from lib.infrastructure.verified_preview import verified_snapshot, inventory_identity
 from lib.infrastructure.workflow_live_artifacts import live_artifacts
 from lib.infrastructure.workflow_report_jobs import REPORT_JOBS, ReportPreparationBusy
@@ -97,15 +97,22 @@ def _build_index(run, target, manifest, source_identity, destination, signature)
                     else:
                         other_reasons += 1
                 eligible = row.get("status") == "eligible"
+                reading_title = ""
                 if eligible:
                     line = released.readline(MAX_RECORD_CHARS * 4 + 1)
                     if not line or len(line) > MAX_RECORD_CHARS * 4:
                         raise ValueError("report_training_record_mismatch")
                     body = json.loads(line)
                     expected = preferred_training_record(target, row, recipe.get("generation_preferences"),
-                                                         sft_output_style=recipe.get("sft_output_style"), annotate_controls=True)
-                    if body != expected:
+                                                         sft_output_style=recipe.get("sft_output_style"))
+                    admitted = admitted_questions(target, row, expected, recipe)
+                    if body != mark_training_control_text(admitted):
                         raise ValueError("report_training_record_mismatch")
+                    if admitted is not expected:
+                        # The original question is still delimited in the sealed review input.
+                        contract = row.get("qa_contract") or (row.get("source_context") or {}).get("qa_contract")
+                        heading = {"question": contract["question"]} if contract else expected
+                        reading_title = _reading_title({"training_body": heading}, {"title": ""})
                     released_count += 1
                 else:
                     try:
@@ -114,6 +121,8 @@ def _build_index(run, target, manifest, source_identity, destination, signature)
                     except (KeyError, TypeError, ValueError, IndexError):
                         body = None
                 projected = report_sample(target, row, body, released=eligible, position=position)
+                if reading_title:
+                    projected["reading_title"] = reading_title
                 for kind, checks in projected["reviews"].items():
                     if checks:
                         review_counts[kind] += 1
@@ -627,6 +636,8 @@ def _imported_reasoning_notice(provenance, language):
 
 
 def _reading_title(row, labels):
+    if row.get("reading_title"):
+        return row["reading_title"]
     body = row.get("training_body") or row.get("record") or {}
     text = body.get("text")
     if not isinstance(text, str):
@@ -645,6 +656,7 @@ def _reading_title(row, labels):
         for marker in ("\n用户消息：", "\nUser message:"):
             if marker in text:
                 text = text.rsplit(marker, 1)[1]
+                break
     line = next((line.strip() for line in text.splitlines() if line.strip()), text.strip())
     return line[:88] + ("…" if len(line) > 88 else "")
 

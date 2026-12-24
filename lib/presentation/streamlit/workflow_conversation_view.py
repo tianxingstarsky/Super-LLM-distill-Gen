@@ -33,8 +33,10 @@ def delivery_summary(application, run_id, state, active):
 def _visible(run_id, monitor):
     workspace = st.session_state.get("ws", "default")
     if monitor:
+        detail = st.session_state.get(f"monitor-detail:{workspace}")
         return (st.session_state.get("nav") == "工作监看" and
-                st.session_state.get(f"monitor-detail:{workspace}") == (run_id, "", ""))
+                bool(detail) and detail[0] == run_id and
+                st.session_state.get(f"monitor-pane:{workspace}") == "process")
     return (st.session_state.get("nav") != "工作监看"
             and st.session_state.get(f"workflow-result-view:{run_id}") == "工作对话")
 

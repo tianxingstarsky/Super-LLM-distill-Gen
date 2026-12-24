@@ -110,6 +110,7 @@ def render_monitor_request(application, run_id: str, stage: str, request_id: str
     """Read one journal directly, even if newer requests have filled the node's preview."""
     workspace = st.session_state.get("ws", "default")
     if (st.session_state.get("nav") != "工作监看"
+            or st.session_state.get(f"monitor-pane:{workspace}", "request") != "request"
             or st.session_state.get(f"monitor-detail:{workspace}") != (run_id, stage, request_id)):
         return
     context = f"monitor:{workspace}:{run_id}:{stage}:{request_id}"

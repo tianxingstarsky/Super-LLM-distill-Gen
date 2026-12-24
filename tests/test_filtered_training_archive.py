@@ -8,12 +8,30 @@ from zipfile import ZipFile
 import pytest
 
 from lib.bootstrap.datasets import dataset_application
-from lib.contexts.datasets.contracts import paired_training_records
+from lib.contexts.datasets.contracts import admitted_questions, paired_training_records
 from lib.contexts.datasets.domain.trainer_formats import to_trl_sft
 from lib.infrastructure.export_credentials import ExportCredentialGuard
 from lib.infrastructure.workflow_rows import write_json_array, write_jsonl
 from lib.infrastructure.workflow_store import digest, file_hash, verify_artifacts
 from lib.io_utils import atomic_json
+
+
+def test_admission_preserves_quoted_labels_later_turns_and_frozen_inputs():
+    passage = "Conversation:\n\nUser message:\nWhich option?"
+    question = "What does the user mean?\n\nExplain the word “user”."
+    wrapped = f"Source material:\n{passage}\n\nUser message:\n{question}"
+    candidate = {"qa_contract": {"visible_context": passage, "question": question}}
+    transcript = {"messages": [{"role": "system", "content": "Read the dialogue."},
+                               {"role": "user", "content": wrapped},
+                               {"role": "assistant", "content": "User message:", "reasoning_content": "用户消息："},
+                               {"role": "user", "content": "用户说的第二个选项呢？"}]}
+    recipe = {"training_question_version": 1}
+    projected = admitted_questions("multiturn", candidate, transcript, recipe)
+    assert projected["messages"][1] == {"role": "user", "content": f"Source material:\n{passage}\n\n{question}"}
+    assert projected["messages"][2:] == transcript["messages"][2:]
+    assert transcript["messages"][1]["content"] == wrapped
+    assert admitted_questions("multiturn", candidate, transcript, {}) == transcript
+    assert admitted_questions("sft", {}, transcript, recipe) == transcript
 
 
 def _version(root, target, *, swapped=False):

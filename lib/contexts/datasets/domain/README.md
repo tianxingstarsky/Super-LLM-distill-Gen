@@ -1,5 +1,12 @@
 # Dataset boundary
 
+At admission, `training_projection.admitted_questions` removes the generated
+heading between a reading passage and its question for runs with
+`training_question_version=1`. Keep the role, passage, question, subsequent
+turns and original review input intact. Use the same projection for native,
+paired and TRL exports and for verification. Older recipes retain their
+original training content and hashes.
+
 `visual_latex.py` defines the shared transcription request, non-executing LaTeX
 checks, inspected region contract and learner-visible pair. Recognition and
 training use the same prompt and structural checks through `datasets/contracts.py`.

@@ -9,8 +9,7 @@ import sqlite3
 from filelock import FileLock, Timeout
 
 from lib.domain.review_queue import DECISIONS, review_query
-from lib.infrastructure.json_stream import iter_json_records
-from lib.infrastructure.review_artifacts import iter_review_rows
+from lib.infrastructure.review_artifacts import iter_review_evidence, iter_review_rows
 
 
 class ReviewArtifactIndex:
@@ -78,18 +77,10 @@ def _build(path, destination, target, signature, validate, identity):
         for position, item in enumerate(rows):
             db.execute("INSERT INTO candidates(position,id,payload) VALUES (?,?,?)", (
                 position, item[id_key], json.dumps(item[payload_key], ensure_ascii=False)))
-        records = path / "artifacts" / f"{target}.records.json"
-        if records.is_file() and target in {"sft", "cpt"}:
-            fields = ("id", "source_id", "kind", "location", "evidence_level", "judge", "quotes", "citations")
-            for record in iter_json_records(records):
-                if record.get("status") != "eligible":
-                    continue
-                payload = {"text": record.get("text")} if target == "cpt" else {"messages": record.get("messages")}
-                if target == "sft" and record.get("tools"):
-                    payload["tools"] = record["tools"]
-                evidence = {key: record[key] for key in fields if key in record}
+        if target in {"sft", "cpt"}:
+            for sample_id, evidence in iter_review_evidence(path, target, identity):
                 db.execute("UPDATE candidates SET evidence=? WHERE id=? AND evidence='{}'", (
-                    json.dumps(evidence, ensure_ascii=False), identity(payload)))
+                    json.dumps(evidence, ensure_ascii=False), sample_id))
         db.execute("INSERT INTO metadata VALUES (?)", (signature,))
         db.commit()
     finally:
@@ -116,6 +107,7 @@ def review_index(path, target, validate, identity):
     manifest = json.loads((path / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
     names = (f"{target}.jsonl", f"{target}.records.json")
     signature = hashlib.sha256(json.dumps({"schema": 1, "target": target,
+        "recipe_hash": manifest.get("recipe_hash"),
         "sources": {name: manifest["sha256"].get(name) for name in names}}, sort_keys=True).encode()).hexdigest()
     folder = path / "human-review" / ".indexes"
     folder.mkdir(parents=True, exist_ok=True)

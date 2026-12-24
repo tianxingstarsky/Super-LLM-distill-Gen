@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import io
 import json
 from pathlib import Path
 import sqlite3
+from zipfile import ZipFile
 
 import pytest
 
@@ -103,6 +105,35 @@ def test_sft_drop_export_still_maps_to_the_full_sealed_reasoning_record(tmp_path
     with candidate_cache.rework_candidate_index(run, "sft") as index:
         assert index.reviewed_candidate(sft_identity(native[0])) == records[0]["id"]
         assert index.candidates([records[0]["id"]])[records[0]["id"]]["messages"][1]["reasoning"] == "保障安全。"
+
+
+@pytest.mark.parametrize("target", ["sft", "dpo", "orpo", "rlaif"])
+def test_admitted_question_keeps_review_evidence_rework_parent_and_release_aligned(tmp_path, target):
+    record = _record(target)
+    field = "messages" if target == "sft" else "prompt"
+    record["qa_contract"] = {"visible_context": "检修前先断电。", "question": "检修前要做什么？"}
+    record[field][0]["content"] = "资料：\n检修前先断电。\n\n用户消息：\n检修前要做什么？"
+    run, run_id, _, native = _run(tmp_path, target, records=[record])
+    recipe = {"sft_output_style": "separated", "training_question_version": 1}
+    (run / "recipe.json").write_text(json.dumps(recipe), encoding="utf-8")
+    expected = deepcopy(native[0])
+    expected[field][0]["content"] = "资料：\n检修前先断电。\n\n检修前要做什么？"
+    artifacts = run / "artifacts"
+    (artifacts / f"{target}.jsonl").write_text(json.dumps(expected) + "\n", encoding="utf-8")
+    _refresh(artifacts)
+
+    app = (sft_review_application(tmp_path) if target == "sft"
+           else preference_review_application(tmp_path, target=target))
+    item = app.queue(run_id)["items"][0]
+    if target == "sft":
+        assert item["evidence"]["source_id"] == record["source_id"]
+    review_id = item["sample_id" if target == "sft" else "pair_id"]
+    with candidate_cache.rework_candidate_index(run, target) as index:
+        parent_id = index.reviewed_candidate(review_id)
+        assert index.candidates([parent_id])[parent_id] == record
+    app.decide(run_id, review_id, decision="approved", reviewer="test", expected_hash=review_id)
+    with ZipFile(io.BytesIO(app.release(run_id))) as archive:
+        assert json.loads(archive.read(f"{target}.jsonl")) == expected
 
 
 def test_cached_lookup_and_nested_batch_authentication_do_not_rescan_records(tmp_path, monkeypatch):

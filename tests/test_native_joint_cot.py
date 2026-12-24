@@ -40,9 +40,11 @@ def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boun
     frozen = engine.read_json(path / "recipe.json")
     assert frozen["native_author_session_version"] == 1
     assert frozen["native_context_contract_version"] == 1
+    assert frozen["training_question_version"] == 1
     if not capture_author:
         # Historical queued tasks did not record an author-session envelope.
         frozen.pop("native_author_session_version")
+        frozen.pop("training_question_version")
         state = engine.read_json(path / "state.json")
         state["recipe_hash"] = engine.digest(frozen)
         atomic_json(path / "recipe.json", frozen)
@@ -170,19 +172,21 @@ def test_new_sft_native_uses_its_frozen_prompt_and_resumes_one_real_request_boun
         assert "training_control" not in sft and "training_control" not in cot
 
 
-@pytest.mark.parametrize("invalid_recipe", ["changed_hash", "unsupported_version"])
-def test_native_recipe_execution_boundary_still_rejects_changed_or_unknown_inputs(tmp_path, invalid_recipe):
+@pytest.mark.parametrize("field,value", [
+    ("brief", "运行创建后修改了任务要求。"), ("version", 10_000),
+    ("training_question_version", 2), ("training_question_version", True),
+])
+def test_native_recipe_execution_boundary_still_rejects_changed_or_unknown_inputs(tmp_path, field, value):
     rid = engine.create_run(tmp_path, brief="维护安全问答", targets=["sft"],
         node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}})
     path = engine.run_path(tmp_path, rid)
     recipe = engine.read_json(path / "recipe.json")
     state = engine.read_json(path / "state.json")
     assert recipe["version"] == 42 and recipe["native_generation_version"] == 1
-    if invalid_recipe == "changed_hash":
-        recipe["brief"] = "运行创建后修改了任务要求。"
+    recipe[field] = value
+    if field == "brief":
         assert engine.digest(recipe) != state["recipe_hash"]
     else:
-        recipe["version"] = 10_000
         state["recipe_hash"] = engine.digest(recipe)
         atomic_json(path / "state.json", state)
     atomic_json(path / "recipe.json", recipe)

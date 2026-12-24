@@ -142,6 +142,10 @@ def _action(ws, widget, state):
             run_id = pane["run"]["id"]
             detail = (run_id, pane["request"]["stage"], value) if view["scope"] else (run_id, "", "")
             st.session_state["monitor-detail:" + ws] = detail
+            st.session_state["monitor-pane:" + ws] = (
+                "request" if view["scope"] else "process" if pane["run"]["active"] else "auto")
+            sample = pane.get("sample") or {}
+            st.session_state["monitor-record:" + ws] = {"target": sample.get("stage"), "offset": 0}
             state["handoff"] = True
 
 
@@ -174,6 +178,33 @@ def _open_task(ws, run_id, navigate):
     navigate("任务管理")
 
 
+def _choose_record(widget, ws, run_id, counts):
+    event = st.session_state.get(widget)
+    if not isinstance(event, dict) or event.get("scope") != run_id or event.get("action") != "record":
+        return
+    value = event.get("value")
+    if not isinstance(value, dict):
+        return
+    target, offset = value.get("target"), value.get("offset")
+    if isinstance(target, str) and type(offset) is int and 0 <= offset < counts.get(target, 0):
+        st.session_state["monitor-record:" + ws] = dict(target=target, offset=offset)
+
+
+def _published(application, run_id, ws, publication, language):
+    from .workflow_monitor_data import published_record
+
+    selection = st.session_state.get("monitor-record:" + ws, {})
+    try:
+        page = published_record(application, run_id, publication, selection)
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        st.warning("无法核实这条训练记录，请重新打开任务。" if language != "en"
+                   else "Could not verify this training record. Reopen the task.")
+        return
+    widget = f"monitor-publication:{ws}:{run_id}"
+    _board(spec=dict(publication=page, scope=run_id, language=language), key=widget, default=None,
+           on_change=partial(_choose_record, widget, ws, run_id, page["counts"]))
+
+
 def render_monitor(application, ws, navigate):
     st.html("""<style>
       /* The transparent app toolbar otherwise intercepts the first row of monitor controls. */
@@ -186,7 +217,16 @@ def render_monitor(application, ws, navigate):
       body:has([data-testid="stSidebar"][aria-expanded="false"]) [data-testid="stMainBlockContainer"]{
         padding-left:64px!important}
       [data-testid="stMain"]{scrollbar-gutter:auto}
-      .st-key-monitor-controls [data-testid="stButton"] button{white-space:nowrap}
+      .st-key-monitor-controls [data-testid="stButton"] button{
+        white-space:nowrap;border:0!important;box-shadow:none!important;background:transparent!important;
+        padding:5px 10px!important;min-height:33px!important;color:#425570!important}
+      .st-key-monitor-controls [data-testid="stButton"] button:hover{
+        background:#e3edfc!important;color:#144fae!important}
+      .st-key-monitor-controls [data-testid="stButton"] button:disabled{
+        opacity:1!important;color:#144fae!important;font-weight:600!important;
+        background:#fff!important;cursor:default;border:1px solid #dbe2eb!important}
+      .st-key-monitor-controls [data-testid="stHorizontalBlock"]{gap:6px;flex-wrap:nowrap}
+      .st-key-monitor-controls [data-testid="stElementContainer"]:last-child{margin-left:auto}
     </style>""")
     key = "monitor-detail:" + ws
     detail = st.session_state.get(key)
@@ -194,14 +234,30 @@ def render_monitor(application, ws, navigate):
         _grid(application, ws)
         return
     run_id, stage, request = detail
+    from .workflow_monitor_data import publication_info
+
+    mode_key = "monitor-pane:" + ws
+    mode = st.session_state.get(mode_key, "request" if request else "auto")
+    language = st.session_state.get("ui_language", "zh")
+    if mode in ("auto", "final"):
+        publication = publication_info(application, run_id)
+        if mode == "auto":
+            mode = "final" if publication["counts"] else "process"
+            st.session_state[mode_key] = mode
     with st.container(key="monitor-controls", horizontal=True, gap="small", vertical_alignment="center"):
         st.button("返回监看", icon=":material/arrow_back:", on_click=st.session_state.pop, args=(key, None))
+        views = [("final", "最终问答"), ("process", "工作过程")]
         if request:
-            st.button("工作对话", icon=":material/forum:", on_click=st.session_state.update,
-                      args=({key: (run_id, "", "")},))
+            views.append(("request", "本次请求"))
+        for value, label in views:
+            st.button(label, key=f"monitor-tab-{value}", disabled=mode == value,
+                      on_click=st.session_state.update, args=({mode_key: value},))
+        if mode == "request":
             st.caption(f"{stage} · #{request[:10]}")
         st.button("打开任务", icon=":material/work_history:", on_click=_open_task, args=(ws, run_id, navigate))
-    if request:
+    if mode == "final":
+        _published(application, run_id, ws, publication, language)
+    elif mode == "request":
         from .workflow_stream_view import render_monitor_request
         render_monitor_request(application, run_id, stage, request)
     else:

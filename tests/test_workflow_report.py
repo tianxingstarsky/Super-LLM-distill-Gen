@@ -195,6 +195,23 @@ def test_reading_title_uses_literal_legacy_utterance_without_changing_training_b
     assert row == original
 
 
+def test_admitted_reading_report_matches_file_and_keeps_the_question_title(tmp_path):
+    utterance = "这个数字是哪一列？\n\n请说明理由。"
+    row = cot(question=[{"role": "user", "content": "资料：\n甲 2 乙 3\n\n用户消息：\n" + utterance}],
+              qa_contract={"visible_context": "甲 2 乙 3", "question": utterance})
+    app, run, recipe, state = fixture_run(tmp_path, [row], warm=False)
+    recipe["training_question_version"] = 1
+    write_json(run / "recipe.json", recipe)
+    write_json(run / "state.json", {**state, "recipe_hash": content_digest(recipe)})
+    published = preferred_training_record("cot", row)
+    published["question"] = [{"role": "user", "content": "资料：\n甲 2 乙 3\n\n" + utterance}]
+    (run / "artifacts" / "cot.jsonl").write_text(json.dumps(published) + "\n", encoding="utf-8")
+    seal(run, recipe)
+    view = ready_page(app)["rows"][0]
+    assert view["training_body"] == published
+    assert report_module._reading_title(view, report_module._LABELS["zh"]) == "这个数字是哪一列？"
+
+
 def test_style_transfer_original_is_separate_escaped_and_not_exported(tmp_path):
     original = {"reasoning": "Original <script>alert(1)</script> trace", "answer": "Real answer 0."}
     row = cot(style_transfer={"version": 1, "original": original, "answer_preserved": True,

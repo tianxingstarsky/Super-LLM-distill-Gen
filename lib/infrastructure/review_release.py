@@ -80,10 +80,9 @@ def prepare_review_release(path, target, prefix, index, store, *, progress=None)
             if review is None or review["decision"] not in {"approved", "rejected"}:
                 raise ValueError(f"{family}_review_incomplete")
             if review["decision"] == "approved":
-                payload = review["candidate"]
-                if target == "rlaif":
-                    from lib.contexts.datasets.contracts import preferred_training_record
-                    payload = preferred_training_record(target, payload, annotate_controls=True)
+                # The RLAIF decision binds the immutable scored pair. Its native
+                # projection was checked against that pair by iter_review_rows.
+                payload = row["native"] if target == "rlaif" else review["candidate"]
                 handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                         separators=(",", ":")) + "\n")
                 written += 1

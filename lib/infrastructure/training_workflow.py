@@ -57,7 +57,7 @@ from lib.domain.workflow_node_prompts import (
 from lib.infrastructure.json_stream import iter_json_records, iter_source_json_records
 from lib.infrastructure.source_snapshot import snapshot_source
 from lib.infrastructure.generation_settings_file import preference_snapshot
-from lib.contexts.datasets.contracts import (preferred_training_record, mark_training_control_text,
+from lib.contexts.datasets.contracts import (admitted_questions, preferred_training_record, mark_training_control_text,
                                             without_control_text_metadata, with_source_control_text)
 from lib.contexts.workflows.contracts import director_delivery_audit
 from lib.infrastructure.brave_web_research import (
@@ -158,7 +158,7 @@ def prompt_versions():
 
 
 def write_trainer_export(destination, target, records, preferences=None, *,
-                         sft_output_style=None):
+                         sft_output_style=None, recipe=None):
     """Convert rows individually while retaining the all-or-nothing TRL gate."""
     output = destination / f"trl_{target}.jsonl"
     pending = destination / f".trl_{target}.pending"
@@ -171,7 +171,8 @@ def write_trainer_export(destination, target, records, preferences=None, *,
             payload = {"id": row.get("id"), **preferred_training_record(
                 target, row, preferences, reward_model=target == "rlaif",
                 sft_output_style=sft_output_style)}
-            check = prepare_trl_export("dpo" if target == "rlaif" else target, [payload])
+            check = prepare_trl_export("dpo" if target == "rlaif" else target,
+                                       [admitted_questions(target, row, payload, recipe)])
             if check["ready"]:
                 compatible += 1
                 handle.write(canonical(check["rows"][0]) + "\n")
@@ -730,6 +731,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "qa_expression_version": 2,
               "reasoning_shape_version": 1,
               "training_surface_protocol_version": 2,
+              "training_question_version": 1,
               "cpt_reference_releases": references,
               "evaluation_references": evaluation_references,
               "agent_sandbox_image": agent_sandbox_image,
@@ -1988,8 +1990,9 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                         if duplicate:
                                             row.update(status="duplicate", duplicate_scope="current_run", **duplicate)
                             else:
+                                identity = digest(admitted_questions(target, row, payload, self.recipe))
                                 changed = identities.execute("INSERT OR IGNORE INTO identities VALUES (?, ?)",
-                                                             (target, digest(payload))).rowcount
+                                                             (target, identity)).rowcount
                                 if not changed:
                                     row.update(status="duplicate", reason="duplicate_training_content")
                             if row["status"] == "eligible":
@@ -2341,12 +2344,12 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                     row.update(status="quarantined", reason="released_qa_contract_duplicate",
                                                duplicate_of=duplicate["id"], duplicate_scope=duplicate.get("duplicate_scope", "published_qa_history"))
                             if row["status"] == "eligible":
-                                export_payload = mark_training_control_text(payload)
-                                self._production_accept_row(target, row, payload)
+                                admitted = admitted_questions(target, row, payload, self.recipe)
+                                self._production_accept_row(target, row, admitted)
                             if row["status"] == "eligible":
                                 if self.recipe.get("qa_agent_memory_version") == 1:
                                     self.register_final_qa_input(row, target)
-                                training.append(export_payload)
+                                training.append(mark_training_control_text(admitted))
                         if lead:
                             self.pending_lead_delivery.observe(target, row)
                         records.append(row)
@@ -2398,7 +2401,7 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     # Keep the native target even when its optional TRL format is incompatible.
                     report["trainer_exports"][target] = write_trainer_export(
                         destination, target, records, preferences,
-                        sft_output_style=node_style)
+                        sft_output_style=node_style, recipe=self.recipe)
                 if target == "cpt":
                     selected_count = len(collections[target])
                     quality_passed = sum(row["status"] == "eligible" for row in collections[target])

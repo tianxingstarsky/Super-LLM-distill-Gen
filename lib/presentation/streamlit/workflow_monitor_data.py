@@ -165,3 +165,44 @@ def summary(application, run_id) -> dict:
                    grade=_safe(verdict.get("grade")), score=verdict.get("score"),
                    decision=_safe(verdict.get("decision") or verdict.get("review_decision")))
     return preview
+
+
+def publication_info(application, run_id):
+    """Only the sealed conversation artifacts can populate the monitor's final tab."""
+    from .workflow_conversation_view import delivery_summary
+
+    info = dict(name=run_id[:8], counts={}, status="unverified", partial=False)
+    try:
+        state = application.state(run_id)
+        info["name"] = _safe(state.get("name")) or info["name"]
+        active = application.is_active(run_id)
+        delivery = delivery_summary(application, run_id, state, active)
+        if not delivery:
+            return {**info, "status": "running" if active else "unpublished"}
+        if delivery["verified"]:
+            counts = {target: delivery["counts"][target] for target in ("sft", "multiturn", "cot", "gsm8k", "agent")
+                      if delivery["counts"].get(target, 0) > 0}
+            return {**info, "status": "ready" if counts else "empty", "counts": counts,
+                    "legacy": bool(counts) and "training_question_version" not in application.recipe(run_id),
+                    "partial": delivery["partial"]}
+    except _READ_ERRORS:
+        pass
+    return info
+
+
+def published_record(application, run_id, publication, selection):
+    """Read one indexed training row. Never substitute a draft when no release exists."""
+    counts = publication["counts"]
+    if not counts:
+        return publication
+    target = selection.get("target")
+    if target not in counts:
+        target = next(iter(counts))
+    offset = min(max(selection.get("offset", 0), 0), counts[target] - 1)
+    record = application.artifact_preview(run_id, target, limit=1, offset=offset)[0]
+    if target == "agent":
+        # The Agent browser decorates its preview with verification evidence.
+        # Exclude that sidecar from both the reader and its JSONL view.
+        from lib.contexts.workflows.contracts import training_record
+        record = training_record("agent", record)
+    return {**publication, "target": target, "offset": offset, "record": record}

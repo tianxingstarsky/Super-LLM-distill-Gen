@@ -43,13 +43,6 @@ h2{margin:0;color:var(--muted);font-size:13px;font-weight:600}
 .committed #tray{stroke:#16877e;fill:#c0f2e6}.committed #stored{color:#0c7167}
 .committed #tick{opacity:1}
 #steps{margin-top:10px}.step{gap:10px;position:relative;font-size:13px;min-height:32px;padding:5px}
-.compact{--aside:clamp(188px,18%,230px)}
-.compact aside{padding:14px 12px;background:#f8fafc}
-.compact #result{width:74px;height:74px}
-.compact #grade{font-size:31px}
-.compact #result .spark{display:none}
-.compact #archive{margin:9px 0 13px;padding:10px 0}
-.compact #tray{width:32px}
 .step:not(:last-child):before{content:"";position:absolute;left:8px;top:23px;height:calc(100% - 12px);width:1px;background:#ccdceb}
 .step span{flex:1}.step.completed i{background:#1d9985}.step.failed i{background:#bb5c30}
 #chat{min-height:0;display:grid;grid-template-rows:49px minmax(0,1fr) auto;position:relative}
@@ -97,7 +90,7 @@ article:last-child{border-bottom:0}
 @keyframes caret{50%{opacity:.2}}
 .tools .body,pre,.quote{background:#f4f7fb;border-radius:8px;padding:10px 13px}
 .tools .body{font-size:13px}pre{font:13px/1.75 "Cascadia Mono","Microsoft YaHei",monospace;max-height:430px;overflow:auto}
-.quote{border-left:3px solid #acc5e2;color:var(--muted);font-size:13px}
+.quote{color:var(--muted);font-size:13px}
 summary,.more{cursor:pointer;color:#165fbf;font-size:13px;margin-top:5px}
 .more{padding:3px 0}summary:hover{text-decoration:underline}
 #empty{margin:80px auto 30px;text-align:center;color:var(--muted)}
@@ -119,6 +112,7 @@ main{container-type:inline-size}
 .meter{grid-column:1/-1;overflow:hidden;border-radius:6px;background:#dae5f4}
 .meter>div{height:5px;border-radius:6px;transform-origin:left}
 article[data-kind=event]{display:grid;grid-template-columns:32px 1fr;gap:13px;padding:7px 0;border:0}
+.compact article[data-kind=event]{display:block;padding-block:5px}
 article[data-kind=event] .icon{width:7px;height:7px;border-radius:50%;margin:8px auto;background:#9db7d6}
 article[data-kind=event] .icon svg,article[data-kind=event] strong{display:none}
 article[data-kind=event] .message{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
@@ -145,3 +139,31 @@ article[data-kind=event] summary{margin:0;font-size:12px}
 .filing #tick{stroke-dasharray:10;animation:tick .44s .9s both}
 .filing #stored{display:block;animation:imprint .5s .65s both}
 }
+/* The monitor shares the array's typography and gives the transcript the entire width. */
+.compact main{grid-template-columns:minmax(0,1fr);grid-template-rows:46px minmax(0,1fr);
+  border-radius:11px;border-color:#dbe2eb}
+.compact aside,.compact .icon,.compact #replay,.compact .meter,.compact .by button.play::before,
+.compact .thinking summary::before{display:none}
+.compact header{background:#f8fafc;gap:16px;padding:0 17px;font-size:12px;color:var(--muted)}
+.compact h1{font-size:15px;color:var(--ink)}
+#reviewLink{padding:4px 6px;font-size:12px;color:var(--accent)}
+#stageList{position:relative}
+#stageList summary{margin:0;color:var(--muted)}
+#stageList #steps{position:absolute;right:0;top:19px;z-index:4;padding:10px 14px;
+  min-width:255px;background:white;border:1px solid var(--line);border-radius:9px}
+.compact #chat{grid-template-rows:41px minmax(0,1fr) auto}
+.compact nav{padding:0 12px}
+.compact #tabs button{padding:4px 10px}
+.compact article{padding:11px 0}
+.compact .by{line-height:1.4}
+.compact .by strong{font-size:13px}
+.compact .body,.compact .thought{line-height:1.65;max-width:none}
+.compact .thinking summary{padding:2px 0;color:var(--muted);background:none}
+.compact #feed,.compact form{padding-inline:20px}
+.compact form{padding-block:8px}
+.compact #editor{padding-block:4px;border-radius:7px}
+.compact #submit{padding:5px 13px}
+.compact #hint{margin-top:4px}
+.compact .metrics{margin:9px 0;gap:18px}
+.compact .metrics>div{flex:initial;min-width:0;gap:5px}
+.compact .metrics b{font-size:12px}

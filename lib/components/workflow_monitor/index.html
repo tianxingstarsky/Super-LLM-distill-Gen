@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="board.css">
+<link rel="stylesheet" href="publication.css">
 </head>
 <body>
 <svg id="shapes" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -27,6 +28,7 @@
    <h1></h1>
    <nav id="filters"></nav>
    <div class="spacer"></div>
+   <button id="recordJson" hidden></button>
    <label id="lookup"><svg><use href="#svg-search"/></svg><input type="search" maxlength="128"></label>
    <div id="layouts" role="group"></div>
    <button id="pause"></button>
@@ -40,6 +42,7 @@
    <button id="prev"></button><span id="range"></span><button id="next"></button>
  </footer>
 </main>
+<script src="publication.js"></script>
 <script src="board.js"></script>
 </body>
 </html>

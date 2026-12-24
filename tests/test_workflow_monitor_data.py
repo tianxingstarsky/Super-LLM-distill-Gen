@@ -8,7 +8,30 @@ from filelock import FileLock
 from lib.bootstrap.workflows import workflow_application
 from lib.infrastructure.workflow_stream_journal import StreamJournal
 from lib.io_utils import atomic_json
-from lib.presentation.streamlit.workflow_monitor_data import inventory, streams, summary
+from lib.presentation.streamlit.workflow_monitor_data import (
+    inventory, publication_info, published_record, streams, summary,
+)
+
+
+def test_final_reader_uses_only_the_selected_published_row_and_never_a_draft():
+    manifest = {"run_id": "run", "recipe_hash": "frozen", "counts": {"sft": 4, "multiturn": 2, "cpt": 9}}
+    calls = []
+    final = {"messages": [{"role": "user", "content": "继续呢？"},
+                          {"role": "assistant", "content": "最终回答", "reasoning_content": "核对后的依据。"}]}
+    app = SimpleNamespace(
+        state=lambda _: {"status": "completed", "recipe_hash": "frozen"},
+        is_active=lambda _: False, package_contents=lambda _: {"manifest": manifest},
+        recipe=lambda _: {"training_question_version": 1},
+        artifact_preview=lambda rid, kind, **kw: calls.append((rid, kind, kw)) or [final],
+    )
+    info = publication_info(app, "run")
+    assert info["counts"] == {"sft": 4, "multiturn": 2} and not info["legacy"]
+    selection = {"target": "multiturn", "offset": 1}
+    assert published_record(app, "run", info, selection)["record"] == final
+    manifest["recipe_hash"] = "mismatched"
+    unavailable = published_record(app, "run", publication_info(app, "run"), selection)
+    assert unavailable["status"] == "unverified" and "record" not in unavailable
+    assert calls == [("run", "multiturn", {"limit": 1, "offset": 1})]
 
 
 def test_inventory_distinguishes_a_stale_run_and_counts_only_scheduled_nodes():

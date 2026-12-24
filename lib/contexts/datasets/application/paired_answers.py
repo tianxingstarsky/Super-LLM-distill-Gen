@@ -2,7 +2,7 @@
 from lib.contexts.review.contracts import guided_release_valid, requires_guided_review
 from lib.contexts.workflows.contracts import training_record
 from ..domain.control_text_projection import without_control_text_metadata
-from ..domain.training_projection import paired_training_records
+from ..domain.training_projection import admitted_questions, paired_training_records
 
 
 def publish_paired_answers(target, records, recipe, write):
@@ -15,7 +15,7 @@ def publish_paired_answers(target, records, recipe, write):
         if (row.get("guided_review", {}).get("target") != target
                 or not guided_release_valid(row, payload, recipe["review_repair"])):
             raise ValueError("unverified_paired_answer")
-        full, direct = paired_training_records(payload)
+        full, direct = paired_training_records(admitted_questions(target, row, payload, recipe))
         count += 1
         turns += sum(m["role"] == "assistant" and not m.get("tool_calls") for m in full["messages"])
         write("with-reasoning", full)

@@ -52,7 +52,11 @@ class FilesystemRunSession:
         runtime = self._runtime
         # Read under the run lock: construction may precede execution.
         runtime.recipe = read_json(runtime.path / "recipe.json")
-        if digest(runtime.recipe) != runtime.state["recipe_hash"] or runtime.recipe["version"] not in self._supported_recipe_versions:
+        question_version = runtime.recipe.get("training_question_version")
+        if (digest(runtime.recipe) != runtime.state["recipe_hash"]
+                or runtime.recipe["version"] not in self._supported_recipe_versions
+                or ("training_question_version" in runtime.recipe
+                    and (type(question_version) is not int or question_version != 1))):
             raise ValueError("recipe_changed_create_new_run")
         from lib.bootstrap.workflow_execution import production_lead
         runtime.production_lead = production_lead(runtime)

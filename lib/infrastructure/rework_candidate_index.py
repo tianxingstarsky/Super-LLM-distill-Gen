@@ -22,6 +22,7 @@ from lib.domain.sft_review import sft_identity
 from lib.domain.workflow_targets import TARGETS, training_record
 from lib.infrastructure.json_stream import iter_json_records
 from lib.infrastructure.local_input_cache import _assert_unlinked
+from lib.infrastructure.review_artifacts import review_projection_settings, review_training_payload
 from lib.infrastructure.verified_preview import inventory_identity
 from lib.io_utils import atomic_json
 
@@ -43,28 +44,15 @@ def _file_hash(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _projection_settings(run):
-    recipe = run / "recipe.json"
-    _assert_unlinked(recipe)
-    if not recipe.is_file():
-        return {}
-    value = json.loads(recipe.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError("rework_index_integrity_error")
-    return {key: value.get(key) for key in ("generation_preferences", "sft_output_style")}
-
-
 def _review_identity(target, record, projection=None):
     # RLAIF's existing human queue hashes the full record, including AI labels.
     # Other queues hash exactly the native trainer payload.
     if target == "rlaif":
         return pair_identity(record)
     try:
-        if target == "sft":
-            from lib.infrastructure.training_workflow import preferred_training_record
-            projection = projection or {}
-            payload = preferred_training_record(target, record, projection.get("generation_preferences"),
-                sft_output_style=projection.get("sft_output_style"), annotate_controls=True)
+        projection = projection or {}
+        if target == "sft" or projection.get("training_question_version") == 1:
+            payload = review_training_payload(target, record, projection)
         else:
             payload = training_record(target, record)
             from lib.contexts.datasets.contracts import mark_training_control_text
@@ -85,7 +73,7 @@ class ReworkCandidateIndex:
 
     def _unchanged(self):
         if (inventory_identity(self.run) != self.source_identity
-                or _projection_settings(self.run) != self.projection):
+                or review_projection_settings(self.run) != self.projection):
             raise ValueError("human_session_result_changed")
 
     def _decode(self, row):
@@ -147,7 +135,7 @@ def _build(run, target, destination, receipt, signature, source_identity, projec
                     _canonical(record), _digest(record), review_id, record.get("status")))
         finally:
             records.close()
-        if inventory_identity(run) != source_identity or _projection_settings(run) != projection:
+        if inventory_identity(run) != source_identity or review_projection_settings(run) != projection:
             raise ValueError("human_session_result_changed")
         db.execute("INSERT INTO metadata VALUES (?)", (signature,))
         db.commit()
@@ -182,7 +170,7 @@ def rework_candidate_index(run: Path, target: str):
         return
     manifest = verify_artifacts(run)
     source_identity = inventory_identity(run)
-    projection = _projection_settings(run)
+    projection = review_projection_settings(run)
     records_name = f"{target}.records.json"
     record_hash = manifest.get("sha256", {}).get(records_name)
     if not isinstance(record_hash, str) or not (run / "artifacts" / records_name).is_file():

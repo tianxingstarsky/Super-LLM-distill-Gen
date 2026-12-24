@@ -97,10 +97,11 @@ class FilesystemProductionAdapter:
                         if lead:
                             lead.committed.observe(target, row)
                         if row["status"] == "eligible":
-                            from lib.contexts.datasets.contracts import preferred_training_record
+                            from lib.contexts.datasets.contracts import admitted_questions, preferred_training_record
                             payload = preferred_training_record(target, row, runtime.recipe.get("generation_preferences"),
                                                                 sft_output_style=runtime.recipe.get("sft_output_style"))
-                            identities.execute("INSERT OR IGNORE INTO accepted VALUES (?, ?)", (target, _digest(payload)))
+                            admitted = admitted_questions(target, row, payload, runtime.recipe)
+                            identities.execute("INSERT OR IGNORE INTO accepted VALUES (?, ?)", (target, _digest(admitted)))
                             if target == "cpt":
                                 runtime._production_corpus.add_reference(row["text"], {"id": row["id"]})
                 plan = directory / f"round-{receipt['round']:06d}" / "planned.jsonl"

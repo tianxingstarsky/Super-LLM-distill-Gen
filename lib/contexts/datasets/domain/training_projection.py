@@ -6,6 +6,60 @@ from .training_control import projected_training_control, with_training_control
 from .control_text_projection import mark_training_control_text, without_control_text_metadata
 
 
+def _admitted_question(content, row):
+    """Remove only the generated reading wrapper, never a speaker inside a source or a quote."""
+    if not isinstance(content, str):
+        return content
+    source = row.get("source_context") or {}
+    contract = row.get("qa_contract") or (source.get("qa_contract") if isinstance(source, dict) else None)
+    if content.startswith("资料：\n"):
+        prefix, labels = "资料：\n", ("用户消息：", "问题：")
+    elif content.startswith("Source material:\n"):
+        prefix, labels = "Source material:\n", ("User message:", "Question:")
+    else:
+        return content
+    if isinstance(contract, dict):
+        passage, question = contract.get("visible_context"), contract.get("question")
+        if isinstance(passage, str) and passage and isinstance(question, str) and question:
+            start = prefix + passage + "\n\n"
+            if any(content == start + label + "\n" + question for label in labels):
+                return start + question
+    elif isinstance(source, dict) and source.get("kind") == "document":
+        # The document-only generator has no question contract. Never guess between
+        # multiple occurrences of the label inside the passage.
+        separator = "\n\n" + labels[0] + "\n"
+        if content.count(separator) == 1:
+            before, _, after = content.partition(separator)
+            if before[len(prefix):].strip() and after.strip():
+                return before + "\n\n" + after
+    return content
+
+
+def admitted_questions(target, row, payload, recipe):
+    """Project the learner utterance at admission, keeping pre-admission evidence intact."""
+    if not recipe or recipe.get("training_question_version") != 1:
+        return payload
+    field = {"sft": "messages", "multiturn": "messages", "cot": "question",
+             "dpo": "prompt", "orpo": "prompt", "rlaif": "prompt"}.get(target)
+    if not field:
+        return payload
+    messages = payload.get(field)
+    if isinstance(messages, str):
+        value = _admitted_question(messages, row)
+        return payload if value == messages else {**payload, field: value}
+    if isinstance(messages, list):
+        for index, turn in enumerate(messages):
+            if turn.get("role") != "user":
+                continue
+            value = _admitted_question(turn.get("content"), row)
+            if value != turn.get("content"):
+                copy = messages.copy()
+                copy[index] = {**turn, "content": value}
+                return {**payload, field: copy}
+            break
+    return payload
+
+
 def formal_answer_record(record):
     """Project the actual learner conversation, without private assistant channels."""
     visible = {"messages": sft_training_messages(record["messages"], drop=True)}
