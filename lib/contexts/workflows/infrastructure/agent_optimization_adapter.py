@@ -4,7 +4,7 @@ import json
 
 from ..domain.agent_trajectory_optimization import (
     AGENT_OPTIMIZATION_PROMPT, AGENT_OPTIMIZATION_TOOL, agent_optimization_tool, recorded_action_pairs,
-    recorded_edit_readbacks,
+    practice_patch, recorded_edit_readbacks,
 )
 from ..domain.dialogue import dialogue_digest
 from .reasoning_agent_adapter import CheckpointedReasoningAgent
@@ -24,7 +24,7 @@ def _author_messages(system, payload, coaching):
             lessons = coaching["action_lessons"] if payload.get("reasoning_issue") else coaching["cli_lessons"]
         for index, (scenario, decision) in enumerate(lessons):
             identifier = f"practice_edit_{index}"
-            patch = {"issues": [], "edits": [], "missing_reasoning": "", "flow_suggestions": [], **decision}
+            patch = practice_patch(decision)
             messages.extend([
                 {"role": "user", "content": scenario},
                 {"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [

@@ -29,18 +29,36 @@ from lib.prompts.workflow_goal_review import (
 )
 
 
-def freeze_preservation_skill():
+def freeze_preservation_skill(pairs=None):
     """Bind the repair lesson to the new run. Resumes never reopen the skill directory."""
     package = files("lib.prompts").joinpath("preserve-correct-work")
     content = package.joinpath("SKILL.md").read_text(encoding="utf-8")
-    pairs = json.loads(package.joinpath("dialogue.json").read_text(encoding="utf-8"))
+    if pairs is None:
+        pairs = json.loads(package.joinpath("dialogue.json").read_text(encoding="utf-8"))
     body = content.split("---", 2)[2].strip()
     skill = {"version": "preserve-correct-work/2", "body": body, "pairs": pairs, "author": PASSAGE_EDIT_V3}
     return {**skill, "sha256": digest(skill)}
 
 
+def reading_author_protocol(*, adaptive):
+    """Use the same quoting and edit tools to prepare a lesson and to run it."""
+    protocol = {
+        "author_version": 7, "instruction": READING_COMPOSITION_V10, "tool_text": dict(READING_TOOL_TEXT_V2),
+        "inline_quotes": 1, "quote_version": 2, "evidence_context": 1, "segmenter": "pysbd-0.3.4",
+        "draft_feedback": READING_EVIDENCE_FEEDBACK_V4,
+    }
+    if adaptive:
+        text = READING_DRAFT_EDIT_V4
+        protocol.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
+                        draft_feedback=text["message"], quote_version=5)
+        protocol["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),
+                                    **{key: text[key] for key in ("message", "retry", "uncited", "pending", "verify")}}
+    return protocol
+
+
 def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_python=False, source_editor=False,
-                       reading_composition=False, reading_author_trial=None):
+                       reading_composition=False, reading_author_trial=None, tuning=None):
+    tuning = tuning or {}
     if reading_author_trial is not None and (
             not objective or not reading_composition
             or (recipe.get("qa_director") or {}).get("learning_goal") != "document_reading"):
@@ -50,7 +68,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
         policy["goal"] = {**freeze_goal(objective, goal_coaching), "review": REVIEW_GOAL_V7,
                           "issue_tracking": 1, "calculator": 2,
                           "verify_decision": VERIFY_LEAD_V2,
-                          "preservation": freeze_preservation_skill()}
+                          "preservation": freeze_preservation_skill(tuning.get("preservation"))}
         if teacher_python or os.getenv("DATAFORGE_GOAL_PYTHON") == "1":
             policy["goal"].update(teacher_python={"version": 2, "instruction": PYTHON_CHECK_V2},
                                   review=REVIEW_GOAL_V9)
@@ -60,7 +78,7 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 {"mixed", "knowledge_application", "document_reading"}):
             policy["goal"].update(source_learning=1, director=GOAL_DIRECTOR_V3)
             policy["goal"]["review"] += SOURCE_REVIEW_V1
-            use_source_practice(recipe)
+            use_source_practice(recipe, tuning)
             if ({"sft", "multiturn"}.issubset(recipe["targets"])
                     and recipe.get("multiturn_advisory_review_version") == 1
                     and can_review_early(recipe, "sft", recipe["targets"])
@@ -79,17 +97,15 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             choice = os.environ.get("DATAFORGE_READING_TOOL_CHOICE", "auto").strip().lower()
             if choice not in ("auto", "required"):
                 raise ValueError("invalid_reading_tool_choice")
+            writer = os.environ.get("DATAFORGE_READING_WRITER", "continue").strip().lower()
             policy["goal"].update(reading_evidence=1, director=GOAL_DIRECTOR_V4,
                                   reading_composition={
-                                      "version": 2, "author_version": 7, "instruction": READING_COMPOSITION_V10,
-                                      "tool_text": dict(READING_TOOL_TEXT_V2), "inline_quotes": 1, "quote_version": 2,
-                                      "evidence_context": 1,
+                                      "version": 2, **reading_author_protocol(adaptive=writer == "adaptive"),
                                       "draft_lookup_chars": 4096,
                                       "quote_location_feedback": 1,
                                       "evidence_receipt": 1, "quote_retry": READING_QUOTE_RETRY_V1, "serial_drafts": 1,
                                       "tool_choice": choice,
-                                      "resubmit": READING_RESUBMIT_V6, "draft_feedback": READING_EVIDENCE_FEEDBACK_V4,
-                                      "segmenter": "pysbd-0.3.4",
+                                      "resubmit": READING_RESUBMIT_V6,
                                       "attention": dict(READING_ATTENTION_V3), "attention_version": 2,
                                       "review": READING_COMPOSITION_REVIEW_V8, "answer_lines": True,
                                       "editor_version": 2,
@@ -119,6 +135,9 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 recall = bool(selected) and os.getenv("DATAFORGE_READING_LOGIC_RAG", "1") != "0"
                 make_editor = reading_editor_v4 if admission == 2 else reading_editor_v3
                 reading["reference_editor"] = make_editor(recall=recall)
+                if admission == 2 and tuning:
+                    editor = tuning["reading_editor"]
+                    reading["reference_editor"].update(editor_lesson=editor["dialogue"], practice=editor["practice"])
                 reading["reference_editor"]["retained_group"] = 1
                 reading["numbered_direct_edit"] = 1
                 reading["excerpt_position"] = 1
@@ -127,38 +146,35 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
             if reading_author_trial is not None:
                 example = author_edit_example(reading_author_trial, policy["goal"]["conversation"])
                 reading["finish_example"] = {**example, "version": 1, "guidance": READING_EDIT_TRANSFER_V1}
-            writer = os.environ.get("DATAFORGE_READING_WRITER", "continue").strip().lower()
             if writer == "independent":
                 reading["independent_writer"] = {"version": 3, "instruction": READING_WRITER_V3,
                                                  "tool_text": dict(READING_WRITER_TOOL_V2)}
             elif writer == "adaptive":
-                text = READING_DRAFT_EDIT_V4
-                reading.update(instruction=READING_COMPOSITION_V11, tool_text=dict(READING_DRAFT_TOOL_V1),
-                               draft_feedback=text["message"], quote_version=5)
                 if not reading["reference_editor"].get("commands"):
                     reading["reference_editor"]["draft_review"] = READING_DRAFT_REVIEW_V1
                 else:
                     reading["reference_editor"]["draft_review"] = "可查看两稿差异，按需撤销编辑。"
                 if not graded:
                     reading["reference_editor"]["investigation"] = reading_investigation_v1()
-                reading["draft_editor"] = {"version": 4, "tool": draft_edit_tool(text),
-                                           **{key: text[key] for key in ("message", "retry", "uncited", "pending", "verify")}}
             elif writer != "continue":
                 raise ValueError("invalid_reading_writer")
             if recipe["qa_director"].get("answer_rules") == DEFAULT_ANSWER_RULES:
                 reading["answer_rules"] = READING_ANSWER_RULES_V1
             if (recipe.get("native_answer_examples_version") == 4
                     and "sft" in recipe["native_answer_example_stages"]):
-                exercises = READING_EDIT_PRACTICE_V1 if writer == "adaptive" else READING_WORKSHOP_V2
+                workshop = tuning.get("reading_author") or {
+                    "opening": READING_WORKSHOP_OPENING_V1, "editing": READING_EDIT_PRACTICE_V1,
+                    "writing": READING_WORKSHOP_V2}
+                exercises = workshop["editing" if writer == "adaptive" else "writing"]
                 reading["author_practice"] = {
-                    "opening": READING_WORKSHOP_OPENING_V1,
+                    "opening": workshop["opening"],
                     "turns": [*reading_workshop(exercises, reading),
                               {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
                 }
                 if writer == "independent":
                     reading["independent_writer"]["practice"] = {
-                        "opening": READING_WORKSHOP_OPENING_V1,
-                        "turns": [*reading_workshop(READING_WORKSHOP_V2, reading, final_only=True),
+                        "opening": workshop["opening"],
+                        "turns": [*reading_workshop(workshop["writing"], reading, final_only=True),
                                   {"role": "system", "content": recipe["native_answer_examples"]["closing"]}],
                     }
         if source_editor:

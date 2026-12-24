@@ -56,15 +56,18 @@ def review_evolution_schema():
             "memory_items": {"type": "array", "items": memory}})}))
 
 
-def review_evolution_submission_schema():
+def review_evolution_submission_schema(*, dialogue=False):
     """Flat provider submission; the program assembles nested business objects."""
     nested = review_evolution_schema()["properties"]
     quality = nested["verdict"]["properties"]
     proposal = nested["memory_proposal"]["properties"]
     properties = {name: quality[name] for name in ("keep", "grounded", "reasoning_valid")}
     properties.update(quality["scores"]["properties"])
-    properties.update(reason=quality["reason"], task_notes=nested["task_notes"],
-        memory_status=proposal["status"], memory_items=proposal["memory_items"])
+    properties["reason"] = quality["reason"]
+    if not dialogue:
+        # A complete-dialogue verdict is evidence, never a new instruction or policy.
+        properties.update(task_notes=nested["task_notes"], memory_status=proposal["status"],
+                          memory_items=proposal["memory_items"])
     return deepcopy(_object(properties))
 
 

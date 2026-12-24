@@ -22,6 +22,60 @@ def create(tmp_path, stage, **options):
         node_generation={stage: {"enabled": True, "answer_mode": "native_joint"}}, **options)
 
 
+def test_edited_profile_reaches_only_its_role_and_new_jobs(tmp_path, monkeypatch):
+    from lib.contexts.workflows.contracts import training_record
+    from lib.contexts.workflows.infrastructure.context_tuning import load_context_tuning
+
+    profile = load_context_tuning()
+    selected = tmp_path / "practice.yaml"
+    monkeypatch.setenv("DATAFORGE_CONTEXT_PROFILE", str(selected))
+    profile.name = "trial"
+    profile.review.opening = "独立判断原文是否支持这句话。"
+
+    def start(revision, phrase):
+        profile.revision = revision
+        profile.author.sft.document_reading = [(phrase, "先核对时间范围。")]
+        selected.write_text(profile.model_dump_json(exclude_none=True), encoding="utf-8")
+        return create(tmp_path, "sft", native_answer_examples=True,
+                      qa_director={"enabled": True, "learning_goal": "document_reading"},
+                      review_repair={"mode": "auto", "max_rounds": 0})
+
+    first = start(1, "去年到现在，变了多少？")
+    second = start(2, "只看上个季度呢？")
+    selected.unlink()
+    old, new = [engine.Workflow(tmp_path, rid, tmp_path, generator=object()).recipe for rid in (first, second)]
+    assert old["context_tuning"]["revision"] == 1 and new["context_tuning"] == profile.receipt()
+    assert old["context_tuning"]["sha256"] != new["context_tuning"]["sha256"]
+    assert new["native_answer_examples"]["sft"]["document_reading"][0][0] == "只看上个季度呢？"
+    assert old["native_review_examples"]["opening"] == profile.review.opening
+    unit = directed_source()
+    unit["qa_contract"].update(id=unit["id"], visible_context=unit["text"],
+                               learning_goal="document_reading", qa_type="grounded")
+    port = MemoryGenerationPort([{"answer": ANSWER, "reasoning": REASONING}])
+    row, = GenerateDirectedSft(port, old).execute(unit)
+    messages = native_cot_messages("Read the excerpt.", port.calls[0][3], "")
+    assert messages[1] == {"role": "user", "content": "去年到现在，变了多少？"}
+    assert profile.review.opening not in str(messages)
+    assert messages[1]["content"] not in str(training_record("sft", row))
+
+
+def test_bad_example_is_reported_before_creating_a_run(tmp_path, monkeypatch):
+    from lib.contexts.workflows.infrastructure.context_tuning import load_context_tuning
+
+    profile = load_context_tuning()
+    selected = tmp_path / "practice.yaml"
+    monkeypatch.setenv("DATAFORGE_CONTEXT_PROFILE", str(selected))
+    selected.write_text("name: first\nname: second\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate key at line 2"):
+        load_context_tuning()
+    profile.reading_editor.practice[0].turns[0][2].pop("practice")
+    selected.write_text(profile.model_dump_json(exclude_none=True), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"reading_editor.practice\[0\].turns\[0\]"):
+        create(tmp_path, "sft", native_answer_examples=True)
+    assert not list(tmp_path.rglob("recipe.json"))
+    create(tmp_path, "sft", native_answer_examples=False)
+
+
 def test_goal_author_projects_only_the_current_task_without_losing_practice_or_history(tmp_path):
     from lib.bootstrap.workflow_requests import workflow_request_adapter
     from lib.contexts.workflows.domain.model_request import NodeModelRequest

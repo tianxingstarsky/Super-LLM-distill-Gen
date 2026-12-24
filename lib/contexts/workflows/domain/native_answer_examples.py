@@ -18,18 +18,21 @@ from .native_generation import native_generation_enabled
 from .qa_learning_goal_routing import effective_learning_goal
 
 
-def _catalog(stages):
-    return deepcopy({key: value for key, value in NATIVE_ANSWER_EXAMPLES_V4.items()
+def _catalog(stages, tuning):
+    catalog = tuning["author"] if tuning else NATIVE_ANSWER_EXAMPLES_V4
+    return deepcopy({key: value for key, value in catalog.items()
         if key not in {"sft", "multiturn"} or key in stages})
 
 
-def use_source_practice(recipe):
+def use_source_practice(recipe, tuning=None):
     """Specialize the opt-in, per-run catalog without changing other jobs or personal templates."""
     catalog = recipe.get("native_answer_examples")
     if catalog and recipe.get("native_answer_examples_version") == 4:
-        catalog.update(SOURCE_PRACTICE_BOUNDARY_V1)
+        source = tuning["source_author"] if tuning else {
+            **SOURCE_PRACTICE_BOUNDARY_V1, "pairs": SOURCE_APPLICATION_EXAMPLES_V1}
+        catalog.update(opening=source["opening"], closing=source["closing"])
         if "sft" in recipe["native_answer_example_stages"]:
-            catalog["sft"]["knowledge_application"] = [list(pair) for pair in SOURCE_APPLICATION_EXAMPLES_V1]
+            catalog["sft"]["knowledge_application"] = [list(pair) for pair in source["pairs"]]
 
 
 def use_corrected_dialogues(recipe, goal):
@@ -51,7 +54,7 @@ def use_corrected_dialogues(recipe, goal):
                 practice["turns"].extend(_example_messages(examples["document_reading"]["pairs"], catalog["closing"]))
 
 
-def freeze_native_answer_examples(recipe, default_template):
+def freeze_native_answer_examples(recipe, default_template, *, tuning=None):
     """Snapshot the teaching text only for unchanged native draft templates."""
     stages = [stage for stage in ("sft", "multiturn")
         if native_generation_enabled(recipe, stage)
@@ -59,18 +62,20 @@ def freeze_native_answer_examples(recipe, default_template):
     if not stages:
         return {}
     frozen = {"native_answer_examples_version": 4, "native_answer_example_stages": stages,
-              "native_answer_examples": _catalog(stages)}
+              "native_answer_examples": _catalog(stages, tuning)}
     if recipe.get("open_qa") and recipe.get("review_repair", {}).get("paired_answers"):
         frozen["open_answer_practice_version"] = DELIVERY_VERSION
         catalog = frozen["native_answer_examples"]
         # An open conversation has no reading excerpt. Replace the unrelated
         # knowledge examples instead of stacking two sets of histories.
-        catalog["mixed"] = [list(pair) for pair in AUTHOR_DIALOGUE_V3]
+        practice = tuning["open_author"] if tuning else {
+            "pairs": AUTHOR_DIALOGUE_V3, "reconsider": EARLIER_REPLY_V1, "boundary": EARLIER_REPLY_BOUNDARY_V1}
+        catalog["mixed"] = [list(pair) for pair in practice["pairs"]]
         for stage in stages:
             catalog[stage]["knowledge_application"] = deepcopy(catalog["mixed"])
         if "multiturn" in stages:
-            frozen["earlier_open_reply"] = {"version": 1, "pairs": [list(pair) for pair in EARLIER_REPLY_V1],
-                                            "boundary": EARLIER_REPLY_BOUNDARY_V1}
+            frozen["earlier_open_reply"] = {"version": 1, "pairs": [list(pair) for pair in practice["reconsider"]],
+                                            "boundary": practice["boundary"]}
     return frozen
 
 
@@ -86,7 +91,7 @@ def dialogue_revision_recipe(recipe, hint):
     return {**recipe, "native_answer_examples": practice}
 
 
-def freeze_structured_answer_examples(recipe):
+def freeze_structured_answer_examples(recipe, *, tuning=None):
     """Freeze the active JSON author templates independently of the native path."""
     director = recipe["qa_director"]
     plan = BatchGenerationPlan(frozenset(recipe["targets"]), director.get("enabled", False))
@@ -102,14 +107,15 @@ def freeze_structured_answer_examples(recipe):
                 authors[prompt_id] = stage
     frozen = {}
     if authors:
-        catalog = _catalog(authors.values())
-        catalog["closing"] = STRUCTURED_ANSWER_CLOSING_V4
+        catalog = _catalog(authors.values(), tuning)
+        catalog["closing"] = tuning["structured_closing"] if tuning else STRUCTURED_ANSWER_CLOSING_V4
         frozen["structured_answer_examples"] = {"version": 4, "authors": authors, "catalog": catalog}
     templates = recipe["node_prompt_templates"]
     builtin_director = plan.director_enabled and templates["director"]["workflow.qa_director"] in (
         render(get("workflow.qa_director", "1.15.0")), render(get("workflow.qa_director", "1.16.0")))
     if builtin_director and director.get("learning_goal") == "document_reading":
-        frozen["reading_design_practice"] = reading_design_practice_v2()
+        frozen["reading_design_practice"] = ({"version": 2, **tuning["reading_design"]}
+                                             if tuning else reading_design_practice_v2())
     if "multiturn" in plan.targets:
         # Both ordinary and native answers can be followed by a JSON user action.
         prompts = []
@@ -118,7 +124,8 @@ def freeze_structured_answer_examples(recipe):
         if builtin_director:
             prompts.append("workflow.qa_director")
         if prompts:
-            frozen["dialogue_followup_examples"] = {**deepcopy(DIALOGUE_FOLLOWUP_EXAMPLES_V1), "prompts": prompts}
+            practice = tuning["followup"] if tuning else deepcopy(DIALOGUE_FOLLOWUP_EXAMPLES_V1)
+            frozen["dialogue_followup_examples"] = {"version": 1, **practice, "prompts": prompts}
     return frozen
 
 

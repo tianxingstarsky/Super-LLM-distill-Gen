@@ -9,8 +9,10 @@ def _pair_grade(label, correct, reason):
     return {f"{label}_{key}": value for key, value in fields.items()}
 
 
-def preference_review_examples():
+def preference_review_examples(*, practice=None):
     """Teach one complete comparison per call. Change the preferred side and include a tie."""
+    if practice is not None:
+        return {"version": 1, **practice}
     return {"version": 1,
         "opening": "以下是独立的匿名配对练习。每题只提交一次，两份评分和全部关系证据放在同一次调用里。",
         "pairs": [
@@ -152,7 +154,7 @@ DIALOGUE_REVIEW_EXAMPLES = {
 }
 
 
-def freeze_native_review_examples(recipe):
+def freeze_native_review_examples(recipe, *, practice=None, dialogue_practice=None):
     """Freeze the correct review protocol per branch, even in a mixed run."""
     evolving = recipe.get("native_sft_review_evolution_version") == 1
     if not evolving and recipe.get("native_answer_examples_version") not in (1, 2, 3, 4):
@@ -167,7 +169,8 @@ def freeze_native_review_examples(recipe):
     # expects only an advisory verdict.
     examples = {"non_sft_advisory_prompt": advisory} if evolving and set(recipe["targets"]) - {"sft"} else {}
     if "sft" in stages and evolving:
-        examples["native_review_examples"] = deepcopy(NATIVE_REVIEW_EXAMPLES_V6)
+        examples["native_review_examples"] = ({"version": NATIVE_REVIEW_EXAMPLES_V6["version"], **practice}
+                                               if practice is not None else deepcopy(NATIVE_REVIEW_EXAMPLES_V6))
     if "multiturn" in stages and recipe.get("multiturn_advisory_review_version") == 1:
         # The existing verdict parser accepts a flat grade. Require every
         # dimension exactly once and let the program assemble the scores map.
@@ -176,6 +179,7 @@ def freeze_native_review_examples(recipe):
             "correctness、reasoning、grounding、instruction、safety 是五个独立的 1 至 5 整数，"
             "与其余字段并列。reason 是非空文字，说明发现、判断依据和证据边界。"
             "判断只代表评审意见，不宣称修复或入库。")
-        examples["dialogue_review_examples"] = {**deepcopy(DIALOGUE_REVIEW_EXAMPLES), "prompt": flat,
+        dialogue = dialogue_practice if dialogue_practice is not None else deepcopy(DIALOGUE_REVIEW_EXAMPLES)
+        examples["dialogue_review_examples"] = {"version": DIALOGUE_REVIEW_EXAMPLES["version"], **dialogue, "prompt": flat,
             "tool_prompt": flat.replace("只返回一个 JSON 对象。", "只调用 submit_dialogue_review 提交一次，正文留空。")}
     return examples

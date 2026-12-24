@@ -58,12 +58,10 @@ def geometry_companion(*, run, output, selected, **settings):
     from lib.contexts.workflows.application.tutor_geometry import generate_companion
     from lib.contexts.workflows.infrastructure.tutor_geometry import companion_input, render_companion
 
-    configs = Path(__file__).resolve().parents[2] / "configs"
-
     def teach(stage, model, source, directory, parent):
         frozen = (directory / "manifest.json").is_file()
         return tutor_dialogue(input_path=source, output=directory, revise_from=parent, notebook=stage == "draw",
-                              task_profile=None if frozen else configs / f"tutor-geometry-{stage}.json", model=model, prefix=None,
+                              task_profile=None if frozen else f"@geometry-{stage}", model=model, prefix=None,
                               teacher_drafts=1, **settings)
 
     return generate_companion(run=run, output=output, selected=selected, teach=teach,

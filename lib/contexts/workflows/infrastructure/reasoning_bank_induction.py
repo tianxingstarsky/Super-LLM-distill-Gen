@@ -112,7 +112,11 @@ class OfficialReasoningBankInductor:
             spec = get("workflow.memory_generalization", version=memory_policy_version)
             text = render(spec)
             self.memory_policy = {"id": spec.id, "version": spec.version, "text": text, "sha256": digest(text)}
-            dialogue = experience_dialogue(spec)
+            if self.binding:
+                from .context_tuning import evolution_dialogue
+                dialogue = evolution_dialogue(spec)
+            else:
+                dialogue = experience_dialogue(spec)
             if dialogue:
                 self.memory_policy.update(dialogue=dialogue, sha256=digest([text, dialogue]))
 

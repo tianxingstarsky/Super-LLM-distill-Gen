@@ -548,6 +548,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         # Freeze only the provider/protocol whose strict grammar is supported.
         # Historical runs and other providers retain their existing transport.
         recipe_version = 39
+    from lib.bootstrap.context_tuning import workflow_practice
+    tuning = workflow_practice(targets=targets, examples=native_answer_examples, preference=preference_goal,
+                               objective=objective, agent_edit=agent_trajectory_optimization, repair=bool(repair_inputs))
     path = run_path(output, run_id)
     (path / "inputs").mkdir(parents=True, exist_ok=False)
     evaluation_references = snapshot_evaluation_sources(
@@ -800,16 +803,20 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):
             review_repair = {**review_repair, "paired_answers": True}
         recipe["review_repair"] = review_repair
+    if tuning:
+        recipe["context_tuning"] = tuning["receipt"]
     if native_answer_examples and not repair_inputs and not recorded_conversations:
         from lib.contexts.workflows.domain.native_answer_examples import (
             freeze_native_answer_examples, freeze_structured_answer_examples,
         )
         if native_generation:
-            recipe.update(freeze_native_answer_examples(recipe, render(get("workflow.cot_native_joint", version="1.7.0"))))
-        recipe.update(freeze_structured_answer_examples(recipe))
+            recipe.update(freeze_native_answer_examples(
+                recipe, render(get("workflow.cot_native_joint", version="1.7.0")), tuning=tuning))
+        recipe.update(freeze_structured_answer_examples(recipe, tuning=tuning))
     if recipe.get("native_answer_examples_version") or native_sft_review_evolution_version:
         from lib.contexts.review.contracts import freeze_native_review_examples
-        recipe.update(freeze_native_review_examples(recipe))
+        recipe.update(freeze_native_review_examples(
+            recipe, practice=tuning.get("review"), dialogue_practice=tuning.get("dialogue_review")))
     if dialogue_style_context_version == 1:
         from lib.bootstrap.dialogue_style_contexts import dialogue_style_context_catalog
         base_catalog = (deepcopy(reanswer_parent.get("dialogue_style_base_catalog",
@@ -836,7 +843,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if review_repair is not None:
         if guided_quality:
             from lib.contexts.review.contracts import freeze_guided_review
-            recipe["guided_review"] = freeze_guided_review(recipe, examples=native_answer_examples)
+            recipe["guided_review"] = freeze_guided_review(
+                recipe, examples=native_answer_examples, practice_sets=tuning or None)
             if admission := recipe["guided_review"].get("admission"):
                 recipe["review_repair"]["admission_version"] = admission["version"]
                 if reading_composition:
@@ -849,10 +857,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             if (native_answer_examples and node_prompt_templates["preference"]["workflow.preference_design_check"]
                     == render(get("workflow.preference_design_check", version="1.3.0"))):
                 from lib.contexts.review.contracts import preference_review_examples
-                recipe["preference_review_examples"] = preference_review_examples()
+                recipe["preference_review_examples"] = preference_review_examples(practice=tuning["preference_review"])
         if native_answer_examples and preference_goal and contrastive_enabled and not repair_inputs:
             from lib.contexts.workflows.domain.preference_examples import freeze_preference_examples
-            recipe.update(freeze_preference_examples(recipe, render(get("workflow.alternative", version="1.5.0"))))
+            recipe.update(freeze_preference_examples(
+                recipe, render(get("workflow.alternative", version="1.5.0")), tuning=tuning))
     if repair_inputs is not None:
         recipe["repair_inputs"] = repair_inputs
     if reanswer_sft:
@@ -875,12 +884,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             qa_director.get("learning_goal", "")))))
     if agent_trajectory_optimization:
         from lib.bootstrap.agent_optimization import freeze_agent_reasoning_memory
-        from lib.prompts.workflow_agent_trajectory_optimization import (
-            AGENT_TRAJECTORY_OPTIMIZATION, agent_edit_lessons, cli_action_lessons, cli_edit_lessons,
-        )
+        from lib.prompts.workflow_agent_trajectory_optimization import AGENT_TRAJECTORY_OPTIMIZATION
         if node_prompt_templates["agent"][AGENT_TRAJECTORY_OPTIMIZATION.id] == render(AGENT_TRAJECTORY_OPTIMIZATION):
-            recipe["agent_edit_coaching"] = {"version": 4, "lessons": agent_edit_lessons(),
-                                              "cli_lessons": cli_edit_lessons(), "action_lessons": cli_action_lessons()}
+            recipe["agent_edit_coaching"] = {"version": 4, **tuning["agent_edit"]}
         recipe["agent_trajectory_optimization_version"] = 1
         recipe["agent_reasoning_memory"] = freeze_agent_reasoning_memory(recipe["agent_experience"])
         recipe["agent_input_preparation"] = {
@@ -894,7 +900,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         recipe["agent_experience"] = memory_selection["snapshot"]
         recipe["reasoning_bank_selection"] = memory_selection["selection_receipt"]
     from lib.bootstrap.workflow_execution import freeze_reading_library, freeze_run_options
-    freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching,
+    freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching, tuning=tuning,
                        teacher_python=teacher_python, source_editor=source_editor,
                        reading_composition=reading_composition, reading_author_trial=reading_author_trial)
     if objective and goal_coaching is None and reading_author_trial is None:

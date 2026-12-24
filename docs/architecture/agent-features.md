@@ -1,5 +1,7 @@
 # Agent 功能与维护入口
 
+修改角色的多轮示范时，先查[调校流程与角色索引](../context-tuning.md)。默认配置位于 [normal-qwen4-35ba3b.yaml](../../configs/normal-qwen4-35ba3b.yaml)。各节点的模板、工具协议和任务记录仍由对应功能维护。
+
 ## 工作对话与监督
 
 工作流入口在 `contexts/workflows/application/runs.py`，监督提示由 `prompts/workflow_production_lead.py` 持有并在新任务创建时冻结。

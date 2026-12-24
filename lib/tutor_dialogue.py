@@ -31,8 +31,9 @@ def main():
     cli.add_argument("--max-tokens", type=int,
                      help="Local output ceiling per request. Default 250000 within server capacity. "
                           "Input and output share the slot. Resume uses the frozen value.")
-    cli.add_argument("--task-profile", type=Path,
-                     help="Versioned JSON task instructions, review examples and allowed teacher tools")
+    cli.add_argument("--task-profile", metavar="PATH_OR_@NAME",
+                     help="JSON task profile or a name from the active context tuning configuration "
+                          "such as @math, @adaptive or @geometry-proof. Resume keeps the frozen profile.")
     cli.add_argument("--production-lead", action=argparse.BooleanOptionalAction, default=None,
                      help="Manage live single-author text math production. Default for new question batches "
                           "using the conversation math profiles. Use explicitly to repair imported drafts.")

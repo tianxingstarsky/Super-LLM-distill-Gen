@@ -5,13 +5,13 @@ from lib.domain.workflow_quality import canonical
 from lib.prompts.workflow_preference_examples import PREFERENCE_EXAMPLES_V1
 
 
-def freeze_preference_examples(recipe, default_template):
+def freeze_preference_examples(recipe, default_template, *, tuning=None):
     if (recipe.get("preference_design_version") != 3
             or recipe["preference_design"].get("reviewed_only")
             or recipe["node_prompt_templates"]["preference"]["workflow.alternative"] != default_template):
         return {}
     mode = recipe["preference_design"]["mode"]
-    catalog = PREFERENCE_EXAMPLES_V1
+    catalog = tuning["preference_author"] if tuning else PREFERENCE_EXAMPLES_V1
     pairs = [[{"prompt": case["prompt"], "reference_response": case["reference_response"],
                "contrastive_design": {"mode": mode}}, case[mode]] for case in catalog["cases"]]
     return {"preference_examples": {"version": 1, "mode": mode, "opening": catalog["opening"],

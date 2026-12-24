@@ -16,13 +16,13 @@ class ExperienceEvolutionModelPort:
 
     def propose(self, payload):
         from lib.prompts import get, render
-        from lib.prompts.workflow_experience import experience_dialogue
+        from .context_tuning import evolution_dialogue
         if not self.binding or not self.binding.get("backend") or not self.binding.get("model"):
             raise ValueError("experience_evolution_model_required")
         binding = self.binding
         client, model = self.client_factory(binding)
         spec = get("workflow.evolve_experience", version="1.2.0")
-        dialogue = experience_dialogue(spec)
+        dialogue = evolution_dialogue(spec)
         request = {"model": model, "endpoint": client.base_url, "api_format": client.api_format,
             "binding": binding, "prompt": {"id": spec.id, "version": spec.version, "text": render(spec)},
             "dialogue": dialogue, "payload": payload, "submission_schema": EXPERIENCE_PROPOSAL_SCHEMA}

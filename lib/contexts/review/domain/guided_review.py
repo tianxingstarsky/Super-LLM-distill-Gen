@@ -42,13 +42,15 @@ def requires_guided_review(recipe, target, row):
     return native_sft_review_evolution_enabled(recipe, row)
 
 
-def freeze_guided_review(recipe, *, examples):
+def freeze_guided_review(recipe, *, examples, practice_sets=None):
     from lib.prompts import get, render
     from .native_review_examples import _example
     template = recipe["node_prompt_templates"]["review"]["workflow.review_score"]
     builtin = template in [render(get("workflow.review_score", version=v)) for v in ("1.28.0", "1.29.0")]
     practice = []
-    if examples and builtin:
+    if examples and builtin and practice_sets is not None:
+        practice.extend(practice_sets["guided_review"])
+    elif examples and builtin:
         for case, turn, checks, keep, reason, defect, anchor, retain, note in GUIDED_PRACTICE_V1:
             practice.append([case, {**_example(keep, reason, notes=[note] if note else []),
                 "turn": turn, "checks": checks,
@@ -60,7 +62,10 @@ def freeze_guided_review(recipe, *, examples):
             snapshot["admission"] = {"version": 1, "instruction": GRADED_ADMISSION_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
                         draft=AUTHOR_V2, author=REVISION_V2)
-        if examples and builtin:
+        if examples and builtin and practice_sets is not None:
+            practice.extend(practice_sets["paired_review"])
+            snapshot["delivery_practice"] = {"version": 3, **practice_sets["delivery_review"]}
+        elif examples and builtin:
             # The two review protocols have distinct submission fields. Only the
             # complete review may inspect the worked example's rationale.
             for user, answer, basis, test, anchor, retain, guidance in CHECK_CASES_V3:

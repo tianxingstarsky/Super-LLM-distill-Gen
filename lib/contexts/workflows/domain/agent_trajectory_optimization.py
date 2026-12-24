@@ -174,6 +174,11 @@ def _closed(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
+def practice_patch(decision):
+    """Fill omitted, unchanged fields in an authored editing demonstration."""
+    return {"issues": [], "edits": [], "missing_reasoning": "", "flow_suggestions": [], **decision}
+
+
 def agent_optimization_tool(quote_refs=None):
     schema = _closed({
         "status": {"type": "string", "enum": ["unchanged", "edited", "needs_content_repair"]},

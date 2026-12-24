@@ -119,6 +119,38 @@ def test_task_roles_freeze_and_keep_examples_out_of_other_tasks(tmp_path):
     assert status == {"b": "invalid_tool_request"}
 
 
+@pytest.mark.parametrize("name", ["math", "adaptive", "geometry-proof"])
+def test_named_tutor_profile_matches_file_and_resumes_without_current_tuning(tmp_path, monkeypatch, name):
+    from lib.contexts.workflows.infrastructure import context_tuning
+
+    tuning = context_tuning.load_context_tuning()
+    source = tmp_path / "draft.jsonl"
+    source.write_text(json.dumps(dict(case_id="one", question="直角三角形的两个锐角之和是多少？", teacher_work="90°")))
+    answer = reply("由内角和减去直角可得。\nPASS A")
+    named, ordinary = Endpoint(answer), Endpoint(answer)
+    run = tmp_path / "batch"
+    status = run_tutor_batch(named, source, run, None, 1, task_profile="@" + name, environment="text")
+    manifest = json.loads((run / "manifest.json").read_bytes())
+    assert manifest["task_profile"] == tuning.tutors[name]
+    assert manifest["context_tuning"] == {**tuning.receipt(), "tutor": name}
+
+    monkeypatch.setattr(context_tuning, "load_context_tuning", lambda: pytest.fail("unexpected profile lookup"))
+    profile = tmp_path / "@profile.json"
+    profile.write_text(json.dumps(tuning.tutors[name]))
+    run_tutor_batch(ordinary, source, tmp_path / "ordinary", None, 1, task_profile=profile, environment="text")
+    assert named.sent == ordinary.sent and len(named.sent) == 1
+    assert run_tutor_batch(Endpoint(), source, run, None) == status
+    assert run_tutor_batch(Endpoint(), source, run, None, task_profile="@" + name) == status
+    with pytest.raises(ValueError, match="frozen"):
+        run_tutor_batch(Endpoint(), source, run, None, task_profile="@notice")
+
+
+def test_unknown_tutor_profile_name_stops_before_creating_a_manifest(tmp_path):
+    with pytest.raises(ValueError, match="Unknown tutor task profile"):
+        run_tutor_batch(Endpoint(), tmp_path / "unused.jsonl", tmp_path, None, task_profile="@missing-task")
+    assert not (tmp_path / "manifest.json").exists()
+
+
 def test_held_out_reviews_replay_the_same_drafts_and_detect_false_passes(tmp_path):
     from lib.bootstrap.tutor_dialogue import compare_tutor_reviews
 

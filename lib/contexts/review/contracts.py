@@ -3,14 +3,17 @@ from .domain.repair import validate_review_repair, validate_repair_inputs
 from .domain.candidate_content import preserve_provider_reasoning
 from .domain.candidate_content import _payload_issue as candidate_payload_issue
 from .domain.advisory_policy import advisory_release_valid
-from .domain.guided_review import freeze_guided_review, guided_review_summary, guided_release_valid, requires_guided_review
+from .domain.guided_review import (
+    freeze_guided_review, guided_review_summary, guided_release_valid, guided_schema, requires_guided_review,
+)
 from .domain.guided_review import next_hint as grounded_revision_hint
 from .domain.answer_delivery import (
     delivery_document, delivery_schema, inspect_delivery, delivery_feedback, review_document, review_fragments,
 )
 from .domain.goal_review import goal_example
 from .domain.review_dialogue import project_tool_ids
-from .domain.reading_commands import pending_review_calls
+from .domain.reading_commands import pending_review_calls, editor_tools
+from .domain.preference_comparison import comparison_submission_schema
 from .domain.generation_control_history import retire_generation_controls
 from .domain.claim_windows import validate_windowed_claim_audit, project_review_window_hints
 from .domain.consolidated_claim_review import (

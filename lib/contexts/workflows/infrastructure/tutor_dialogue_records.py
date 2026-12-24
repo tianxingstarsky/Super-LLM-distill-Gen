@@ -476,6 +476,26 @@ def _new_math_questions(input_path):
                    for line in source if line.strip())
 
 
+def _resolve_task_profile(requested, previous):
+    """Resolve a named profile once. Resuming a named batch uses its recorded edition."""
+    receipt = previous.get("context_tuning")
+    selector = re.fullmatch(r"@([a-zA-Z0-9_-]+)", str(requested)) if requested is not None else None
+    if selector:
+        name = selector[1]
+        if not previous:
+            from .context_tuning import load_context_tuning
+            tuning = load_context_tuning()
+            if name not in tuning.tutors:
+                raise ValueError(f"Unknown tutor task profile @{name}")
+            return tuning.tutors[name], {**tuning.receipt(), "tutor": name}
+        if not receipt or receipt.get("tutor") != name:
+            raise ValueError("Cannot change the task of a frozen dialogue batch")
+    task = _read(Path(requested)) if requested is not None and not selector else previous.get("task_profile")
+    if requested is not None or task is not None:
+        validate_profile(task)
+    return task, receipt
+
+
 def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, review_mode=None, answers=None,
                     teacher_drafts=None, notebook=None, task_profile=None, revise_from=None, environment=None,
                     notebook_factory=None, repair_existing=False, teacher_memory=None, self_challenge=False,
@@ -488,11 +508,9 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
         resuming = frozen.exists()
         previous = _read(frozen) if resuming else {}
         sampling = _sampling(previous, temperature, top_p)
-        task = _read(Path(task_profile)) if task_profile is not None else previous.get("task_profile")
-        if task_profile is not None or task is not None:
-            validate_profile(task)
-            if notebook is not None and "check_python" not in task["tools"]:
-                raise ValueError("This task profile does not allow the calculation notebook")
+        task, tuning_receipt = _resolve_task_profile(task_profile, previous)
+        if task and notebook is not None and "check_python" not in task["tools"]:
+            raise ValueError("This task profile does not allow the calculation notebook")
         if production_lead is None:
             production_lead = (not resuming and task and task["id"] in ("math-conversation", "math-conversation-en")
                                and task.get("solution_check") == "literal-math/2"
@@ -606,6 +624,8 @@ def run_tutor_batch(endpoint, input_path, output, prefix, max_calls=None, *, rev
             manifest.update(version=protocol, review_mode=review_mode)
         if task:
             manifest["task_profile"] = task
+            if tuning_receipt:
+                manifest["context_tuning"] = tuning_receipt
         teach_drafts = (previous.get("draft_examples_version") if resuming
                         else 2 if task and task.get("revision", {}).get("teach_drafts") else None)
         if teach_drafts and teacher_drafts == 1 and not lessons and not imported and not revise_from:

@@ -221,14 +221,9 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None)
 
 
 def request_review_evolution(runtime, key, role, payload, *, examples=None):
-    schema = review_evolution_submission_schema()
     dialogue = payload.get("submission_contract") == "dialogue_verdict_flat_v1"
+    schema = review_evolution_submission_schema(dialogue=dialogue)
     if dialogue:
-        # The complete-dialogue observer stores evidence for later learning.
-        # It never writes correction instructions or a reusable policy here.
-        for key_name in ("task_notes", "memory_status", "memory_items"):
-            schema["properties"].pop(key_name)
-            schema["required"].remove(key_name)
         name = "submit_dialogue_review"
         description = "Assess the complete conversation once, including earlier turns."
         system = examples["tool_prompt"]

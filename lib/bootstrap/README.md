@@ -1,5 +1,7 @@
 # 组合根：找到服务，再选择实现
 
+`context_tuning.workflow_practice` 在创建任务前选取[多轮调校配置](../../docs/context-tuning.md)。`python -m lib.bootstrap.context_tuning` 可离线检查当前文件并打印套件身份与可选课例。
+
 `tutor_dialogue.coach_tutor_reviews` 与逐题评审共用本机端点和并发调度。`tutor_dialogue` 在载入笔记时检查版本和调教收据。
 
 `tutor_dialogue.prepare_tutor_correction` 连接已审查的教师返修记录和披露式纠错训练目标。离线使用与配对导出见[工作流说明](../contexts/workflows/README.md#复用单教师的返修稿)。

@@ -178,6 +178,14 @@ python -m lib.tutor_dialogue --model MODEL_ID --task-profile configs/tutor-adapt
 
 ### 切换任务类型
 
+用 `--task-profile` 可以从当前整套配置中按名称选取课例，例如 `"@math"`（数学）、`"@adaptive"`（通用任务）或 `"@geometry-proof"`（几何证明）。在 PowerShell 中请保留引号。也可以直接指定独立的 JSON 文件路径。
+
+```sh
+python -m lib.tutor_dialogue --model MODEL_ID --task-profile "@math" --input questions.jsonl --output .dataforge/math --teacher-drafts 1
+```
+
+按名称新建批次时，`manifest.json` 的 `task_profile` 保存选中课例的全文，`context_tuning` 记录课例名、配置名、版本和整套配置的摘要。恢复时可省略 `--task-profile` 或沿用原名称，两种方式都读取清单快照。要试用改过的课例，请使用新的输出目录。
+
 以 [通知整理配置](../../../configs/tutor-notice.json) 为例。程序读取任务配置，按角色组装消息，继续使用原来的起草、送审、退回和断点机制。新建任务时可以复制这一个文件，换一组指令和示范。
 
 ```json

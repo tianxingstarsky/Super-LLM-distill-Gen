@@ -15,6 +15,7 @@ pytest
 filelock>=3.16,<4
 psutil>=5.9,<8
 PyYAML>=6,<7
+pydantic>=2.9,<3
 jsonschema>=4.23,<5
 math-verify[antlr4_13_2]==0.9.0
 # 审核中心已融合为单进程（SQLite+内置 HTTP，见 lib/review_center.py）；

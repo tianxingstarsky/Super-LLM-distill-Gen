@@ -112,9 +112,10 @@ _EVIDENCE_DIALOGUE_V1 = (
 )
 
 
-def experience_dialogue(spec: PromptSpec) -> list[dict[str, str]]:
+def experience_dialogue(spec: PromptSpec, *, pairs=None) -> list[dict[str, str]]:
     """Keep authored demonstrations separate from evidence and historical requests."""
     if spec not in (EVOLVE_EXPERIENCE, MEMORY_GENERALIZATION):
         return []
-    return [{"role": role, "content": text} for question, decision in _EVIDENCE_DIALOGUE_V1
+    examples = _EVIDENCE_DIALOGUE_V1 if pairs is None else pairs
+    return [{"role": role, "content": text} for question, decision in examples
             for role, text in (("user", question), ("assistant", decision))]
