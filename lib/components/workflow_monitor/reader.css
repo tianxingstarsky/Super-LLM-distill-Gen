@@ -1,0 +1,81 @@
+/* Keep navigation outside the scrollable transcript. */
+article{container-type:inline-size}
+.buffer{scrollbar-color:#94aac6 #f5f8fc;overflow-anchor:none}
+.readout{padding-block:11px 17px}
+.line .expand,.line .cut{grid-column:2}
+.readout .expand,.readout .marker button,.timeline{color:var(--blue);font-size:12px}
+.readout .expand{width:fit-content;min-height:22px;padding:1px 3px}
+.cut{font-size:12px;color:#82520c;white-space:nowrap}
+.readout .reasoning{color:var(--dim)}
+.readout .reasoning summary{display:flex;gap:6px;align-items:center;cursor:pointer;color:#526480;font-size:12px}
+.readout .reasoning summary:before{content:"";height:6px;width:6px;flex-shrink:0;transform:rotate(-45deg);
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;margin:0 4px 0 2px}
+.readout .reasoning summary:hover,.readout .reasoning[open] summary{color:var(--blue)}
+.readout .reasoning[open] summary:before{transform:rotate(45deg) translateY(-2px)}
+.readout .hint{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#65758c}
+.readout .reasoning[open] .hint{visibility:hidden}
+.readout .reasoning p,.journal-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.72;margin:0}
+.readout .reasoning p{padding:7px 0 3px 16px}
+.readout .reasoning[open]+.line.check{border:0}
+.marker,.journal-meta,.move,.outcome,.settlement,.award,.filed{display:flex;align-items:center}
+.marker,.journal-meta{font-size:12px;color:var(--dim);gap:8px;overflow-wrap:anywhere}
+.marker{justify-content:center}
+.journal-meta{border-top:1px solid #edf1f5;padding-top:8px}
+.journal-meta b{color:var(--ink);font-weight:600;white-space:nowrap}
+.journal-meta time{margin-left:auto}
+.journal-text.ask{color:#144981}
+.move{gap:1px;white-space:nowrap;flex-shrink:0}
+.bar .move button{min-width:28px;padding-inline:4px}
+.bar .move .timeline{margin-right:5px;margin-left:-4px}
+.position{font-size:12px;min-width:24px;text-align:center}
+.move button:disabled{color:var(--dim)}
+.bar time{margin-left:auto}
+.bar .meta span{flex-shrink:0}
+.bar .meta span:first-child{flex-shrink:1}
+.loading .move{opacity:.6;cursor:progress}
+.outcome{font-size:12px;padding:0 4px;gap:7px;color:#415e97}
+.outcome .stock{color:var(--green);font-weight:550}
+.outcome svg{width:13px;height:13px;fill:currentColor;stroke-width:1px}
+.outcome:hover{background:#e4edfc}
+.settlement{position:absolute;z-index:2;bottom:0;inset-inline:0;height:36px;font-size:13px;overflow:hidden;pointer-events:none}
+.award,.filed{position:absolute;inset:0;padding:0 var(--pad);gap:12px;white-space:nowrap;overflow:hidden}
+.award{background:#eff5ff;color:#184990}
+.filed{background:#e6f6f2;color:#056754}
+.filed span{overflow:hidden;text-overflow:ellipsis}
+.metric{font-size:12px;color:#385273;position:relative}
+.metric:after{position:absolute;bottom:-3px;left:0;content:"";border-radius:2px;background:#5f8de5;height:2px;
+  width:var(--fill,0);transform-origin:left}
+@container (width < 548px){
+  .bar time{display:none}
+  .rail{gap:4px}
+  .rail .title{font-size:13px}
+  .bar{gap:5px}
+  .bar .meta{gap:6px}
+  .bar .meta span:nth-last-child(2):not(:first-child){display:none}
+  .rail .status:not(:only-child):has(+.outcome){font-size:0;gap:0}
+  .award,.filed{gap:8px;font-size:12px}
+}
+@container (width < 410px){
+  .bar .meta span:not(:last-child){display:none}
+  .outcome{gap:5px;padding:0}
+  .rail .icon{width:25px}
+  .award .metric:nth-child(n+5){display:none}
+}
+@media(prefers-reduced-motion:no-preference){
+  .award b{animation:stamp-grade .52s ease-out}
+  .metric:after{animation:score-fill .78s .12s both}
+  .filed{animation:receipt-in .36s both}
+  .filed svg{animation:receipt-drop .63s both}
+  .award+.filed,.award+.filed svg{animation-delay:1.7s}
+  .settlement{animation:result-show 2.45s both}
+  .settlement:has(.award+.filed){animation-duration:3.9s}
+  @keyframes stamp-grade{0%{opacity:0;transform:scale(1.35)}70%{transform:scale(.95)}}
+  @keyframes score-fill{from{transform:scaleX(0)}}
+  @keyframes receipt-in{from{opacity:0;transform:translateY(12px)}}
+  @keyframes receipt-drop{0%{transform:translateY(-20px)}70%{transform:translateY(3px)}}
+  @keyframes result-show{0%,100%{opacity:0}6%,93%{opacity:1}}
+}
+@media(prefers-reduced-motion:reduce){
+  .award:has(+.filed),.award+.filed{position:static;flex:1;height:100%}
+  .award:has(+.filed) .metric,.award+.filed span{display:none}
+}

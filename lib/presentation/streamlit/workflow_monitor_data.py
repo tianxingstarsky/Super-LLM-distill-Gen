@@ -1,4 +1,4 @@
-"""Small, read-only views of the workspace, live requests and one saved candidate."""
+"""Read-only task cards, paged workflow history and on-demand message details."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,8 @@ from lib.domain.workflow_targets import STAGES
 
 
 _READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
+_STREAM_PREVIEW = 1200
+_CARD_PREVIEW = 1000
 _PRIVATE = re.compile(
     r"""(?ix)\b(?:sk-[\w-]{12,}|hf_[\w-]{12,}|bearer\s+\S+|"""
     r"""(?:api[_-]?key|authorization|password|secret|(?:access[_-]?)?token|system(?:_prompt)?|"""
@@ -24,14 +26,14 @@ def _safe(value):
     return value.strip()
 
 
-def _message(value):
+def _message(value, *, reasoning=False):
     """Extract visible response fields without forwarding the model's JSON envelope."""
     if not isinstance(value, str):
         return ""
     text = value.strip()
     if text.startswith("```json"):
         text = text[7:].removesuffix("```").strip()
-    if not text.startswith(("{", "[{")):
+    if not re.match(r"^(?:\{|\[\s*\{)", text):
         return _safe(text)
     try:
         payload = json.loads(text)
@@ -39,11 +41,13 @@ def _message(value):
         return ""  # An unfinished object can still contain private metadata.
     if not isinstance(payload, dict) or payload.get("role") in ("system", "developer"):
         return ""
+    fields = ("reasoning", "reasoning_content") if reasoning else (
+        "answer", "final_answer", "formal_answer", "content", "user_message",
+        "question", "reason", "replacement", "text")
     for body in (payload, payload.get("data"), payload.get("review")):
         if not isinstance(body, dict) or body.get("role") in ("system", "developer"):
             continue
-        for field in ("answer", "final_answer", "formal_answer", "content", "user_message",
-                      "question", "reason", "replacement", "text"):
+        for field in fields:
             if visible := _safe(body.get(field)):
                 return visible
     return ""
@@ -98,48 +102,117 @@ def inventory(application) -> list[dict]:
     return sorted(cards, key=lambda row: (row["active"], row["updated_at"]), reverse=True)
 
 
-def streams(application, run_id) -> list[dict]:
+def request_preview(request, *, preview_chars=_STREAM_PREVIEW) -> dict:
+    """Project complete channels before slicing. An orphaned JSON tail is unsafe to display."""
+    unit = request.get("candidate_unit_id") or request.get("unit")
+    row = dict(id=request["id"], unit=_safe(unit) or request["id"][:8],
+               stage=request.get("stage", ""), role=request.get("role", ""),
+               status=request.get("status", ""), updated_at=request.get("updated_at", ""),
+               delta_truncated=bool(request.get("delta_truncated")))
+    limit = max(1, int(preview_chars))
+    for field in ("text", "reasoning"):
+        raw = request.get(field) or ""
+        count = request.get(field + "_chars")
+        missing = count > len(raw) if count is not None else bool(request.get("truncated"))
+        visible = "" if missing else _message(raw, reasoning=field == "reasoning")
+        row[field] = visible[-limit:]
+        row[field + "_chars"] = count if count is not None else len(raw)
+        row[field + "_truncated"] = missing or len(visible) > limit
+    row["truncated"] = row["text_truncated"] or row["reasoning_truncated"]
+    return row
+
+
+def streams(application, run_id, *, preview_chars=_STREAM_PREVIEW) -> list[dict]:
     """Keep concurrent requests distinct even when their transport unit labels coincide."""
     try:
         requests = application.read_streams(run_id)
     except _READ_ERRORS:
         return []
-    rows = []
-    for request in requests or ():
-        if not isinstance(request, dict) or not request.get("id"):
-            continue
-        unit = request.get("candidate_unit_id") or request.get("unit")
-        rows.append(dict(id=request["id"], unit=_safe(unit) or request["id"][:8],
-                         stage=request.get("stage", ""), role=request.get("role", ""),
-                         status=request.get("status", ""), updated_at=request.get("updated_at", ""),
-                         text=_message(request.get("text"))[-1200:],
-                         reasoning=_safe(request.get("reasoning"))[-1200:]))
+    rows = [request_preview(request, preview_chars=preview_chars) for request in requests or ()
+            if isinstance(request, dict) and request.get("id")]
     return sorted(rows, key=lambda row: row["status"] != "active")
+
+
+def _conversation_row(item, *, full=False):
+    """Share the same public fields between a list row and its expanded version."""
+    row = {key: _safe(item.get(key)) for key in (
+        "id", "kind", "stage", "unit_id", "at", "speaker", "status", "tool")}
+    if item.get("stream_id"):
+        row["stream_id"] = item["stream_id"]
+    if item.get("revision"):
+        row.update(revision=True, question=_message(item.get("question")))
+    field = "text"
+    if row["kind"] == "verdict":
+        row.update(target=_safe(item.get("target")), grade=_safe(item.get("grade")),
+                   decision=_safe(item.get("decision") or item.get("review_decision")),
+                   score=item.get("score"), scores=item.get("scores") or {})
+        if item.get("reason"):
+            field = "reason"
+    elif item.get("channel") == "tool_call" or item.get("content"):
+        # Tool labels and arguments can appear together in the formatted text.
+        # Only the assistant's own visible content belongs in this channel.
+        field = "content"
+    row["text"] = _message(item.get(field)) if item.get("text_chars") != 0 else ""
+    row["reasoning"] = _message(item.get("reasoning"), reasoning=True)
+    # The conversation API can truncate a private detail while all the visible
+    # fields fit. Count only displayed channels against its page/detail limits.
+    limit = 262144 if full else 1600
+    clipped = []
+    for channel, source in (("text", field), ("reasoning", "reasoning"), ("question", "question")):
+        raw = item.get(source) or ""
+        count = item.get(channel + "_chars", 0)
+        # Stream counts include private JSON fields removed by the conversation
+        # reader. A parsed full envelope can therefore be shorter than its count.
+        unpacked = full and raw.lstrip().startswith("{") and row.get(channel)
+        if (item.get("truncated") and len(raw) >= limit or count > len(raw) and not unpacked
+                or channel == "reasoning" and item.get("incomplete_reasoning")):
+            clipped.append(channel)
+            if row.get("stream_id") and (row["status"] == "active" or count > 12000):
+                row[channel] = ""  # Recover the prefix by ID before exposing a partial response.
+    row.update(truncated=bool(clipped), truncated_fields=clipped)
+    return row
+
+
+def history(application, run_id, *, before=None) -> dict:
+    """Fetch one page in chronological order, preserving the application's opaque cursor."""
+    try:
+        page = application.conversation(run_id, limit=40, before=before)
+        return {"rows": [_conversation_row(item) for item in page["items"]], "before": page.get("before")}
+    except _READ_ERRORS:
+        return {"rows": [], "before": None, "unavailable": True}
+
+
+def detail(application, run_id, item_id) -> dict | None:
+    """Read exactly one selected message. A rotated request may no longer exist."""
+    if not isinstance(item_id, str) or not item_id:
+        return None
+    try:
+        page = application.conversation(run_id, item_id=item_id)
+        return next((_conversation_row(item, full=True) for item in page["items"] if item["id"] == item_id), None)
+    except _READ_ERRORS:
+        return None
 
 
 def _question(application, run_id, turn):
     # The list page retains the beginning of long reading passages. Only the
     # selected question needs a detail read to recover its final paragraph.
-    if turn.get("truncated") and turn.get("id") and (
-            not turn.get("revision") or len(turn.get("question", "")) >= 1600):
-        try:
-            page = application.conversation(run_id, item_id=turn["id"])
-            turn = next((item for item in page["items"] if item["id"] == turn["id"]), turn)
-        except _READ_ERRORS:
-            pass
-    text = _message(turn.get("question") if turn.get("revision") else turn.get("text")).replace("\r\n", "\n")
+    field = "question" if turn.get("revision") else "text"
+    if field in turn["truncated_fields"]:
+        turn = detail(application, run_id, turn["id"]) or turn
+    text = turn.get(field, "").replace("\r\n", "\n")
     prompt = re.split(r"\n\n(?:用户消息|问题|User message|Question)[：:]\s*\n", text, flags=re.I)
     if len(prompt) > 1:
-        return prompt[-1].strip()[:1000]
-    if len(text) > 1000 and "\n\n" in text:
-        return text.rsplit("\n\n", 1)[-1].strip()[-1000:]
-    return text[:1000]
+        return prompt[-1].strip()[:_CARD_PREVIEW]
+    if len(text) > _CARD_PREVIEW and "\n\n" in text:
+        return text.rsplit("\n\n", 1)[-1].strip()[-_CARD_PREVIEW:]
+    return text[:_CARD_PREVIEW]
 
 
 def summary(application, run_id) -> dict:
     """Use one candidate and target, excluding unattached streams and other reviewers."""
-    preview = dict(question="", answer="", reasoning="", review="", grade="", score=None,
-                   decision="", unit="", stage="", tool="")
+    preview = dict(question="", answer="", reasoning="", review="", review_reasoning="",
+                   grade="", score=None, scores={}, decision="", unit="", stage="", tool="",
+                   ids={}, truncated=False, truncated_fields=[])
     try:
         page = application.conversation(run_id, limit=80)
         recent = [item for item in reversed(page["items"]) if item.get("unit_id") and not item.get("stream_id")]
@@ -152,18 +225,30 @@ def summary(application, run_id) -> dict:
     unit = candidate["unit_id"]
     stage = candidate.get("target") or candidate.get("stage", "")
     turns = [row for row in recent if row["unit_id"] == unit and row.get("stage") == stage]
-    user = next((row for row in turns if row.get("kind") == "user"), {})
-    author = next((row for row in turns if row.get("revision") or row.get("kind") == "assistant"), {})
-    if author.get("revision"):
-        user = author
+    author = _conversation_row(next((row for row in turns
+                                     if row.get("revision") or row.get("kind") == "assistant"), {}))
+    user = author if author.get("revision") else _conversation_row(
+        next((row for row in turns if row.get("kind") == "user"), {}))
     tool = verdict.get("tool") or next((row["tool"] for row in turns if row.get("tool")), "")
-    preview.update(unit=_safe(unit), stage=stage, tool=_safe(tool)[:1000], revised=bool(author.get("revision")),
-                   question=_question(application, run_id, user),
-                   answer=_message(author.get("content") or author.get("text"))[:1000],
-                   reasoning=_safe(author.get("reasoning"))[:1000],
-                   review=_message(verdict.get("reason") or verdict.get("text"))[:1000],
-                   grade=_safe(verdict.get("grade")), score=verdict.get("score"),
-                   decision=_safe(verdict.get("decision") or verdict.get("review_decision")))
+    review = _conversation_row(verdict)
+    preview.update(unit=_safe(unit), stage=stage, tool=_safe(tool)[:_CARD_PREVIEW], revised=bool(author.get("revision")))
+    for key in ("grade", "score", "scores", "decision"):
+        if key in review:
+            preview[key] = review[key]
+            if review["id"] and (review[key] or review[key] == 0):
+                preview["ids"][key] = review["id"]
+    for key, source, field in (
+            ("question", user, "question" if author.get("revision") else "text"),
+            ("answer", author, "text"), ("reasoning", author, "reasoning"),
+            ("review", review, "text"), ("review_reasoning", review, "reasoning")):
+        value = source.get(field, "")
+        preview[key] = _question(application, run_id, user) if key == "question" else value[:_CARD_PREVIEW]
+        clipped = field in source["truncated_fields"] or preview[key] != value
+        if source["id"] and (value or clipped):
+            preview["ids"][key] = source["id"]
+        if clipped:
+            preview["truncated_fields"].append(key)
+    preview["truncated"] = bool(preview["truncated_fields"])
     return preview
 
 

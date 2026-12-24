@@ -19,8 +19,8 @@
  <header>
   <div id="state"><i></i><span></span></div>
   <h1 id="name"></h1>
-  <button id="reviewLink" hidden></button>
-  <span id="deliveryLabel" hidden></span>
+  <button id="reviewLink" hidden><span id="reviewOutcome"></span></button>
+  <div id="deliveryLabel" hidden></div>
   <details id="stageList" hidden><summary></summary></details>
   <span id="stats"></span>
   <button id="replay" hidden><svg><use href="#loop"/></svg><span></span></button>
@@ -28,7 +28,7 @@
  <aside>
   <section id="settle">
    <h2 id="scoreTitle"></h2>
-   <div id="result" data-tone="neutral">
+   <span id="result" data-tone="neutral">
     <svg class="seal" viewBox="0 0 128 128" aria-hidden="true">
      <defs>
       <linearGradient id="rim" x1="0" y1="0" x2=".8" y2="1">
@@ -45,7 +45,7 @@
      <path class="spark" d="M106 4q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13ZM20 89q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/>
     </svg>
     <b id="grade">—</b>
-   </div>
+   </span>
    <button id="verdict"></button>
    <small id="points"></small>
    <div id="archive">

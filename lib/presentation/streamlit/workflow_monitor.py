@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
+from time import monotonic
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 from .workflow_monitor_data import inventory, streams, summary
+from .workflow_monitor_reader import delivery_receipt, read_pane, request_channels
 
 
 _board = components.declare_component(
@@ -55,20 +57,30 @@ def visible_page(rows, selection, layout):
 def _preview(application, row, cache):
     run_id = row["id"]
     version = (row["updated_at"], row["status"], row["calls"])
-    saved = cache.get(run_id)
-    if not row["active"] and saved and saved[0] == version:
-        return saved[1]
-    requests = streams(application, run_id)
+    saved = cache.setdefault(run_id, {})
+    if not row["active"] and saved.get("version") == version:
+        return saved["preview"]
+    requests = streams(application, run_id, preview_chars=12000)
     active = [r for r in requests if r["status"] == "active"]
     preview = {"requests": len(requests), "streaming": len(active)}
     if row["active"]:
+        # Poll the grade at work boundaries, not on each new token.
+        last = next((r["id"] for r in requests if r["status"] != "active"), None)
+        signal = (row["stage"], row["calls"], last)
+        if saved.get("signal") != signal:
+            saved.update(signal=signal, sample=summary(application, run_id))
+        preview["sample"] = saved["sample"]
         if requests:
-            preview["request"] = (active or requests)[0]
+            # Do not flip between parallel workers as their latest tokens arrive.
+            current = next((r for r in active if r["id"] == saved.get("request_id")), None)
+            preview["request"] = current or (active or requests)[0]
+            saved["request_id"] = preview["request"]["id"]
     else:
         preview["sample"] = summary(application, run_id)
         if requests and not any(preview["sample"].get(k) for k in ("question", "answer", "review")):
             preview["request"] = requests[0]
-        cache[run_id] = (version, preview)
+        saved.update(version=version, preview=preview)
+        saved.pop("receipt_until", None)
     return preview
 
 
@@ -79,7 +91,7 @@ def _snapshot(application, state):
     if not parent:
         state["scope"] = ""
     choice = state["requests" if parent else "tasks"]
-    rows = streams(application, parent["id"]) if parent else runs
+    rows = streams(application, parent["id"], preview_chars=12000) if parent else runs
     visible, counts, matches, pages = visible_page(rows, choice, state["layout"])
     cache = state["cache"]
     if not parent:
@@ -87,17 +99,38 @@ def _snapshot(application, state):
         for key in set(cache) - ids:
             del cache[key]
     panes = []
+    channels = state.setdefault("channels", {})
+    visible_streams = set()
     for row in visible:
         if parent:
             panes.append({"run": parent, "id": row["id"], "request": row})
         else:
-            panes.append({"run": row, "id": row["id"], **_preview(application, row, cache)})
+            pane = {"run": row, "id": row["id"], **_preview(application, row, cache)}
+            saved = cache[row["id"]]
+            if not row["active"]:
+                if monotonic() >= saved.get("receipt_until", 0):
+                    receipt = delivery_receipt(application, row)
+                    pending = (receipt or {}).get("pending")
+                    saved.update(receipt=receipt, receipt_until=monotonic() + (0 if pending else 30))
+                pane["delivery"] = saved.get("receipt")
+            panes.append(pane)
+        current = panes[-1]
+        request = current.get("request")
+        if request and request["truncated"]:
+            run_id = current["run"]["id"]
+            visible_streams.add((run_id, request["id"]))
+            current["request"] = request_channels(application, run_id, request, channels)
+    for key in set(channels) - visible_streams:
+        del channels[key]
+    readers = state.setdefault("readers", {})
+    for key in set(readers) - {p["run"]["id"] for p in panes}:
+        del readers[key]
     return dict(scope=state["scope"], parent=parent, panes=panes, counts=counts, matches=matches,
                 pages=pages, layout=state["layout"],
                 **{k: choice[k] for k in ("filter", "pins", "query", "page")})
 
 
-def _action(ws, widget, state):
+def _action(application, ws, widget, state):
     event = st.session_state.get(widget)
     if not isinstance(event, dict) or st.session_state.get("ws") != ws or st.session_state.get("nav") != _ROUTE:
         return
@@ -106,6 +139,13 @@ def _action(ws, widget, state):
         return
     choice = state["requests" if view["scope"] else "tasks"]
     action, value = event.get("action"), event.get("value")
+    if action in ("history", "older", "newer", "message") and isinstance(value, dict) and not view["scope"]:
+        pane = next((p for p in view["panes"] if p["id"] == value.get("pane")), None)
+        if pane:
+            response = read_pane(application, state, pane, action, value.get("item"))
+            # Send the page once. The client keeps scroll and expansion per window.
+            state["response"] = dict(pane=pane["id"], serial=event.get("serial"), payload=response)
+        return
     if action == "pause":
         state["paused"] = not state["paused"]
         return
@@ -149,7 +189,7 @@ def _action(ws, widget, state):
             state["handoff"] = True
 
 
-@st.fragment(run_every=1.5)
+@st.fragment(run_every=1.0)
 def _grid(application, ws):
     if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
         return
@@ -167,8 +207,9 @@ def _grid(application, ws):
                        else "暂时无法读取任务列表，正在重试。")
             return
     widget = "workflow-monitor:" + ws
-    _board(spec={**state["view"], "paused": state["paused"], "language": st.session_state.get("ui_language", "zh")},
-           key=widget, default=None, on_change=partial(_action, ws, widget, state))
+    _board(spec={**state["view"], "paused": state["paused"], "response": state.pop("response", None),
+                 "language": st.session_state.get("ui_language", "zh")},
+           key=widget, default=None, on_change=partial(_action, application, ws, widget, state))
 
 
 def _open_task(ws, run_id, navigate):

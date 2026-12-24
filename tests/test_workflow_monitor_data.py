@@ -9,7 +9,7 @@ from lib.bootstrap.workflows import workflow_application
 from lib.infrastructure.workflow_stream_journal import StreamJournal
 from lib.io_utils import atomic_json
 from lib.presentation.streamlit.workflow_monitor_data import (
-    inventory, publication_info, published_record, streams, summary,
+    detail, history, inventory, publication_info, published_record, request_preview, streams, summary,
 )
 
 
@@ -73,12 +73,17 @@ def test_same_unit_parallel_previews_keep_separate_requests_and_bounded_channels
             writer({"type": "delta", "channel": "reasoning", "text": "开头" + "思" * 1200})
             writer({"type": "response_completed"})
         previews = streams(app, run.name)
+        expanded = streams(app, run.name, preview_chars=12000)
         for writer in writers:
             writer.interrupted()
     assert len({row["id"] for row in previews}) == 2
     assert {row["text"] for row in previews} == {"正式回答", "文" * 1200}
     assert all(row["unit"] == "shared" and row["status"] == "active"
                and row["reasoning"] == "思" * 1200 for row in previews)
+    assert all(row["truncated"] and row["reasoning_truncated"] for row in previews)
+    assert [row["text"] for row in previews if not row["text_truncated"]] == ["正式回答"]
+    assert all(not row["truncated"] and row["reasoning_chars"] == 1202 for row in expanded)
+    assert {row["text"] for row in expanded} == {"正式回答", "开头" + "文" * 1200}
     assert "private" not in str(previews)
 
 
@@ -93,6 +98,29 @@ def test_streams_do_not_forward_request_envelopes_or_credentials():
     assert [row["id"] for row in rows] == ["second", "third", "first"]
     assert (rows[0]["unit"], rows[0]["text"]) == ("draft", "核对依据")
     assert "private" not in str(rows)
+
+
+def test_truncated_json_is_only_projected_after_replaying_its_prefix(workflow):
+    from lib.presentation.streamlit.workflow_monitor_reader import request_channels
+    app, run = workflow
+    raw = json.dumps({"answer": "可见回答", "author_session": "private " * 2000}, ensure_ascii=False)
+    writer = StreamJournal(run, stage="sft", role="generation", unit="draft", run_attempt=1)
+    writer({"type": "start"})
+    writer({"type": "delta", "channel": "reasoning", "text": "单独保留的推理"})
+    writer({"type": "delta", "channel": "text", "text": raw})
+    writer.completed()
+    request, = app.read_streams(run.name)
+    preview = request_preview(request, preview_chars=12000)
+    assert not preview["text"] and preview["text_truncated"]
+    assert preview["reasoning"] == "单独保留的推理" and not preview["reasoning_truncated"]
+    assert preview["text_chars"] == len(raw)
+    replayed = request_channels(app, run.name, preview, {})
+    assert replayed["text"] == "可见回答" and not replayed["truncated"]
+    page = history(app, run.name)
+    assert "private" not in str(page)
+    stream = next(row for row in page["rows"] if row.get("stream_id") == request["id"])
+    full = detail(app, run.name, stream["id"])
+    assert full["text"] == "可见回答" and not full["truncated"] and "private" not in str(full)
 
 
 def test_summary_pairs_a_verdict_by_candidate_and_target_and_recovers_a_long_question(workflow):
@@ -130,6 +158,8 @@ def test_unavailable_run_and_empty_history_have_no_invented_sample(workflow):
     assert not any(empty.values())
     assert summary(app, "b" * 32) == empty
     assert streams(app, "b" * 32) == []
+    assert history(app, "b" * 32)["unavailable"]
+    assert detail(app, run.name, "missing-item") is None
 
 
 def test_repaired_grade_uses_revised_answer_and_all_paragraphs_of_the_followup(workflow):
@@ -146,7 +176,69 @@ def test_repaired_grade_uses_revised_answer_and_all_paragraphs_of_the_followup(w
     preview = summary(app, run.name)
     assert preview["revised"] and preview["question"] == "另一个对照没数值。\n\n这个差值要写吗？"
     assert (preview["answer"], preview["reasoning"], preview["grade"]) == ("修订后", "复算依据", "A")
+    assert preview["ids"]["answer"] == preview["ids"]["question"]
+    revised = detail(app, run.name, preview["ids"]["question"])
+    assert revised["question"] == question and revised["text"] == "修订后"
     assert "首稿" in [item["text"] for item in app.conversation(run.name)["items"]]
+
+
+def test_monitor_follows_real_history_cursor_to_earlier_turns(workflow):
+    from lib.presentation.streamlit.workflow_monitor_reader import read_pane
+    app, run = workflow
+    folder = run / "stage-results"
+    folder.mkdir()
+    turns = [{"role": role, "content": f"{role} {number}"} for number in range(24)
+             for role in ("user", "assistant")]
+    (folder / "multiturn.jsonl").write_text(json.dumps({"id": "one", "messages": turns}) + "\n", encoding="utf8")
+    recent = history(app, run.name)
+    assert recent["before"] and recent["rows"][-1]["text"] == "assistant 23"
+    earlier = history(app, run.name, before=recent["before"])
+    assert earlier["before"] is None
+    state, pane = {}, {"run": {"id": run.name}}
+    assert read_pane(app, state, pane, "older") is None
+    assert read_pane(app, state, pane, "history")["page"]["rows"] == recent["rows"]
+    assert read_pane(app, state, pane, "older")["page"]["rows"] == earlier["rows"]
+    assert read_pane(app, state, pane, "message", recent["rows"][-1]["id"]) is None
+    assert read_pane(app, state, pane, "newer")["page"]["rows"] == recent["rows"]
+    rows = earlier["rows"] + recent["rows"]
+    assert [row["text"] for row in rows if row["kind"] != "task"] == [turn["content"] for turn in turns]
+    assert len({row["id"] for row in rows}) == len(rows)
+
+
+def test_summary_expands_the_original_author_and_reviewer_independently(workflow):
+    app, run = workflow
+    folder = run / "stage-results"
+    folder.mkdir()
+    long = {key: key * 1800 + "末尾" for key in ("问", "答", "思", "评", "审")}
+    record = {"id": "one", "messages": [{"role": "user", "content": long["问"]},
+              {"role": "assistant", "content": long["答"], "reasoning_content": long["思"]}],
+              "review_observation": {"response_details": {"reasoning_content": long["审"]}},
+              "review_repair": {"status": "accepted", "score": 0, "grade": "B",
+                                "verdict": {"reason": long["评"], "scores": {"correctness": 5}},
+                                "attempts": [{"internal": "private"}]}}
+    (folder / "sft.jsonl").write_text(json.dumps(record) + "\n", encoding="utf8")
+    sample = summary(app, run.name)
+    assert sample["truncated"] and set(sample["truncated_fields"]) == {
+        "question", "answer", "reasoning", "review", "review_reasoning"}
+    ids = sample["ids"]
+    assert ids["answer"] == ids["reasoning"] != ids["review"]
+    assert ids["review"] == ids["review_reasoning"] == ids["scores"] == ids["score"]
+    assert sample["scores"] == {"correctness": 5}
+    question, author, verdict = [detail(app, run.name, ids[key]) for key in ("question", "answer", "review")]
+    assert question["text"] == long["问"] and not question["truncated"]
+    assert (author["text"], author["reasoning"]) == (long["答"], long["思"])
+    assert (verdict["text"], verdict["reasoning"]) == (long["评"], long["审"])
+    assert not verdict["truncated"] and "private" not in str(verdict)
+
+
+def test_tool_arguments_are_never_used_as_assistant_or_review_text():
+    item = {"id": "request", "kind": "review", "channel": "tool_call", "tool": "submit_guided_review",
+            "content": "", "text": "submit_guided_review · private", "detail": "private",
+            "reasoning": "已复算"}
+    app = SimpleNamespace(conversation=lambda *args, **kwargs: {"items": [item]})
+    row = detail(app, "run", "request")
+    assert not row["text"] and row["reasoning"] == "已复算" and "private" not in str(row)
+    assert detail(app, "run", "other-request") is None
 
 
 def test_monitor_keeps_live_positions_across_updates_and_honours_pin_filter_and_page():

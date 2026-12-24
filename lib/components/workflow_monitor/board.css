@@ -59,8 +59,6 @@ article:is([data-status=failed],[data-status=needs_attention],[data-status=inter
 .line.think p{color:var(--dim)}
 .line.event p{color:var(--dim);font-size:13px}
 .line.check{padding-top:9px;border-top:1px solid #e8ecf4}
-.line .clip{display:-webkit-box;-webkit-line-clamp:var(--lines,3);-webkit-box-orient:vertical;overflow:hidden}
-.line .clip:hover{color:var(--blue);cursor:zoom-in}
 article[data-status=active] .readout.live .line:last-child p:after{display:inline-block;content:"";height:.9em;width:2px;background:var(--blue);margin-left:4px}
 article .jump{position:absolute;bottom:44px;right:16px;background:#eff5ff;color:#1654b2}
 .badge{font-weight:600;color:#244c96;white-space:nowrap;font-size:12px}
@@ -74,23 +72,12 @@ article .jump{position:absolute;bottom:44px;right:16px;background:#eff5ff;color:
   .readout{gap:7px;padding-block:8px}
   .line.check{padding-top:6px}
 }
-@container (height < 236px){
-  .stacked .line:not(.ask) .clip{-webkit-line-clamp:max(2,calc(var(--lines) - 1))}
-}
-@container (height < 198px){
-  .stacked .readout .line .clip{-webkit-line-clamp:2}
-}
-@container (height >= 310px){
-  .stacked .line .clip{-webkit-line-clamp:calc(var(--lines) + 1)}
-}
-@container (height >= 380px){
-  .stacked .line .clip{-webkit-line-clamp:calc(var(--lines) + 2)}
-}
 footer{padding:0 12px 0 var(--pad);font-size:12px;gap:9px;color:var(--dim)}
 #sync{display:flex;align-items:center;gap:6px}
 #sync:before{width:6px;height:6px;background:#209375}
 #sync.paused:before{background:#ba763b}
 #range{min-width:50px;text-align:center}
+#next{flex-direction:row-reverse}
 #total{padding-left:12px;border-left:var(--line)}
 .empty{background:white;grid-column:1/-1;grid-row:1/-1;display:grid;justify-items:center;align-content:center;gap:12px;color:var(--dim)}
 .empty button{color:var(--blue);background:#eff5ff}

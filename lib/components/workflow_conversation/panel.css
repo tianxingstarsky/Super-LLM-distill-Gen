@@ -142,11 +142,34 @@ article[data-kind=event] summary{margin:0;font-size:12px}
 /* The monitor shares the array's typography and gives the transcript the entire width. */
 .compact main{grid-template-columns:minmax(0,1fr);grid-template-rows:46px minmax(0,1fr);
   border-radius:11px;border-color:#dbe2eb}
-.compact aside,.compact .icon,.compact #replay,.compact .meter,.compact .by button.play::before,
-.compact .thinking summary::before{display:none}
-.compact header{background:#f8fafc;gap:16px;padding:0 17px;font-size:12px;color:var(--muted)}
+.compact aside,.compact .icon,.compact .meter{display:none}
+.compact .by button.play::before,.compact .thinking summary::before{display:none}
+.compact header{background:#f8fafc;gap:15px;padding:0 17px;font-size:12px;color:var(--muted);white-space:nowrap}
 .compact h1{font-size:15px;color:var(--ink)}
-#reviewLink{padding:4px 6px;font-size:12px;color:var(--accent)}
+#reviewLink{padding:1px 7px 1px 2px;gap:5px;font-size:12px;color:var(--accent)}
+#reviewLink #result{width:34px;height:34px;margin:0}
+#reviewLink .seal{width:100%;height:100%;filter:none;stroke:none}
+#reviewLink :is(.halo,.fine,.spark),#reviewLink .numeric .seal,.compact #formats{display:none}
+#reviewLink .rim{r:54px;stroke-width:6}
+#reviewLink #grade{font-size:15px;padding:0}
+#reviewLink #result.numeric{width:auto;font-variant-numeric:tabular-nums}
+#reviewLink .numeric #grade{font-size:13px}
+.compact #archive{border:0;margin:0;padding:0;gap:6px;--delay:0s}
+.compact #archive.afterGrade{--delay:.73s}
+.compact #tray{width:29px;stroke-width:1.9;overflow:visible}
+.compact #stored{display:block;font-weight:600}
+.compact #replay{padding:6px 10px;gap:6px;font-size:12px;font-weight:600;border:1px solid #cee1fa}
+.compact #replay svg{width:15px;height:15px}
+@media(prefers-reduced-motion:no-preference){
+  .compact .award #grade{animation:reveal-grade .48s .16s both}
+  .compact .filing #paper{animation:drop-sheet .68s var(--delay) both}
+  .compact .filing .front{animation-delay:calc(var(--delay) + .38s)}
+  .compact .filing #tick{animation-delay:calc(var(--delay) + .62s)}
+  .compact .filing #stored{animation:confirm-total .78s calc(var(--delay) + .42s) both}
+}
+@keyframes reveal-grade{from{opacity:0;transform:translateY(-4px) scale(.85)}70%{transform:scale(1.12)}}
+@keyframes drop-sheet{from{opacity:0;transform:translateY(-15px)}70%{transform:translateY(3px)}}
+@keyframes confirm-total{50%{color:#049b85;transform:translateY(-1px)}}
 #stageList{position:relative}
 #stageList summary{margin:0;color:var(--muted)}
 #stageList #steps{position:absolute;right:0;top:19px;z-index:4;padding:10px 14px;
