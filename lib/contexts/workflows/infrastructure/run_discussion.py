@@ -33,7 +33,7 @@ def _owner(run: Path) -> tuple[str, str]:
 
 
 @contextmanager
-def _journal(run: Path, *, write: bool):
+def _journal(run: Path, *, write: bool, timeout: float = 10):
     owner = _owner(run)
     path = run / "discussion.sqlite3"
     if not write and not path.exists():
@@ -41,7 +41,7 @@ def _journal(run: Path, *, write: bool):
         return
     uri = path.absolute().as_uri() + ("?mode=rwc" if write else "?mode=ro")
     try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db, db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db, db:
             db.row_factory = sqlite3.Row
             # Serialize read/choose/commit across workers without taking the execution lock.
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -77,14 +77,22 @@ def read_discussion(run: Path, *, limit: int = 80) -> list[dict]:
                               AND reply.reply_to=note.id) THEN 'answered'
                  ELSE 'assigned' END AS status
             FROM messages note ORDER BY seq DESC LIMIT ?""", (limit,))
-        return [{k: v for k, v in dict(row).items() if v is not None} for row in rows][::-1]
+        messages = [{k: v for k, v in dict(row).items() if v is not None} for row in rows][::-1]
+        # Display names are local attribution, never part of the review input.
+        if messages and db.execute("SELECT 1 FROM sqlite_master WHERE name='supervisors'").fetchone():
+            targets = {m["id"]: m for m in messages}
+            marks = ",".join("?" for _ in targets)
+            for key, actor, parent in db.execute(
+                    f"SELECT id,actor,parent_actor FROM supervisors WHERE id IN ({marks})", tuple(targets)):
+                targets[key].update(actor=actor, parent_actor=parent)
+        return messages
 
 
 def post_discussion(run: Path, *, request_id: str, speaker: str, text: str, reply_to: str = "",
-                    unit_id: str = "") -> dict:
+                    unit_id: str = "", actor: str = "", parent_actor: str = "") -> dict:
     if speaker not in ("user", "supervisor"):
         raise ValueError("invalid_discussion_speaker")
-    return _post(run, request_id, speaker, text, reply_to, unit_id)
+    return _post(run, request_id, speaker, text, reply_to, unit_id, actor, parent_actor)
 
 
 def post_lead_reply(run: Path, *, request_id: str, text: str, reply_to: str, unit_id: str = "") -> dict:
@@ -94,7 +102,7 @@ def post_lead_reply(run: Path, *, request_id: str, text: str, reply_to: str, uni
     return _post(run, request_id, "lead", text, reply_to, unit_id)
 
 
-def _post(run, request_id, speaker, text, reply_to, unit_id):
+def _post(run, request_id, speaker, text, reply_to, unit_id, actor="", parent_actor=""):
     check_discussion_target(request_id, unit_id)
     check_discussion_message(text, reply_to)
     submission = digest([speaker, request_id, reply_to if speaker == "lead" else ""])
@@ -123,6 +131,10 @@ def _post(run, request_id, speaker, text, reply_to, unit_id):
         db.execute(f"""INSERT INTO messages ({_PUBLIC}, submission, payload_hash)
             VALUES (:id, :at, :speaker, :text, :reply_to, :unit_id, :submission, :payload_hash)""",
             {**message, "submission": submission, "payload_hash": payload_hash})
+        if actor and speaker == "supervisor":
+            db.execute("""CREATE TABLE IF NOT EXISTS supervisors (
+                id TEXT PRIMARY KEY, actor TEXT, parent_actor TEXT)""")
+            db.execute("INSERT INTO supervisors VALUES (?,?,?)", (message["id"], actor, parent_actor))
         return message
 
 

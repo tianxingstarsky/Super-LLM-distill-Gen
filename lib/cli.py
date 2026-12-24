@@ -1123,14 +1123,17 @@ def cmd_gate(args) -> int:
 
 def cmd_workflow(args) -> int:
     from lib.bootstrap.workflows import workflow_application
+    from lib.control import agent_labels
     application = workflow_application(ROOT, OUT_DIR)
     if args.action == "list":
         print(json.dumps(application.list_runs(), ensure_ascii=False, indent=2))
         return 0
+    actor, parent = agent_labels(args, ROOT)
     if args.action == "resume":
         if not args.run_id:
             raise ValueError("resume 需要 --run-id")
-        state = application.resume(args.run_id)
+        with application.observe_operation(args.run_id, "workflow.resume", actor, parent):
+            state = application.resume(args.run_id)
     else:
         sources = [pathlib.Path(p) for p in (args.input or [])]
         run_id = application.create_run(sources=sources, brief=args.brief or "",
@@ -1163,7 +1166,8 @@ def cmd_workflow(args) -> int:
                                           and "multiturn" not in args.targets.split(",")),
                             conversation_turns=3 if args.conversation_turns is None else args.conversation_turns)
         print(f"运行 ID: {run_id}", flush=True)
-        state = application.execute(run_id)
+        with application.observe_operation(run_id, "workflow.start", actor, parent):
+            state = application.execute(run_id)
     print(json.dumps(state, ensure_ascii=False, indent=2))
     return 0 if state["status"] == "completed" else 4
 
@@ -1377,6 +1381,8 @@ def build_parser():
     p_quality.set_defaults(func=cmd_quality_report)
 
     p_workflow = sub.add_parser("workflow", help="持久化自动 CPT/SFT/多轮/Agent/DPO/RLAIF/GSM8K/CoT/ORPO 工作流")
+    from lib.control import add_agent_arguments
+    add_agent_arguments(p_workflow)
     p_workflow.add_argument("--action", choices=["start", "resume", "list"], default="start")
     p_workflow.add_argument("--run-id")
     p_workflow.add_argument("--input", action="append", help="来源文件路径，可重复指定")

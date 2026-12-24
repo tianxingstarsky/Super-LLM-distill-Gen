@@ -86,11 +86,15 @@ def _summary(path, identity, recipe_identity):
         except (ValueError, TypeError, AttributeError):
             pass
     library = state.get("source_library") or {}
+    inputs = state.get("input_summary")
+    lead = recipe.get("production_lead") if isinstance(recipe, dict) else None
     current = next((row for row in reversed(library.get("sources") or [])
                     if row.get("status") == "parsing"), None)
     return {**{key: state[key] for key in
                ("id", "name", "status", "created_at", "updated_at", "targets") if key in state},
             **sources,
+            "accepts_discussion": isinstance(lead, dict) and bool(lead.get("discussion")),
+            "inputs_blocked": isinstance(inputs, dict) and inputs.get("ready") == 0 and bool(inputs.get("quarantined")),
             "production": state.get("production"),
             "qa_director_enabled": state.get("qa_director_enabled", False),
             "reasoning_trim_enabled": state.get("reasoning_trim_enabled", False),

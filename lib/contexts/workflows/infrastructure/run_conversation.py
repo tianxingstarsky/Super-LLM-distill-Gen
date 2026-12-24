@@ -556,10 +556,12 @@ def _streams(run, items, active, attempt, item_id):
         if status == "active" and (not active or row["run_attempt"] != attempt):
             status = "completed" if journal._committed(run, row) else "interrupted"
         key = f"{stage}-{checkpoint}" if checkpoint and status != "interrupted" else f"stream-{row['id']}"
-        unit = row.get("candidate_unit_id") or (row["unit"] if _KEY.fullmatch(row["unit"]) else "")
+        candidate = row.get("candidate_unit_id")
+        unit = candidate or (row["unit"] if _KEY.fullmatch(row["unit"]) else "")
+        target = {"candidate_unit_id": candidate} if candidate else {}
         if key in items:
             item = items[key]
-            items[key] = {**item, "unit_id": unit or item["unit_id"]}
+            items[key] = {**item, "unit_id": unit or item["unit_id"], **target}
             if item["kind"] == "user" and not item.get("reasoning"):
                 items[key]["reasoning"] = _format(row["reasoning"])
                 items[key]["reasoning_chars"] = row["reasoning_chars"]
@@ -585,7 +587,7 @@ def _streams(run, items, active, attempt, item_id):
         items[key] = _item(key, row["updated_at"], "user" if row["role"] == "question" else "assistant",
             _speaker(stage, row["role"]), stage, content, unit=unit, status=status,
             channel="text", reasoning=_format(reasoning), content="",
-            text_chars=row["text_chars"], reasoning_chars=row["reasoning_chars"], stream_id=row["id"])
+            text_chars=row["text_chars"], reasoning_chars=row["reasoning_chars"], stream_id=row["id"], **target)
 
 
 def read_run_conversation(run: Path, *, limit=40, before=None, active=False, item_id=None, overview=False) -> dict:

@@ -22,6 +22,7 @@ Unknown protocol versions, actions, parameter names, malformed run ids and inval
 | `runs.supervise` | Read progress, recent tool events, request IDs and cancellation intent for 1–16 distinct run IDs |
 | `runs.live` | Recent sample IDs and review status for one run before packaging, optionally filtered by stage |
 | `runs.discussion` | Read recent user and supervisor notes and the lead's replies for one run |
+| `runs.activity` | Read current and recent command states for one `run_id`. This read does not log itself. |
 | `runs.advise` | Post a supervisor note or follow-up to the delegated run with both `--only-run` and `--allow-mutations` |
 | `runs.create` | Freeze a validated recipe without executing it |
 | `runs.execute` | Resume a frozen run in the foreground; existing workflow locks and checkpoints apply |
@@ -38,6 +39,22 @@ Unknown protocol versions, actions, parameter names, malformed run ids and inval
 Mutation actions require the operator's `--allow-mutations` flag. This is separate from the adapter's own permission configuration. No action approves a gate, writes a credential, evaluates shell commands, edits a frozen recipe, or bypasses export validation.
 
 ## Delegating one workflow per supervisor
+
+Open **工作监看 / Live monitor** before launching work. Give each supervisor an operator label, for example
+`python -m lib.control --agent figure-check --parent-agent coordinator --only-run aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.
+The same flags work on the workflow CLI. Environment variables `DATAFORGE_AGENT` and `DATAFORGE_PARENT_AGENT` supply defaults.
+Labels are for display only. Scope and mutation permissions still apply.
+
+The unit pane shows command start and completion independently of model output. Expand the activity bar for the
+delegation, notes and lead replies. Named run reads appear in the journal along with execution and cancellation.
+Anonymous reads and `runs.activity` stay silent. A supervisor note has a separate receipt in `runs.discussion`.
+When targeting a candidate, use its `candidate_unit_id` from the stream or its actual ID from `runs.live`.
+Omit `unit_id` for a run-wide note. A request ID or transport label cannot identify a candidate.
+An assigned note has reached a review. A reply alone does not establish that the candidate changed or shipped.
+
+The journal records operation names and states only, without commands or arguments. Current work and recent
+operations are visible even while the execution lock is held. With a buffering provider there can be a wait before
+the first response chunk. The monitor shows elapsed wait time and never synthesizes intermediate model output.
 
 The parent selects existing IDs from `runs.list` or creates each workflow with its own `runs.create` request ID. A work unit is one complete workflow identified by its workspace and `run_id`. Its stages share the same recipe, checkpoint history and execution lock. To check several units, send the following request with your own IDs.
 

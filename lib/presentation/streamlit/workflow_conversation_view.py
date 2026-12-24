@@ -10,6 +10,8 @@ import streamlit.components.v1 as components
 
 from lib.domain.workflow_delivery import delivery_manifest_matches, has_deliverable_results
 
+from .workflow_monitor_data import supervision
+
 
 _panel = components.declare_component(
     "workflow_conversation", path=str(Path(__file__).resolve().parents[2] / "components" / "workflow_conversation"))
@@ -123,7 +125,8 @@ def render_workflow_conversation(application, run_id, *, monitor=False):
             view.update(cursor=current, page=page, before=page.get("before"),
                         ids=[row["id"] for row in page["items"]],
                         delivery=delivery_summary(application, run_id, state, active))
-        notes = application.discussion(run_id)
+        # External readers can work on a finished run without changing its state.
+        activity, notes = supervision(application, run_id)
     except (ValueError, OSError, TypeError, KeyError):
         st.warning("Workflow records unavailable. Check the run files." if lang == "en" else
                    "暂时无法读取工作对话，请检查任务记录。")
@@ -132,7 +135,8 @@ def render_workflow_conversation(application, run_id, *, monitor=False):
                "done": stage.get("done"), "total": stage.get("total")}
               for key, stage in state.get("stages", {}).items() if stage.get("status") not in {"skipped", "pending"}]
     spec = dict(run=run_id, name=state.get("name"), status=state.get("status"), active=active,
-                language=lang, monitor=monitor, attempt=state.get("attempt"), stages=stages, notes=notes,
+                language=lang, monitor=monitor, attempt=state.get("attempt"), stages=stages,
+                activity=activity, notes=notes,
                 deltas=_live_deltas(application, run_id, view) if active and not cursor else {},
                 rows=view["page"]["items"], newer=bool(cursor), older=bool(view.get("before")),
                 delivery=view["delivery"], accepts=view["accepts"], ack=view.get("ack"), full=view.get("full"),

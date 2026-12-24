@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 
 import streamlit as st
 import streamlit.components.v1 as components
 
-from .workflow_monitor_data import inventory, streams, summary
+from .workflow_monitor_data import inventory, streams, summary, supervision
 from .workflow_monitor_reader import delivery_receipt, read_pane, request_channels
 
 
@@ -101,6 +101,7 @@ def _snapshot(application, state):
     panes = []
     channels = state.setdefault("channels", {})
     visible_streams = set()
+    supervision_by_run = {}
     for row in visible:
         if parent:
             panes.append({"run": parent, "id": row["id"], "request": row})
@@ -116,6 +117,15 @@ def _snapshot(application, state):
             panes.append(pane)
         current = panes[-1]
         request = current.get("request")
+        run_id = current["run"]["id"]
+        if run_id not in supervision_by_run:
+            supervision_by_run[run_id] = supervision(application, run_id)
+        activity, notes = supervision_by_run[run_id]
+        if parent:
+            notes = [note for note in notes if not note.get("unit_id")
+                     or note["unit_id"] == request.get("candidate_unit_id")]
+        current["activity"] = activity[-12:] + [op for op in activity[:-12] if op["status"] == "running"]
+        current["notes"] = notes[-8:]
         if request and request["truncated"]:
             run_id = current["run"]["id"]
             visible_streams.add((run_id, request["id"]))
@@ -189,7 +199,7 @@ def _action(application, ws, widget, state):
             state["handoff"] = True
 
 
-@st.fragment(run_every=1.0)
+@st.fragment(run_every=0.6)
 def _grid(application, ws):
     if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
         return
@@ -202,6 +212,10 @@ def _grid(application, ws):
     if not state["paused"] or not state.get("view"):
         try:
             state["view"] = _snapshot(application, state)
+            # Identical component props are coalesced while the provider buffers
+            # its first delta. Timestamp actual polls, never extrapolate tokens.
+            if state["view"]["counts"]["active"]:
+                state["view"]["observed_at"] = int(time() * 1000)
         except (OSError, ValueError):
             st.warning("Cannot read the task list." if st.session_state.get("ui_language") == "en"
                        else "暂时无法读取任务列表，正在重试。")

@@ -121,12 +121,22 @@ class FilesystemWorkflowRunDriver:
         from .run_discussion import read_discussion
         return read_discussion(run_path(self.output, run_id), limit=limit)
 
-    def advise(self, run_id: str, *, request_id, speaker, text, reply_to="", unit_id="") -> dict:
+    def activity(self, run_id: str) -> list[dict]:
+        from .run_activity import read_activity
+        return read_activity(run_path(self.output, run_id))
+
+    def observe_operation(self, run_id, action, actor, parent_actor):
+        from .run_activity import observe_operation
+        return observe_operation(run_path(self.output, run_id), action, actor, parent_actor)
+
+    def advise(self, run_id: str, *, request_id, speaker, text, reply_to="", unit_id="",
+               actor="", parent_actor="") -> dict:
         from lib.infrastructure.export_credentials import ExportCredentialGuard
         from .run_discussion import post_discussion
-        ExportCredentialGuard.from_root(self.root).check_value([text, unit_id])
+        ExportCredentialGuard.from_root(self.root).check_value([text, unit_id, actor, parent_actor])
         return post_discussion(run_path(self.output, run_id), request_id=request_id,
-                               speaker=speaker, text=text, reply_to=reply_to, unit_id=unit_id)
+                               speaker=speaker, text=text, reply_to=reply_to, unit_id=unit_id,
+                               actor=actor, parent_actor=parent_actor)
 
     def read_streams(self, run_id: str, *, stage: str | None = None) -> list[dict]:
         from lib.infrastructure.workflow_stream_journal import read_streams

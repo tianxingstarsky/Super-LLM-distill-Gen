@@ -121,6 +121,14 @@ article[data-kind=event] .body{font-size:13px;color:#49627d;margin:0}
 article[data-kind=event] details{order:3}
 article[data-kind=event] details[open]{width:100%}
 article[data-kind=event] summary{margin:0;font-size:12px}
+article[data-kind=activity]{align-items:baseline;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 0;color:#425875}
+article[data-kind=activity] strong{color:#1e3956;font-weight:600;overflow-wrap:anywhere}
+article[data-kind=activity] time{margin-left:auto}
+article[data-kind=activity] .operation,.by strong{overflow-wrap:anywhere}
+.unit{color:var(--muted);font-size:12px}
+.outcome{color:#097164;font-size:12px}
+[data-status=running] .outcome{color:var(--accent)}
+:is([data-status=interrupted],[data-status=failed]) .outcome{color:#a23c25}
 @keyframes fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes pulse{0%{box-shadow:0 0 0 0 #177aff50}100%{box-shadow:0 0 0 7px #177aff00}}
 @keyframes trace{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}

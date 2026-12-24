@@ -15,6 +15,7 @@ ACTIONS = {
     "runs.supervise": {"run_ids"},
     "runs.live": {"run_id", "stage", "limit"},
     "runs.discussion": {"run_id", "limit"},
+    "runs.activity": {"run_id"},
     "runs.advise": {"run_id", "text", "reply_to", "unit_id"},
     "runs.create": {"recipe"},
     "runs.execute": {"run_id"},

@@ -11,6 +11,21 @@ from lib.domain.workflow_targets import STAGES
 _READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 _STREAM_PREVIEW = 1200
 _CARD_PREVIEW = 1000
+_OPERATIONS = {
+    "workflow.start": ("启动工作流", "Start workflow"),
+    "workflow.resume": ("恢复工作流", "Resume workflow"),
+    "runs.execute": ("执行工作流", "Run workflow"),
+    "runs.cancel": ("提交停止请求", "Request stop"),
+    "runs.supervise": ("核对运行进度", "Check progress"),
+    "runs.inspect": ("检查任务状态", "Inspect task"),
+    "runs.live": ("查看在制样本", "Inspect drafts"),
+    "runs.discussion": ("查看讨论", "Read discussion"),
+    "runs.events": ("查看运行记录", "Read events"),
+    "runs.streams": ("查看模型输出", "Read model output"),
+    "runs.stream_delta": ("查看新增输出", "Read stream updates"),
+    "runs.preview": ("查看交付样本", "Preview samples"),
+    "runs.quality": ("检查交付清单", "Inspect package"),
+}
 _PRIVATE = re.compile(
     r"""(?ix)\b(?:sk-[\w-]{12,}|hf_[\w-]{12,}|bearer\s+\S+|"""
     r"""(?:api[_-]?key|authorization|password|secret|(?:access[_-]?)?token|system(?:_prompt)?|"""
@@ -24,6 +39,23 @@ def _safe(value):
     if SECRET.search(value) or _PRIVATE.search(value):
         return ""
     return value.strip()
+
+
+def supervision(application, run_id):
+    """Read operations even if a run's production counters have not changed."""
+    activity = []
+    try:
+        for op in application.activity(run_id):
+            if op["action"] in _OPERATIONS:
+                zh, en = _OPERATIONS[op["action"]]
+                activity.append(dict(op, label=zh, label_en=en))
+    except _READ_ERRORS:
+        pass
+    try:
+        notes = application.discussion(run_id)
+    except _READ_ERRORS:
+        notes = []
+    return activity, notes
 
 
 def _message(value, *, reasoning=False):
@@ -92,7 +124,11 @@ def inventory(application) -> list[dict]:
             done, total = _stage_progress(run)
             calls = sum(row["calls"] for row in (run.get("usage") or {}).values()
                         if isinstance(row, dict) and type(row.get("calls")) is int)
+            tool = next((e for e in reversed(run.get("events", [])) if e.get("tool")), {})
             cards.append(dict(id=run_id, name=_safe(run.get("name")) or run_id[:8],
+                              tool=_safe(tool.get("tool")), tool_at=tool.get("at", ""),
+                              inputs_blocked=bool(run.get("inputs_blocked")),
+                              accepts=bool(run.get("accepts_discussion") and (active or status == "queued")),
                               status=status, active=active, targets=list(run.get("targets") or []),
                               updated_at=run.get("updated_at") or run.get("created_at") or "",
                               calls=calls, done=done, total=total, stage=stage,
@@ -106,6 +142,8 @@ def request_preview(request, *, preview_chars=_STREAM_PREVIEW) -> dict:
     """Project complete channels before slicing. An orphaned JSON tail is unsafe to display."""
     unit = request.get("candidate_unit_id") or request.get("unit")
     row = dict(id=request["id"], unit=_safe(unit) or request["id"][:8],
+               candidate_unit_id=_safe(request.get("candidate_unit_id")),
+               started_at=request.get("started_at", ""),
                stage=request.get("stage", ""), role=request.get("role", ""),
                status=request.get("status", ""), updated_at=request.get("updated_at", ""),
                delta_truncated=bool(request.get("delta_truncated")))

@@ -146,7 +146,7 @@ class WorkflowControl:
         try:
             streams = app.read_streams(run_id)
             item["streams"] = [{"request_id": stream["id"],
-                                **_fields(stream, "stage", "unit", "role", "status", "run_attempt",
+                                **_fields(stream, "stage", "unit", "candidate_unit_id", "role", "status", "run_attempt",
                                           "updated_at", "text_chars", "reasoning_chars", "delta_version")}
                                for stream in streams[:3]]
         except (OSError, ValueError):
@@ -196,7 +196,7 @@ class WorkflowControl:
             atomic_json(receipt, {"status": "created", "request_sha256": payload_hash, "run_id": run_id})
             return {"run_id": run_id, "created": True, "replayed": False}
 
-    def handle(self, request):
+    def handle(self, request, *, actor="", parent_actor=""):
         action, params = request["action"], request["params"]
         app = self.workflows
         if action == "capabilities":
@@ -208,6 +208,9 @@ class WorkflowControl:
                     "model_admission": "shared_across_runs_nodes_and_roles"}
         if action == "runs.supervise":
             return {"items": [self._supervise(run_id) for run_id in params["run_ids"]]}
+        if action == "runs.activity":
+            run_id = params["run_id"]
+            return {"run_id": run_id, "items": app.activity(run_id)}
         if action == "runs.discussion":
             run_id = params["run_id"]
             return {"run_id": run_id, "items": app.discussion(run_id, limit=params.get("limit", 80))}
@@ -215,7 +218,7 @@ class WorkflowControl:
             run_id = params["run_id"]
             message = app.advise(run_id, request_id=request["request_id"], speaker="supervisor",
                                  text=params["text"], reply_to=params.get("reply_to", ""),
-                                 unit_id=params.get("unit_id", ""))
+                                 unit_id=params.get("unit_id", ""), actor=actor, parent_actor=parent_actor)
             return {"run_id": run_id, "message": message}
         if action == "runs.live":
             live = app.live_artifacts(**params)

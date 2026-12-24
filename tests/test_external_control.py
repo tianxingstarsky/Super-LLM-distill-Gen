@@ -1,6 +1,7 @@
 """The product control protocol is stable without any harness or Node runtime."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -26,13 +27,18 @@ def request(action="capabilities", params=None, request_id="test-1"):
             "action": action, "params": params or {}}
 
 
-def cli(value, root, *, mutations=False, only_run=None):
+def cli(value, root, *, mutations=False, only_run=None, agent="", parent_agent=""):
     command = [sys.executable, "-m", "lib.control", "--root", str(root)]
     if only_run is not None:
         command.extend(["--only-run", only_run])
     if mutations:
         command.append("--allow-mutations")
+    if agent:
+        command.extend(["--agent", agent])
+    if parent_agent:
+        command.extend(["--parent-agent", parent_agent])
     result = subprocess.run(command, cwd=ROOT, input=json.dumps(value), capture_output=True,
+                            env=dict(os.environ, DATAFORGE_AGENT="", DATAFORGE_PARENT_AGENT=""),
                             encoding="utf-8", timeout=30)
     # Exactly one JSON value, never old CLI banners or provider debug output.
     return result, json.loads(result.stdout)
@@ -70,6 +76,7 @@ def test_action_parameters_fail_before_dispatch(action, params):
 @pytest.mark.parametrize("action,params", [
     ("runs.list", {}), ("runs.create", {"recipe": {"targets": ["sft"]}}),
     ("runs.execute", {"run_id": "b" * 32}), ("runs.supervise", {"run_ids": [RUN, "b" * 32]}),
+    ("runs.activity", {"run_id": "b" * 32}),
     ("runs.discussion", {"run_id": "b" * 32}), ("runs.advise", {"run_id": "b" * 32, "text": "check"}),
     ("models.limit", {"backend": "shared", "model": "m", "max_concurrency": 2}),
 ])
@@ -143,6 +150,40 @@ def _discussion_run(output, run_id=RUN):
     return run
 
 
+def test_supervisor_can_see_a_command_before_it_returns_while_the_worker_holds_the_lock(tmp_path):
+    from lib.bootstrap.workflows import workflow_application
+
+    output = tmp_path / "data/output"
+    run = _discussion_run(output)
+    app = workflow_application(tmp_path, output)
+    with FileLock(run / ".run.lock"), pytest.raises(KeyboardInterrupt):
+        with app.observe_operation(RUN, "runs.execute", "worker", "leader"):
+            _, response = cli(request("runs.activity", {"run_id": RUN}), tmp_path, only_run=RUN)
+            live, = response["data"]["items"]
+            assert live["status"] == "running"
+            raise KeyboardInterrupt()
+    ended, = app.activity(RUN)
+    assert ended["id"] == live["id"] and ended["status"] == "interrupted"
+
+
+def test_activity_records_named_commands_and_failures_without_logging_its_own_reads(tmp_path):
+    run = _discussion_run(tmp_path / "data/output")
+    original = (run / "state.json").read_bytes()
+    scoped = dict(only_run=RUN, agent="资料核对", parent_agent="总协调")
+    assert cli(request("runs.inspect", {"run_id": RUN}), tmp_path, **scoped)[1]["ok"]
+    _, failed = cli(request("runs.events", {"run_id": RUN, "offset": 1}), tmp_path, **scoped)
+    assert failed["error"]["code"] == "invalid_event_cursor"
+    result, page = cli(request("runs.activity", {"run_id": RUN}), tmp_path, **scoped)
+    assert result.returncode == 0 and page["data"]["run_id"] == RUN
+    rows = page["data"]["items"]
+    assert [(r["action"], r["status"], r["actor"], r["parent_actor"]) for r in rows] == [
+        ("runs.inspect", "completed", "资料核对", "总协调"),
+        ("runs.events", "failed", "资料核对", "总协调")]
+    assert all("pid" not in row and "birth" not in row for row in rows)
+    assert "private-material" not in result.stdout and read_discussion(run) == []
+    assert (run / "state.json").read_bytes() == original
+
+
 def test_scoped_advice_and_followup_use_real_control_and_leave_run_unchanged(tmp_path):
     run = _discussion_run(tmp_path / "data/output")
     original = {path: path.read_bytes() for path in run.iterdir()}
@@ -165,15 +206,19 @@ def test_scoped_advice_and_followup_use_real_control_and_leave_run_unchanged(tmp
         assert read_discussion(run)[0]["status"] == "assigned"
         answer = post_lead_reply(run, **review, text="请定位原句", reply_to=first["id"])
         followup = request("runs.advise", {"run_id": RUN, "text": "见第二行", "reply_to": answer["id"]}, "next")
-        _, reply = cli(followup, tmp_path, only_run=RUN, mutations=True)
+        _, reply = cli(followup, tmp_path, only_run=RUN, mutations=True, agent="校对", parent_agent="主控")
         last = reply["data"]["message"]
         assert last["unit_id"] == "case-1"
         result, page = cli(request("runs.discussion", {"run_id": RUN, "limit": 2}), tmp_path, only_run=RUN)
         assert "private-material" not in result.stdout
-        assert page["data"]["items"] == [answer, {**last, "status": "pending"}]
+        assert page["data"]["items"] == [
+            answer, {**last, "status": "pending", "actor": "校对", "parent_actor": "主控"}]
+        assert cli(request("runs.activity", {"run_id": RUN}), tmp_path, only_run=RUN)[1]["data"]["items"] == []
         assert read_discussion(run)[0]["status"] == "answered"
         assert review_discussion(run, **review) == [{**first, "pending": True}]
-        assert review_discussion(run, request_id="review-2", unit_id="case-1") == [
+        assigned = review_discussion(run, request_id="review-2", unit_id="case-1")
+        assert all({"actor", "parent_actor"}.isdisjoint(item) for item in assigned)
+        assert assigned == [
             {**first, "pending": False}, {**answer, "pending": False}, {**last, "pending": True}]
     assert all(path.read_bytes() == content for path, content in original.items())
     assert not (run / "events.jsonl").exists()
@@ -289,11 +334,17 @@ def test_native_cpt_runs_through_actual_protocol_and_keeps_reasoning_exports_unt
     assert set(inspected["data"]) == {"state", "active", "node_models"}
     assert inspected["data"]["state"]["id"] == run_id
     assert inspected["data"]["active"] is False
-    result, reply = cli(request("runs.execute", {"run_id": run_id}), tmp_path, mutations=True)
+    result, reply = cli(request("runs.execute", {"run_id": run_id}), tmp_path, mutations=True,
+                        only_run=run_id, agent="cpt-worker", parent_agent="coordinator")
     assert result.returncode == 0 and reply["data"]["state"]["status"] == "completed", reply
+    _, activity = cli(request("runs.activity", {"run_id": run_id}), tmp_path, only_run=run_id)
+    operation, = activity["data"]["items"]
+    assert operation["action"] == "runs.execute" and operation["status"] == "completed"
+    assert operation["actor"] == "cpt-worker" and operation["parent_actor"] == "coordinator"
     output = tmp_path / "data/output"
     native = run_path(output, run_id) / "artifacts/cpt.jsonl"
     assert source.read_text() in native.read_text(encoding="utf-8")
+    assert "cpt-worker" not in native.read_text(encoding="utf-8")
     _, quality = cli(request("runs.quality", {"run_id": run_id}), tmp_path)
     assert quality["ok"]
     _, preview = cli(request("runs.preview", {"run_id": run_id, "target": "cpt", "limit": 1}), tmp_path)

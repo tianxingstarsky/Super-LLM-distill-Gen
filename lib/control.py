@@ -6,7 +6,7 @@ only persistent workflows and shared model admission, and never launches one.
 from __future__ import annotations
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,24 @@ import sys
 
 from lib.domain.control_protocol import (MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MUTATIONS,
                                          PROTOCOL, SINGLE_RUN_ACTIONS, VERSION, validate_request)
+
+
+def add_agent_arguments(parser):
+    parser.add_argument("--agent", default=os.getenv("DATAFORGE_AGENT", ""),
+                        help="Show this operator's run actions in the live monitor")
+    parser.add_argument("--parent-agent", default=os.getenv("DATAFORGE_PARENT_AGENT", ""),
+                        help="Display name of the delegating agent")
+
+
+def agent_labels(args, root):
+    from lib.infrastructure.export_credentials import ExportCredentialGuard
+    actor, parent = args.agent, args.parent_agent
+    if (parent and not actor) or any(name and not re.fullmatch(r"[\w.-][\w .-]{0,47}", name)
+                                    for name in (actor, parent)):
+        raise ValueError("invalid_control_agent")
+    if actor:
+        ExportCredentialGuard.from_root(root).check_value([actor, parent])
+    return actor or "CLI", parent
 
 
 def response(request, *, data=None, error=None):
@@ -37,6 +55,7 @@ def main(argv=None):
     parser.add_argument("--workspace", default="default")
     parser.add_argument("--only-run", help="Restrict this invocation to one delegated workflow run ID")
     parser.add_argument("--allow-mutations", action="store_true")
+    add_agent_arguments(parser)
     args = parser.parse_args(argv)
     request = None
     try:
@@ -58,15 +77,24 @@ def main(argv=None):
             from lib.infrastructure.workflow_control import WorkflowControl
             root = args.root.resolve()
             output = workspace_application(root).output(args.workspace)
-            controller = WorkflowControl(workflow_application(root, output), backend_application(root), output)
-            data = controller.handle(request)
+            app = workflow_application(root, output)
+            actor, parent = agent_labels(args, root)
+            controller = WorkflowControl(app, backend_application(root), output)
+            action, params = request["action"], request["params"]
+            with ExitStack() as operations:
+                # Anonymous reads stay read-only. Signed notes already have their own atomic receipt.
+                if (args.agent or action in MUTATIONS) and action not in ("runs.advise", "runs.activity"):
+                    ids = params.get("run_ids", [params["run_id"]] if "run_id" in params else [])
+                    for run_id in ids:
+                        operations.enter_context(app.observe_operation(run_id, action, actor, parent))
+                data = controller.handle(request, actor=args.agent, parent_actor=parent)
+                if action != "capabilities":
+                    from lib.infrastructure.export_credentials import ExportCredentialGuard
+                    ExportCredentialGuard.from_root(root).check_value(data)
             if request["action"] == "capabilities":
                 if args.only_run is not None:
                     data.update(scope="single_run", actions=sorted(SINGLE_RUN_ACTIONS),
                                 max_supervised_runs=1, mutations=sorted(MUTATIONS & SINGLE_RUN_ACTIONS))
-            else:
-                from lib.infrastructure.export_credentials import ExportCredentialGuard
-                ExportCredentialGuard.from_root(root).check_value(data)
         payload, code = response(request, data=data), 0
     except Exception as error:
         detail = str(error)

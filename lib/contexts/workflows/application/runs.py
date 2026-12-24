@@ -109,11 +109,18 @@ class WorkflowRunApplication:
     def discussion(self, run_id: str, *, limit: int = 80) -> list[dict]:
         return self._driver.discussion(run_id, limit=limit)
 
+    def activity(self, run_id: str) -> list[dict]:
+        return self._driver.activity(run_id)
+
+    def observe_operation(self, run_id: str, action: str, actor: str, parent_actor: str = ""):
+        """Report the control operation independently of the run's production status."""
+        return self._driver.observe_operation(run_id, action, actor, parent_actor)
+
     def advise(self, run_id: str, *, request_id: str, speaker: str, text: str,
-               reply_to: str = "", unit_id: str = "") -> dict:
+               reply_to: str = "", unit_id: str = "", actor: str = "", parent_actor: str = "") -> dict:
         """Keep supervision out of learner messages and delivery decisions."""
         return self._driver.advise(run_id, request_id=request_id, speaker=speaker, text=text,
-                                   reply_to=reply_to, unit_id=unit_id)
+                                   reply_to=reply_to, unit_id=unit_id, actor=actor, parent_actor=parent_actor)
 
     def read_streams(self, run_id: str, *, stage: str | None = None) -> list[dict]:
         """Return durable, bounded live previews, separate from training samples."""
