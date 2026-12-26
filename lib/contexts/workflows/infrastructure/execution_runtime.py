@@ -13,7 +13,7 @@ from filelock import FileLock
 
 from ..application.execution_ports import PreparedBatch
 from ..domain.execution import BatchGenerationPlan, BatchOutcome, TargetOutcome, execution_route
-from ..domain.production import shares_sft_goal
+from ..domain.production import quota_eligible_count, shares_sft_goal
 from ..domain.targets import STAGES, rlaif_feedback_issue
 from lib.domain.workflow_node_prompts import validate_node_prompt_snapshot
 from lib.domain.workflow_quality import canonical
@@ -384,7 +384,7 @@ class CheckpointedBatchRuntime:
         metrics = runtime.state["quality"]["targets"]
         inputs = runtime.state["input_summary"]
         return BatchOutcome(
-            targets=tuple(TargetOutcome(target=target, eligible=counts["eligible"],
+            targets=tuple(TargetOutcome(target=target, eligible=quota_eligible_count(target, counts),
                                         negative=counts.get("negative", 0),
                                         review_rejected=counts.get("package_review", {}).get("rejected", 0))
                           for target, counts in metrics.items()),

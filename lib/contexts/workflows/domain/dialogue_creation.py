@@ -33,6 +33,11 @@ def requires_dialogue_director(targets, *, recorded_conversations=False, repair=
 def prepare_new_dialogue_director(value, targets, *, recorded_conversations=False, repair=False):
     """Freeze the required designer once, at creation, retaining configured rules."""
     config = validate_qa_director(value)
+    if repair:
+        # A reanswer inherits the parent's settings but keeps its sealed questions.
+        config.pop("recitation", None)
+    if config.get("recitation") and (recorded_conversations or "sft" not in targets):
+        raise ValueError("recitation_requires_document_sft")
     if (config["enabled"] or not requires_dialogue_director(
             targets, recorded_conversations=recorded_conversations, repair=repair)):
         return config

@@ -52,10 +52,16 @@ def validate_qa_director(value: dict | None) -> dict:
     """Normalize a bounded, serializable director recipe without hidden fields."""
     if value is None:
         return {"enabled": False}
-    allowed = {"enabled", "batch_size", "history_limit", "type_weights", "question_rules", "answer_rules", "planning_mode", "human_augmentation", "question_separation", "context_mode", "tools_mode", "learning_goal", "learning_goal_mix", "user_languages"}
+    allowed = {"enabled", "batch_size", "history_limit", "type_weights", "question_rules", "answer_rules",
+               "planning_mode", "human_augmentation", "question_separation", "context_mode", "tools_mode",
+               "learning_goal", "learning_goal_mix", "user_languages", "recitation"}
     if not isinstance(value, dict) or set(value) - allowed or type(value.get("enabled", False)) is not bool:
         raise ValueError("invalid_qa_director")
     human = validate_human_augmentation(value.get("human_augmentation"))
+    if type(value.get("recitation", False)) is not bool:
+        raise ValueError("invalid_qa_director_recitation")
+    if value.get("recitation") and (not value.get("enabled") or human["enabled"]):
+        raise ValueError("recitation_requires_document_sft")
     if type(value.get("question_separation", False)) is not bool:
         raise ValueError("invalid_question_separation")
     if not value.get("enabled", False):
@@ -100,6 +106,8 @@ def validate_qa_director(value: dict | None) -> dict:
         result["planning_mode"] = planning_mode
     if "question_separation" in value:
         result["question_separation"] = value["question_separation"]
+    if value.get("recitation"):
+        result["recitation"] = True
     # These controls apply only to new submitted recipes. Omitted fields must
     # stay omitted so historical checkpoints retain their exact request shape.
     if "learning_goal" in value:

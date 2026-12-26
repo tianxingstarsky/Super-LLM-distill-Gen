@@ -24,6 +24,29 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
+    def _answer_context(self, sample, request, contract):
+        """Look up the actual user turn, never the author's proposed conclusion."""
+        from ..domain.qa_learning_goal_routing import effective_learning_goal
+        assignment = sample.get("qa_contract") or {}
+        source = request.get("source") or {}
+        if (self.recipe.get("answer_retrieval_version") != 1 or self.stage not in {"sft", "multiturn"}
+                or sample.get("kind") != "document" or sample.get("human_provided")
+                or contract.get("source_scope") == "learner_excerpt_only" or not source.get("text")
+                or not assignment.get("source_line_ranges") or assignment.get("visual_images")
+                or effective_learning_goal(self.recipe, assignment) != "knowledge_application"):
+            return request, []
+        question = next((m["content"] for m in reversed(request["prompt"]) if m.get("role") == "user"), "")
+        focus = source["text"]
+        hits = [hit for hit in self.port.answer_evidence({**sample, "text": focus}, question)
+                if hit["text"] not in focus]
+        if not hits:
+            return request, []
+        # Keep the signed focus and learner messages unchanged. The actual
+        # request digest includes every additional passage used by the author.
+        blocks = [block for block in focus.split("\n\n") if not any(block in hit["text"] for hit in hits)]
+        text = "\n\n".join([*blocks, *(hit["text"] for hit in hits)])
+        return {**request, "source": {**source, "text": text}}, hits
+
     def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None, authored_edit=None,
                 initial_author=False):
         messages = sample.get("messages", [])
@@ -138,6 +161,7 @@ class GenerateNativeCot:
         examples = None
         goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
         composition = None
+        related = []
         if authored_edit is not None:
             # Re-run the ordinary scope, leakage and delivery checks over the
             # assembled proposal. A patch receipt is never a release decision.
@@ -174,6 +198,7 @@ class GenerateNativeCot:
                     self.port, sample["id"], request, guidance, excerpt, goal["reading_composition"],
                     question=qa_contract.get("question"))
             else:
+                request, related = self._answer_context(sample, request, contract)
                 response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
                     "generation", "workflow.cot_native_joint", request, instruction=guidance,
                     capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
@@ -316,6 +341,7 @@ class GenerateNativeCot:
             "reasoning_api_format": details.get("api_format"), "reasoning_call": details.get("checkpoint"),
             "task_delivery": delivery, "cot_review_policy": plan,
             "native_generation": {"version": 1, "channels": ["reasoning_content", "content"],
+                **({"answer_retrieval": related} if related else {}),
                 "content_sha256": digest([reasoning, answer]), "raw_reasoning_preserved": True,
                 "previous_candidate": deepcopy(previous), "issues": issues, "leakage_evidence": leakage,
                 **({"answer_examples": {"version": examples["version"], "profile": examples["profile"],

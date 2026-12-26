@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from lib.domain.workflow_graph import uses_shared_source_cleaning
 from lib.domain.workflow_qa_director import (
     DEFAULT_TYPE_WEIGHTS, DEFAULT_QUESTION_RULES, DEFAULT_ANSWER_RULES, validate_qa_director,
 )
@@ -58,7 +59,17 @@ def _field(workspace, key, default):
     return value
 
 
-def director_snapshot(workspace: str, *, eligible=True) -> dict:
+def _recitation_available(workspace, targets=None):
+    scope = st.session_state.get(f"workflow-node-scope:{workspace}", {})
+    if targets is None:
+        targets = scope.get("targets", ())
+    source = _field(workspace, f"workflow-source-mode:{workspace}", scope.get("source_mode", "文档资料"))
+    return ("sft" in targets and uses_shared_source_cleaning(targets, source_mode=source)
+            and _field(workspace, f"workflow-creation-mode:{workspace}", "自动生成") == "自动生成"
+            and not _field(workspace, f"workflow-human-enabled:{workspace}", False))
+
+
+def director_snapshot(workspace: str, *, eligible=True, targets=None) -> dict:
     if not eligible or not _field(workspace, f"workflow-director-enabled:{workspace}", True):
         return {"enabled": False}
     mode = _field(workspace, f"workflow-director-mode:{workspace}", "adaptive")
@@ -84,6 +95,9 @@ def director_snapshot(workspace: str, *, eligible=True) -> dict:
         "answer_rules": _field(workspace, f"workflow-director-answer-rules:{workspace}", DEFAULT_ANSWER_RULES),
         "human_augmentation": human_snapshot(workspace),
     }
+    if (_recitation_available(workspace, targets)
+            and _field(workspace, f"workflow-director-recitation:{workspace}", False)):
+        config["recitation"] = True
     if (config["learning_goal"] == "mixed"
             and _field(workspace, f"workflow-director-goal-mix-version:{workspace}", 1) == 1):
         config["learning_goal_mix"] = {"version": 1, "document_reading_probability":
@@ -182,7 +196,7 @@ def render_director_requirement(workspace: str, targets, *, save_field, explain=
     save_field(workspace, key)
     if explain:
         st.caption("对话指导员 · 新生成问答的必需步骤，模型与提示词在节点内配置。")
-    return director_snapshot(workspace)
+    return director_snapshot(workspace, targets=targets)
 
 
 # Compatibility for integrations which used the previous optional control.
@@ -194,6 +208,17 @@ def render_director_settings(workspace: str, *, save_field) -> None:
         st.caption("资料解析 → CPT 语料处理 → 对话指导员 → SFT / 多轮对话。指导员只使用清洗合格的资料。")
     language = st.session_state.get("ui_language", "zh")
     learning_goal = _render_learning_goal_controls(workspace, language, save_field)
+    if _recitation_available(workspace):
+        key = f"workflow-director-recitation:{workspace}"
+        st.session_state[key] = _field(workspace, key, False)
+        st.toggle("Add verbatim recall questions" if language == "en" else "穿插原文背诵题",
+            key=key, on_change=save_field, args=(workspace, key),
+            help=("For each group of regular questions about a passage selected by the director, add at most "
+                  "one extra recall question. Only that question is written with thinking off. "
+                  "The program copies the answer verbatim. The regular SFT quota stays unchanged."
+                  if language == "en" else
+                  "对指导员选定的有效原文段，每组普通问答最多加一道背诵题，不占普通 SFT 题数。"
+                  "仅在生成背诵问题时关闭模型思考，程序直接截取原文作为答案。"))
     examples_key = f"workflow-native-answer-examples:{workspace}"
     st.session_state[examples_key] = _field(workspace, examples_key, True)
     st.toggle("Teach with worked examples" if language == "en" else "启用多轮示范",

@@ -304,6 +304,8 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
             values[f"workflow-human-{field.replace('_', '-')}:{workspace}"] = human[field]
     if "qa_director" in recipe:
         values[f"workflow-director-enabled:{workspace}"] = director["enabled"]
+    if director.get("recitation"):
+        values[f"workflow-director-recitation:{workspace}"] = True
     values[f"workflow-native-answer-examples:{workspace}"] = bool(
         recipe.get("native_answer_examples_version") in (1, 2, 3, 4)
         or recipe.get("structured_answer_examples") or recipe.get("dialogue_followup_examples")

@@ -674,7 +674,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"conversation_reasoning": conversation_reasoning} if conversation_reasoning else {}),
               **({"source_cleaning": True, "source_context_pack_version": 1,
                   "source_line_protocol_version": 1, "source_context_capacity_version": 2,
-                  "source_context_scope_version": 1} if source_cleaning else {}),
+                  "source_context_scope_version": 1,
+                  **({"answer_retrieval_version": 1} if not repair_inputs and "sft" in targets
+                     and qa_director.get("enabled") else {})} if source_cleaning else {}),
               "source_memory_protocol_version": 2,
               "provider_reasoning_capture_version": 1,
               "authored_reasoning_protocol_version": 1,
@@ -2351,7 +2353,9 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
         if lead:
             self.pending_lead_delivery = lead.delivery(final=getattr(self, "_production_finalizing", False))
         from lib.contexts.workflows.infrastructure.dialogue_delivery import delivered_openings
-        with self.qa_publication_guard() as qa_history, delivered_openings(self.recipe) as openings:
+        from lib.contexts.workflows.infrastructure.recitation import prepare_recitations
+        with (prepare_recitations(self, candidates) as recitations,
+              self.qa_publication_guard() as qa_history, delivered_openings(self.recipe) as openings):
             for target in self.recipe["targets"]:
                 self.check_cancel()
                 records = RowSpool(self.path / "stage-results" / f"package-{target}-records.jsonl")
@@ -2423,11 +2427,17 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                 if self.recipe.get("qa_agent_memory_version") == 1:
                                     self.register_final_qa_input(row, target)
                                 training.append(mark_training_control_text(admitted))
+                                if recitations:
+                                    recitations.admitted(target, index, row)
                                 if openings and target == "multiturn":
                                     openings.record(row)
                         if lead:
                             self.pending_lead_delivery.observe(target, row)
                         records.append(row)
+                        if recitations and target == "sft":
+                            recitations.write(qa_history, records, training, index)
+                    if recitations and target == "sft":
+                        recitations.write(qa_history, records, training)
                 finally:
                     records.close()
                     training.close()
@@ -2444,6 +2454,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                     if row.get("reason"):
                         reasons[row["reason"]] = reasons.get(row["reason"], 0) + 1
                 report["targets"][target] = {"eligible": len(training), "total": len(records), "reasons": reasons}
+                if recitations and target == "sft":
+                    report["targets"][target]["recitation"] = recitations.stats
                 if target in {"sft", "multiturn"} and (self.recipe.get("review_repair") or {}).get("paired_answers"):
                     from lib.bootstrap.datasets import write_paired_answer_files
                     report["targets"][target]["paired_answers"] = write_paired_answer_files(

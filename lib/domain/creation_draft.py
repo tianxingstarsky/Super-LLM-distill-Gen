@@ -99,7 +99,7 @@ BOOLEAN_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'wo
                   'workflow-sft-checklist-enabled', 'workflow-multiturn-checklist-enabled',
                   'workflow-preference-reuse-failures', 'workflow-preference-reviewed-only',
                   'workflow-docling-ocr', 'workflow-docling-formula', 'workflow-docling-assist', 'workflow-docling-page-review',
-                  'workflow-package-review-enabled', 'workflow-director-enabled',
+                  'workflow-package-review-enabled', 'workflow-director-enabled', 'workflow-director-recitation',
                   'workflow-dialogue-style-contexts', 'workflow-native-answer-examples', 'workflow-knowledge-edit',
                   'workflow-human-enabled',
                   'workflow-production-enabled', 'workflow-agent-experience-enabled'}
@@ -172,7 +172,7 @@ def validate_creation_draft(values):
                      'workflow-review-repair-mode', 'workflow-review-repair-rounds', 'workflow-review-repair-threshold',
                      'workflow-review-repair-guided', 'workflow-review-repair-guided-rounds',
                      'workflow-review-repair-qwen4-repetition',
-                     'workflow-director-learning-goal', 'workflow-director-user-languages',
+                     'workflow-director-learning-goal', 'workflow-director-user-languages', 'workflow-director-recitation',
                      'workflow-director-reading-probability', 'workflow-director-goal-mix-version',
                      *HUMAN_FIELDS, *NATIVE_CHECKLIST_FIELDS} and len(parts) != 2 and not model_initialized:
             raise ValueError('invalid_creation_draft')

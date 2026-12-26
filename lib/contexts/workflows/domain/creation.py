@@ -106,6 +106,9 @@ def validate_creation(*, targets=("cpt", "sft", "dpo"), max_units=100,
             and not structured_sources):
         raise ValueError("cpt_processing_requires_cpt")
     director = validate_qa_director(qa_director)
+    if (director.get("recitation") and not repair_rows and not preparing_review_session
+            and ("sft" not in targets or not (structured_sources or uses_shared_source_cleaning(targets, sources)))):
+        raise ValueError("recitation_requires_document_sft")
     if director["enabled"] and not qa_director_applicable(targets):
         raise ValueError("qa_director_requires_qa_target")
     if (director.get("human_augmentation", {}).get("enabled") and not sources

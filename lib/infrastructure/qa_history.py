@@ -191,6 +191,8 @@ class QAHistory:
                 ON qa_history(namespace, row_id DESC);
             CREATE INDEX IF NOT EXISTS qa_history_source_recent
                 ON qa_history(namespace, source_id, row_id DESC);
+            CREATE INDEX IF NOT EXISTS qa_history_family
+                ON qa_history(namespace, family_id);
             CREATE TABLE IF NOT EXISTS qa_history_terms (
                 namespace TEXT NOT NULL,
                 term TEXT NOT NULL,
@@ -275,6 +277,12 @@ class QAHistory:
                 **({"dialogue_design": {"interaction_goal": row["dialogue_goal"],
                                         "user_intent": row["dialogue_intent"]}}
                    if row["dialogue_goal"] else {})}
+
+    def has_recitation(self, family_id, *, exclude_run):
+        """The same source passage can trigger many distinct ordinary questions."""
+        return self.connection.execute(
+            "SELECT 1 FROM qa_history WHERE namespace='sft' AND family_id=? AND run_id<>? LIMIT 1",
+            (family_id, exclude_run)).fetchone() is not None
 
     def source_recent(self, source_ids, *, limit=20, namespace="default"):
         """Bounded migration of prior accepted tasks from this source scope."""

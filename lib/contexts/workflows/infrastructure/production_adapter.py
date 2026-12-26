@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack, closing
 from copy import deepcopy
 import sqlite3
-from ..domain.production import (goal_counts, validate_production, quality_first_production,
+from ..domain.production import (goal_counts, quota_eligible_count, validate_production, quality_first_production,
     soft_expectation_production, evaluated_quality_stop)
 from ..domain.production_rounds import ProductionProgress, quality_assessment_valid
 from ..domain.targets import TARGETS, PREFERENCE_TARGETS
@@ -317,7 +317,8 @@ class FilesystemProductionAdapter:
         runtime.stage = "package"
         runtime.package(collections)
         runtime._production_finalizing = False
-        return {target: value["eligible"] for target, value in runtime.state["quality"]["targets"].items()}
+        return {target: quota_eligible_count(target, value)
+                for target, value in runtime.state["quality"]["targets"].items()}
 
     def reconcile_for_replenishment(self, progress):
         runtime = self._runtime

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..domain.execution import WorkflowCancelled
-from ..domain.production import goal_counts, shares_sft_goal
+from ..domain.production import goal_counts, quota_eligible_count, shares_sft_goal
 from ..domain.production_rounds import (build_production_state, apply_stop_signals,
     quality_assessment_valid as _quality_assessment_valid)
 from .production_storage import (_digest, _hash_file, _production_collection_file,
@@ -445,7 +445,8 @@ class WorkflowProduction:
         production = deepcopy(self.state["production"])
         config = self.recipe["production"]
         soft = soft_expectation_production(config)
-        production["counts"] = {target: result["eligible"] for target, result in report["targets"].items()}
+        production["counts"] = {target: quota_eligible_count(target, result)
+                                for target, result in report["targets"].items()}
         delivered = goal_counts(self.recipe, production["counts"])
         if (not soft and production["status"] in {"completed", "needs_attention"} and
                 any(not count for target, count in delivered.items() if target not in production["goals"])):
@@ -571,6 +572,9 @@ class WorkflowProduction:
                                     "(target TEXT, id TEXT, payload TEXT, PRIMARY KEY(target,id));")
             for target in self.recipe["targets"]:
                 for row in iter_json_records(self.path / "artifacts" / f"{target}.records.json"):
+                    # Supplemental rows have no corresponding committed round.
+                    if target == "sft" and "recitation" in row:
+                        continue
                     connection.execute("INSERT OR REPLACE INTO final_rows VALUES (?, ?, ?)",
                                        (target, row["id"], canonical(row)))
             connection.commit()

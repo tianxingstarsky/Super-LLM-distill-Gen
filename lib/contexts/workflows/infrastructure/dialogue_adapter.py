@@ -9,6 +9,10 @@ class CheckpointedDialogueAdapter:
         self._runtime = runtime
         self._model_stage = model_stage
 
+    def answer_evidence(self, unit, question):
+        from .answer_retrieval import retrieve_answer_evidence
+        return retrieve_answer_evidence(self._runtime, unit, question)
+
     def source_evidence(self, source):
         from lib.infrastructure.workflow_source_context import pack_evidence_text
         return pack_evidence_text(source, self._runtime.path)

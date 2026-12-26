@@ -93,7 +93,7 @@ class WorkflowKnowledgeAgent:
         # Replay only under the same operating rules. Batch size and recall
         # limits change scheduling volume, not what old instructions mean.
         rules = {key: value for key, value in self.recipe.get("qa_director", {}).items()
-                 if key not in {"batch_size", "history_limit", "context_mode", "tools_mode"}}
+                 if key not in {"batch_size", "history_limit", "context_mode", "tools_mode", "recitation"}}
         session_scope = [knowledge, binding, self.recipe.get("knowledge_agent_instruction"),
                           self.prompt_text("workflow.qa_director"), self.recipe.get("agent_experience"),
                           self.recipe.get("endpoint_pins", {}).get("director", {}).get("generation"),

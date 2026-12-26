@@ -33,6 +33,17 @@ def goal_counts(recipe, file_counts):
     return counts
 
 
+def quota_eligible_count(target, summary):
+    """Count ordinary deliveries before pooling adaptive SFT and multiturn goals."""
+    eligible = summary["eligible"]
+    if target != "sft" or "recitation" not in summary:
+        return eligible
+    admitted = summary["recitation"]["admitted"]
+    if type(admitted) is not int or not 0 <= admitted <= eligible:
+        raise ValueError("invalid_recitation_count")
+    return eligible - admitted
+
+
 def validate_production(value, targets):
     if value is None:
         return None
