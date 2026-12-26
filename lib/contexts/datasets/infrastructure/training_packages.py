@@ -15,12 +15,11 @@ from filelock import FileLock
 from lib.infrastructure.export_credentials import ExportCredentialGuard
 from lib.infrastructure.workflow_store import file_hash, run_path
 from lib.workspace import is_linked
-from ..application.bailian_delivery import convert_training_rows
+from ..application.training_delivery import TRAINING_PLATFORMS, convert_training_rows
 from .archive import fingerprint, verified_archive_bytes, verified_training_source
-from .bailian_files import BailianFiles
+from .platform_files import platform_files
 from .portable_archive import FORMAT, open_training_bundle, write_portable
 
-_BAILIAN_VERSION = "bailian/v1"
 _REPORT = "conversion.json"
 
 
@@ -116,7 +115,7 @@ def _stream_hash(stream):
     return h.hexdigest()
 
 
-def _bailian(base, source, guard, reasoning, system_policy):
+def _convert(base, source, guard, target, reasoning, system_policy):
     def build(folder):
         with open_training_bundle(source) as bundle, closing(sqlite3.connect("")) as db:
             manifest = bundle.manifest
@@ -133,16 +132,20 @@ def _bailian(base, source, guard, reasoning, system_policy):
                     guard.check_value(row)
                     yield row
 
-            with BailianFiles(folder, image) as writer, issue_file.open("w", encoding="utf-8", newline="\n") as errors:
+            with platform_files(target, folder, image) as writer, issue_file.open("w", encoding="utf-8", newline="\n") as errors:
                 report = convert_training_rows(
-                    records(), writer, reasoning=reasoning, system_policy=system_policy,
+                    records(), writer, target=target, reasoning=reasoning, system_policy=system_policy,
                     note_issue=lambda issue: errors.write(json.dumps(issue, ensure_ascii=False) + "\n"),
                     seen=_Seen(db) if len(counts) > 1 else None)
             files = [_file(folder, info) for info in writer.files]
             for info in files:
                 if info["name"].endswith(".zip"):
                     with ZipFile(folder / info["name"]) as archive:
-                        if "data.jsonl" not in archive.namelist() or archive.testzip() is not None:
+                        expected = ({"data.jsonl"} if target == "bailian"
+                                    else {kind + ".jsonl" for kind in info["counts"]})
+                        if target == "llamafactory":
+                            expected.add("dataset_info.json")
+                        if not expected.issubset(archive.namelist()) or archive.testzip() is not None:
                             raise ValueError("archive_integrity_error")
             if report["excluded"]:
                 files.append(_file(folder, {"name": issue_file.name, "kind": "issues", "rows": report["excluded"]}))
@@ -152,7 +155,7 @@ def _bailian(base, source, guard, reasoning, system_policy):
             raise ValueError("archive_source_changed")
         return {**report, "source_counts": counts, "partial": manifest["partial"], "files": files}
 
-    config = {"format": _BAILIAN_VERSION, "source": _stream_hash(source),
+    config = {"format": f"{target}/v1", "source": _stream_hash(source),
               "reasoning": reasoning, "system_policy": system_policy}
     return _publish(base, config, guard, build)
 
@@ -160,8 +163,8 @@ def _bailian(base, source, guard, reasoning, system_policy):
 def prepare_training_package(output, root, *, run_id=None, source=None, target="portable",
                              reasoning="preserve", system_policy="exclude_internal", destination=None):
     """Build from an admitted workflow or repack an independent portable ZIP, without inference."""
-    if ((run_id is None) == (source is None) or target not in ("portable", "bailian")
-            or (source is not None and target != "bailian")
+    if ((run_id is None) == (source is None) or target not in ("portable", *TRAINING_PLATFORMS)
+            or (source is not None and target == "portable")
             or (target == "portable" and reasoning != "preserve")
             or reasoning not in ("preserve", "answer_only")
             or system_policy not in ("preserve", "exclude_internal")):
@@ -178,9 +181,9 @@ def prepare_training_package(output, root, *, run_id=None, source=None, target="
         source = Path(master["directory"]) / master["files"][0]["name"]
     if isinstance(source, (Path, str)):
         with Path(source).open("rb") as file:
-            result = _bailian(base, file, guard, reasoning, system_policy)
+            result = _convert(base, file, guard, target, reasoning, system_policy)
     else:
-        result = _bailian(base, source, guard, reasoning, system_policy)
+        result = _convert(base, source, guard, target, reasoning, system_policy)
     if run_id is not None:
         result["portable"] = master
     return result

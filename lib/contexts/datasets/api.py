@@ -11,6 +11,7 @@ Concrete readers and archive stores are selected in lib.bootstrap.
 from .application.service import DatasetApplication
 from .application.ports import DatasetPort
 from .application.trainer_export import prepare_trl_export
+from .application.training_delivery import TRAINING_PLATFORMS as TRAINING_PLATFORMS
 from .application.asset_catalog import AssetCatalogApplication
 from .application.training_loader import TrainingTurnEncoder, iter_training_examples
 from .domain.training_control import with_training_control

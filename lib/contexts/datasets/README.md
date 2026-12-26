@@ -31,7 +31,7 @@ python -m lib.visual_latex check --release releases/academic-v1
 
 ## 数据集应用入口
 
-[通用训练母包与百炼转换](../../../docs/portable-training.md) 由 `DatasetApplication.prepare_training_package` 统一提供。新训练平台可独立读取 `open_training_bundle`，无需接触生成器或运行目录。
+[通用训练母包与跨平台转换](../../../docs/portable-training.md) 由 `DatasetApplication.prepare_training_package` 统一提供。`TRAINING_PLATFORMS` 列出可用的目标。新训练平台可独立读取 `open_training_bundle`，无需接触生成器或运行目录。
 
 负责训练记录投影、版本预览、分布统计、完整性核验、格式转换和交付。生成过程的临时输出不等同于已经发布的数据集。
 

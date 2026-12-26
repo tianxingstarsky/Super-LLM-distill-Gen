@@ -5,18 +5,37 @@ from collections import Counter
 from hashlib import sha256
 import json
 
+from ..domain.ark import project_ark
 from ..domain.bailian import project_bailian
+from ..domain.llamafactory import project_llamafactory
+from ..domain.ms_swift import project_ms_swift
 from ..domain.portable_records import for_training
+from ..domain.trl import project_trl
+from ..domain.vertex import project_vertex
+
+_PROJECTORS = {
+    "bailian": project_bailian,
+    "ark": project_ark,
+    "vertex": project_vertex,
+    "llamafactory": project_llamafactory,
+    "ms-swift": project_ms_swift,
+    "trl": project_trl,
+}
+TRAINING_PLATFORMS = tuple(_PROJECTORS)
+_ROW_ERRORS = ("portable_", "platform_", "bailian_", "ark_", "vertex_", "llamafactory_", "swift_", "trl_")
 
 
-def convert_training_rows(rows, writer, *, reasoning, system_policy, note_issue, seen):
+def convert_training_rows(rows, writer, *, target, reasoning, system_policy, note_issue, seen):
     """Deduplicate only identical platform projections across different source objectives."""
+    project = _PROJECTORS[target]
     converted = excluded = removed = repeated = 0
     issues = Counter()
     for number, row in enumerate(rows, 1):
         try:
             prepared = for_training(row, system_policy=system_policy)
-            items = project_bailian(prepared, reasoning=reasoning)
+            items = project(prepared, reasoning=reasoning)
+            if not items:
+                raise ValueError("platform_no_training_rows")
             selected = []
             keys = []
             for item in items:
@@ -31,7 +50,7 @@ def convert_training_rows(rows, writer, *, reasoning, system_policy, note_issue,
                 writer.add(selected)
         except ValueError as error:
             code = str(error)
-            if not code.startswith(("bailian_", "portable_")):
+            if not code.startswith(_ROW_ERRORS):
                 raise
             issues[code] += 1
             note_issue({"line": number, "id": row["id"], "code": code})

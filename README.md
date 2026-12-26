@@ -143,7 +143,7 @@ Start with one goal. Combine goals when your collection needs more than one form
 
 Ready to train? The [training handbook (Chinese)](docs/training-handbook.md) explains how to prepare DSH sessions, check loss masks, and evaluate a model with your own script.
 
-In the source build, **Release Packages** can save a portable ZIP with each original conversation, reasoning fields, tool records and images. Reopen that ZIP on another machine to create Alibaba Cloud Model Studio training files offline. See the [portable format and repacking guide](docs/portable-training.md).
+In the source build, **Release Packages** saves a portable ZIP with conversations, reasoning fields, tool records and images. Convert it offline for Alibaba Cloud Model Studio, Volcengine Ark, Vertex AI (Gemini), LLaMA-Factory, ModelScope ms-swift or Hugging Face TRL. Check the [format guide](docs/portable-training.md) for supported tasks and per-platform limits.
 
 Optional developer checks compare local training results. The [data training check](docs/local-training-validation.md) runs separately from the desktop app. The [RL adapter](docs/local-grpo-validation.md) remains experimental.
 

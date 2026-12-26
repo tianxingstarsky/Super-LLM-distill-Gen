@@ -7,7 +7,7 @@
   python -m lib.cli agent-trace --input sample.jsonl [--out audit.jsonl]
   python -m lib.cli agent-sandbox --backend linux --task pagination --out run-01
   python -m lib.cli export     [--format llamafactory|chat] [--input ...] [--out ...]
-  python -m lib.cli training-pack (--run-id ID | --input training.zip) [--format portable|bailian]
+  python -m lib.cli training-pack (--run-id ID | --input training.zip) [--format TARGET]
   python -m lib.cli gate       [propose G0|G1|G3 | approve G0 | reject G0 | status]
 
 闸门接入：import→G1；export --bulk→G3；df-run/df-distill→G0（M1 后续接入）。
@@ -147,7 +147,7 @@ def cmd_training_pack(args) -> int:
 
     target = args.format or ("bailian" if args.input else "portable")
     if target == "portable" and (args.input or args.answer_only or args.keep_system):
-        raise ValueError("通用母包只读取工作流主记录。要转换副本，请选择 --format bailian")
+        raise ValueError("通用母包只读取工作流主记录。请用 --format 指定目标平台。")
     receipt = dataset_application(ROOT, OUT_DIR).prepare_training_package(
         run_id=args.run_id, source=args.input, target=target, destination=args.out,
         reasoning="answer_only" if args.answer_only else "preserve",
@@ -1218,14 +1218,16 @@ def build_parser():
     p_preview.add_argument("--html", action="store_true", help="生成静态 HTML 预览页（人工过目）")
     p_preview.set_defaults(func=cmd_preview)
 
-    pack = sub.add_parser("training-pack", help="从任务导出通用母包，或将母包转为百炼训练文件")
+    from lib.contexts.datasets.api import TRAINING_PLATFORMS
+
+    pack = sub.add_parser("training-pack", help="从任务或通用母包离线生成指定平台的训练文件")
     source = pack.add_mutually_exclusive_group(required=True)
     source.add_argument("--run-id", help="已入库的工作流任务 ID")
     source.add_argument("--input", type=pathlib.Path, help="通用母包 ZIP，可脱离原工作目录转换")
-    pack.add_argument("--format", choices=("portable", "bailian"), help="从任务默认导出母包，已有母包默认转百炼")
+    pack.add_argument("--format", choices=("portable", *TRAINING_PLATFORMS), help="从任务默认导出母包，已有母包默认转百炼")
     pack.add_argument("--out", type=pathlib.Path, help="输出根目录，每个版本单独存放")
-    pack.add_argument("--answer-only", action="store_true", help="百炼副本只写正式答案")
-    pack.add_argument("--keep-system", action="store_true", help="百炼副本保留全部系统消息，包括内部生成指导")
+    pack.add_argument("--answer-only", action="store_true", help="训练副本只写正式答案")
+    pack.add_argument("--keep-system", action="store_true", help="训练副本保留全部系统消息，包括内部生成指导")
     pack.set_defaults(func=cmd_training_pack)
 
     p_export = sub.add_parser("export", help="导出训练格式（minimind=兼容格式三文件 sft_t2t/pretrain_t2t/dpo）")

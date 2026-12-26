@@ -383,7 +383,10 @@ def _render_trainer_exports(application, run_id, quality: dict, inventory: dict,
     exports = quality.get("trainer_exports", {})
     if not exports:
         return
-    st.html(_heading("◇", "TRL 训练器兼容性", "只有全部合格样本转换成功才生成辅助文件"))
+    en = st.session_state.get("ui_language") == "en"
+    st.html(_heading("◇", "TRL 训练器兼容性",
+                     "Text helper files in the original workflow archive only." if en else
+                     "此处只检查原工作流归档中的文本辅助文件。"))
     names = {row["name"] for row in inventory["files"]}
     for target, export in exports.items():
         if not isinstance(export, dict):
@@ -395,6 +398,11 @@ def _render_trainer_exports(application, run_id, quality: dict, inventory: dict,
         ready = (export.get("status") == "ready" and isinstance(filename, str)
                  and filename in names and manifest.get("trainer_counts", {}).get(target) == compatible)
         reasons = summary.get("reasons", {})
+        if not ready and isinstance(reasons, dict) and set(reasons) == {"trl_multimodal_content_unsupported"}:
+            st.caption(f"{target.upper()} · " + (
+                "For images, select Hugging Face TRL under Training platform. The separate ZIP includes originals."
+                if en else "图文记录请在「训练平台」选择 Hugging Face TRL，单独生成的训练包包含原图。"))
+            continue
         reason_text = "、".join(str(reason) for reason in reasons) if isinstance(reasons, dict) else ""
         st.html(
             '<div class="df-pack-trainer"><b>' + _safe(str(target).upper()) + '</b>'
@@ -496,8 +504,8 @@ def _render_grade_export(application, run_id, quality, manifest):
 def render_package_page(application: DatasetApplication) -> None:
     st.html(PACKAGE_STYLE)
     en = st.session_state.get("ui_language") == "en"
-    page_header("输出打包", "Export portable data, prepare Model Studio files, or archive the full workflow." if en else
-                "导出通用母包、转换百炼训练文件，或归档完整工作流。", "DATASET RELEASE　·　完整性校验",
+    page_header("输出打包", "Prepare training files, save a portable dataset or archive the workflow." if en else
+                "按训练平台导出文件，保存通用母包或归档完整工作流。", "DATASET RELEASE　·　完整性校验",
                 art_kind="delivery")
     view = f"repack-mode:{st.session_state['ws']}"
     selection_key = f"package-run:{st.session_state['ws']}"
@@ -602,8 +610,8 @@ def render_package_page(application: DatasetApplication) -> None:
                 st.warning("本次运行有目标缺少合格样本或达到处理上限。质量记录和隔离原因仍会保留在 ZIP 中。")
         render_training_packages(application, run_id, manifest)
         with st.container(border=True):
-            st.html(_heading("⇩", "交付包与所含文件", "For archiving only. Use the training files above for Model Studio." if en else
-                             "完整 ZIP 用于归档。上传百炼请选上方的训练文件。"))
+            st.html(_heading("⇩", "交付包与所含文件", "For archiving only. Use the files above for training." if en else
+                             "完整 ZIP 用于归档。训练时请使用上方对应平台的文件。"))
             _render_format_cards(inventory)
             st.caption(f"完整 ZIP 包含 {len(manifest.get('sha256', {}))} 个已校验文件和 manifest.json · "
                        f"{len(manifest.get('sources', []))} 个输入来源")
@@ -641,7 +649,9 @@ def render_package_page(application: DatasetApplication) -> None:
             else:
                 st.caption("ZIP 尚未生成；下方按钮会重新校验所有文件与打包内容。")
         with st.container(border=True):
-            st.html(_heading("◈", "操作", "下载前生成并核对完整压缩包"))
+            st.html(_heading("◈", "Workflow archive" if en else "工作流归档",
+                             "Includes review records and manifests. Keep this ZIP local." if en else
+                             "含审核记录和来源清单，仅供本地归档。"))
             images = sum(map(valid_visual_reference, manifest.get("sha256", {})))
             en = st.session_state.get("ui_language") == "en"
             if images:

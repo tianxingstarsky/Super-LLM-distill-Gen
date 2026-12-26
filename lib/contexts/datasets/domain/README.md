@@ -1,6 +1,6 @@
 # Dataset boundary
 
-`portable_records` normalizes admitted records into SFT, preference or corpus data. Keep original roles and control metadata here. `bailian` owns the platform-specific conversation and tool projections. Neither module reads files.
+`portable_records` normalizes admitted records into SFT, preference or corpus data. Keep original roles and control metadata here. `platform_dialogue` validates message order, tool pairs and image bindings. Each target module (`ark`, `bailian`, `llamafactory`, `ms_swift`, `trl`, `vertex`) projects records without reading files. Report unsupported fields with a scoped error code so the user can find the original record.
 
 At admission, `training_projection.admitted_questions` removes the generated
 heading between a reading passage and its question for runs with

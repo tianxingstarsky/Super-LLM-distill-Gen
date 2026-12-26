@@ -1,19 +1,19 @@
-# 通用训练母包与百炼转换
+# 通用训练母包与跨平台转换
 
-同一份入库结果可以保存一次，换训练平台时只需写新的转换器。当前内置的训练平台目标为**阿里云百炼**。导出与转换均在本机完成，不发送模型请求、不上传数据、不启动训练。
+保存一次通用母包，按需生成不同平台的副本。导出与转换均在本机完成，不发送模型请求、不上传数据、不启动训练。默认平台是阿里云百炼。
 
 ## 从界面操作
 
 1. 在「输出打包」选择工作流。只需要长期保存时，点击「生成通用母包」并下载 ZIP。
-2. 准备在百炼训练时，点击「生成百炼训练文件」。软件会先保存母包，再从中转换。展开「转换报告与本地文件」可另存母包。
+2. 在「训练平台」选择目标，按需切换「只导出正式答案」「保留全部系统消息」，点击对应平台的生成按钮。软件会先保存母包，再从中转换。展开「转换报告与本地文件」可另存母包。
 3. 在另一台安装了数简立方的机器上，选择「从已有母包转换」，导入 ZIP 即可。没有工作流历史也能转换。
-4. 在[百炼数据管理](https://bailian.console.aliyun.com/cn-beijing/model/data)按训练场景分别上传输出文件。请先确认所选模型和地域支持对应训练方式。
+4. 云平台按训练任务分别上传文件。使用本地训练框架时，请先解压目标 ZIP，保持图片目录与各 JSONL 的相对位置。
 
 **只上传对应的训练文件。** 通用母包、转换报告、问题清单，以及含审核证据的完整交付 ZIP 都留在本地。工作流导出读取自动入库的主文件，包括已入库的 B 级样本。单独发布的人工审核版本、排除 B 级的归档和原任务的主文件互不覆盖。部分交付只包含已经提交的批次。
 
 ### 两个副本选项
 
-- 默认保留推理。勾选「只导出正式答案」时，只在百炼副本中省略独立的推理字段。不会改写答案或用正则删除正文。
+- 默认保留推理。勾选「只导出正式答案」时，只在目标副本中省略独立的推理字段。不会改写答案或用正则删除正文。
 - 默认按完整模板识别内部工作原则、对话风格、深度控制及复核提示。系统身份、业务指令和用户引用保持原样。历史数据没有统一的作者标记，若自定义系统消息恰好沿用同一模板，可勾选「保留全部系统消息」。若包含多条或中途插入的系统消息，百炼转换会报告不兼容，不会擅自合并或改写角色。
 
 ## 命令行
@@ -25,9 +25,49 @@ python -m lib.cli training-pack --run-id RUN_ID --out packages
 python -m lib.cli training-pack --run-id RUN_ID --format bailian --out packages
 python -m lib.cli training-pack --input training.zip --out packages
 python -m lib.cli training-pack --input training.zip --answer-only --keep-system --out packages
+python -m lib.cli training-pack --input training.zip --format ark --out packages
+python -m lib.cli training-pack --input training.zip --format vertex --answer-only --out packages
+python -m lib.cli training-pack --input training.zip --format llamafactory --out packages
+python -m lib.cli training-pack --input training.zip --format ms-swift --out packages
+python -m lib.cli training-pack --input training.zip --format trl --out packages
 ```
 
 命令打印 JSON 回执，`directory` 是实际输出目录。默认保存到工作区输出目录的 `training-packages/`，按输入和选项分版本存放。重复请求会核对已生成文件再复用。不同选项分别保存，转换不需要源工作流的目录、数据库或模型。退出码 0 表示本地转换完整，2 表示有排除项或执行失败。退出码 2 且有回执时，可继续使用其中的合格文件，并核查 `issues.jsonl`。
+
+## 选择目标
+
+| 目标及官方格式 | 可转换内容 | 关键差异 |
+| --- | --- | --- |
+| [百炼](https://help.aliyun.com/zh/model-studio/text-generation-tuning-data-upload-rules) `bailian` | 文本、图文、工具、偏好、CPT | 每个任务单独输出，详见下方百炼副本说明 |
+| [火山方舟](https://docs.volcengine.com/docs/ark/multimodal-fine-tuning-data-format?lang=zh) `ark` | 文本、图文、工具、偏好、CPT | 逐类输出 JSONL，图片内嵌。使用支持样本级 `thinking` 的模型 |
+| [Vertex AI Gemini](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/supervised-tuning/prepare-data) `vertex` | 文本和[函数调用 SFT](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/function-calling) | 含推理时需明确选择仅答案。此转换器不上传原图，也不生成虚构的[托管图片地址](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/image) |
+| [LLaMA-Factory](https://github.com/hiyouga/LlamaFactory/blob/v0.9.5/data/README.md) `llamafactory` | 文本、图文、串行工具、偏好、CPT | 目录包含 `dataset_info.json`，对话为 ShareGPT，CPT 使用 Alpaca 列映射 |
+| [ModelScope ms-swift](https://github.com/modelscope/ms-swift/blob/v4.6.2/docs/source/Customization/Custom-dataset.md) `ms-swift` | 文本、图文、工具、偏好、CPT | 使用 `messages`，偏好对的负例保留最后一轮完整的 `rejected_response` 消息列表 |
+| [Hugging Face TRL](https://huggingface.co/docs/trl/en/dataset_formats) `trl` | 文本、图文、工具、偏好、CPT | 使用 `messages` 或 `prompt/chosen/rejected`。推理放在 `thinking`，请核对聊天模板实际渲染结果 |
+
+### 云平台
+
+方舟文件以 `ark-` 开头。带推理的对话按回答拆分，每行只有末轮可带 `reasoning_content`，历史回答的 `loss_weight` 为 0。工具参数为 JSON 字符串，结果按调用顺序配对。并行结果顺序与调用不符、调用轮有独立推理、偏好对只有一侧带推理等情况会记录到问题清单。偏好数据按 `choices` 的高低分区分正负例，分值表示相对偏好。图片以原字节编码为 Data URI，单图上限 10 MB，宽高比和高宽比均需小于 200。文件在 2 GB 前分片。
+
+Vertex 文件以 `vertex-` 开头，按 1 GB 分片。系统指令进入 `systemInstruction`，对话使用 `contents` 与 `user/model`，并行回执按调用 ID 配对后转成 `functionResponse`。未勾选仅答案时，含独立推理的记录会留在母包和问题清单内。无需对整份数据永久删除推理。控制台允许的模型、地区、训练方式和 token 窗口需要另行确认。
+
+### 本地训练
+
+三个本地目标分别生成独立 ZIP。解压后按任务使用 `text.jsonl`、`vision.jsonl`、`tools.jsonl`、`dpo.jsonl` 或 `cpt.jsonl`。仅生成有数据的文件，原图放在 `images/`。偏好对仅表达排序关系，训练目标由训练器选择。
+
+- **LLaMA-Factory** 将 `dataset_dir` 指向解压目录，选择对应的 `shujian_text`、`shujian_vision`、`shujian_tools`、`shujian_dpo` 或 `shujian_cpt`。如已有自己的注册表，可合并所需条目。带推理的工具调用需要模板支持 `<tool_call>`，多轮推理请检查 `enable_thinking` 和 `preserve_thinking`。ShareGPT 此适配器只接受一次调用紧跟一次回执。
+- **ms-swift** 在解压目录下分别用 `swift sft`、`swift rlhf --rlhf_type dpo` 或 `swift pt` 指定对应数据文件。按模型选择工具模板。两种本地框架都通过 `<think>` 包裹已有推理，训练多轮时请检查模板是否保留历史推理。
+- **TRL** 在解压目录中用 Datasets 加载。工具参数包含动态 JSON 字段时按 TRL 官方格式使用 `Json()`，避免异构参数被补齐为 null。图文和工具混在同一条时，此适配器报告不兼容。以下示例用 Datasets 5 读取图文数据。
+
+```python
+from datasets import Image, List, load_dataset
+
+rows = load_dataset("json", data_files="vision.jsonl", split="train")
+rows = rows.cast_column("images", List(Image()))
+print(rows[0]["images"][0].size)
+```
+
+正式开训前先取一条完成分词，确认系统指令、历史推理、工具回执、监督范围、图片数量和结束标记符合目标模型。训练副本已经转换成功仅表示本地格式检查通过。
 
 ## 母包协议 dataforge.training/v1
 
@@ -52,7 +92,7 @@ training-<来源摘要前缀>.zip
 - 消息保留角色与原文。助手的 `content` 存正式回答，`reasoning_content` 存已有推理，缺失时不补写。工具调用、返回与关联 ID 保留在原轮次，工具结构可沿用来源的蛇形或驼峰命名。
 - 用户消息内的 `<image>` 与 `images` 中的相对路径按顺序对应。相同图片只存一份，重复使用时仍按次引用。
 - 可选 `metadata` 保存训练控制、原始 CoT 分段长度、RLAIF 评分与反馈等。程序识别出的内部系统消息下标记为 `internal_system_indices`，从 0 开始。不要把整个 metadata 拼进用户消息。通用母包保留这些指令供二次处理，分享前请核查内容。
-- 一个任务同时生成多个训练目标时，即使题目相同，也分别保留来源。百炼副本仅在不同来源目标投影出完全相同的训练行时合并，包含不同推导的同题样本不会因题目相同被合并。
+- 一个任务同时生成多个训练目标时，即使题目相同，也分别保留来源。训练副本仅在不同来源目标投影出完全相同的训练行时合并。只导出答案时，不同推导若对应相同的最终行，跨目标也可能合并。
 
 ## 新平台如何读取
 
