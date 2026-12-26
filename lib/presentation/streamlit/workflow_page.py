@@ -2142,8 +2142,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     if selected_node == "package":
                         st.caption("这里生成训练数据；ORPO 训练与 RLAIF 强化学习训练在外部完成。")
                 if selected_node == "review" and not agent_only_optimization:
+                    review_role = "jev" if package_review.get("enabled") else "generation"
+                    reviewer = bindings.get("review", {}).get(review_role) or {}
+                    visual_reviewer = reviewer.get("model") if document_parser.get("mode") == "vision" else None
                     review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
-                                                                  targets=review_targets)
+                        targets=review_targets, visual_reviewer=visual_reviewer or "")
                     if "rlaif" in targets:
                         st.caption("RLAIF 的 AI 评分、评语与评价维度在这里生成，并随结果保存。")
                     if review_repair["mode"] == "auto":

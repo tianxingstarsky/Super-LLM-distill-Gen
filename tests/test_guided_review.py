@@ -649,7 +649,8 @@ def test_revision_credits_only_verified_improvement_and_preserves_the_scores(set
 
 @pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
 @pytest.mark.parametrize("fresh_reader", [False, True])
-def test_joint_visual_review_binds_body_veto_and_only_buys_missing_evidence(setup_guided, monkeypatch, fresh_reader):
+@pytest.mark.parametrize("version", [1, 2])
+def test_joint_visual_review_binds_body_veto_and_only_buys_missing_evidence(setup_guided, monkeypatch, fresh_reader, version):
     from lib.contexts.review.infrastructure import visual_evidence
     from lib.contexts.review.domain.guided_review import guided_review_summary
     from lib.prompts.visual_dialogue import DELIVERY_V1, JOINT_DELIVERY_V1
@@ -658,7 +659,8 @@ def test_joint_visual_review_binds_body_veto_and_only_buys_missing_evidence(setu
     config = port.recipe["review_repair"]
     config["paired_answers"] = True
     port.recipe["guided_review"].update(version=2, delivery="读正文", delivery_version="answer-delivery/3")
-    port.recipe["visual_review"].update(delivery=DELIVERY_V1, joint_delivery=JOINT_DELIVERY_V1)
+    port.recipe["visual_review"].update(delivery=DELIVERY_V1, joint_delivery=JOINT_DELIVERY_V1,
+                                        joint_delivery_version=version)
     monkeypatch.setattr(visual_evidence, "independent_image_read",
                         lambda *_: {"images": first["images"], "observations": "图示先断电再检查。",
                                     "limits": "", "landmarks": []})
@@ -667,8 +669,12 @@ def test_joint_visual_review_binds_body_veto_and_only_buys_missing_evidence(setu
               "anchor": "维护时先做什么？", "guidance": "确保正式答复也包含前提。", "retain": ""}
     accept = {"checks": [{**check, "ok": True, "finding": "supported", "test": "先断电再检查。"}],
               "anchor": "", "guidance": "", "retain": ""}
-    grades.extend([grade(True, answer_check=reject),
-                   grade(True, answer_check={**accept, "checks": []} if fresh_reader else accept)])
+    def wire(body):
+        if version == 1:
+            return body
+        return {**body, "checks": [{k: v for k, v in entry.items() if k != "turn"} for entry in body["checks"]]}
+    grades.extend([grade(True, answer_check=wire(reject)),
+                   grade(True, answer_check={**accept, "checks": []} if fresh_reader else wire(accept))])
     if fresh_reader:
         grades.append(accept)
     final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})

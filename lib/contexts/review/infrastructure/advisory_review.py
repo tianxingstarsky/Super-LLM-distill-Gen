@@ -240,7 +240,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if (payload.get("submission_contract") == "guided_v1" and guided.get("version") == 2
                 and visual.get("joint_delivery") and runtime.recipe["review_repair"].get("paired_answers")):
             from ..domain.guided_review import joint_examples
-            payload["joint_delivery_version"] = 1
+            payload["joint_delivery_version"] = visual.get("joint_delivery_version", 1)
             # Only the joint examples teach both sections of this submission.
             examples = {**examples, "system": examples["system"] + "\n" + visual["joint_delivery"],
                         "pairs": joint_examples(runtime.recipe, payload)}
@@ -410,8 +410,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         "response_details": details}
         if guided:
             checkpoint["candidate_sha256"] = digest(candidate)
-            if payload.get("joint_delivery_version") == 1:
-                checkpoint["joint_delivery_version"] = 1
+            if payload.get("joint_delivery_version") in (1, 2):
+                checkpoint["joint_delivery_version"] = payload["joint_delivery_version"]
             return {"status": "observed", "checkpoint": checkpoint, "raw_response": raw,
                     **parsed, "response_details": details}
         if pair:

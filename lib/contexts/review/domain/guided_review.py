@@ -12,7 +12,7 @@ from lib.contexts.workflows.contracts import apply_linked_passages, apply_select
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
-from .answer_delivery import inspect_delivery, review_document
+from .answer_delivery import index_delivery_checks, inspect_delivery, review_document
 from .goal_review import expand_goal_decision, goal_schema
 from .reading_commands import editor_access, editor_action_allowed, reading_protocol
 from .reading_restore import restore_reading_draft, undo_editor_revision
@@ -84,7 +84,13 @@ def joint_examples(recipe, payload):
     if not recipe["guided_review"].get("pairs"):
         return []
     kind = "multi" if len(payload["candidate"]["turns"]) > 1 else "single"
-    return recipe["visual_review"].get("joint_examples", {}).get(kind, [])
+    examples = recipe["visual_review"].get("joint_examples", {}).get(kind, [])
+    if payload.get("joint_delivery_version") == 2:
+        examples = deepcopy(examples)
+        for _, submission in examples:
+            for check in submission["answer_check"]["checks"]:
+                check.pop("turn", None)
+    return examples
 
 
 def guided_schema(turns=()):
@@ -670,7 +676,8 @@ def review_score(verdict):
 def joint_delivery(observation, payload):
     """Project a second set of findings from one call. None requests a fresh reader."""
     checkpoint = observation.get("checkpoint", {})
-    if checkpoint.get("joint_delivery_version") != 1:
+    version = checkpoint.get("joint_delivery_version")
+    if version not in (1, 2):
         return None
     raw = observation["raw_response"]
     read = observation.get("independent_image_read")
@@ -683,6 +690,8 @@ def joint_delivery(observation, payload):
     answer = raw["answer_check"]
     visible = formal_answer_record(payload)
     try:
+        if version == 2:
+            answer = index_delivery_checks(answer, review_document(visible["messages"]))
         checked = inspect_delivery(answer, visible, visual=True, retain_by_id=True)
     except ValueError as error:
         # A partial set of positive checks cannot approve the draft. A veto
@@ -754,7 +763,7 @@ def guided_release_valid(row, payload, config):
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
             goal = config.get("goal_review") == 1
-            joint = obs["checkpoint"].get("joint_delivery_version") == 1
+            joint = obs["checkpoint"].get("joint_delivery_version") in (1, 2)
             if joint and (not paired or goal or protocol or not obs.get("independent_image_read")):
                 return False
             if protocol in (1, 2):

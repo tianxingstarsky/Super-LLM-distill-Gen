@@ -89,7 +89,7 @@ def _native_failure(sample, config):
         if "guided_rounds" in config:
             from .guided_review import parse_guided_submission
             parsed = parse_guided_submission(raw, goal=config.get("goal_review") == 1,
-                                             joint=checkpoint.get("joint_delivery_version") == 1)
+                                             joint=checkpoint.get("joint_delivery_version") in (1, 2))
         else:
             parsed = parse_review_evolution_submission(raw)
         if any(canonical(observation[name]) != canonical(value) for name, value in parsed.items()):

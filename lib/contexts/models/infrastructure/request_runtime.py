@@ -488,6 +488,8 @@ class ChatClient:
                  response_details: dict | None = None,
                  reasoning_prefix: str | None = None,
                  reasoning_prefix_mode: str = "answer",
+                 repetition_penalty: float | None = None,
+                 penalty_last_n: int | None = None,
                  cancel_check=None) -> tuple[str, int, int]:
         if response_details is not None:
             response_details.clear()
@@ -688,6 +690,11 @@ class ChatClient:
                 on_stream({"type": "structured_buffering", "format": kwargs["response_format"]["type"]})
         if legacy_disable:
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        if repetition_penalty is not None and self.buffered_structured_stream:
+            # Strata reads both at the top level. Keep this request-local so a
+            # concurrent author on the same client keeps its sampling policy.
+            kwargs["extra_body"] = {**kwargs.get("extra_body", {}),
+                                    "repetition_penalty": repetition_penalty, "penalty_last_n": penalty_last_n}
         if on_stream and getattr(self, "stream_supported", None) is not False:
             kwargs.update(stream=True, stream_options={"include_usage": True})
         for _ in range(5):
@@ -704,8 +711,10 @@ class ChatClient:
                     kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
                 elif "temperature" in kwargs and _is_temperature_unsupported(error):
                     kwargs.pop("temperature")
-                elif legacy_disable and "extra_body" in kwargs and _is_parameter_unsupported(error, "thinking"):
-                    kwargs.pop("extra_body")
+                elif legacy_disable and "thinking" in kwargs.get("extra_body", {}) and _is_parameter_unsupported(error, "thinking"):
+                    del kwargs["extra_body"]["thinking"]
+                    if not kwargs["extra_body"]:
+                        del kwargs["extra_body"]
                 elif "stream_options" in kwargs and _is_parameter_unsupported(error, "stream_options"):
                     kwargs.pop("stream_options")
                 else:
@@ -791,6 +800,8 @@ class ChatClient:
         reasoning_prefix: str | None = None,
         reasoning_prefix_mode: str = "answer",
         response_schema: dict | None = None,
+        repetition_penalty: float | None = None,
+        penalty_last_n: int | None = None,
     ) -> str:
         """Compatibility entry for the admitted text request application use case."""
         from lib.bootstrap.model_requests import model_request
@@ -798,7 +809,8 @@ class ChatClient:
             temperature=temperature, retries=retries, thinking=thinking, json_mode=json_mode,
             on_stream=on_stream, allow_reasoning_fallback=allow_reasoning_fallback,
             response_details=response_details, reasoning_prefix=reasoning_prefix,
-            reasoning_prefix_mode=reasoning_prefix_mode, response_schema=response_schema)
+            reasoning_prefix_mode=reasoning_prefix_mode, response_schema=response_schema,
+            repetition_penalty=repetition_penalty, penalty_last_n=penalty_last_n)
 
 
 def _is_format_unsupported(err: Exception) -> bool:

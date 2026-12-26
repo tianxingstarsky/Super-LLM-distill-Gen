@@ -183,6 +183,8 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         values[f"workflow-review-repair-mode:{workspace}"] = review_repair["mode"]
         values[f"workflow-review-repair-guided:{workspace}"] = "guided_rounds" in review_repair
         values[f"workflow-review-repair-guided-rounds:{workspace}"] = review_repair.get("guided_rounds", 2)
+        values[f"workflow-review-repair-qwen4-repetition:{workspace}"] = review_repair.get(
+            "qwen4_visual_repetition", True)
         values[f"workflow-review-repair-rounds:{workspace}"] = review_repair["max_rounds"]
         values[f"workflow-review-repair-threshold:{workspace}"] = round(review_repair["score_threshold"] * 100)
     copied_bindings = validate_node_models(recipe.get("node_models"))

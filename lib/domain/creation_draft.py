@@ -93,6 +93,7 @@ ENUM_FIELDS.update({'workflow-document-parse-mode': frozenset({'native', 'model'
                     'workflow-director-tools-mode': frozenset({'auto', 'disabled'})})
 BOOLEAN_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'workflow-trim-enabled',
                   'workflow-review-repair-guided',
+                  'workflow-review-repair-qwen4-repetition',
                   'workflow-agent-trajectory-optimization',
                   'workflow-cot-checklist-enabled',
                   'workflow-sft-checklist-enabled', 'workflow-multiturn-checklist-enabled',
@@ -170,6 +171,7 @@ def validate_creation_draft(values):
                      'workflow-cpt-processing-mode', 'workflow-cpt-review-mode', 'workflow-creation-mode',
                      'workflow-review-repair-mode', 'workflow-review-repair-rounds', 'workflow-review-repair-threshold',
                      'workflow-review-repair-guided', 'workflow-review-repair-guided-rounds',
+                     'workflow-review-repair-qwen4-repetition',
                      'workflow-director-learning-goal', 'workflow-director-user-languages',
                      'workflow-director-reading-probability', 'workflow-director-goal-mix-version',
                      *HUMAN_FIELDS, *NATIVE_CHECKLIST_FIELDS} and len(parts) != 2 and not model_initialized:

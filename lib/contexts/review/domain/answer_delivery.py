@@ -93,7 +93,7 @@ _VISUAL_FINDINGS = ("supported", "reasonable_estimate", "conditional", "wrong_re
                     "unsupported_claim", "inherited_error", "other_error")
 
 
-def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False):
+def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False, turn_from_quote=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
     if visual:
@@ -105,6 +105,8 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=Fal
             "test": check["test"],
             "finding": {"type": "string", "enum": list(_VISUAL_FINDINGS)},
             "ok": check["ok"]}
+        if turn_from_quote:
+            del check["turn"]
     if reasoning:
         check["inference"] = {"type": "string"}
     for name, field in (("quote", "answer"), ("inference", "reasoning")):
@@ -134,6 +136,20 @@ def _located(value, sentences):
     # Some local engines supply several IDs even with a single-choice schema.
     keys = _references(value)
     return len(keys) == len(set(keys)) and all(sentences.get(key, "").strip() for key in keys)
+
+
+def index_delivery_checks(raw, turns):
+    """Resolve each unique answer ID from the submitted draft, never from depends_on."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list):
+        raise ValueError("invalid_delivery_submission")
+    index = {key: turn["turn"] for turn in turns for key, text in turn["answer"].items() if text.strip()}
+    checks = []
+    for check in raw["checks"]:
+        if (not isinstance(check, dict) or "turn" in check or not isinstance(check.get("quote"), str)
+                or check["quote"] not in index):
+            raise ValueError("invalid_delivery_check")
+        checks.append({**check, "turn": index[check["quote"]]})
+    return {**raw, "checks": checks}
 
 
 def _source_excerpt(excerpt, answer, rejected):

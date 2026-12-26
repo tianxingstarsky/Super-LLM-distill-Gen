@@ -98,7 +98,7 @@ def test_readback_binds_numeric_landmarks_to_the_active_image(chart):
 
 def test_image_delivery_tracks_individual_claims_and_cross_turn_errors():
     from lib.contexts.review.domain.answer_delivery import (
-        delivery_feedback, inspect_delivery, visual_recheck_refs,
+        delivery_feedback, index_delivery_checks, inspect_delivery, review_document, visual_recheck_refs,
     )
     draft = {"messages": [{"role": "user", "content": "<image>\n读数？"},
         {"role": "assistant", "content": "蓝色。约三秒。"},
@@ -108,6 +108,12 @@ def test_image_delivery_tracks_individual_claims_and_cross_turn_errors():
     wrong = dict(check, quote="A1.2", ok=False, basis="纵轴约四秒", finding="wrong_reading")
     propagated = dict(wrong, turn=2, quote="A2.1", depends_on=1, finding="inherited_error")
     raw = dict(checks=[propagated, check, wrong], anchor="读数", retain="A1.1", guidance="复核单位")
+    turns = review_document(draft["messages"])
+    wire = dict(raw, checks=[{k: v for k, v in c.items() if k != "turn"} for c in raw["checks"]])
+    assert index_delivery_checks(wire, turns) == raw
+    for bad in (dict(check, turn=2), {"quote": "A1.99"}, {"quote": "A1.1,A2.1"}):
+        with pytest.raises(ValueError, match="invalid_delivery_check"):
+            index_delivery_checks({"checks": [bad]}, turns)
     result = inspect_delivery(raw, draft, visual=True, retain_by_id=True)
     assert not result["passed"] and delivery_feedback(result, draft, retain_by_id=True)["focus"]["turn"] == 1
     corrected = [*draft["messages"]]
@@ -129,6 +135,8 @@ def test_auto_director_links_image_sft_to_real_dpo(tmp_path):
     assert run.recipe["revision_preference"]["version"] == 2
     assert "repair_check" in run.recipe["revision_preference"]["instruction"]
     assert run.recipe["visual_review"]["delivery"]
+    assert run.recipe["visual_review"]["joint_delivery_version"] == 2
+    assert run.recipe["visual_review"]["qwen4_joint_sampling"] == {"repetition_penalty": 1.05, "penalty_last_n": 512}
 
 
 def test_blind_revision_shows_both_derivations_when_first_review_stopped_before_delivery():

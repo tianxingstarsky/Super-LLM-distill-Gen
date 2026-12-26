@@ -25,10 +25,12 @@ def review_repair_snapshot(workspace: str, targets=()) -> dict:
     # retry limit can remain in a copied draft but never applies to manual work.
     return {"mode": mode, "max_rounds": 0,
             **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
+            **({"qwen4_visual_repetition": False} if guided and not _field(workspace, "qwen4-repetition", True) else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
 
-def render_review_repair_settings(workspace: str, package_review: dict, *, save_field, targets=()) -> dict:
+def render_review_repair_settings(workspace: str, package_review: dict, *, save_field, targets=(),
+                                  visual_reviewer="") -> dict:
     language = st.session_state.get("ui_language", "zh")
     en = language == "en"
     native = _default_guidance(workspace, targets)
@@ -64,6 +66,15 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
                                 help="Minimum 4/5. For grade B, only reasoning may score 3/5." if en else "各项至少 4/5。仅 B 级允许推理单项为 3/5。")
             st.caption((f"Up to {count} targeted revisions. Each revised draft is checked again.") if en else
                        f"最多定点重答 {count} 次，每稿重新核对。")
+            if native and "qwen4" in visual_reviewer.lower():
+                penalty = f"workflow-review-repair-qwen4-repetition:{workspace}"
+                st.session_state[penalty] = _field(workspace, "qwen4-repetition", True)
+                st.toggle("Local Qwen4 · repetition penalty" if en else "本地 Qwen4 · 重复惩罚",
+                          key=penalty, on_change=save_field, args=(workspace, penalty),
+                          help=("Strata joint image reviews only. Applies 1.05 over the last 512 tokens. "
+                                "Switch off to use 1.0. Author and preference sampling stay unchanged." if en else
+                                "仅对 Strata 图文联合评审生效。最近 512 个 token 使用 1.05，关闭为 1.0。"
+                                "不影响作者和偏好对比较。"))
             if native and count:
                 st.caption("After the last revision, the reading editor can make one local edit or undo a change. "
                            "The final check is read-only." if en else

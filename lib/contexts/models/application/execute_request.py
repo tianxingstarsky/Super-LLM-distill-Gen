@@ -27,6 +27,8 @@ class ExecuteModelRequest:
         reasoning_prefix: str | None = None,
         reasoning_prefix_mode: str = "answer",
         response_schema: dict | None = None,
+        repetition_penalty: float | None = None,
+        penalty_last_n: int | None = None,
     ) -> str:
         """Admit, execute and settle one text request under bounded retry rules."""
         if response_schema is not None and (not json_mode or reasoning_prefix is not None):
@@ -41,6 +43,10 @@ class ExecuteModelRequest:
             raise ValueError("max_tokens must be a positive integer")
         if type(retries) is not int or not 1 <= retries <= 10:
             raise ValueError("invalid_model_request_attempts")
+        if repetition_penalty is not None or penalty_last_n is not None:
+            if (type(repetition_penalty) not in (int, float) or not 0 < repetition_penalty < float("inf")
+                    or type(penalty_last_n) is not int or penalty_last_n <= 0):
+                raise ValueError("invalid_repetition_sampling")
         request_max_tokens, reservation_usd = port.prepare_request(
             messages, max_tokens, reasoning_prefix=reasoning_prefix, thinking=thinking,
             **({"reasoning_prefix_mode": reasoning_prefix_mode} if reasoning_prefix_mode != "answer" else {}))
@@ -87,6 +93,8 @@ class ExecuteModelRequest:
                 content, prompt_tokens, completion_tokens = port.request(
                     messages, max_tokens=request_max_tokens, temperature=temperature,
                     thinking=thinking, json_mode=json_mode,
+                    **({"repetition_penalty": repetition_penalty, "penalty_last_n": penalty_last_n}
+                       if repetition_penalty is not None else {}),
                     **({"response_schema": response_schema} if response_schema is not None else {}),
                     **({"allow_reasoning_fallback": False} if not allow_reasoning_fallback else {}),
                     **({"response_details": attempt_details}

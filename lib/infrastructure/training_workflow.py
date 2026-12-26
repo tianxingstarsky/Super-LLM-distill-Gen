@@ -824,9 +824,15 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                                            "curve_samples_version": 1,
                                            "read_axes": AXIS_READBACK_V1,
                                            "delivery": DELIVERY_V1, "author": AUTHOR_V2,
+                                           "joint_delivery_version": 2,
                                            "joint_delivery": JOINT_DELIVERY_V1,
                                            "joint_examples": deepcopy(JOINT_PRACTICE_V1) if native_answer_examples else {},
                                            "author_evidence": "landmarks"}
+                if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):
+                    recipe["visual_review"]["qwen4_joint_sampling"] = {
+                        "repetition_penalty": 1.05 if review_repair.get("qwen4_visual_repetition", True) else 1.0,
+                        "penalty_last_n": 512,
+                    }
                 if "dpo" in targets and preference_review_version:
                     recipe["visual_preference_version"] = 1
         if "workflow.document_vision" not in node_prompts.get("ingest", {}):

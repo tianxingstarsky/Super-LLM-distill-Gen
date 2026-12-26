@@ -88,6 +88,31 @@ def test_buffered_endpoint_decodes_only_one_json_object_not_executable_tools():
             decode_stream_object(bad)
 
 
+def test_strata_joint_penalty_stays_on_the_review_request():
+    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+
+    calls = []
+    def handle(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=fixture("chat"))
+
+    client = sdk_client("chat", handle)
+    client.model = "qwen4-local"
+    client.buffered_structured_stream = True
+    client.workflow_sampling = {"temperature": 0.8, "top_p": 0.95}
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}, "answer_check": {}}}
+    try:
+        for penalty in (1.05, 1.0):
+            stream_review_recovery(client, [{"role": "system", "content": "Review."}], schema,
+                qwen4_sampling={"repetition_penalty": penalty, "penalty_last_n": 512}, on_stream=lambda _: None)
+            assert calls[-1]["repetition_penalty"] == penalty and calls[-1]["penalty_last_n"] == 512
+            assert calls[-1]["temperature"] == 0.8 and calls[-1]["top_p"] == 0.95
+        client.chat(MESSAGES, on_stream=lambda _: None)
+        assert "repetition_penalty" not in calls[-1] and "penalty_last_n" not in calls[-1]
+    finally:
+        client.client.close()
+
+
 def test_strata_routes_machine_contracts_without_buffering_neighbouring_native_turns(monkeypatch):
     from lib.contexts.workflows.domain.model_request import NodeModelRequest
     calls, events = [], []

@@ -234,7 +234,7 @@ class CheckpointedModelRequest:
                 if goal.get("conversation") and (lead := getattr(runtime, "production_lead", None)):
                     current = {"role": "user", "content": canonical(data)}
                     prefix.extend(lead.review_dialogue(client, request.role, [*prefix, current]))
-            elif data.get("joint_delivery_version") == 1:
+            elif data.get("joint_delivery_version") in (1, 2):
                 from lib.contexts.review.contracts import joint_examples
                 for question, submission in joint_examples(runtime.recipe, data):
                     prefix.extend([{"role": "user", "content": question},
@@ -675,7 +675,7 @@ class CheckpointedModelRequest:
                 elif (request.response_schema is not None and isinstance(client, ChatClient)
                       and client.buffered_structured_stream and isinstance(request.data, dict)
                       and (runtime.state.get("review_recovery") or first == "review_format_retry"
-                           or request.data.get("joint_delivery_version") == 1)
+                           or request.data.get("joint_delivery_version") in (1, 2))
                       and ((prompt_id == "workflow.review_score"
                             and request.data.get("assessment") in {"guided_review", "answer_delivery"})
                            or (prompt_id == "workflow.preference_design_check"
@@ -684,6 +684,7 @@ class CheckpointedModelRequest:
                     from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
                     value = stream_review_recovery(client, outgoing, request.response_schema,
                         max_tokens=binding.get("max_output_tokens"), **streaming,
+                        qwen4_sampling=(runtime.recipe.get("visual_review") or {}).get("qwen4_joint_sampling"),
                         **({"response_details": response_details} if capture else {}))
                 else:
                     contract = request.structured_contract

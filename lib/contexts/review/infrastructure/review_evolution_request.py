@@ -96,7 +96,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
         return request_reading_decision(runtime, key, role, _reading_wire(payload), practice, investigation)
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
-    joint = not goal and payload.get("joint_delivery_version") == 1
+    joint = not goal and payload.get("joint_delivery_version") in (1, 2)
     tracking = goal and practice.get("issue_tracking") == 1
     reading = tracking and payload.get("reading_review_version") == 2
     linked = reading and payload.get("linked_reading_repair") == 1
@@ -129,7 +129,8 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     if joint:
         from ..domain.answer_delivery import delivery_schema
         schema["properties"]["answer_check"] = delivery_schema(
-            turns=payload["candidate"]["turns"], retain_by_id=True, visual=True)
+            turns=payload["candidate"]["turns"], retain_by_id=True, visual=True,
+            turn_from_quote=payload["joint_delivery_version"] == 2)
         schema["required"].append("answer_check")
     if linked and payload.get("reading_focus") == 1:
         fields = schema["properties"]
@@ -219,7 +220,7 @@ def _review_question(runtime, payload):
         return (runtime.recipe.get("production_lead") or {}).get("review_question")
 
 
-def stream_review_recovery(client, messages, schema, **options):
+def stream_review_recovery(client, messages, schema, *, qwen4_sampling=None, **options):
     """A buffering server can discard the entire review on a schema failure.
 
     On recovery, retain visible tokens, submit the identical schema once and
@@ -237,6 +238,9 @@ def stream_review_recovery(client, messages, schema, **options):
     # Qwen4 on local Strata can fall into verbatim loops on long visual
     # reviews at the generic JSON temperature. Explicit workflow settings win.
     qwen4 = joint and "qwen4" in str(getattr(client, "model", "")).lower()
+    if qwen4 and qwen4_sampling:
+        options.update(repetition_penalty=qwen4_sampling["repetition_penalty"],
+                       penalty_last_n=qwen4_sampling["penalty_last_n"])
     text = client.chat(outgoing, retries=1, temperature=1.0 if qwen4 else 0.2, json_mode=False,
                        allow_reasoning_fallback=False, **options)
     try:
@@ -334,7 +338,7 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
                     votes = flat_guided_scores(original)
                     validate_against = schema
                     kind = "nested_scores" if votes is not original else None
-                    if (payload.get("joint_delivery_version") == 1 and isinstance(votes, dict)
+                    if (payload.get("joint_delivery_version") in (1, 2) and isinstance(votes, dict)
                             and "answer_check" not in votes):
                         # A complete primary assessment can be retained. The
                         # paired reader must still check the missing section.
