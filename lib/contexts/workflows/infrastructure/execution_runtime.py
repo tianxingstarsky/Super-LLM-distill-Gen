@@ -6,6 +6,7 @@ state; target dependencies and stage ordering live in the application layer.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing, nullcontext
 import re
 
 from filelock import FileLock
@@ -275,6 +276,7 @@ class CheckpointedBatchRuntime:
 
     def include_dialogue_revisions(self, sources, dialogues):
         """Keep the verified dialogue for SFT and offer its real corrections to DPO."""
+        from .dialogue_delivery import delivered_openings
         from lib.contexts.review.contracts import requires_guided_review
         from lib.infrastructure.workflow_rows import RowSpool
         runtime = self._runtime
@@ -293,15 +295,27 @@ class CheckpointedBatchRuntime:
         def revised(row):
             return row.get("status") == "eligible" and len((row.get("guided_review") or {}).get("attempts", [])) > 1
 
+        # Freeze the input order of old checkpoints. For new runs, avoid comparing
+        # an obsolete opening against another answer after it has been rejected.
+        check = (runtime.recipe.get("revision_preference") or {}).get("check_opening_review")
         count = 0
-        try:
-            for row in reviewed:
-                runtime.check_cancel()
-                row.pop("_review_target", None)
-                saved.append(row)
-                count += int(revised(row))
-        finally:
-            saved.close()
+        with delivered_openings(runtime.recipe) if check else nullcontext() as ledger:
+            with closing(saved):
+                for row in reviewed:
+                    runtime.check_cancel()
+                    row.pop("_review_target", None)
+                    saved.append(row)
+                    count += int(revised(row))
+                    if ledger:
+                        ledger.observe_review(row)
+            if ledger and ledger.has_disputes:
+                with closing(RowSpool(saved.path.with_name("preference-verified-openings.jsonl"))) as verified:
+                    for opening in sources:
+                        runtime.check_cancel()
+                        ledger.reconcile("sft", opening)
+                        if opening["status"] == "eligible":
+                            verified.append(opening)
+                sources = verified
 
         class LinkedInputs:
             def __len__(self):

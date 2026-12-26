@@ -844,6 +844,7 @@ ZH_EN: dict[str, str] = {
     "问题与可见条件重复": "Duplicate question and visible conditions",
     "同批问答任务重复": "Duplicate QA task in this batch",
     "与历史合格问答重复": "Duplicate of a previously accepted QA",
+    "多轮复核已否决这份首答": "The dialogue review rejected this opening answer",
     "修订后问答规则仍未通过": "QA rules still failed after repair",
     "优选回答未遵循问答规则": "The preferred answer failed the QA rules",
     "推理样本未遵循问答规则": "The reasoning sample failed the QA rules",

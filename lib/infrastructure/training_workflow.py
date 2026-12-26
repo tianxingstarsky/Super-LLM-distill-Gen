@@ -890,6 +890,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             if "dpo" in targets and guided_quality and preference_design.get("reuse_reviewed_failures"):
                 from lib.prompts.visual_dialogue import PAIR_V1, PAIR_V2
                 recipe["revision_preference"] = {"version": 2, "instruction": PAIR_V2, "legacy_instruction": PAIR_V1}
+                if adaptive_sft and "multiturn" in targets:
+                    recipe["revision_preference"]["check_opening_review"] = True
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1
             if (preference_design.get("reuse_reviewed_failures") or guided_quality) and native_sft_review_evolution_version:
@@ -2347,6 +2349,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                 try:
                     for index, row in enumerate(candidates[target]):
                         self.check_cancel()
+                        if openings and target == "multiturn":
+                            openings.observe_review(row)
                         if row["status"] == "eligible":
                             payload = preferred_training_record(target, row, preferences, sft_output_style=node_style)
                             if target in review_plans:
@@ -2395,8 +2399,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                        and not (message.get("tool_calls") or message.get("toolCalls"))
                                        and not reasoning_text(message) for message in payload.get("messages", [])):
                                     row.update(status="quarantined", reason="training_reasoning_required")
-                            if openings and target == "sft" and row["status"] == "eligible":
-                                openings.mark_continued(row)
+                            if openings and row["status"] == "eligible":
+                                openings.reconcile(target, row)
                             if row["status"] == "eligible":
                                 duplicate = self.final_qa_duplicate(row, target, qa_history)
                                 if duplicate:

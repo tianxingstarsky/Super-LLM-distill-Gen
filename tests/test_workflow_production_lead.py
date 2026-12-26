@@ -639,6 +639,35 @@ def test_adaptive_sft_delivers_each_opening_once(tmp_path, limit, stop_after):
         assert first["status"] == "eligible"
 
 
+def test_rejected_opening_does_not_escape_as_sft_or_chosen():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.infrastructure.dialogue_delivery import delivered_openings
+
+    prompt = [{"role": "user", "content": "How far apart?"}]
+    original = {"role": "assistant", "content": "Several points", "reasoning_content": "32.4 - 31.3"}
+    first = [*prompt, original]
+    decision = dict(status="observed", verdict={"keep": False}, focus=dict(turn=2, defect="Several points"))
+    attempt = dict(payload={"messages": [*first, {"role": "user", "content": "Are you sure?"}]},
+                   observation=decision)
+    row = dict(source_id="plot", id="opening", status="eligible", messages=first)
+    multi = dict(source_id="plot", id="dialogue", guided_review={"attempts": [attempt]},
+                 sft_followup=dict(opening_id="opening", opening_sha256=dialogue_digest(first)))
+    with delivered_openings(dict(adaptive_sft_version=1, targets=["sft", "multiturn", "dpo"])) as ledger:
+        ledger.observe_review(multi)
+        ledger.reconcile("sft", row)
+        assert row["status"] == "eligible"
+        decision["focus"]["turn"] = 1
+        ledger.observe_review(multi)
+        corrected = dict(row, messages=[*prompt, dict(original, content="1.1 points")])
+        pair = dict(row, prompt=prompt, chosen=[dict(original, control_text_node="sft")],
+                    preference_negative_source={"origin": "guided_revision"})
+        ledger.reconcile("sft", row)
+        ledger.reconcile("dpo", pair)
+        ledger.reconcile("sft", corrected)
+        assert row["reason"] == pair["reason"] == "opening_rejected_in_dialogue"
+        assert corrected["status"] == "eligible"
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_multiturn_discussion_waits_for_the_lead_and_keeps_old_recipes_frozen(tmp_path, monkeypatch, legacy):
     if legacy:
