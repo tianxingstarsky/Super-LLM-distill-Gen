@@ -21,7 +21,9 @@ def _default_guidance(workspace, targets):
 def review_repair_snapshot(workspace: str, targets=()) -> dict:
     mode = _field(workspace, "mode", "auto")
     guided = mode == "auto" and _field(workspace, "guided", _default_guidance(workspace, targets))
-    return {"mode": mode, "max_rounds": 0 if mode == "auto" else int(_field(workspace, "rounds", 0)),
+    # New drafts use guided_rounds for model revisions. The old automatic
+    # retry limit can remain in a copied draft but never applies to manual work.
+    return {"mode": mode, "max_rounds": 0,
             **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
@@ -30,7 +32,7 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
     language = st.session_state.get("ui_language", "zh")
     en = language == "en"
     native = _default_guidance(workspace, targets)
-    for name, default in (("mode", "auto"), ("rounds", 2), ("threshold", 80), ("guided", native), ("guided-rounds", 2)):
+    for name, default in (("mode", "auto"), ("threshold", 80), ("guided", native), ("guided-rounds", 2)):
         key = f"workflow-review-repair-{name}:{workspace}"
         # A field that was hidden on the last run can have a saved value but
         # no mounted widget. Send that value when the editor becomes visible.
@@ -71,17 +73,9 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
                    "The same review can also supply reusable experience. Other formats retain advisory delivery."
                    if language == "en" else "只评审一次。原生 SFT 首稿通过就交付；有实质问题才优化一次，第二稿不复审。通用经验由同次评审给出，其余格式保留建议评审后输出。")
         return review_repair_snapshot(workspace)
-    threshold, rounds = st.columns(2, gap="small")
     threshold_key = f"workflow-review-repair-threshold:{workspace}"
-    rounds_key = f"workflow-review-repair-rounds:{workspace}"
-    with threshold:
-        st.number_input("通过分数", min_value=0, max_value=100, step=5, key=threshold_key,
-            on_change=save_field, args=(workspace, threshold_key))
-    with rounds:
-        st.number_input("自动修正次数上限", min_value=0, max_value=5, step=1,
-            key=rounds_key, disabled=mode == "human",
-            on_change=save_field, args=(workspace, rounds_key),
-            help="低于通过分数时，修正答案后重新评分。达到上限仍未通过的样本保留在待处理结果中。0 表示只评分。")
-    st.caption("Score and edit here. Submission saves a separate version without a model rewrite."
-               if en else "在本节点查看、评分并编辑内容。提交后保留独立版本，不调用模型改写。")
+    st.number_input("Passing score (%)" if en else "通过分数（%）", min_value=0, max_value=100,
+                    step=5, key=threshold_key, on_change=save_field, args=(workspace, threshold_key))
+    st.caption("You score and edit the drafts. Submission saves a separate version without a model rewrite."
+               if en else "生成后由你评分并修改，提交后保留独立版本，不调用模型改写。")
     return review_repair_snapshot(workspace)

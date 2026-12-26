@@ -1,5 +1,6 @@
 """Delivery quantity controls, independent of execution queue size."""
 import math
+from contextlib import nullcontext
 
 import streamlit as st
 
@@ -67,7 +68,8 @@ def render_refill_limits(workspace, defaults, save):
     return saved
 
 
-def render_delivery_goal(workspace, targets, source_mode, labels, number_input, save):
+def render_delivery_goal(workspace, targets, source_mode, labels, number_input, save, *,
+                         count_slot=None, notice_slot=None):
     draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
     for field, default in (("goals", {}), ("policy", "quality_first")):
         key = f"workflow-production-{field}:{workspace}"
@@ -87,20 +89,29 @@ def render_delivery_goal(workspace, targets, source_mode, labels, number_input, 
     if st.session_state.get(count_key, draft.get(count_key, 0)) > limit:
         st.session_state[count_key] = limit
         save(workspace, count_key)
-    count = (number_input("样本量上限", 1, limit, 1000,
-                          step=100, key=count_key,
-                          help="最多生成到这个数量，不要求产满。模型评估没有新的有效内容时提前结束。偏好按对计数；原文与轨迹按实际来源处理。")
-             if synthetic else st.session_state.get(count_key, draft.get(count_key, 1000)))
+    with count_slot if count_slot is not None else nullcontext():
+        count = (number_input("样本量上限", 1, limit, 1000,
+                              step=100, key=count_key,
+                              help="最多生成到这个数量，不要求产满。模型评估没有新的有效内容时提前结束。偏好按对计数；原文与轨迹按实际来源处理。")
+                 if synthetic else st.session_state.get(count_key, draft.get(count_key, 1000)))
     overrides = st.session_state.get(f"workflow-production-goals:{workspace}", {})
     goals = {target: int(overrides.get(target, count)) for target in synthetic}
     active_overrides = {target: goals[target] for target in synthetic if target in overrides}
     if active_overrides:
         language = st.session_state.get("ui_language", "zh")
-        st.info("已启用单独上限，实际按下方各类数量执行。")
-        st.caption(" · ".join(f"{translate_label(labels[target], language)} {value:,}"
-                              for target, value in active_overrides.items()))
-        st.button("统一使用上方数量", key=f"production-goals-reset:{workspace}",
-                  on_click=_reset_goals, args=(workspace, save), width="stretch")
+        with notice_slot if notice_slot is not None else nullcontext():
+            details = " · ".join(f"{translate_label(labels[target], language)} {value:,}"
+                                 for target, value in active_overrides.items())
+            if notice_slot is not None:
+                hint, reset = st.columns([4, 1], vertical_alignment="center")
+                prefix = "Per-format limits" if language == "en" else "单独上限生效"
+                hint.caption(f"{prefix} · {details}")
+            else:
+                st.info("已启用单独上限，实际按下方各类数量执行。")
+                st.caption(details)
+                reset = st
+            reset.button("统一使用上方数量", key=f"production-goals-reset:{workspace}",
+                         on_click=_reset_goals, args=(workspace, save), width="stretch")
     if len(synthetic) > 1 or any(target in overrides for target in synthetic):
         with st.expander("分别设置各类上限", expanded=bool(active_overrides)):
             language = st.session_state.get("ui_language", "zh")

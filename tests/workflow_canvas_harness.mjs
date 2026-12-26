@@ -208,6 +208,10 @@ if(process.argv.includes('--check-specs')){
    assert.ok(node.y>=0&&node.y+78<=spec.height,`${node.id} outside world`);
   }
   const routeButtons=[...d.querySelectorAll('.qa-route')];
+  if(spec.edges.some(([from,to])=>from==="sft"&&to==="review")&&spec.nodes.some(n=>n.id==="preference")){
+   const direct=d.querySelector('path.edge[data-from="sft"][data-to="review"]');
+   assert.match(direct.getAttribute('d'),/ L /,'SFT can reach review without crossing the preference card');
+  }
   assert.equal(routeButtons.length,spec.qa_routes?.nodes?.length||0,'only configured QA routes appear');
   for(const [index,button] of routeButtons.entries()){
    const route=spec.qa_routes.nodes[index];
@@ -277,7 +281,7 @@ const initialFocus=outerDocument.createElement('input');outerDocument.body.appen
 bridgeRender('ingest',{inspector:{key:'workbench-node-panel',open:false}});await flushBridge();
 assert.equal(outerDocument.activeElement,initialFocus,'the initial closed inspector never steals page focus');
 bridgeRender('ingest');
-assert.equal(innerView.clientHeight,420,'expanded setup reserves a useful canvas area even for a single-row graph');
+assert.equal(innerView.clientHeight,190,'a single-row graph fits without reserving space for the floating inspector');
 let nativePanel=addPanel();await flushBridge();
 assert.equal(nativePanel.dataset.workflowInspector,'floating','late native panels are attached by the observer');
 assert.equal(nativePanel.parentElement.id,'inspector-host','the bridge never reparents native Streamlit controls');

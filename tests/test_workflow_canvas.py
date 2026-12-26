@@ -29,6 +29,28 @@ def test_same_question_reanswer_graph_shows_sft_without_replanning():
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_adaptive_sft_and_revision_pairing_match_the_chosen_review_mode():
+    from lib.presentation.streamlit.workflow_canvas import canvas_spec
+    options = dict(recipe_version=42, qa_director={"enabled": True, "learning_goal": "document_reading"},
+                   review_advisory_policy_version=1, review_repair={"mode": "auto", "guided_rounds": 2},
+                   preference_design={"reuse_reviewed_failures": True, "reviewed_only": True})
+    view = canvas_spec(["sft", "dpo"], {}, "sft", {}, {}, adaptive_turns=4, **options)
+    nodes = {node["id"]: node for node in view["nodes"]}
+    assert nodes["sft"]["label"] == "SFT · 1～4 轮" and "multiturn" not in nodes
+    assert ["sft", "review"] in view["bypass_edges"]
+    assert ["sft", "preference"] not in view["bypass_edges"]
+    assert "资料问答" in nodes["director"]["label"] and "qa_routes" not in view
+    assert "仅真实返修" in nodes["preference"]["label"] and "原图" in nodes["preference"]["description"]
+    assert "保留 SFT 原评级" in view["labels"]["lineage"]
+    archived = canvas_spec(["dpo"], {"review": {"status": "skipped"}}, "review", {}, {},
+                           live=True, language="en", revision_preference_version=0, **options)
+    nodes = {node["id"]: node for node in archived["nodes"]}
+    assert "Real edits" not in nodes["preference"]["label"]
+    assert nodes["review"]["label"] == "Preference review"
+    assert nodes["review"]["subtitle"].startswith("Skipped")
+    assert "revisions" not in archived["labels"]["lineage"]
+
+
 def test_new_advisory_canvas_has_one_review_and_no_repair_loop():
     from lib.presentation.streamlit.workflow_canvas import canvas_spec
     from lib.domain.workflow_graph import execution_graph
@@ -81,7 +103,8 @@ def test_canvas_node_navigation_and_dependency_highlight():
                              ["sft", "dpo", "cot"], list(TARGETS))]
     specs.extend(_spec(targets, reasoning_trim=trim, package_review={"enabled": True, "node": "jev"})
                  for trim in (False, True) for targets in (["cpt"], ["sft", "cot"], list(TARGETS)))
-    for language, probability, targets in (("zh", .2, ["sft"]), ("en", 0, ["sft", "multiturn"]),
+    for language, probability, targets in (("zh", .2, ["sft"]), ("zh", .2, ["sft", "dpo"]),
+                                           ("en", 0, ["sft", "multiturn"]),
                                            ("zh", 1, ["multiturn"])):
         from lib.presentation.streamlit.workflow_canvas import canvas_spec
         director = {"enabled": True, "learning_goal": "mixed", "learning_goal_mix": {

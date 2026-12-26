@@ -93,7 +93,12 @@ def integrate_cot_draft(workspace, target_key, save_field):
     targets = list(st.session_state.get(target_key, []))
     if "sft" not in targets and "multiturn" not in targets:
         targets.append("sft")
+    # The adaptive SFT editor represents both stages when follow-ups are enabled.
     destinations = [node for node in ("sft", "multiturn") if node in targets]
+    if ("sft" in targets and "multiturn" not in destinations
+            and st.session_state.get(f"workflow-source-mode:{workspace}") != "Agent 上下文"
+            and st.session_state.get(f"workflow-turns:{workspace}", 3) > 1):
+        destinations.append("multiturn")
     for node in destinations:
         native_prompt = _field(workspace, f"workflow-node-prompt:{workspace}:cot:workflow.cot_native_joint", None)
         if native_prompt is not None:
@@ -415,13 +420,9 @@ def render_trim_toggle(workspace: str, targets, *, save_field) -> dict:
     eligible = bool(set(targets).intersection({"sft", "cot"}))
     key = f"workflow-trim-enabled:{workspace}"
     _restore_field(workspace, key, False)
-    enabled = st.toggle("加入推理链修剪", key=key, disabled=not eligible,
-                        on_change=save_field, args=(workspace, key),
-                        help="在打包前增加独立节点，只处理 SFT / CoT 推理内容，保留最终答案。")
-    if eligible and enabled:
-        st.caption("已加入修剪节点：清理提示词暴露、包装与重复表述，保留必要知识和答案。")
-    elif not eligible:
-        st.caption("选择 SFT 或 CoT 目标后，可加入推理链修剪。")
+    st.toggle("加入推理链修剪", key=key, disabled=not eligible,
+              on_change=save_field, args=(workspace, key),
+              help="在打包前增加独立节点，只处理 SFT / CoT 推理内容，保留最终答案。")
     return trim_snapshot(workspace, eligible=eligible)
 
 

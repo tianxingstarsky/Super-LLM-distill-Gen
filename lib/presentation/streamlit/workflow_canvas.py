@@ -10,7 +10,9 @@ import streamlit.components.v1 as components
 from lib.domain.workflow_graph import BASE_STAGES, DERIVED_STAGES, execution_graph, sft_uses_cot_output
 from lib.domain.workflow_scale import node_roles
 from lib.presentation.streamlit.i18n import translate_label
-from lib.presentation.streamlit.workflow_preference_details import preference_stage_label, preference_route
+from lib.presentation.streamlit.workflow_preference_details import (
+    preference_stage_label, preference_route, selected_preferences,
+)
 from lib.contexts.workflows.contracts import native_generation_enabled
 
 _CANVAS_ASSET = Path(__file__).with_name("workflow_canvas_frontend") / "index.html"
@@ -231,6 +233,14 @@ def extend_feedback_branch(spec, projection):
 def _with_qa_mix_routes(spec, qa_director):
     """Project configured per-sample choices without inventing execution stages."""
     settings = qa_director if isinstance(qa_director, dict) else {}
+    english = spec.get("language") == "en"
+    goal = settings.get("learning_goal")
+    if goal in {"knowledge_application", "document_reading"}:
+        for node in spec["nodes"]:
+            if node["id"] == "director":
+                node["label"] = (("Knowledge QA" if english else "知识问答") if goal == "knowledge_application"
+                                 else ("Document QA" if english else "资料问答")) + (" · Director" if english else " · 指导员")
+        return spec
     mixture = settings.get("learning_goal_mix") or {}
     probability = mixture.get("document_reading_probability") if isinstance(mixture, dict) else None
     if (settings.get("learning_goal") != "mixed" or not isinstance(mixture, dict)
@@ -245,7 +255,10 @@ def _with_qa_mix_routes(spec, qa_director):
     result = deepcopy(spec)
     by_id = {node["id"]: node for node in result["nodes"]}
     director = by_id["director"]
-    shift_y = max(0, 74 - director["y"])
+    # Leave the branch title below any connector skipping the director.
+    crossing = any(by_id[start]["x"] < director["x"] < by_id[end]["x"]
+                   for start, end in spec["bypass_edges"])
+    shift_y = max(0, (98 if crossing else 74) - director["y"])
     for node in result["nodes"]:
         if node["x"] > director["x"]:
             node["x"] += 270
@@ -267,7 +280,6 @@ def _with_qa_mix_routes(spec, qa_director):
             result[name] += shift_y
     if "viewport_height" in result:
         result["viewport_height"] = min(600, result["viewport_height"] + shift_y * 2)
-    english = result.get("language") == "en"
     routes = []
     for index, (key, chance, label, hint, description) in enumerate((
         ("knowledge", 1 - probability, "Knowledge QA" if english else "知识问答",
@@ -294,12 +306,48 @@ def _with_qa_mix_routes(spec, qa_director):
         "title": "QA routing · shared generation" if english else "问答分支 · 共用生成节点",
         "configure": (("View director output" if english else "查看指导员输出") if result.get("live") else
                       "Configure the dialogue director" if english else "点击配置对话指导员"),
-        "explanation": "Approximate sampling, not a quota; these choices add no model calls."
-            if english else "按大致概率穿插，不强凑比例；分支选择不增加模型调用。"}
+        "explanation": "Text uses approximate sampling. Images use document QA. Missing passages fall back to knowledge QA."
+            if english else "文字按概率分配，原图走资料问答，缺少阅读材料时转知识问答。"}
     result["labels"]["overview"] = (f"{len(result['nodes'])} stages · 2 QA routes" if english else
                                      f"{len(result['nodes'])} 个执行阶段 · 2 种问答路径")
     result["labels"]["lineage"] += " " + result["qa_routes"]["explanation"]
     return result
+
+
+def _show_preference_route(spec, targets, design, revision_version):
+    """Describe pairing separately from draft review, without adding a second review node."""
+    by_id = {node["id"]: node for node in spec["nodes"]}
+    if "preference" not in by_id or not design:
+        return
+    en = spec["language"] == "en"
+    guided = "guided_rounds" in spec["review_repair"]
+    # Drafts show the options about to be frozen. Live runs use their saved policy.
+    revisions = "dpo" in targets and (bool(revision_version) if spec["live"] else
+                                     guided and design.get("reuse_reviewed_failures"))
+    only_real = design.get("reviewed_only")
+    pair = by_id["preference"]
+    comparison = ("Compare each pair once and admit confirmed preferences only."
+                  if en else "偏好对盲评一次，确认改进后入库。")
+    if revisions:
+        if selected_preferences(targets) == ("dpo",):
+            pair["label"] = (("DPO · Real edits only" if en else "DPO · 仅真实返修") if only_real
+                             else ("DPO · Prefer edits" if en else "DPO · 优先真实返修"))
+        pair["description"] = ("Pair drafts with the same history and images. Check the fix and any regressions."
+                               if en else "先核对 SFT 原稿，按同一对话上文和原图配对返修前后的回答，核查问题是否解决、有无退步。")
+        pair["description"] += ((" Skip unmatched drafts." if en else "无真实失败稿时跳过。") if only_real
+                                else (" Only single-turn text may use synthetic alternatives."
+                                      if en else "只有单轮文本可以补生成对照回答。"))
+    else:
+        pair["description"] = comparison
+    if set(targets) <= set(selected_preferences(targets)) | {"cpt"}:
+        review = by_id["review"]
+        review["label"] = "Preference review" if en else "偏好盲评"
+        review["description"] = comparison
+        spec["labels"]["lineage"] = comparison
+    else:
+        spec["labels"]["lineage"] += " " + comparison
+    if revisions and "sft" in targets:
+        spec["labels"]["lineage"] += (" Unpaired drafts keep their SFT grade." if en else "未配对保留 SFT 原评级。")
 
 
 def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, language="zh", live=False,
@@ -308,7 +356,8 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                 review_repair=None, repair_only=False, source_cleaning=False,
                 arithmetic_seed_protocol_version=0, cpt_review_policy_version=0, native_generation_version=None,
                 review_advisory_policy_version=None, sft_reanswer_version=0,
-                native_sft_review_evolution_version=None, agent_trajectory_optimization=False):
+                native_sft_review_evolution_version=None, agent_trajectory_optimization=False,
+                adaptive_turns=None, preference_design=None, revision_preference_version=0):
     native_recipe = _native_recipe(node_generation, recipe_version, native_generation_version)
     nodes, edges = execution_graph(targets, reasoning_trim=reasoning_trim, qa_director=qa_director,
                                   package_review=package_review, recipe_version=recipe_version,
@@ -360,6 +409,8 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
         # visible, rather than placing arithmetic behind the cleaning chain.
         positions["gsm8k"] = (24, height - margin + 22)
         height += 100
+    english = language == "en"
+    advisory = review_advisory_policy_version == 1 and (review_repair or {}).get("mode") == "auto"
     data = []
     for key in nodes:
         metrics = stages.get(key, {})
@@ -374,11 +425,16 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                          if role in roles}
         role = node_bindings.get("generation") or node_bindings.get("jev") or node_bindings.get("vision")
         status_label = {"completed": "完成", "running": "执行中", "failed": "失败", "cancelled": "已停止",
-                        "pending": "等待", "queued": "待启动"}.get(status, "等待")
+                        "pending": "等待", "queued": "待启动", "skipped": "Skipped" if english else "已跳过",
+                        "waiting_human": "Awaiting review" if english else "待人工评审",
+                        "needs_attention": "Needs attention" if english else "待处理"}.get(status, "等待")
         missing_roles = metrics.get("missing_roles", [role for role in roles if role not in node_bindings])
         role_names = ({"generation": "Generation model", "jev": "Review model", "vision": "Image-reading model", "question": "Context-free question model"}
                       if language == "en" else {"generation": "生成模型", "jev": "核对模型", "vision": "图片识别模型", "question": "无线索提问模型"})
-        if key == "review":
+        if key == "review" and advisory:
+            role_names.update(generation="Review model" if english else "评审模型",
+                              jev="Scoring model" if english else "评分模型")
+        elif key == "review":
             role_names.update(generation=("Repair model" if language == "en" else "修正模型") if "jev" in roles
                               else ("Scoring and repair model" if language == "en" else "评分与修正模型"),
                               jev="Scoring model" if language == "en" else "评分模型")
@@ -408,7 +464,12 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                                     ("Score + repair" if language == "en" else "评分 + 修正")) if role_key == "generation" else (
                                         "Score" if language == "en" else "评分")
                     title = review_title if key == "review" else en if language == "en" else zh
-                    if key == "cpt" and shared_cleaning and role_key == "generation":
+                    if key == "review" and advisory and role_key == "generation":
+                        title = "Review" if english else "评审"
+                    elif (key == "sft" and adaptive_turns and role_key == "generation"
+                          and native_generation_enabled(native_recipe, key)):
+                        title = "Native CoT" if english else "原生 CoT"
+                    elif key == "cpt" and shared_cleaning and role_key == "generation":
                         title = "Clean" if language == "en" else "清洗"
                     elif key == "director" and role_key == "generation":
                         title = "Director" if language == "en" else "指导员"
@@ -436,13 +497,22 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                          ("cot" in targets and native_generation_enabled(native_recipe, "sft")) or
                          sft_uses_cot_output(targets, recipe_version,
                              native_generation_version=native_recipe["native_generation_version"], node_generation=node_generation))})
-    english = language == "en"
+    if adaptive_turns and "sft" in targets:
+        dialogue = next((node for node in data if node["id"] == "sft"), None)
+        if dialogue:
+            turns = (("Single turn" if english else "单轮") if adaptive_turns == 1 else
+                     f"1–{adaptive_turns} turns" if english else f"1～{adaptive_turns} 轮")
+            dialogue["label"] = f"SFT · {turns}"
+            if adaptive_turns > 1:
+                dialogue["description"] += (" Follow-ups use the same settings and can end early."
+                                            if english else "追问沿用本节点设置，需求满足即可结束。")
+    # Route every connection that skips a column around its nodes. In
+    # particular, SFT can reach review without waiting for a DPO match.
+    columns = {x for x, _ in positions.values()}
     result = {"nodes": data, "edges": edges, "selected": selected, "width": width, "height": height,
             "live": live, "language": language, "review_repair": dict(review_repair or {}),
             "bypass_edges": [[a, b] for a, b in edges if
-                shared_cleaning and (a == "ingest" and b != "cpt" or a == "cpt" and b in {"review", "jev", "package"})
-                or independent_arithmetic and a == "gsm8k"
-                or cpt_export_bypass and a == "cpt" and b == "package"],
+                any(positions[a][0] < x < positions[b][0] for x in columns)],
             "labels": {"node_picker": "Go to node" if english else "定位节点",
                                        "fit": "Fit" if english else "适应画布", "zoom_in": "Zoom in" if english else "放大",
                                        "zoom_out": "Zoom out" if english else "缩小",
@@ -470,7 +540,7 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
             result["labels"]["lineage"] = ("Edit recorded CoT → program consistency checks → package. No independent review call."
                 if english else "轨迹 CoT 编辑 → 程序一致性核对 → 打包；不增加独立评审调用。")
             return result
-        if review_advisory_policy_version == 1 and (review_repair or {}).get("mode") == "auto":
+        if advisory:
             if "guided_rounds" in review_repair:
                 limit = review_repair["guided_rounds"]
                 for node in result["nodes"]:
@@ -480,14 +550,13 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                             if english else f"核查推理与答案。原生回答最多引导 {limit} 次，每稿单独复核。")
                 result["labels"]["lineage"] = ("Review → revise if needed → recheck. Only approved drafts are exported."
                     if english else "评审 → 按需定点重答 → 全文复核。只导出通过的版本。")
+                _show_preference_route(result, targets, preference_design, revision_preference_version)
                 return _with_qa_mix_routes(result, qa_director)
             for node in result["nodes"]:
                 if node["id"] == "review":
                     node["label"] = "Advisory review" if language == "en" else "一次建议评审"
                     node["description"] = ("One review; preserve findings and export." if language == "en"
                                            else "仅评审一次，保留意见后输出；反馈进入经验库。")
-                    node["models"] = [text.replace("评分 + 修正", "评审").replace("Score + repair", "Review")
-                                      for text in node.get("models", [])]
             result["labels"]["lineage"] = ("Generate → one review → export. Feedback feeds experience learning."
                 if language == "en" else "生成 → 一次建议评审 → 输出；反馈用于经验学习，不自动回流。")
             if sft_reanswer_version == 1:
@@ -502,6 +571,7 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
                             if english else "保留合格首稿，实质问题由原模型修正一次。评审提炼的经验先存为候选。")
                 result["labels"]["lineage"] = ("Plan → answer → one review. A revision is exported as unreviewed."
                     if english else "指导 → 首答 → 一次评审。按需返稿，第二稿未经复审。")
+            _show_preference_route(result, targets, preference_design, revision_preference_version)
             return _with_qa_mix_routes(result, qa_director)
         if feedback_branch is None:
             phase = {"completed": "approved", "running": "reviewing", "failed": "needs_revision",

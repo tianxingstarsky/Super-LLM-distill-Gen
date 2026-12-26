@@ -110,8 +110,10 @@ def test_trim_node_is_optional_and_custom_template_survives_switching():
     assert ui.text_area(key="workflow-trim-prompt:fixture").value == prompt
     assert ui.text_area(key="workflow-trim-instruction:fixture").value == "Keep citations."
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["cpt"]).run()
-    assert ui.toggle(key=toggle).disabled
+    assert all(item.key != toggle for item in ui.toggle)
     assert not any(row.key == "fixture-node:trim" for row in ui.button)
+    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["sft"]).run()
+    assert ui.toggle(key=toggle).value is True
     assert not ui.exception
 
 

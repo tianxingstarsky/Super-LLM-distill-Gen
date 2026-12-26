@@ -20,9 +20,9 @@ _GUIDES: dict[str, tuple[tuple[tuple[str, str], ...], tuple[str, str] | None]] =
         ("开始生成", "自动工作流"),
     ),
     "自动工作流": (
-        (("确定来源和目标", "选择来源类型与训练目标；文档或对话记录可在下方上传。"),
+        (("选择数据源与任务", "添加资料，新建任务或选已有任务追加批次，再选择工作流和入库格式。"),
          ("配置节点模型", "点击工作流中的模型节点，在小窗中为本次任务选择模型。"),
-         ("开始运行", "填写需求或来源与规模后，直接点击“开始自动生成”。")),
+         ("开始运行", "核对实际数量上限与评审方式，点击「开始自动生成」。平台格式可在输出打包时转换。")),
         None,
     ),
     "人工制作数据": (
@@ -100,7 +100,7 @@ def _target_candidates(route: str, step: int) -> tuple[str, ...]:
                 ("manual-datasets-editor", "manual-datasets-preview", "manual-datasets-picker"),
                 ("manual-datasets-saved", "manual-datasets-editor", "manual-datasets-picker"))[step]
     if route == "自动工作流":
-        return (("workbench-targets",), ("workbench-node-panel", "workbench-canvas-panel", "workbench-targets"),
+        return (("workbench-source-panel", "workbench-targets"), ("workbench-node-panel", "workbench-canvas-panel", "workbench-targets"),
                 ("workbench-submit",))[step]
     if route == "数据管理":
         if step == 0:

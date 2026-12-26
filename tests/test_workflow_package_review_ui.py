@@ -51,7 +51,9 @@ def test_review_roles_prompts_and_policy_survive_node_and_mode_changes():
     ui.selectbox(key='workflow-node-prompt-selection:fixture:review').set_value('workflow.review_repair').run()
     assert ui.text_area(key=repair).value == 'Correct only the flagged facts.'
     ui.segmented_control(key='workflow-review-repair-mode:fixture').set_value('human').run()
-    assert ui.number_input(key='workflow-review-repair-rounds:fixture').disabled
+    assert not any(field.key == 'workflow-review-repair-rounds:fixture' for field in ui.number_input)
+    assert ui.session_state['workflow-node-scope:fixture']['review_repair'] == {
+        'mode': 'human', 'max_rounds': 0, 'score_threshold': .85}
     assert not any(w.key.startswith('node-model:fixture:review:') for w in ui.selectbox)
     ui.segmented_control(key='workflow-review-repair-mode:fixture').set_value('auto').run()
     assert ui.number_input(key='workflow-review-repair-threshold:fixture').value == 85
@@ -65,6 +67,29 @@ def test_review_roles_prompts_and_policy_survive_node_and_mode_changes():
     assert ui.selectbox(key='node-model:fixture:review:generation:backend')
     ui.toggle(key=enabled).set_value(True).run()
     assert ui.text_area(key=score).value == 'Custom scoring instructions.'
+    assert not ui.exception
+
+
+def test_reviewed_only_hides_synthesis_and_can_be_cleared_after_switching_to_manual():
+    ui = AppTest.from_string(SCRIPT).run()
+    ui.pills(key='workflow-targets:fixture:自动推荐').set_value(['sft', 'dpo']).run()
+    ui.button(key='fixture-node:preference').click().run()
+    mode = 'workflow-preference-mode:fixture'
+    limit = 'workflow-preference-negative-chars:fixture'
+    only = 'workflow-preference-reviewed-only:fixture'
+    ui.radio(key=mode).set_value('opposite_short').run()
+    ui.number_input(key=limit).set_value(125).run()
+    ui.checkbox(key=only).set_value(True).run()
+    assert not any(field.key == mode for field in ui.radio)
+    assert not any(field.key in {limit, 'workflow-preference-negative-ratio:fixture'} for field in ui.number_input)
+    ui.button(key='fixture-node:review').click().run()
+    ui.segmented_control(key='workflow-review-repair-mode:fixture').set_value('human').run()
+    ui.button(key='fixture-node:preference').click().run()
+    assert ui.checkbox(key=only).value and not ui.checkbox(key=only).disabled
+    ui.checkbox(key=only).set_value(False).run()
+    assert ui.checkbox(key=only).disabled
+    assert ui.radio(key=mode).value == 'opposite_short'
+    assert ui.number_input(key=limit).value == 125
     assert not ui.exception
 
 

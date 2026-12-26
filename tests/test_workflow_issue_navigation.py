@@ -208,6 +208,7 @@ def test_isolated_agent_environment_warning_opens_the_agent_verification_setting
         "    def check_agent_sandbox(self): raise AssertionError('No environment checks in navigation tests')",
     )
     ui = AppTest.from_string(code).run()
+    ui.segmented_control(key="workflow-source-mode:fixture").set_value("Agent 上下文").run()
     ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["agent", "sft"]).run()
     ui.button(key="fixture-node:agent").click().run()
     ui.radio(key="workflow-agent-processing-choice:fixture").set_value("replay").run()

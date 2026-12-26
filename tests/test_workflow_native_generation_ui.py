@@ -16,8 +16,14 @@ def mock_llm_server():
 
 @pytest.mark.parametrize("node", ["sft", "multiturn"])
 def test_native_mode_style_and_guidance_survive_node_switches_and_disk_restore(tmp_path, node):
-    ui = AppTest.from_string(SCRIPT).run()
-    ui.pills(key="workflow-targets:fixture:自动推荐").set_value([node]).run()
+    ui = AppTest.from_string(SCRIPT)
+    ui.session_state["workflow-form-draft:fixture"] = {"workflow-targets:fixture:自动推荐": [node]}
+    ui.run()
+    if node == "multiturn":
+        assert ui.pills(key="workflow-targets:fixture:自动推荐").value == ["sft"]
+        assert ui.number_input(key="workflow-turns:fixture").value > 1
+        assert not any(button.key == "fixture-node:multiturn" for button in ui.button)
+        node = "sft"  # Follow-up configuration now shares the answering node.
     ui.button(key=f"fixture-node:{node}").click().run()
     mode_key = f"workflow-generation-answer-mode:fixture:{node}"
     assert ui.radio(key=mode_key).value == "native_joint"

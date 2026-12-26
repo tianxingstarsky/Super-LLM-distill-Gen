@@ -51,7 +51,7 @@ def test_training_targets_are_visible_multi_select_choices():
     assert not ui.exception
     picker = ui.pills(key='workflow-targets:fixture:自动推荐')
     # New work uses CoT inside the answering node; legacy CoT remains readable.
-    assert picker.options == [TARGET_LABELS[target] for target in TARGETS if target not in {'cot', 'multiturn'}]
+    assert picker.options == [TARGET_LABELS[target] for target in TARGETS if target not in {'cot', 'multiturn', 'agent'}]
     assert picker.proto.click_mode == ButtonGroup.MULTI_SELECT
     assert not any(widget.key.startswith('workflow-targets:') for widget in ui.multiselect)
     picker.set_value(['cpt', 'dpo', 'sft']).run()
@@ -131,13 +131,14 @@ else:""",
     assert not ui.exception
 
 
-def test_sft_output_style_is_configured_in_node_and_kept_for_this_workspace():
+def test_sft_output_style_is_visible_across_nodes_and_kept_for_this_workspace():
     ui = AppTest.from_string(SCRIPT).run()
     key = 'workflow-sft-output-style:fixture'
     assert ui.selectbox(key=key).value == 'separated'
     ui.selectbox(key=key).set_value('drop').run()
     ui.button(key='fixture-node:ingest').click().run()
     assert ui.session_state['workflow-sft-output-style-draft:fixture'] == 'drop'
+    assert ui.selectbox(key=key).value == 'drop'
     ui.button(key='fixture-node:sft').click().run()
     assert ui.selectbox(key=key).value == 'drop'
     assert any('只保留答案' in item.proto.body for item in ui.get('html'))
@@ -315,7 +316,61 @@ def test_web_search_explains_private_query_and_agent_only_goal(monkeypatch):
     assert any('检索词疑似包含私有信息' in warning.value for warning in ui.warning)
     assert ui.button(key='workflow-create:fixture').disabled
     ui.text_input(key='workflow-web-research-query:fixture').set_value('设备维护安全规范').run()
-    ui.pills(key='workflow-targets:fixture:自动推荐').set_value(['agent']).run()
+    # New open briefs cannot select Agent. Existing incompatible drafts must
+    # keep their data and offer a repair instead of running a different job.
+    assert "Agent 轨迹" not in ui.pills(key="workflow-targets:fixture:自动推荐").options
+    draft = ui.session_state["workflow-form-draft:fixture"]
+    ui = AppTest.from_string(SCRIPT)
+    ui.session_state["workflow-form-draft:fixture"] = {**draft, "workflow-targets:fixture:自动推荐": ["agent"]}
+    ui.run()
+    # A reloaded draft requires fresh consent for web searches.
+    ui.checkbox(key='workflow-web-research-enabled:fixture').check().run()
     assert any('联网检索只为开放任务规划提供线索' in warning.value for warning in ui.warning)
+    assert ui.button(key="launch-compatible:fixture").label == "改用 SFT 指令对话"
     assert ui.button(key='workflow-create:fixture').disabled
     assert not ui.exception
+
+
+def test_new_task_name_and_sources_survive_switch_to_existing_task():
+    ui = AppTest.from_string(SCRIPT.replace("def task_runs(self): return []",
+        "def task_runs(self): return [{'name': 'Daily'}, {'name': 'Daily '}]")).run()
+    ui.text_input(key="workflow-name:fixture").set_value("New batch").run()
+    sources = "workflow-sources:fixture:文档资料"
+    ui.multiselect(key=sources).select("fixture.txt").run()
+    selector = "launch-task:fixture"
+    assert ui.selectbox(key=selector).options == ["新增任务", "Daily"]
+    ui.selectbox(key=selector).set_value("Daily").run()
+    assert ui.session_state["workflow-form-draft:fixture"]["workflow-name:fixture"] == "Daily"
+    assert any("已有 2 个批次" in caption.value for caption in ui.caption)
+    ui.selectbox(key=selector).set_value("").run()
+    assert ui.text_input(key="workflow-name:fixture").value == "New batch"
+    assert ui.multiselect(key=sources).value == ["fixture.txt"]
+    assert not ui.exception
+
+
+def test_revision_workflow_repairs_conflicts_without_changing_other_draft_fields():
+    ui = AppTest.from_string(SCRIPT)
+    key = "workflow-targets:fixture:自动推荐"
+    ui.session_state["workflow-form-draft:fixture"] = {
+        "workflow-name:fixture": "Daily", "workflow-review-repair-guided:fixture": False,
+        "workflow-trim-enabled:fixture": True, key: ["sft", "agent", "cpt"],
+    }
+    ui.run()
+    assert ui.button(key="workflow-create:fixture").disabled
+    ui.button(key="launch-reset:fixture").click().run()
+    assert ui.pills(key=key).value == ["sft"]
+    ui.selectbox(key="workflow-preset:fixture").set_value("问答与返修偏好").run()
+    assert ui.button(key="workflow-create:fixture").disabled
+    ui.button(key="launch-repair:fixture").click().run()
+    assert not ui.exception
+    draft = ui.session_state["workflow-form-draft:fixture"]
+    assert draft["workflow-name:fixture"] == "Daily"
+    assert draft["workflow-review-repair-guided:fixture"]
+    # Verified-only is local to this workflow. Other presets retain their own negative design.
+    assert not draft.get("workflow-preference-reviewed-only:fixture")
+    ui.button(key="fixture-node:preference").click().run()
+    assert any("此工作流只使用真实返修" in caption.value for caption in ui.caption)
+    assert not ui.exception
+    assert not draft["workflow-trim-enabled:fixture"]
+    assert not any(button.key == "launch-repair:fixture" for button in ui.button)
+    assert ui.pills(key="workflow-targets:fixture:问答与返修偏好").value == ["sft", "dpo"]
