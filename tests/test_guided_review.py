@@ -18,6 +18,7 @@ from lib.contexts.workflows.application.generate_directed_sft import GenerateDir
 from lib.contexts.workflows.application.optimize_native_sft import OptimizeNativeSft
 from lib.contexts.workflows.contracts import native_sft_to_cot_record
 from lib.contexts.workflows.domain.dialogue import dialogue_digest
+from lib.prompts.visual_dialogue import PAIR_V1
 from test_generation_node_use_cases import MemoryGenerationPort, directed_source, ANSWER, REASONING, TEXT
 from test_native_preference_failure import settings
 
@@ -39,7 +40,7 @@ def grade(keep, **changes):
 
 
 @pytest.fixture
-def setup_guided(monkeypatch):
+def setup_guided(monkeypatch, request):
     author = MemoryGenerationPort([{"answer": "直接检查线路。", "reasoning": "直接检查。"},
                                    {"answer": ANSWER, "reasoning": REASONING}])
     author.styles["sft"] = {"preset": "default", "instruction": "说明实际判断。"}
@@ -70,7 +71,16 @@ def setup_guided(monkeypatch):
             "name": name, "arguments": json.dumps(grades.pop(0))}}]}}
     monkeypatch.setattr(review_evolution, "review_evolution_tool_transport",
                         lambda runtime: SimpleNamespace(prepared_tool_turn=submit))
-    first, = GenerateDirectedSft(author, port.recipe).execute(directed_source())
+    unit = directed_source()
+    if getattr(request, "param", None) == "visual":
+        from lib.prompts.visual_dialogue import READBACK_V1, VERIFY_V1
+        port.recipe.update(visual_sft_version=1, visual_preference_version=1,
+                           visual_review={"version": 1, "read": READBACK_V1, "verify": VERIFY_V1})
+        unit["images"] = ["images/" + "a" * 64 + ".png"]
+        unit["qa_contract"]["visual_images"] = unit["images"]
+    first, = GenerateDirectedSft(author, port.recipe).execute(unit)
+    if unit.get("images"):
+        first["images"] = list(unit["images"])
     first["tools"] = []
     return port, first, grades, author
 
@@ -469,8 +479,7 @@ def test_no_automatic_release_or_unbounded_retries(setup_guided, problem):
         "repeated": "repeated_guidance"}[problem]
 
 
-def test_dialogue_does_not_send_later_users_to_earlier_author(setup_guided):
-    port, first, grades, author = setup_guided
+def _prepare_guided_dialogue(port, first, author):
     port.recipe["node_generation"]["multiturn"] = port.recipe["node_generation"]["sft"]
     author.prepare_source = Mock(return_value=DialogueSource(context={}, evidence_text=TEXT))
     first["messages"].extend([{"role": "user", "content": "之后还要做什么？"},
@@ -480,6 +489,12 @@ def test_dialogue_does_not_send_later_users_to_earlier_author(setup_guided):
     approval = grade(True)
     approval["checks"].append({"request": "U2.1", "premise": "U1.1", "claim": "A2.1",
                                "inference": "R2.1", "test": "后续记录承接了维护活动。"})
+    return approval
+
+
+def test_dialogue_does_not_send_later_users_to_earlier_author(setup_guided):
+    port, first, grades, author = setup_guided
+    approval = _prepare_guided_dialogue(port, first, author)
     grades.extend([grade(False, task_notes=["后续用户问之后还要做什么，先核查断电。"]), approval])
     final, = ReviewCandidate(port, port.recipe).execute({"target": "multiturn", "record": first})
     assert final["status"] == "eligible" and len(author.calls) == 2
@@ -500,6 +515,115 @@ def test_dialogue_does_not_send_later_users_to_earlier_author(setup_guided):
     assert decision_conflict({**assessment, "checks": checks}, config, payload) is None
     checks[0].update(request="U1.1", premise="U2.1")
     assert not checks_grounded(final["messages"], checks)
+
+
+@pytest.mark.parametrize("setup_guided", ["text", "visual"], indirect=True)
+@pytest.mark.parametrize("target", ["sft", "multiturn"])
+@pytest.mark.parametrize("wins", [True, False], ids=["preferred", "tie"])
+def test_guided_revision_pair_uses_only_the_edited_turn_and_needs_a_blind_win(
+        setup_guided, monkeypatch, target, wins):
+    from lib.contexts.review.contracts import advisory_release_valid
+    from lib.contexts.review.domain.preference_comparison import comparison_labels
+    from lib.contexts.review.infrastructure import visual_evidence
+    from test_contrastive_preference import grade as pair_grade
+
+    port, first, grades, author = setup_guided
+    port.recipe["revision_preference"] = {"version": 1, "instruction": PAIR_V1}
+    images = first.get("images")
+    readback = {"images": images, "observations": TEXT, "limits": "", "landmarks": [],
+                "checkpoint_sha256": "b" * 64}
+    read = Mock(return_value=readback)
+    monkeypatch.setattr(visual_evidence, "independent_image_read", read)
+    approval = _prepare_guided_dialogue(port, first, author) if target == "multiturn" else grade(True)
+    grades.extend([grade(False), approval])
+    reviewer = ReviewCandidate(port, port.recipe)
+    final, = reviewer.execute({"target": target, "record": first})
+    assert final["status"] == "eligible"
+    generator = Mock()
+    pair, = GeneratePreferencePair(generator, port.recipe).execute(final)
+    assert not generator.mock_calls
+    source = pair["preference_negative_source"]
+    assert source["version"] == 3 and source["origin"] == "guided_revision"
+    assert source["turn"] == 1 and source["attempt"] == 0 and source["revision"]["id"] == final["id"]
+    assert pair["prompt"] == first["messages"][:1]
+    assert pair["chosen"] == final["messages"][1:2] and pair["rejected"] == first["messages"][1:2]
+    assert pair.get("images") == images
+    assert not GeneratePreferencePair(generator, port.recipe).execute({**final, "status": "quarantined"})
+    assert validate_reviewed_failure_pair(pair, recipe=port.recipe)
+    for field, channel in (("prompt", "content"), ("chosen", "content"), ("rejected", "content"),
+                           ("chosen", "reasoning_content"), ("rejected", "reasoning_content")):
+        changed = deepcopy(pair)
+        changed[field][0][channel] += "额外内容。"
+        with pytest.raises(ValueError, match="reviewed_failure_body_or_task_changed"):
+            validate_reviewed_failure_pair(changed, recipe=port.recipe)
+    if images:
+        with pytest.raises(ValueError, match="reviewed_failure_body_or_task_changed"):
+            validate_reviewed_failure_pair({**pair, "images": []}, recipe=port.recipe)
+
+    labels = comparison_labels(pair["id"])
+    port.ask = Mock(return_value={labels["chosen"]: pair_grade(5), labels["rejected"]: pair_grade(1),
+        "preferred": labels["chosen"] if wins else "tie", "contrast": None, "reason": "核对操作顺序。"})
+    reviewed, = reviewer.execute({"target": "dpo", "record": pair})
+    port.ask.assert_called_once()
+    payload = port.ask.call_args.args[3]
+    assert payload["candidate"] == {"prompt": pair["prompt"], labels["chosen"]: pair["chosen"],
+        labels["rejected"]: pair["rejected"], **({"images": images} if images else {})}
+    assert payload["comparison_task"] == PAIR_V1 and payload["contrast_required"] is False
+    assert "之后还要做什么" not in str(payload) and "先后顺序有误" not in str(payload)
+    if images:
+        assert read.call_count == 3 and all(call.args[2] == images for call in read.call_args_list)
+        assert payload["source_evidence"] == {"source_kind": "original_images"}
+        assert payload["independent_image_read"] == readback
+    else:
+        read.assert_not_called()
+    assert reviewed["status"] == ("eligible" if wins else "quarantined")
+    assert reviewed["preference_assessment"]["design_issue"] == (None if wins else "preference_tie")
+    assert advisory_release_valid(reviewed, port.payload("dpo", reviewed), port.recipe["review_repair"]) is wins
+
+
+@pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
+def test_visual_revision_without_independent_image_review_cannot_supply_a_pair(setup_guided, monkeypatch):
+    from lib.contexts.review.infrastructure import visual_evidence
+
+    port, first, grades, _ = setup_guided
+    port.recipe.pop("visual_review")
+    port.recipe["revision_preference"] = {"version": 1, "instruction": PAIR_V1}
+    read = Mock()
+    monkeypatch.setattr(visual_evidence, "independent_image_read", read)
+    grades.extend([grade(False), grade(True)])
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert final["status"] == "eligible"
+    read.assert_not_called()
+    generator = Mock()
+    assert GeneratePreferencePair(generator, port.recipe).execute(final) == []
+    assert not generator.mock_calls
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_guided_revision_pair_requires_unchanged_history_at_the_edited_turn(setup_guided, order):
+    port, first, grades, author = setup_guided
+    port.recipe["revision_preference"] = {"version": 1, "instruction": PAIR_V1}
+    approval = _prepare_guided_dialogue(port, first, author)
+    first["messages"][3].update(content="无需记录。", reasoning_content="检查后无需记录。")
+    requests = {1: grade(False), 2: grade(False, turn=2, defect="无需记录", anchor="记录检查结果",
+                                          task_notes=["核对检查结束后的步骤。"])}
+    replies = {1: {"answer": ANSWER, "reasoning": REASONING},
+               2: {"answer": "记录检查结果。", "reasoning": "结束时记录结果。"}}
+    grades.extend([requests[order[0]], requests[order[1]], approval])
+    author.replies = iter(replies[turn] for turn in order)
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "multiturn", "record": first})
+    assert final["status"] == "eligible"
+    pairs = GeneratePreferencePair(Mock(), port.recipe).execute(final)
+    # In either order only one answer to turn two saw the revised turn one.
+    # A carried-over rejection must never be paired with a different prefix.
+    assert [pair["preference_negative_source"]["turn"] for pair in pairs] == [1]
+    for pair in pairs:
+        source = pair["preference_negative_source"]
+        pos = 2 * source["turn"] - 1
+        draft = final["guided_review"]["attempts"][source["attempt"]]["payload"]["messages"]
+        assert pair["prompt"] == draft[:pos] == final["messages"][:pos]
+        assert pair["rejected"] == [draft[pos]] and pair["chosen"] == [final["messages"][pos]]
+        assert validate_reviewed_failure_pair(pair, recipe=port.recipe)
 
 
 def test_first_pass_preserves_tool_schemas_and_rejects_changed_projection(setup_guided):

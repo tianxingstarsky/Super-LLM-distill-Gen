@@ -44,6 +44,7 @@ class BatchGenerationPlan:
     reading_session: bool = False
     native_cot_projection: bool = False
     review_before_pairing: bool = False
+    dialogue_preferences: bool = False
 
     @property
     def needs_sft(self) -> bool:

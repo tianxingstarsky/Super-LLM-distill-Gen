@@ -134,6 +134,10 @@ def review_in_context(key, payload, question, submit, parse, *, recover_format=N
         # Its replacement and any later substantive dispute are not retried.
         assessment, raw, details, assistant = recover_format(error, read)
     dispute = source_dispute(payload, assessment) if question else None
+    from ..domain.guided_review import visual_approval_conflict
+    approval_conflict = visual_approval_conflict(payload, assessment)
+    if approval_conflict:
+        dispute, question = approval_conflict
     if not dispute:
         return assessment, raw, details
 
@@ -155,6 +159,9 @@ def review_in_context(key, payload, question, submit, parse, *, recover_format=N
                                   "review_dialogue": {**receipt, "outcome": "incomplete"}}
         raise
     outcome = "withdrawn" if final["verdict"]["keep"] else "maintained"
-    if source_dispute(payload, final) == dispute and final["verdict"]["reason"] == assessment["verdict"]["reason"]:
+    if approval_conflict:
+        outcome = ("unresolved" if visual_approval_conflict(payload, final) else
+                   "maintained" if final["verdict"]["keep"] else "withdrawn")
+    elif source_dispute(payload, final) == dispute and final["verdict"]["reason"] == assessment["verdict"]["reason"]:
         outcome = "unresolved"
     return final, reply, {**captured, "review_dialogue": {**deepcopy(receipt), "outcome": outcome}}

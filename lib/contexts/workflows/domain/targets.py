@@ -159,7 +159,7 @@ def training_record(target: str, row: dict) -> dict:
         payload = rlaif_record(row)
     else:
         payload = {key: row[key] for key in TRAINING_FIELDS[target]}
-    if target in {"sft", "multiturn"} and row.get("images"):
+    if target in {"sft", "multiturn", "dpo"} and row.get("images"):
         payload["images"] = row["images"]
     if row.get("tools"):
         payload["tools"] = row["tools"]

@@ -405,12 +405,12 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if reviewed_only and (not review_repair or review_repair["mode"] != "auto"):
         raise ValueError("reviewed_only_requires_automatic_review")
     guided_quality = review_repair is not None and "guided_rounds" in review_repair and not repair_inputs
-    native_sft_review_evolution_version = (1 if native_sft_review_evolution
+    native_review_requested = (native_sft_review_evolution
         and ("sft" in targets or reviewed_only or guided_quality and (preference_goal or "cot" in targets)) and not repair_inputs
-        and qa_director.get("enabled") is True
         and node_generation.get("sft", {}).get("enabled") is True
         and node_generation["sft"].get("answer_mode") == "native_joint"
-        and review_repair and review_repair["mode"] == "auto" else None)
+        and review_repair and review_repair["mode"] == "auto")
+    native_sft_review_evolution_version = 1 if native_review_requested and qa_director.get("enabled") else None
     if objective:
         validate_goal_route(targets, node_generation, qa_director, guided_quality,
                             native_sft_review_evolution_version)
@@ -594,6 +594,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         repair=bool(repair_inputs))
     director_changed = prepared_director != qa_director
     qa_director = prepared_director
+    if director_changed and preference_goal and native_review_requested:
+        # New dialogue tasks can acquire the director only after classifying inputs.
+        native_sft_review_evolution_version = 1 if qa_director.get("enabled") else None
     if not recorded_conversations and not repair_inputs and not human["enabled"]:
         qa_director = reading_director_defaults(qa_director, tuning)
     goal_mix_parent = reanswer_parent
@@ -810,8 +813,15 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "generation_preferences": preferences, "sft_output_style": sft_output_style,
               "prompts": prompt_versions()}
     if not repair_inputs and document_parser["mode"] == "vision":
-        if set(targets).intersection({"sft", "multiturn"}):
+        if set(targets).intersection({"sft", "multiturn"}) or (preference_review_version and "dpo" in targets):
             recipe["visual_sft_version"] = 1
+            if review_repair and review_repair["mode"] == "auto":
+                from lib.prompts.visual_dialogue import AUTHOR_V1, AXIS_READBACK_V1, DELIVERY_V1, READBACK_V1, VERIFY_V1
+                recipe["visual_review"] = {"version": 1, "read": READBACK_V1, "verify": VERIFY_V1,
+                                           "read_axes": AXIS_READBACK_V1,
+                                           "delivery": DELIVERY_V1, "author": AUTHOR_V1}
+                if "dpo" in targets and preference_review_version:
+                    recipe["visual_preference_version"] = 1
         if "workflow.document_vision" not in node_prompts.get("ingest", {}):
             transcription = get("workflow.document_vision", version=IMAGE_TRANSCRIPTION_VERSION)
             node_prompt_templates["ingest"][transcription.id] = render(transcription)
@@ -874,6 +884,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 if reading_composition:
                     recipe["review_repair"]["reading_admission_version"] = 2
         if preference_review_version:
+            if "dpo" in targets and guided_quality and preference_design.get("reuse_reviewed_failures"):
+                from lib.prompts.visual_dialogue import PAIR_V1
+                recipe["revision_preference"] = {"version": 1, "instruction": PAIR_V1}
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1
             if (preference_design.get("reuse_reviewed_failures") or guided_quality) and native_sft_review_evolution_version:
@@ -2511,7 +2524,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
             training_images = {}
             if visual:
                 from lib.bootstrap.datasets import publish_training_images
-                training_images = publish_training_images(self.path, destination, counts, self.check_cancel)
+                training_images = publish_training_images(self.path, destination, counts, self.check_cancel,
+                    visual_preference_version=self.recipe.get("visual_preference_version"))
             _write_quality_report(destination / "quality.json", report,
                                   self.path / "input_records.json")
             self.state["quality"] = {"policy": report["policy"], "targets": report["targets"],
@@ -2545,6 +2559,7 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                         "recipe_hash": self.state["recipe_hash"], "policy": POLICY, "models": self.state.get("models", {}),
                         "sources": self.recipe["sources"], "counts": counts,
                         **({"visual_sft_version": 1} if visual else {}),
+                        **({"visual_preference_version": 1} if self.recipe.get("visual_preference_version") == 1 else {}),
                         "credential_scan": {"status": "passed", "method": "exact_configured_model_credentials"},
                         "trainer_counts": {t: v["summary"]["compatible"] for t, v in report["trainer_exports"].items()
                                            if v["status"] == "ready"},

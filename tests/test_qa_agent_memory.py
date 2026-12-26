@@ -395,6 +395,70 @@ def test_pending_publication_isolates_batch_collision_before_export_without_pret
     assert not list((workflow.path / "stage-results").glob(".qa-publication-*.sqlite3"))
 
 
+@pytest.mark.parametrize("visual", [False, True])
+def test_multiturn_revision_publication_tracks_each_prefix_across_preference_views(tmp_path, visual):
+    from lib.infrastructure.workflow_qa_director import WorkflowQADirector
+
+    class Workflow(WorkflowQADirector):
+        recipe = {"qa_agent_memory_version": 1, "qa_director": {"enabled": True},
+                  "revision_preference": {"version": 1}}
+        state = {"id": "run"}
+        path = tmp_path / "runs" / "run"
+        def check_cancel(self): pass
+
+    workflow = Workflow()
+    destination = workflow.path / "artifacts"
+    destination.mkdir(parents=True)
+    contract = {"question": "Which valve is open?", "visible_context": "", "qa_type": "closed_book",
+                "answer_policy": "answer"}
+    common = {"status": "eligible", "family_id": "family", "qa_contract": contract}
+    if visual:
+        common["images"] = contract["visual_images"] = ["images/" + "a" * 64 + ".png"]
+    messages = [{"role": "user", "content": ("<image>\n" if visual else "") + contract["question"]},
+                {"role": "assistant", "content": "The inlet valve."},
+                {"role": "user", "content": "And the outlet?"},
+                {"role": "assistant", "content": "The outlet is closed."}]
+
+    def pair(sample_id, source, turn):
+        pos = turn * 2 - 1
+        return {**common, "id": sample_id, "prompt": messages[:pos], "chosen": [messages[pos]],
+                "rejected": [{"role": "assistant", "content": "Both are open."}],
+                "preference_negative_source": {"version": 3, "kind": "reviewed_failure", "origin": "guided_revision",
+                    "turn": turn, "revision": {"guided_review": {"target": source}}}}
+
+    first, second = pair("first", "multiturn", 1), pair("second", "multiturn", 2)
+    views = {"sft": [{**common, "id": "single", "messages": messages[:2]}],
+             "multiturn": [{**common, "id": "dialogue", "messages": messages}],
+             "dpo": [pair("single", "sft", 1), first, second]}
+    if not visual:
+        views.update(orpo=views["dpo"], rlaif=views["dpo"])
+    repeat = deepcopy(second)
+    repeat["id"] = "repeat"
+    repeat["prompt"][1]["reasoning_content"] = "Private thoughts cannot change the prompt identity."
+    with workflow.qa_publication_guard() as history:
+        for target, records in views.items():
+            for record in records:
+                assert workflow.final_qa_duplicate(record, target, history) is None
+                workflow.register_final_qa_input(record, target)
+            (destination / f"{target}.records.json").write_text(json.dumps(records), encoding="utf-8")
+        assert workflow.final_qa_duplicate(repeat, "dpo", history)["id"] == "run:second"
+        assert workflow.final_qa_duplicate(pair("other", "sft", 1), "dpo", history)["id"] == "run:single"
+        workflow.publish_qa_history(destination)
+        workflow.publish_qa_history(destination)
+
+    with workflow.qa_publication_guard() as history:
+        assert history.coverage(namespace="sft") == {"closed_book": 1}
+        assert history.coverage(namespace="multiturn") == {"closed_book": 1}
+        assert history.coverage(namespace="multiturn_preference") == {"closed_book": 2}
+        duplicate = workflow.final_qa_duplicate(repeat, "dpo", history)
+        assert duplicate["id"] == "run:second" and duplicate["question"] == messages[2]["content"]
+        if visual:
+            repeat["images"] = repeat["qa_contract"]["visual_images"] = ["images/" + "b" * 64 + ".png"]
+        else:
+            repeat["prompt"][2]["content"] = "What about the bypass?"
+        assert workflow.final_qa_duplicate(repeat, "dpo", history) is None
+
+
 def test_failed_global_registration_cannot_leave_a_complete_manifest(tmp_path, monkeypatch):
     from test_workflow_qa_director_engine import execute
     from lib.infrastructure import training_workflow as engine

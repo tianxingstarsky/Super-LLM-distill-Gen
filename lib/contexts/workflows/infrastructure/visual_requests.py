@@ -31,7 +31,7 @@ def visual_item(runtime, stage, item, action):
     return rows
 
 
-def visual_messages(runtime, messages, role, stage):
+def visual_messages(runtime, messages, role, stage, *, readback=False):
     """Place pixels beside their user turn. Never mutate archived text messages."""
     active = getattr(getattr(runtime, "_local", None), "visual_inputs", None)
     if not active:
@@ -68,8 +68,8 @@ def visual_messages(runtime, messages, role, stage):
     note = None
     if stage == "director" and role == "generation":
         note = DIRECTOR_V1
-    elif stage == "review" or role in {"judge", "jev"}:
-        note = REVIEW_V1
+    elif not readback and (stage == "review" or role in {"judge", "jev"}):
+        note = runtime.recipe.get("visual_review", {}).get("verify", REVIEW_V1)
     if note and sent[0]["role"] == "system" and isinstance(sent[0]["content"], str):
         sent[0] = {**sent[0], "content": sent[0]["content"] + "\n" + note}
     runtime.event("visual_input", role=role, model_stage=stage, images=list(references))

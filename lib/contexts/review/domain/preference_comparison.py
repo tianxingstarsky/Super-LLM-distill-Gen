@@ -32,6 +32,21 @@ def comparison_submission_schema(contrast_required):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
+def revision_comparison_schema():
+    """Mirror the existing JSON protocol for a genuine revision, with no synthetic contrasts."""
+    def obj(properties):
+        return {"type": "object", "properties": properties, "required": list(properties),
+                "additionalProperties": False}
+
+    flat = comparison_submission_schema(False)["properties"]
+    quality = {key[2:]: field for key, field in flat.items() if key.startswith("A_")}
+    scores = {k: quality[k] for k in _DIMENSIONS}
+    grade = obj({k: quality[k] for k in ("keep", "grounded", "reasoning_valid", "correctness")}
+                | {"scores": obj(scores), "reason": quality["reason"]})
+    return obj({"A": grade, "B": grade, "preferred": flat["preferred"],
+                "reason": flat["reason"], "contrast": {"type": "null"}})
+
+
 def parse_comparison_submission(raw, *, contrast_required):
     if not isinstance(raw, dict) or set(raw) != set(comparison_submission_schema(contrast_required)["required"]):
         raise ValueError("invalid_preference_submission")

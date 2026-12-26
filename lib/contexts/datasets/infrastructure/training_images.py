@@ -11,9 +11,13 @@ from lib.workspace import is_linked
 from ..domain.training_images import training_image_references
 
 
-def _referenced_images(folder, counts, check_cancel=None):
+def _visual_targets(visual_preference_version):
+    return ("sft", "multiturn", "dpo") if visual_preference_version == 1 else ("sft", "multiturn")
+
+
+def _referenced_images(folder, counts, targets, check_cancel=None):
     references = set()
-    for target in ("sft", "multiturn"):
+    for target in targets:
         if target not in counts:
             continue
         with ExitStack() as stack:
@@ -45,11 +49,11 @@ def _referenced_images(folder, counts, check_cancel=None):
     return {name: Path(name).stem for name in references}
 
 
-def publish_training_images(run, folder, counts, check_cancel):
+def publish_training_images(run, folder, counts, check_cancel, *, visual_preference_version=None):
     """Copy once per reference, preserving the exact bytes and replacing stale partial exports."""
     if is_linked(folder):
         raise ValueError("artifact_integrity_error")
-    references = _referenced_images(folder, counts, check_cancel)
+    references = _referenced_images(folder, counts, _visual_targets(visual_preference_version), check_cancel)
     images = folder / "images"
     if not references and not images.exists() and not images.is_symlink():
         return {}
@@ -83,11 +87,12 @@ def verify_training_images(folder, manifest):
     images = {name: sha for name, sha in hashes.items() if name.startswith("images/")}
     if manifest.get("visual_sft_version") != 1:
         raise ValueError("artifact_inventory_mismatch")
+    targets = _visual_targets(manifest.get("visual_preference_version"))
     counts = manifest.get("counts")
     if not isinstance(counts, dict) or any(
             (target in counts) != (f"{target}.jsonl" in hashes)
             or target in counts and f"{target}.records.json" not in hashes
-            for target in ("sft", "multiturn")):
+            for target in targets):
         raise ValueError("artifact_inventory_mismatch")
-    if images != _referenced_images(folder, counts):
+    if images != _referenced_images(folder, counts, targets):
         raise ValueError("artifact_integrity_error")

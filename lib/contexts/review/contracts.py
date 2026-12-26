@@ -23,6 +23,7 @@ from .domain.consolidated_claim_review import (
 )
 from .domain.wire_schema import CLAIM_REVIEW_DYNAMIC_WIRE_HEADER
 from .domain.reviewed_failure import find_reviewed_failure, find_reviewed_native_failure, validate_reviewed_failure_pair
+from .domain.revision_pairs import revision_pairs
 from .domain.native_review_examples import freeze_native_review_examples, preference_review_examples
 from .domain.review_evolution import (review_evolution_schema, parse_review_evolution,
     review_evolution_submission_schema, parse_review_evolution_submission,

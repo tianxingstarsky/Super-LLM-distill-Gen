@@ -89,9 +89,22 @@ def delivery_document(record, *, reasoning=False):
     return {"turns": turns, **({"tools": record["tools"]} if record.get("tools") else {})}
 
 
-def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False):
+_VISUAL_FINDINGS = ("supported", "reasonable_estimate", "conditional", "wrong_reading",
+                    "unsupported_claim", "inherited_error", "other_error")
+
+
+def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
+    if visual:
+        # Identify the vulnerable assertion and its provenance before judging it.
+        check = {key: check[key] for key in ("turn", "quote")} | {
+            "basis": {"type": "string", "description": "Point, tick, unit or other visual support. State what is missing."},
+            "depends_on": {"type": "integer", "minimum": 0,
+                           "description": "Turn providing the premise, or 0 if independent. Inherited errors must name an earlier turn."},
+            "test": check["test"],
+            "finding": {"type": "string", "enum": list(_VISUAL_FINDINGS)},
+            "ok": check["ok"]}
     if reasoning:
         check["inference"] = {"type": "string"}
     for name, field in (("quote", "answer"), ("inference", "reasoning")):
@@ -102,6 +115,10 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False):
     fields = {"checks": {"type": "array", "items": {"type": "object", "properties": check,
               "required": list(check), "additionalProperties": False}},
               "anchor": {"type": "string"}, "retain": {"type": "string"}, "guidance": {"type": "string"}}
+    if visual and turns:
+        fields["checks"]["description"] = (
+            f"Cover every turn from 1 to {len(turns)}, even after an error. "
+            "For follow-ups, check whether the reply carries forward the same assumption.")
     if retain_by_id:
         fields["retain"]["description"] = "One other correct answer reference in the failed turn, or empty."
         if "enum" in check["quote"]:
@@ -148,34 +165,69 @@ def _source_excerpt(excerpt, answer, rejected):
     return original[left:right]
 
 
-def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False):
+def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False, visual=False):
     """Reject incomplete or misattributed decisions. Only send back an evidenced defect."""
-    schema = delivery_schema(reasoning=reasoning)
+    schema = delivery_schema(reasoning=reasoning, visual=visual)
     answers = review_document(record["messages"])
     if (not answers or not isinstance(raw, dict) or set(raw) != set(schema["required"])
-            or not isinstance(raw["checks"], list) or len(raw["checks"]) != len(answers)
+            or not isinstance(raw["checks"], list) or (not visual and len(raw["checks"]) != len(answers))
             or any(not isinstance(raw[k], str) or "\x00" in raw[k] for k in ("anchor", "retain", "guidance"))):
         raise ValueError("invalid_delivery_submission")
     fields = set(schema["properties"]["checks"]["items"]["required"])
     failed = None
-    for n, (check, answer) in enumerate(zip(raw["checks"], answers, strict=True), 1):
+    covered, decisions = set(), {}
+    for index, check in enumerate(raw["checks"], 1):
+        n = check.get("turn") if visual and isinstance(check, dict) else index
+        if type(n) is not int or not 1 <= n <= len(answers):
+            raise ValueError("invalid_delivery_check")
+        answer = answers[n - 1]
+        covered.add(n)
         if (not isinstance(check, dict) or set(check) != fields or type(check["turn"]) is not int
                 or check["turn"] != n or type(check["ok"]) is not bool
-                or any(text_issue(check[k]) for k in fields - {"turn", "ok"})
+                or any(text_issue(check[k]) for k in fields - {"turn", "ok", "depends_on"})
                 or not _located(check["quote"], answer["answer"])
                 or reasoning and not _located(check["inference"], answer["reasoning"])):
             raise ValueError("invalid_delivery_check")
-        if not check["ok"] and failed is None:
+        if visual:
+            link, finding = check["depends_on"], check["finding"]
+            if (type(link) is not int or not 0 <= link <= n or finding not in _VISUAL_FINDINGS
+                    or finding == "inherited_error" and not 0 < link < n
+                    or check["ok"] != (finding in {"supported", "reasonable_estimate", "conditional"})):
+                raise ValueError("inconsistent_visual_delivery_check")
+            for ref in _references(check["quote"]):
+                if decisions.setdefault(ref, check["ok"]) != check["ok"]:
+                    raise ValueError("inconsistent_visual_delivery_check")
+        if not check["ok"] and (failed is None or n < failed["turn"]):
             failed = check
+    if len(covered) != len(answers):
+        raise ValueError("invalid_delivery_submission")
     if failed is None and any(raw[k] for k in ("anchor", "retain", "guidance")):
         raise ValueError("contradictory_delivery_approval")
     if failed and retain_by_id and raw["retain"]:
         ref = raw["retain"]
         if (not answers[failed["turn"] - 1]["answer"].get(ref, "").strip()
-                or ref in _references(failed["quote"])):
+                or ref in _references(failed["quote"]) or decisions.get(ref) is False):
             raise ValueError("invalid_delivery_retained_reference")
     return {"passed": failed is None, "candidate_sha256": candidate_digest(record),
             "raw_response": raw, "response_sha256": candidate_digest(raw)}
+
+
+def visual_recheck_refs(attempts, messages):
+    """Point at still-present claims, never copy an old grade or a superseded reading."""
+    current = review_document(messages)
+    due = set()
+    for attempt in attempts:
+        pending = [c for c in attempt.get("delivery", {}).get("raw_response", {}).get("checks", [])
+                   if not c["ok"]]
+        if not pending:
+            continue
+        old = review_document(attempt["payload"]["messages"])
+        for check in pending:
+            turn = check["turn"] - 1
+            for ref in _references(check["quote"]):
+                text = old[turn]["answer"][ref].strip()
+                due.update(key for key, value in current[turn]["answer"].items() if text == value.strip())
+    return sorted(due)
 
 
 def _user_anchor(anchor, turns):
@@ -207,7 +259,7 @@ def _user_anchor(anchor, turns):
 def delivery_feedback(submission, record, *, retain_by_id=False):
     """Adapt a refusal to the existing source- and chronology-checked hint contract."""
     raw = submission["raw_response"]
-    failed = next(c for c in raw["checks"] if not c["ok"])
+    failed = min((c for c in raw["checks"] if not c["ok"]), key=lambda check: check["turn"])
     turns = review_document(record["messages"])[:failed["turn"]]
     answer = turns[-1]["answer"]
     anchor = _user_anchor(raw["anchor"], turns) if retain_by_id else raw["anchor"]
@@ -217,3 +269,14 @@ def delivery_feedback(submission, record, *, retain_by_id=False):
     return {"verdict": {"keep": False}, "task_notes": [raw["guidance"]] if raw["guidance"].strip() else [],
             "focus": {"turn": failed["turn"], "anchor": anchor,
                       "defect": answer[rejected[0]], "retain": retained}}
+
+def delivery_quote_options(turns, submission):
+    """A rejected answer cannot also be its own preservation instruction."""
+    failures = [c for c in submission["checks"] if not c["ok"]]
+    turn = min(c["turn"] for c in failures)
+    excluded = {ref for check in failures for ref in _references(check["quote"])}
+    anchors = {key: text.strip() for item in turns[:turn] for key, text in item["user"].items()
+               if text.strip() and text.strip() != "<image>"}
+    retain = {key: key for key, text in turns[turn - 1]["answer"].items()
+              if text.strip() and key not in excluded}
+    return {"anchor": anchors, "retain": retain}

@@ -165,7 +165,8 @@ class CheckpointedBatchRuntime:
                                    bool(self._runtime.recipe.get("qa_director", {}).get("enabled")),
                                    reading_session_enabled(self._runtime.recipe),
                                    native_generation_enabled(self._runtime.recipe, "sft"),
-                                   self._runtime.recipe.get("preference_source_review_version") == 1)
+                                   self._runtime.recipe.get("preference_source_review_version") == 1,
+                                   bool(self._runtime.recipe.get("revision_preference")))
 
     def prepare_inputs(self, plan: BatchGenerationPlan):
         runtime = self._runtime
@@ -254,7 +255,12 @@ class CheckpointedBatchRuntime:
 
         # The subsequent pair pass reuses the review stage. Never keep an
         # iterator pointing at its replaceable file or at the old SFT count.
-        reviewed = runtime.stage_items("review", records, first_draft)
+        if runtime.recipe.get("revision_preference") or runtime.recipe.get("visual_preference_version"):
+            from lib.infrastructure.workflow_rows import MappedRows
+            units = MappedRows(records, lambda row: {"target": "sft", "record": row, "preference_source": True})
+            reviewed = runtime.stage_items("review", units, lambda unit: first_draft(unit["record"]))
+        else:
+            reviewed = runtime.stage_items("review", records, first_draft)
         sources = RowSpool(runtime.path / "stage-results" / "preference-sources.jsonl")
         available = 0
         try:
@@ -266,6 +272,46 @@ class CheckpointedBatchRuntime:
         finally:
             sources.close()
         return sources, sources.eligible(available)
+
+    def include_dialogue_revisions(self, sources, dialogues):
+        """Keep the verified dialogue for SFT and offer its real corrections to DPO."""
+        from lib.contexts.review.contracts import requires_guided_review
+        from lib.infrastructure.workflow_rows import RowSpool
+        runtime = self._runtime
+
+        def inspect(record):
+            if record.get("status") != "eligible" or not requires_guided_review(runtime.recipe, "multiturn", record):
+                return [record]
+            # Existing receipts are authenticated without another inference.
+            return runtime._review_repair_item({"target": "multiturn", "record": record})
+
+        from lib.infrastructure.workflow_rows import MappedRows
+        units = MappedRows(dialogues, lambda row: {"target": "multiturn", "record": row, "preference_source": True})
+        reviewed = runtime.stage_items("review", units, lambda unit: inspect(unit["record"]))
+        saved = RowSpool(runtime.path / "stage-results" / "preference-dialogues.jsonl")
+
+        def revised(row):
+            return row.get("status") == "eligible" and len((row.get("guided_review") or {}).get("attempts", [])) > 1
+
+        count = 0
+        try:
+            for row in reviewed:
+                runtime.check_cancel()
+                row.pop("_review_target", None)
+                saved.append(row)
+                count += int(revised(row))
+        finally:
+            saved.close()
+
+        class LinkedInputs:
+            def __len__(self):
+                return len(sources) + count
+
+            def __iter__(self):
+                yield from sources
+                yield from (row for row in saved if revised(row))
+
+        return saved, LinkedInputs()
 
     def preference_exports(self, pairs, targets):
         if self._runtime.recipe.get("preference_review_version") == 1:

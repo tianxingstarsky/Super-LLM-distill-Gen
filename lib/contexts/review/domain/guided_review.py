@@ -304,6 +304,40 @@ def resolve_reading_selection(raw, turns):
     return {**raw, "correction": [resolved]}, selected
 
 
+def visual_approval_conflict(payload, assessment):
+    """The reviewer must reconcile inconsistent approval or missing source references."""
+    if (payload.get("assessment") != "guided_review" or not payload.get("independent_image_read")
+            or assessment.get("verdict", {}).get("keep") is not True):
+        return None
+    if assessment.get("task_notes") or any(assessment.get("focus", {}).values()):
+        return ({"task_notes": assessment.get("task_notes"), "focus": assessment.get("focus")},
+                "你同时给出了通过和修改要求。请对照原图和上下轮重新判断这处差异。"
+                "如影响读数、推导或结论，请退回并定位最早要修的原句。"
+                "如确属合理估读，请在理由中解释并撤回修改要求。请提交一致的完整判断。")
+    turns = payload.get("candidate", {}).get("turns")
+    checks = assessment.get("checks", [])
+    if turns and not _grounded_in_turns(turns, checks):
+        return ({"turns": [turn["turn"] for turn in turns]},
+                "通过意见缺少可定位的证据。逐轮核对原图、实际交付的原话和对应推导，"
+                "每个引用字段只填一个原有句子编号，范围请拆开。推导不能代替正式回答，"
+                "若证据不成立或有实质错误请退回。提交完整判断。")
+    return None
+
+
+def review_quote_options(turns, raw):
+    """Offer only nonempty spans from the disputed assistant turn. Never relocate user requests."""
+    if raw.get("keep") is not False or not raw.get("task_notes") or not raw.get("defect", "").strip():
+        return {}
+    selected = {"correction": [raw]}
+    fragments = _repair_fragments(selected, turns)
+    if not fragments:
+        return {}
+    turn = next(t for t in turns if t["turn"] == raw["turn"])
+    originals = ["".join(turn[channel].values()) for channel in ("answer", "reasoning")]
+    return {k: fragments for k in ("defect", "retain")
+            if raw[k].strip() and not any(raw[k] in text for text in originals)}
+
+
 def evidence_completion_schema(raw, turns, config, *, allow_repair=False, repair_quotes=False,
                                resolve_anchor=False, evidence=None, facts="", label_sources=False,
                                confirm_related=False):
@@ -510,7 +544,7 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
 def unchanged_task(original, updated, index):
     if (not updated or updated.get("status") != "eligible"
             or any(updated.get(key) != original.get(key) for key in (
-                "source_id", "source_context", "qa_contract", "tools", "family_id"))):
+                "source_id", "source_context", "qa_contract", "tools", "family_id", "images"))):
         return False
     before, after = original["messages"], updated["messages"]
     return (len(before) == len(after) and before[:index] == after[:index] and before[index+1:] == after[index+1:]
@@ -710,7 +744,10 @@ def guided_release_valid(row, payload, config):
             accepted_draft = passes(obs, config, attempt["payload"])
             if goal and not paired:
                 return False
-            if goal and parsed["action"] == "release":
+            image_read = obs.get("independent_image_read")
+            if image_read and image_read.get("images") != row.get("images"):
+                return False
+            if goal and parsed["action"] == "release" and not image_read:
                 if not accepted_draft or "delivery" in attempt or i != len(history)-1:
                     return False
             elif goal and parsed["action"] == "restore":
@@ -719,8 +756,11 @@ def guided_release_valid(row, payload, config):
                     return False
             elif paired and accepted_draft:
                 delivery = attempt["delivery"]
+                if image_read and delivery.get("independent_image_read") != image_read:
+                    return False
                 visible = formal_answer_record(attempt["payload"])
-                checked = inspect_delivery(delivery["raw_response"], visible)
+                checked = inspect_delivery(delivery["raw_response"], visible,
+                    visual="independent_image_read" in delivery)
                 checkpoint = delivery["checkpoint"]
                 if (delivery["status"] != "observed" or any(delivery[k] != v for k, v in checked.items())
                         or checkpoint["response_sha256"] != checked["response_sha256"]

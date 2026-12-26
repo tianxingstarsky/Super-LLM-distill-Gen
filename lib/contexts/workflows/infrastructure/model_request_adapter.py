@@ -154,6 +154,13 @@ class CheckpointedModelRequest:
         return render(runtime.historical_prompt(prompt_id))
 
     def messages(self, client, request):
+        if request.prompt_id == "workflow.visual_readback":
+            from lib.domain.workflow_quality import canonical
+            note = "请依次观察所附原图。"
+            if request.data["landmarks"]:
+                note += "候选像素位置（左上为原点，y 向下，含图例和边框，须对照原图辨认）" + canonical(request.data)
+            return [{"role": "system", "content": request.instruction},
+                    {"role": "user", "content": note}]
         messages = self._base_messages(client, request)
         lead = getattr(self.runtime, "production_lead", None)
         if lead and messages and messages[0]["role"] == "system":
@@ -564,7 +571,8 @@ class CheckpointedModelRequest:
                 if request.review_exchange:
                     request_messages = [*request_messages, *request.review_exchange]
                 from .visual_requests import visual_messages
-                outgoing = visual_messages(runtime, request_messages, role, model_stage)
+                outgoing = visual_messages(runtime, request_messages, role, model_stage,
+                                           readback=prompt_id == "workflow.visual_readback")
                 visible_only = (capture or not allow_reasoning_fallback or prompt_id in {
                     "workflow.sft_styled", "workflow.cot_generate", "workflow.style_check",
                     "workflow.cot_rationale", "workflow.cot_native_answer", "workflow.cot_prefix_check",

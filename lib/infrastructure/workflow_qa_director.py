@@ -144,6 +144,10 @@ from lib.contexts.workflows.domain.generation import learner_prompt
 from lib.contexts.workflows.contracts import actual_qa_input_identity, actual_qa_input_messages
 
 
+_MULTITURN_PREFERENCE = "multiturn_preference"
+_DIALOGUE_NAMESPACES = {"multiturn", _MULTITURN_PREFERENCE}
+
+
 def _actual_question_summary(question):
     if len(question) <= MAX_QUESTION_CHARS:
         return question
@@ -482,13 +486,26 @@ class WorkflowQADirector:
         return (contract.get("dialogue_design")
                 if self.recipe.get("qa_director", {}).get("planning_mode") == "adaptive" else None)
 
+    def _qa_publication_namespace(self, row, target):
+        # A corrected turn can share its entire input with the SFT opening or
+        # the final dialogue. Its preference views share a separate identity.
+        if target == "multiturn":
+            return "multiturn"
+        if target in {"dpo", "orpo", "rlaif"} and self.recipe.get("revision_preference"):
+            source = row.get("preference_negative_source")
+            if (isinstance(source, dict) and source.get("version") == 3
+                    and source.get("origin") == "guided_revision"
+                    and source.get("revision", {}).get("guided_review", {}).get("target") == "multiturn"):
+                return _MULTITURN_PREFERENCE
+        return "sft"
+
     def qa_core_dedup(self, namespace):
         # A multi-turn opening may lead to genuinely different later user
         # constraints. Its complete dialogue is deduplicated after generation.
-        return self.recipe.get("qa_agent_memory_version") == 1 and namespace != "multiturn"
+        return self.recipe.get("qa_agent_memory_version") == 1 and namespace not in _DIALOGUE_NAMESPACES
 
     def qa_actual_only(self, namespace):
-        return self.recipe.get("qa_agent_memory_version") == 1 and namespace == "multiturn"
+        return self.recipe.get("qa_agent_memory_version") == 1 and namespace in _DIALOGUE_NAMESPACES
 
     def _invalidate_director_call(self, key, *, stage=None):
         stage = stage or self.stage
@@ -552,7 +569,7 @@ class WorkflowQADirector:
         identity = actual_qa_input_identity(row, target)
         if identity is None:
             raise ValueError("qa_publication_actual_input_missing")
-        namespace = "multiturn" if target == "multiturn" else "sft"
+        namespace = self._qa_publication_namespace(row, target)
         sample_id = self.state["id"] + ":" + row["id"]
         previous = pending.execute("SELECT identity FROM actual_inputs WHERE namespace=? AND sample_id=?",
                                    (namespace, sample_id)).fetchone()
@@ -569,7 +586,7 @@ class WorkflowQADirector:
         if history is None or row.get("status") != "eligible" or not row.get("qa_contract"):
             return None
         c = row["qa_contract"]
-        namespace = "multiturn" if target == "multiturn" else "sft"
+        namespace = self._qa_publication_namespace(row, target)
         if self.recipe.get("qa_agent_memory_version") == 1:
             actual = actual_qa_input_identity(row, target)
             pending = getattr(self, "_qa_publication_actuals", None)
@@ -636,10 +653,16 @@ class WorkflowQADirector:
         if self.recipe.get("qa_agent_memory_version") == 1:
             inputs = actual_qa_input_messages(row, target)
             if inputs is not None:
-                actual_metadata["actual_input_sha256"] = _digest(inputs)
-                if self.qa_actual_only(target):
+                namespace = self._qa_publication_namespace(row, target)
+                # Preserve the historical digest for older visual runs. New
+                # revisions must bind the same images as the publication guard.
+                actual_metadata["actual_input_sha256"] = (
+                    actual_qa_input_identity(row, target)
+                    if row.get("images") and self.recipe.get("revision_preference") else _digest(inputs))
+                if self.qa_actual_only(namespace):
                     actual_metadata["actual_input_only_identity"] = True
-                user = next((message.get("content") for message in inputs if message.get("role") == "user"), None)
+                context = reversed(inputs) if namespace == _MULTITURN_PREFERENCE else inputs
+                user = next((message.get("content") for message in context if message.get("role") == "user"), None)
                 if isinstance(user, str) and user != learner_prompt(contract):
                     actual_metadata.update(actual_input_revision=True, actual_question=_actual_question_summary(user))
         return {"id": self.state["id"] + ":" + row["id"],
@@ -1748,7 +1771,7 @@ class WorkflowQADirector:
                         self.record_knowledge_outcome(row, row, target, final=True)
                     record = self.qa_history_row(row, target)
                     if record is not None:
-                        namespace = "multiturn" if target == "multiturn" else "sft"
+                        namespace = self._qa_publication_namespace(row, target)
                         inserted = history.add(record, namespace=namespace, learner_task_dedup=self.qa_core_dedup(namespace))
                         if not inserted:
                             duplicate = history.duplicate_actual(record.get("actual_input_sha256"), namespace=namespace)

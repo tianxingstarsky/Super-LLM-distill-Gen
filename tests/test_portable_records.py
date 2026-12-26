@@ -136,6 +136,17 @@ def test_preference_uses_an_explicit_prompt_and_keeps_reasoning_on_both_sides(ta
     assert row["rejected"] == [{"role": "assistant", "content": "乙", "reasoning_content": "另解"}]
 
 
+def test_visual_dpo_allows_images_only_on_the_shared_user_prompt():
+    image = "images/" + "a" * 64 + ".png"
+    pair = {"prompt": [{**USER, "content": "<image>看图。"}], "images": [image], "chosen": [ANSWER], "rejected": "乙"}
+    assert to_portable("dpo", pair, record_id="pair")["images"] == [image]
+    for invalid in ({"images": []}, {"chosen": [{**ANSWER, "content": "<image>"}]}, {"rejected": "<image>乙"}):
+        with pytest.raises(ValueError, match="training_image_placeholder_mismatch"):
+            to_portable("dpo", {**pair, **invalid}, record_id="pair")
+    with pytest.raises(ValueError, match="portable_unsupported_record"):
+        to_portable("orpo", pair, record_id="pair")
+
+
 def test_rlaif_uses_explicit_ranks_instead_of_array_order():
     other = {**ANSWER, "content": "另一答案", "reasoning_content": "另一推理"}
     responses = [

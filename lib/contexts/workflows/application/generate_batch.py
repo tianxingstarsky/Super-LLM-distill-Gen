@@ -60,6 +60,9 @@ class GenerateDatasetBatch:
                 collections["sft"], accepted_sft = self._runtime.review_preference_sources(collections["sft"])
             else:
                 accepted_sft = self._runtime.eligible_records("sft", collections["sft"])
+            if plan.dialogue_preferences and len(collections["multiturn"]):
+                collections["multiturn"], accepted_sft = self._runtime.include_dialogue_revisions(
+                    accepted_sft, collections["multiturn"])
             pairs = self._runtime.run_stage("preference", accepted_sft)
             collections.update(self._runtime.preference_exports(pairs, plan.targets))
         else:

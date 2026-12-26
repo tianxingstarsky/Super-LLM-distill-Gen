@@ -53,7 +53,7 @@ def _write_target(archive, folder, target, source, recipe, output, images):
                 if not line or json.loads(line) != expected:
                     raise ValueError("training_view_mismatch")
                 masks[mode].write(b"0" if exclude else b"1")
-            if not exclude and target in {"sft", "multiturn"} and source.get("visual_sft_version") == 1:
+            if not exclude and source.get("visual_sft_version") == 1:
                 images.update(views["native"].get("images", []))
         if masks["native"].tell() != source["counts"][target] or any(f.read(1) for f in files.values()):
             raise ValueError("training_view_mismatch")
@@ -100,6 +100,8 @@ def export_without_grade_b(run):
                 _write_target(archive, run / "artifacts", target, source, recipe, output, images)
             if source.get("visual_sft_version") == 1:
                 output["visual_sft_version"] = 1
+                if source.get("visual_preference_version") == 1:
+                    output["visual_preference_version"] = 1
                 for name in sorted(images):
                     path = visual_source_path(run / "artifacts", name)
                     archive.write(path, name, compress_type=ZIP_STORED)

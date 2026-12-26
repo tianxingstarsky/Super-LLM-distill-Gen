@@ -41,6 +41,8 @@ def _encode(record):
 
 
 def _valid_table(target, kind):
+    if kind == "vision_dpo":
+        return target == "trl"
     return kind == "records" if target == "jsonl" else kind in _KINDS
 
 

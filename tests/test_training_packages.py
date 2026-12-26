@@ -178,6 +178,57 @@ def test_original_image_in_local_archives_and_inline_in_ark(tmp_path):
     assert base64.b64decode(blocks[0]["image_url"]["url"].split(",")[1]) == raw
 
 
+def test_visual_dpo_round_trips_through_detached_bundle_and_reports_exclusions(tmp_path):
+    image = BytesIO()
+    Image.new("RGB", (16, 8), "red").save(image, format="PNG")
+    raw = image.getvalue()
+    ref = f"images/{sha256(raw).hexdigest()}.png"
+    text = {"prompt": [QUESTION], "chosen": [ANSWER], "rejected": [{**ANSWER, "content": "Other"}]}
+    visual = {**text, "images": [ref, ref], "prompt": [
+        QUESTION, ANSWER, {**QUESTION, "content": "<image>Compare<image>"}]}
+    run = _run(tmp_path, dpo=[text, visual])
+    folder = run / "artifacts"
+    (folder / "images").mkdir()
+    (folder / ref).write_bytes(raw)
+    records = folder / "dpo.records.json"
+    records.write_text(json.dumps([{"status": "eligible", **row} for row in (text, visual)]))
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    manifest.update(visual_sft_version=1, visual_preference_version=1)
+    manifest["sha256"].update({records.name: file_hash(records), ref: file_hash(folder / ref)})
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    app = dataset_application(tmp_path, tmp_path)
+    source = BytesIO(_download(app, app.prepare_training_package(run_id=RUN)))
+    with open_training_bundle(source) as dataset:
+        plain, pair = dataset.records()
+        assert "images" not in plain and pair["images"] == [ref, ref]
+        assert pair["messages"] == visual["prompt"] and dataset.image(ref) == raw
+        assert pair["chosen"] == visual["chosen"] and pair["rejected"] == visual["rejected"]
+
+    for target, table in (("jsonl", "records"), ("llamafactory", "dpo"), ("ms-swift", "dpo"), ("trl", "vision_dpo")):
+        delivery = app.prepare_training_package(source=source, target=target)
+        assert delivery["accepted"] == 2 and delivery["excluded"] == 0
+        with ZipFile(BytesIO(_download(app, delivery))) as archive:
+            assert archive.namelist().count(ref) == 1 and archive.read(ref) == raw
+            row = json.loads(archive.read(f"{table}.jsonl").splitlines()[-1])
+            assert row["images"] == [ref, ref]
+            if target == "trl":
+                assert json.loads(archive.read("dpo.jsonl"))["prompt"] == [QUESTION]
+                assert row["prompt"][-1]["content"] == [
+                    {"type": "image"}, {"type": "text", "text": "Compare"}, {"type": "image"}]
+                assert row["chosen"][0]["content"] == [{"type": "text", "text": "Answer"}]
+                assert row["rejected"][0]["content"] == [{"type": "text", "text": "Other"}]
+                assert row["chosen"][0]["thinking"] == "Derivation"
+
+    for target, code in (("bailian", "bailian_dpo_images_unsupported"), ("ark", "ark_preference_context_unsupported"),
+                         ("vertex", "vertex_unsupported_record_type")):
+        delivery = app.prepare_training_package(source=source, target=target)
+        assert delivery["issues"] == {code: 2 if target == "vertex" else 1}
+        assert delivery["excluded"] == delivery["issues"][code]
+        issue_file = next(f for f in delivery["files"] if f["kind"] == "issues")
+        issue = json.loads(_download(app, delivery, issue_file).splitlines()[-1])
+        assert issue == {"line": 2, "id": pair["id"], "code": code}
+
+
 def test_bailian_text_and_image_subsets_follow_the_turn_that_introduced_the_image(tmp_path):
     image = BytesIO()
     Image.new("RGB", (16, 8), "red").save(image, format="PNG")

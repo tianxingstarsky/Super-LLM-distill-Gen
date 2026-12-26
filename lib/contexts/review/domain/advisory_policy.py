@@ -37,7 +37,7 @@ def advisory_release_valid(row, payload, config, *, preference_review_version=No
                     or preference_score_issue(row)):
                 return False
             source = row.get("preference_negative_source")
-            if isinstance(source, dict) and source.get("version") == 2:
+            if isinstance(source, dict) and source.get("version") in (2, 3):
                 validate_reviewed_failure_pair(row)
         return (receipt.get("candidate_sha256") == candidate_digest(payload)
                 and receipt.get("config_sha256") == candidate_digest(config)

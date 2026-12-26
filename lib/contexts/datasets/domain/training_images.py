@@ -3,7 +3,9 @@ from lib.contexts.workflows.contracts import MAX_VISUAL_IMAGES, PREFERENCE_TARGE
 
 
 def unsupported_visual_derivative(target, row, recipe):
-    """CoT and preference projections cannot carry a visual learner prompt."""
+    """Only versioned DPO pairs can reuse the original visual learner prompt."""
+    if target == "dpo" and row.get("images"):
+        return recipe.get("visual_sft_version") != 1 or recipe.get("visual_preference_version") != 1
     if recipe.get("visual_sft_version") != 1 or (target != "cot" and target not in PREFERENCE_TARGETS):
         return False
     contract = row.get("qa_contract")
@@ -34,6 +36,12 @@ def _user_image_counts(messages):
     return counts
 
 
+def _prompt_counts(value):
+    if isinstance(value, str):
+        return [value.count("<image>")]
+    return _user_image_counts(value)
+
+
 def training_image_references(payload, record):
     """Check the exported view against the candidate and any upstream bindings."""
     if not isinstance(payload, dict):
@@ -49,14 +57,24 @@ def training_image_references(payload, record):
     for contract in (record.get("qa_contract"), source.get("qa_contract")):
         if contract and (not isinstance(contract, dict) or contract.get("visual_images", images) != images):
             raise ValueError("training_image_binding_mismatch")
-    counts = _user_image_counts(payload.get("messages"))
+    if "prompt" in payload:
+        counts = _prompt_counts(payload["prompt"])
+        for side in ("chosen", "rejected"):
+            # Only the shared prompt can refer to the original images.
+            if any(_prompt_counts(payload.get(side))):
+                raise ValueError("training_image_placeholder_mismatch")
+    else:
+        counts = _user_image_counts(payload.get("messages"))
     if sum(counts) != len(images):
         raise ValueError("training_image_placeholder_mismatch")
     # Never move images across turns. Older ledgers without messages bound
     # all images to the first user turn.
     if images and record is not payload:
-        expected = (_user_image_counts(record["messages"]) if "messages" in record
-                    else [len(images)] + [0] * (len(counts) - 1))
+        if "prompt" in payload:
+            expected = _prompt_counts(record.get("prompt"))
+        else:
+            expected = (_user_image_counts(record["messages"]) if "messages" in record
+                        else [len(images)] + [0] * (len(counts) - 1))
         if counts != expected:
             raise ValueError("training_image_binding_mismatch")
     return images

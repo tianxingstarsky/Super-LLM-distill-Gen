@@ -67,6 +67,10 @@ def _native_failure(sample, config):
         archive = sample["reviewed_first_draft"]
         first, observation = archive["record"], archive["observation"]
         initial, current = _native_response(first), _native_response(sample)
+        if first.get("images") != sample.get("images"):
+            return None
+        if first.get("images") and observation.get("independent_image_read", {}).get("images") != first["images"]:
+            return None
         provided = first["provided_source_context"]
         if (not first["id"] or not sample["id"] or sample["id"] == first["id"] or sample["parent_id"] != first["id"]
                 or not first["source_id"] or not first["qa_contract"] or not archive["derived_snapshot"]
@@ -117,7 +121,7 @@ def find_reviewed_native_failure(sample, *, recipe):
         return None
     revision = {key: deepcopy(sample[key]) for key in (
         "id", "parent_id", "source_id", "source_context", "qa_contract", "provided_source_context",
-        "messages", "control_text_config", "control_text_node", "reviewed_first_draft",
+        "messages", "images", "control_text_config", "control_text_node", "reviewed_first_draft",
         "native_sft_review_evolution", "semantic_status", "review_repair", "status") if key in sample}
     if "guided_review" in sample:
         revision.update(guided_review=deepcopy(sample["guided_review"]),
@@ -136,6 +140,9 @@ def validate_reviewed_failure_pair(record, *, recipe=None):
     source = record.get("preference_negative_source")
     if source is None:
         return False
+    if isinstance(source, dict) and source.get("version") == 3:
+        from .revision_pairs import validate_revision_pair
+        return validate_revision_pair(record, recipe)
     if isinstance(source, dict) and source.get("version") == 2:
         config, revision = source.get("config"), source.get("revision")
         if (source.get("kind") != "reviewed_failure" or source.get("origin") != "native_sft_review_evolution"
@@ -146,6 +153,7 @@ def validate_reviewed_failure_pair(record, *, recipe=None):
         owned = with_source_control_text(revision["messages"], revision)
         if (any(record.get(field) != revision[field] for field in (
                 "id", "parent_id", "source_id", "source_context", "qa_contract"))
+                or record.get("images") != revision.get("images")
                 or record.get("tools") or record.get("prompt") != owned[:-1]
                 or record.get("chosen") != [owned[-1]] or record.get("rejected") != [initial]):
             raise ValueError("reviewed_failure_body_or_task_changed")

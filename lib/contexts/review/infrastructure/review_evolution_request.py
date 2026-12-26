@@ -59,12 +59,13 @@ def request_answer_delivery(runtime, key, role, payload, practice):
     payload = {**payload, "candidate": document}
     examples = practice.get("practice")
     indexed = practice.get("version") == "answer-delivery/3"
+    visual = practice.get("visual", False)
     if examples:
         examples = {**examples, "closing": examples["closing"] + "\n只调用 submit_answer_delivery 一次提交。"}
     return _guided_check(runtime, key, role, payload, practice["system"], practice=examples,
         name="submit_answer_delivery", description="Check the visible response to each user turn.",
-        schema=delivery_schema(turns=document["turns"], retain_by_id=indexed),
-        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed))
+        schema=delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual),
+        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed, visual=visual))
 
 
 def establish_reading_basis(runtime, role, payload, practice, investigation):
@@ -190,6 +191,10 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
     # The local server inserts the schema into its own format instruction.
     # Never put that schema in the prompt twice or mix it with tool choices.
     if getattr(client, "strata_json_schema", False) is True:
+        if name == "submit_answer_delivery" and "independent_image_read" in payload:
+            # Additional claims in one turn cannot replace a missing turn.
+            # The parser also verifies the actual coverage and references.
+            schema["properties"]["checks"]["minItems"] = len(payload["candidate"]["turns"])
         return request_json_review(runtime, key, role, payload, parse, instruction=system,
                                    response_schema=schema)
     instruction = system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema)
@@ -253,6 +258,21 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
         previous = getattr(error, "visible_output", "") or ""
         original = getattr(error, "submission", None)
         fields = []
+        if (response_schema and payload.get("assessment") == "answer_delivery"
+                and payload.get("independent_image_read")
+                and str(error.__cause__) == "invalid_delivery_retained_reference"):
+            # Coverage, contradictions and every decision have already been checked.
+            # Revalidate the whole submission after selecting only the two references.
+            from .visual_evidence import locate_review_quotes
+            raw, details = locate_review_quotes(runtime, key, role, payload, original,
+                getattr(error, "response_details", {}), instruction=instruction, delivery=True)
+            if raw is original:
+                raise error
+            try:
+                assessed = parse(raw)
+            except (KeyError, TypeError, ValueError):
+                raise error
+            return assessed, raw, details, {"role": "assistant", "content": canonical(raw)}
         if hasattr(error, "submission"):
             fields = review_field_conflicts(schema, original)
             # Bad citations, conflicting decisions and ungrounded claims are
@@ -283,6 +303,11 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
 
     assessment, raw, details = review_in_context(key, payload, question, submit, parse,
                                                  recover_format=recover_format if guided else None)
+    if (response_schema and payload.get("independent_image_read")
+            and payload.get("submission_contract") == "guided_v1" and not assessment["verdict"]["keep"]):
+        from .visual_evidence import locate_review_quotes
+        raw, details = locate_review_quotes(runtime, key, role, payload, raw, details, instruction=instruction)
+        assessment = parse(raw)
     if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
         # Text-only reviewers do not have the paired tool protocol for a follow-up.
         from ..domain.revision_issues import unchecked_reading_issues, unchanged_reading_issues

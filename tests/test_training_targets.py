@@ -40,6 +40,22 @@ def test_ark_preferences_and_partial_reasoning():
     assert direct["record"]["thinking"]["type"] == "disabled"
 
 
+def test_trl_visual_preference_only_drops_thinking_on_explicit_request():
+    ref = "images/" + "a" * 64 + ".png"
+    pair = {"type": "preference", "images": [ref], "messages": [{**USER, "content": "<image>Q"}],
+            "chosen": [REPLY], "rejected": [{**REPLY, "content": "B", "reasoning_content": "other"}]}
+    direct, = project_trl(pair, reasoning="answer_only")
+    assert direct["record"]["images"] == [ref] and direct["kind"] == "vision_dpo"
+    for side in ("chosen", "rejected"):
+        assert "thinking" not in direct["record"][side][0]
+        assert direct["record"][side][0]["content"] == [{"type": "text", "text": pair[side][0]["content"]}]
+    assert project_trl(pair)[0]["record"]["rejected"][0]["thinking"] == "other"
+    with pytest.raises(ValueError, match="trl_visual_tools_unsupported"):
+        project_trl({**pair, "tools": [{"name": "read"}]})
+    with pytest.raises(ValueError, match="platform_image_placeholder_mismatch"):
+        project_trl({**pair, "messages": [USER]})
+
+
 def test_parallel_results_and_reasoning_keep_their_owners():
     row = {"type": "sft", "tools": [{"name": "read"}], "messages": [
         USER, {"role": "assistant", "content": "", "tool_calls": [

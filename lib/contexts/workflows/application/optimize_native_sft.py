@@ -175,7 +175,7 @@ class OptimizeNativeSft:
                     "issue": "native_sft_optimization_request_failed", "error_type": type(error).__name__}
             row.update({key: deepcopy(original[key]) for key in (
                 "source_context", "qa_contract", "family_id", "source_name", "location",
-                "source_location", "control_text_config", "control_text_node") if key in original})
+                "source_location", "control_text_config", "control_text_node", "images") if key in original})
             if observation.get("guided_instruction") and "tools" in original and "tools" not in row:
                 row["tools"] = deepcopy(original["tools"])
             if edit:

@@ -144,7 +144,7 @@ def to_portable(target: str, record: dict, *, record_id: str) -> dict:
     allowed = {*TRAINING_FIELDS[target], *_METADATA}
     if target != "cpt":
         allowed.add("tools")
-    if target in ("sft", "multiturn"):
+    if target in ("sft", "multiturn", "dpo"):
         allowed.add("images")
     if not isinstance(record, dict) or record.keys() - allowed:
         raise ValueError("portable_unsupported_record")
@@ -170,7 +170,7 @@ def to_portable(target: str, record: dict, *, record_id: str) -> dict:
             if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
                 raise ValueError("portable_invalid_tools")
             result["tools"] = deepcopy(tools)
-        if target in ("sft", "multiturn") and (images := training_image_references(record, record)):
+        if target in ("sft", "multiturn", "dpo") and (images := training_image_references(record, record)):
             result["images"] = images.copy()
         if "training_control" in metadata:
             control = validate_training_control(metadata["training_control"])

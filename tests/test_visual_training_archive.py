@@ -20,7 +20,7 @@ def mock_llm_server():
     yield  # No generation or model transport in these packaging tests.
 
 
-def _workflow(root, *, visual=True, targets=("sft", "multiturn")):
+def _workflow(root, *, visual=True, targets=("sft", "multiturn"), visual_dpo=False):
     run_id = engine.create_run(root, brief="Explain the observation.", targets=list(targets),
                                package_review={"enabled": False})
     path = engine.run_path(root, run_id)
@@ -29,6 +29,8 @@ def _workflow(root, *, visual=True, targets=("sft", "multiturn")):
         recipe["visual_sft_version"] = 1
     else:
         recipe.pop("visual_sft_version", None)
+    if visual_dpo:
+        recipe["visual_preference_version"] = 1
     atomic_json(path / "recipe.json", recipe)
     state = engine.read_json(path / "state.json")
     atomic_json(path / "state.json", {**state, "recipe_hash": engine.digest(recipe)})
@@ -242,6 +244,53 @@ def test_unversioned_text_task_retains_legacy_zip_and_trl(tmp_path):
     assert "visual_sft_version" not in manifest
     assert "trl_sft.jsonl" in manifest["sha256"]
     assert not (worker.path / "artifacts/images").exists()
+
+
+def test_visual_dpo_preserves_originals_when_sft_is_filtered_and_checks_prompt_turns(tmp_path):
+    worker = _workflow(tmp_path, targets=("sft", "dpo"), visual_dpo=True)
+    first, red = _original(worker, "red")
+    second, _ = _original(worker, "blue")
+
+    def verdict(score):
+        return {"keep": score >= 4, "grounded": True, "reasoning_valid": True,
+                "correctness": score, "reason": "Checked the figure.",
+                "scores": dict.fromkeys(("correctness", "reasoning", "grounding", "instruction", "safety"), score)}
+
+    def pair(key, ref, grade):
+        row = _row(key, ref, grade=grade)
+        question, answer = row.pop("messages")
+        return {**row, "prompt": [{"role": "user", "content": "Ready?"}, {"role": "assistant", "content": "Yes."},
+                                   question], "chosen": [answer], "rejected": [{"role": "assistant", "content": "Gray."}],
+                "preference": {"dimension": "correctness", "minimum_gap": 2,
+                               "chosen": verdict(5), "rejected": verdict(1)}}
+
+    worker.package({"sft": [_row("sft", first, grade="B")],
+                    "dpo": [pair("keep", first, "A"), pair("remove", second, "B")]})
+    atomic_json(worker.path / "state.json", {**worker.state, "status": "completed"})
+    (worker.path / "images").rename(worker.path / "private-inputs")
+    folder = worker.path / "artifacts"
+    manifest = verify_artifacts(worker.path)
+    assert manifest["counts"] == {"sft": 1, "dpo": 2} and manifest["visual_preference_version"] == 1
+    assert manifest["sha256"][first] == sha256(red).hexdigest() and second in manifest["sha256"]
+    assert "trl_dpo.jsonl" not in manifest["sha256"]
+    report = engine.read_json(folder / "quality.json")["trainer_exports"]["dpo"]
+    assert report["summary"]["reasons"] == {"trl_multimodal_content_unsupported": 2}
+    app = dataset_application(tmp_path, tmp_path)
+    with ZipFile(app.export_without_grade_b(worker.path.name)["path"]) as archive:
+        subset = json.loads(archive.read("manifest.json"))
+        assert subset["counts"] == {"sft": 0, "dpo": 1} and subset["visual_preference_version"] == 1
+        assert archive.read(first) == red and second not in archive.namelist()
+        assert json.loads(archive.read("dpo.jsonl"))["images"] == [first]
+
+    data = folder / "dpo.jsonl"
+    kept, removed = map(json.loads, data.read_bytes().splitlines())
+    kept["prompt"][0]["content"] = "<image>Ready?"
+    kept["prompt"][-1]["content"] = "What color?"
+    write_jsonl(data, [kept, removed])
+    manifest["sha256"][data.name] = file_hash(data)
+    atomic_json(folder / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="training_image_binding_mismatch"):
+        verify_artifacts(worker.path)
 
 
 def test_visual_derivatives_are_isolated_without_losing_the_sft_or_text_rows(tmp_path):

@@ -42,13 +42,19 @@
 `driver.py` 组合文件操作；`archive.py` 打包；`statistics.py` 扫描原生记录与文件字节；`verified_preview.py` 管理有限期预览核验；`release_catalog.py` 查找已发布版本。
 
 普通视觉工作流以 `visual_sft_version=1` 标识。发布时，`training_images.py` 逐行核对
-SFT、多轮及成对训练文件的图片顺序、首个用户回合的 `<image>` 数量与审核记录，
+SFT、多轮及成对训练文件的图片顺序、各用户回合的 `<image>` 数量与审核记录，
 将实际使用的原图复制到 `artifacts/images/`，并按相对路径登记 SHA-256。
 整包解压后，训练行的 `images` 均相对 JSONL 所在目录解析。多个样本共享一张图时只保存一份。
-筛除 B 级样本的 ZIP 仅携带保留行引用的图片。文本 TRL 转换器遇到含图记录时会明确报告不兼容。
-依赖图片的 CoT、DPO、ORPO 或 RLAIF 派生候选以 `visual_training_target_unsupported` 隔离，
-同批的图文 SFT、多轮和纯文本候选仍可正常发布。
-回归见 [test_visual_training_archive.py](../../../../tests/test_visual_training_archive.py)。
+筛除 B 级样本的 ZIP 仅携带保留行引用的图片。
+
+同时启用 `visual_preference_version=1` 时，DPO 通过共享的 `prompt` 和有序的 `images` 绑定原图，
+`chosen` 与 `rejected` 中不得另放图片占位符。未启用该版本的图文 DPO 以及依赖图片的 CoT、ORPO、
+RLAIF 候选以 `visual_training_target_unsupported` 隔离。工作流附带的纯文本 `trl_dpo.jsonl` 遇图时报告不兼容。
+从通用母包转成 TRL 平台包后，图文偏好对写入 `vision_dpo.jsonl`，消息内容为块数组，纯文本对仍在
+`dpo.jsonl` 中。通用 JSONL、LLaMA-Factory 和 ms-swift 副本也保留配图。百炼、方舟和 Vertex
+转换器会将不兼容的图文偏好对计入 `excluded`，并在 `issues.jsonl` 记录原行与原因。
+回归见 [test_visual_training_archive.py](../../../../tests/test_visual_training_archive.py)
+和 [test_training_packages.py](../../../../tests/test_training_packages.py)。
 
 `filtered_archive.py` 按需写入 `delivery/without-grade-b.zip`。核验配方和正式产物后，逐行核对
 各训练视图，用临时文件记录保留位置，原样复制入选的 JSONL 行。独立的 `training-subset/v1`

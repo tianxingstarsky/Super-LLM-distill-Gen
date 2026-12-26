@@ -18,15 +18,40 @@ def _visual_blocks(content):
     return blocks
 
 
+def _visual_preference(row):
+    if row.get("tools"):
+        raise ValueError("trl_visual_tools_unsupported")
+    prompt = row.get("messages")
+    if not isinstance(prompt, list) or not prompt:
+        raise ValueError("trl_messages_required")
+    record = {}
+    for side in ("chosen", "rejected"):
+        answer = row.get(side)
+        if not isinstance(answer, list) or len(answer) != 1:
+            raise ValueError("trl_single_preference_answer_required")
+        messages, _, images = normalize_sft({**row, "messages": [*prompt, answer[0]]})
+        record[side] = [messages.pop()]
+    if record["chosen"][0]["content"].strip() == record["rejected"][0]["content"].strip():
+        raise ValueError("trl_preference_answers_must_differ")
+    record.update(prompt=messages, images=images.copy())
+    for group in ("prompt", "chosen", "rejected"):
+        for message in record[group]:
+            message["content"] = _visual_blocks(message["content"])
+    return record
+
+
 def project_trl(row: dict, *, reasoning="preserve") -> list[dict]:
     """Preserve thinking separately. A compatible chat template is required."""
     kind = check_record(row, reasoning)
     images = []
     if kind == "cpt":
         record = {"text": row["text"]}
+    elif kind == "preference" and row.get("images"):
+        # Keep array-valued content separate from text DPO's string column.
+        record = _visual_preference(row)
+        images = record["images"]
+        kind = "vision_dpo"
     elif kind == "preference":
-        if row.get("images"):
-            raise ValueError("trl_preference_images_unsupported")
         if not isinstance(row.get("tools", []), list):
             raise ValueError("trl_invalid_tools")
         check_tool_fields(row.get("tools", []))

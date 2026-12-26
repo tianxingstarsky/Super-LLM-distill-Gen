@@ -30,6 +30,10 @@ def render_preference_settings(workspace, *, save_field):
     if not automatic:
         st.caption("Select automatic review to use reviewed failures only."
                    if language == "en" else "仅复用真实失败稿需要在评审节点选择自动评审。")
+    if automatic:
+        st.caption("For DPO, compare real edits on the same turn and the same history. The reviewer reads the original image first. "
+                   "If the revised answer does not win blind comparison, skip the pair and keep eligible SFT data."
+                   if language == "en" else "DPO 按同一轮、相同上文配对。图文评审先独立读原图，修订稿盲比胜出才收为正例。配对失败不影响已合格的 SFT。")
     if reviewed_only:
         st.caption("Keep the original answer and reasoning from a confirmed failure on this task. "
                    "Skip unpaired answers without generating a substitute. Each pair still undergoes comparison."
@@ -44,7 +48,8 @@ def render_preference_settings(workspace, *, save_field):
         reuse_key = f"workflow-preference-reuse-failures:{workspace}"
         st.session_state[reuse_key] = bool(_value(workspace, "reuse-failures", True))
         st.checkbox("优先复用评审失败稿", key=reuse_key, on_change=save_field, args=(workspace, reuse_key))
-        st.caption("已确认未解决问题且推理有缺漏的原稿可直接作负例，完整保留原文；没有合适原稿时，才按所选类型生成短推理负例。")
+        st.caption("Synthetic negatives are a fallback for text. Visual DPO requires a real, verified edit."
+                   if language == "en" else "单轮文本缺少真实失败稿时可按所选类型生成负例。图文 DPO 只取核实过的真实返修，关闭复用将不产生图文偏好对。")
     left, right = st.columns(2)
     for column, name, label, default, minimum, maximum, step in (
         (left, "negative-chars", "负例推理字符上限", 160, 20, 1000, 5),

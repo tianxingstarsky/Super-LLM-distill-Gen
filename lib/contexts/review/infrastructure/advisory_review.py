@@ -50,7 +50,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         "candidate": candidate, "source_evidence": deepcopy(evidence),
         "task_design_metadata": learner_contract(row.get("qa_contract")),
         "instruction": instruction or ""}
-    if lead and not delivery:
+    revision_pair = pair and row.get("preference_negative_source") and runtime.recipe.get("revision_preference")
+    if lead and not delivery and not revision_pair:
         initial = goal and goal.get("teacher_python", {}).get("version") == 1 and not prior_attempts
         payload["production_context"] = lead.review_context(
             target, candidate, **({"initial_draft": row} if initial else {}),
@@ -229,9 +230,35 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             return {"status": "invalid", "error": "reading_editor_tools_required"}
         examples["editor_commands"] = editor
         payload["submission_contract"] = "reading_editor_v1"
+    visual = runtime.recipe.get("visual_review")
+    if visual and row.get("images") and (guided or pair or evolving or target == "multiturn"):
+        from .visual_evidence import independent_image_read
+        readback = independent_image_read(runtime, role, row["images"])
+        if not readback:
+            return {"status": "invalid", "error": "visual_readback_invalid"}
+        payload["independent_image_read"] = readback
+        if delivery and visual.get("delivery"):
+            examples["system"] += "\n" + visual["delivery"]
+            examples["visual"] = True
+            # The text-only examples use a different submission contract.
+            examples.pop("practice", None)
+        if guided and prior_attempts:
+            from ..domain.answer_delivery import visual_recheck_refs
+            if refs := visual_recheck_refs(prior_attempts, row["messages"]):
+                payload["recheck_answer_refs"] = refs
+            payload["recheck_from_turn"] = min(attempt["hint"]["turn"] for attempt in prior_attempts)
+        # The OCR-derived pack remains authenticated on disk. Its estimates
+        # must not become an answer key independent of what the learner sees.
+        if (row.get("qa_contract") or {}).get("visual_images"):
+            payload["source_evidence"] = {"source_kind": "original_images"}
+            payload["learner_context_only"] = True
+    if revision_pair:
+        payload["comparison_task"] = runtime.recipe["revision_preference"]["instruction"]
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
+    if "independent_image_read" in payload:
+        identity["visual_review"] = visual
     if investigation:
         identity["investigation"] = {k: v for k, v in policy.items() if k != "library"}
     if draft_changes:
@@ -250,6 +277,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     if pair:
         identity.update(preference_review_version=1, candidate_id=row["id"],
                         template=runtime.recipe["node_prompt_templates"]["preference"]["workflow.preference_design_check"])
+        if revision_pair and not pair_tool:
+            from ..domain.preference_comparison import revision_comparison_schema
+            identity["revision_comparison_schema"] = revision_comparison_schema()
         if pair_tool and runtime.recipe.get("preference_review_examples"):
             identity["review_examples"] = runtime.recipe["preference_review_examples"]
     elif target != "sft" and runtime.recipe.get("non_sft_advisory_prompt"):
@@ -303,7 +333,10 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             elif pair:
                 raw = runtime.ask(key, role, "workflow.preference_design_check", payload,
                     model_stage="review", prompt_stage="preference", allow_reasoning_fallback=False,
-                    structured_response_attempts=1)
+                    # A local structured stream can end without a JSON value.
+                    # Only transport decoding may retry, never a submitted grade.
+                    structured_response_attempts=2 if revision_pair else 1,
+                    **({"response_schema": identity["revision_comparison_schema"]} if revision_pair else {}))
             elif evolving or dialogue_tool:
                 from .review_evolution_request import request_review_evolution
                 parsed, raw, details = request_review_evolution(runtime, key, role, payload, examples=examples)
@@ -342,7 +375,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if (conversation or investigation or details.get("review_format_recovery")
+        if (conversation or investigation or details.get("visual_review_quotes") or details.get("review_format_recovery")
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((delivery or payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):
@@ -387,6 +420,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         return observation
 
     result = runtime.checkpoint(observation_key, observe_with_discussion if supervised else observe)
+    if "independent_image_read" in payload:
+        result = {**result, "independent_image_read": payload["independent_image_read"]}
     if supervised:
         lead.answer_discussion(result)
     if "production_context" in payload:

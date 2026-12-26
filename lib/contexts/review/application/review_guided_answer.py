@@ -73,7 +73,8 @@ class ReviewGuidedAnswer:
         last_check = limit + int(editor and limit > 0)
         for step in range(last_check + 1):
             seen.add(digest(payload))
-            carry = history and (editor or goal.get("conversation", {}).get("version") == 2)
+            visual = bool(self.recipe.get("visual_review") and current.get("images"))
+            carry = history and (editor or visual or goal.get("conversation", {}).get("version") == 2)
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
                 review_unit_id=review_unit_id,
                 **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
@@ -85,8 +86,11 @@ class ReviewGuidedAnswer:
             history.append(entry)
             feedback = observed
             action = observed.get("action") if self.config.get("goal_review") else None
-            if paired and passed and action != "release":
-                delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1")
+            # On images a correct rationale can mask a contradictory number
+            # in the visible answer. Even an explicit release needs that view.
+            if paired and passed and (action != "release" or visual):
+                delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1",
+                    **({"prior_attempts": history[:-1]} if visual and step else {}))
                 entry["delivery"] = delivery
                 passed = delivery.get("status") == "observed" and delivery.get("passed") is True
                 if not passed and delivery.get("status") == "observed":
@@ -146,7 +150,10 @@ class ReviewGuidedAnswer:
                 hint = {"turn": len(indices), "index": indices[-1], "restore": restore["passage_edit"]["restore"]}
             else:
                 reading = goal.get("reading_composition") or {}
-                hint = next_hint(target, current, feedback, allowed,
+                available = allowed
+                if visual and (read := observed.get("independent_image_read")):
+                    available = {"teacher_evidence": "\n".join([read["observations"], read["limits"]])}
+                hint = next_hint(target, current, feedback, available,
                                  numbered=reading.get("numbered_direct_edit") == 1,
                                  facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
             if not hint:
@@ -169,8 +176,16 @@ class ReviewGuidedAnswer:
             hints.append(hint)
             support = [a["hint"] for a in history if not a.get("scope_return") and "restore" not in a["hint"]
                        and a["hint"]["index"] == hint["index"]]
-            instruction = self.recipe["guided_review"]["author"] + "\n" + (
-                revision_context(support) if paired else canonical(support))
+            instruction = self.recipe["guided_review"]["author"] + "\n"
+            if visual and (read := observed.get("independent_image_read")):
+                # The writer of an earlier turn must not see the rejected answer,
+                # its critique or later questions. Remeasure against the original.
+                keep = [{k: v for k, v in item.items() if k != "reconsider"} for item in support]
+                instruction += revision_context(keep)
+                instruction += "\n" + self.recipe["visual_review"].get("author", "") + "\n" + canonical(
+                    {key: read[key] for key in ("observations", "limits", "landmarks")})
+            else:
+                instruction += revision_context(support) if paired else canonical(support)
             try:
                 if target == "sft":
                     signal = {"guided_instruction": instruction, "review_sha256": digest(entry.get("delivery", observed))}
