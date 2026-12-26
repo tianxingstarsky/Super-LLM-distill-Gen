@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
+from functools import lru_cache
 import json
 from pathlib import Path
 import sqlite3
@@ -16,25 +17,42 @@ from ..domain.run_discussion import (
 _PUBLIC = "id, at, speaker, text, reply_to, unit_id"
 
 
-def _owner(run: Path) -> tuple[str, str]:
+def _recipe_digest(path):
+    recipe = read_json(path)
+    return digest(recipe) if isinstance(recipe, dict) else None
+
+
+@lru_cache(maxsize=128)
+def _display_digest(path, identity):
+    # Activity and discussion side by side share a verified digest. Do not
+    # retain the recipe or cache writable journal authorization.
+    return _recipe_digest(path)
+
+
+def _owner(run: Path, *, write=True) -> tuple[str, str]:
     if (run.is_symlink() or run.resolve().parent != run.parent.resolve()
             or any((run / name).is_symlink() for name in ("state.json", "recipe.json", "discussion.sqlite3"))):
         raise ValueError("invalid_discussion_path")
     try:
         state = read_json(run / "state.json")
-        recipe = read_json(run / "recipe.json")
+        path = run / "recipe.json"
+        if write:
+            recipe_hash = _recipe_digest(path)
+        else:
+            st = path.stat()
+            recipe_hash = _display_digest(path.absolute(), (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
     except FileNotFoundError:
         raise ValueError("control_run_not_found") from None
     if not isinstance(state, dict) or state.get("id") != run.name:
         raise ValueError("control_run_id_mismatch")
-    if not isinstance(recipe, dict) or state.get("recipe_hash") != digest(recipe):
+    if recipe_hash is None or state.get("recipe_hash") != recipe_hash:
         raise ValueError("recipe_changed_create_new_run")
     return run.name, state["recipe_hash"]
 
 
 @contextmanager
 def _journal(run: Path, *, write: bool, timeout: float = 10):
-    owner = _owner(run)
+    owner = _owner(run, write=write)
     path = run / "discussion.sqlite3"
     if not write and not path.exists():
         yield None

@@ -5,6 +5,11 @@ address = "127.0.0.1"
 headless = true
 fileWatcherType = "none"
 
+[runner]
+# Live fragments run frequently. Keep Python's automatic GC, avoid a forced
+# generation-2 collection after each individual fragment in every open tab.
+postScriptGC = false
+
 [theme]
 base = "light"
 primaryColor = "#1769E0"

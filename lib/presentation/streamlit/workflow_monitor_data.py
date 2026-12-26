@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from time import monotonic
 
 from lib.domain.workflow_quality import SECRET
 from lib.domain.workflow_targets import STAGES
@@ -43,8 +44,11 @@ def _safe(value):
     return value.strip()
 
 
-def supervision(application, run_id):
+def supervision(application, run_id, *, cache=None, active=False):
     """Read operations even if a run's production counters have not changed."""
+    if (cache is not None and cache.get("supervision_active") == active
+            and monotonic() < cache.get("supervision_until", 0)):
+        return cache["supervision"]
     activity = []
     try:
         for op in application.activity(run_id):
@@ -57,6 +61,9 @@ def supervision(application, run_id):
         notes = application.discussion(run_id)
     except _READ_ERRORS:
         notes = []
+    if cache is not None:
+        cache.update(supervision=(activity, notes), supervision_active=active,
+                     supervision_until=monotonic() + (2 if active else 8))
     return activity, notes
 
 

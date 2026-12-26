@@ -588,6 +588,13 @@ def render_canvas(spec, selection_key, *, key, follow_key=None, inspector_key=No
     # Keep the real Streamlit form mounted when the window is closed. Widget
     # values and callbacks remain owned by Streamlit; the canvas only positions it.
     spec = dict(spec, expanded=expanded)
+    component_key = f"{key}:assets:{_canvas_asset_revision()}"
+    # A setup click has already triggered this run. Apply its keyed value before
+    # drawing the graph and the adjacent form, using the current graph's nodes.
+    if key.startswith("setup-canvas:") and selection_key.startswith("workflow-setup-node:"):
+        if _apply_canvas_selection(st.session_state.get(component_key), spec, selection_key,
+                                   key, follow_key, inspector_key, reveal_key):
+            spec["selected"] = st.session_state[selection_key]
     if inspector_key is not None:
         spec["inspector"] = {"key": inspector_key,
                              "open": bool(st.session_state.get(f"canvas-open:{key}", False)),
@@ -604,7 +611,7 @@ def render_canvas(spec, selection_key, *, key, follow_key=None, inspector_key=No
         reveal = None
     # Streamlit keeps keyed iframes mounted across reruns. Reload changed frontend
     # code once, while selection, form and navigation state keep their logical key.
-    event = _canvas(spec=spec, key=f"{key}:assets:{_canvas_asset_revision()}", default=None)
+    event = _canvas(spec=spec, key=component_key, default=None)
     # The bridge owns this UI-only receipt. Keep a request through extra reruns
     # until it explicitly completes or the user interrupts it. A stale receipt
     # cannot consume a newer click on the same unresolved configuration issue.
@@ -615,6 +622,12 @@ def render_canvas(spec, selection_key, *, key, follow_key=None, inspector_key=No
                 and event.get("outcome") in ("completed", "cancelled")):
             st.session_state.pop(reveal_key, None)
         return
+    if _apply_canvas_selection(event, spec, selection_key, key, follow_key, inspector_key, reveal_key):
+        st.rerun()
+
+
+def _apply_canvas_selection(event, spec, selection_key, key, follow_key, inspector_key, reveal_key):
+    """Consume a validated event once. Return whether the canvas needs updating."""
     feedback_nodes = {node["select_node"] for node in spec.get("control_nodes", ())
                       if node.get("action") == "feedback" and node.get("actionable") is True}
     if (isinstance(event, dict) and event.get("node") in {node["id"] for node in spec["nodes"]}
@@ -630,8 +643,8 @@ def render_canvas(spec, selection_key, *, key, follow_key=None, inspector_key=No
             if event.get("action") == "close":
                 if inspector_key is not None:
                     st.session_state[f"canvas-open:{key}"] = False
-                    st.rerun()
-                return
+                    return True
+                return False
             st.session_state[selection_key] = event["node"]
             route_ids = {route["id"] for route in spec.get("qa_routes", {}).get("nodes", ())
                          if route.get("select_node") == "director"}
@@ -650,4 +663,5 @@ def render_canvas(spec, selection_key, *, key, follow_key=None, inspector_key=No
                 # before creating it on the next rerun instead of mutating a widget.
                 st.session_state[f"canvas-pause:{follow_key}"] = True
                 st.session_state[f"canvas-open:{key}"] = event.get("action") != "feedback"
-            st.rerun()
+            return True
+    return False

@@ -10,6 +10,7 @@ import streamlit.components.v1 as components
 
 from .workflow_monitor_data import inventory, streams, summary, supervision
 from .workflow_monitor_reader import delivery_receipt, read_pane, request_channels
+from .workflow_monitor_refresh import monitor_refresh
 
 
 _board = components.declare_component(
@@ -135,7 +136,6 @@ def _snapshot(application, state):
     panes = []
     channels = state.setdefault("channels", {})
     visible_streams = set()
-    supervision_by_run = {}
     for row in visible:
         if parent:
             panes.append({"run": parent, "id": row["id"], "request": row})
@@ -146,15 +146,14 @@ def _snapshot(application, state):
                 if monotonic() >= saved.get("receipt_until", 0):
                     receipt = delivery_receipt(application, row)
                     pending = (receipt or {}).get("pending")
-                    saved.update(receipt=receipt, receipt_until=monotonic() + (0 if pending else 30))
+                    saved.update(receipt=receipt, receipt_until=monotonic() + (2 if pending else 30))
                 pane["delivery"] = saved.get("receipt")
             panes.append(pane)
         current = panes[-1]
         request = current.get("request")
         run_id = current["run"]["id"]
-        if run_id not in supervision_by_run:
-            supervision_by_run[run_id] = supervision(application, run_id)
-        activity, notes = supervision_by_run[run_id]
+        activity, notes = supervision(
+            application, run_id, cache=cache.setdefault(run_id, {}), active=current["run"]["active"])
         if parent:
             notes = [note for note in notes if not note.get("unit_id")
                      or note["unit_id"] == request.get("candidate_unit_id")]
@@ -179,6 +178,12 @@ def _snapshot(application, state):
                 **{k: choice[k] for k in ("filter", "pins", "query", "page")})
 
 
+def _resume(state):
+    state.pop("inventory_until", None)
+    for saved in state["cache"].values():
+        saved.pop("supervision_until", None)
+
+
 def _action(application, ws, widget, state):
     event = st.session_state.get(widget)
     if not isinstance(event, dict) or st.session_state.get("ws") != ws or st.session_state.get("nav") != _ROUTE:
@@ -197,7 +202,8 @@ def _action(application, ws, widget, state):
         return
     if action == "pause":
         state["paused"] = not state["paused"]
-        state.pop("inventory_until", None)
+        if not state["paused"]:
+            _resume(state)
         return
     if state["paused"] and action != "open":
         return
@@ -239,7 +245,7 @@ def _action(application, ws, widget, state):
             state["handoff"] = True
 
 
-@st.fragment(run_every=0.6)
+@st.fragment
 def _grid(application, ws):
     if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
         return
@@ -251,19 +257,29 @@ def _grid(application, ws):
         return
     if not state["paused"] or not state.get("view"):
         try:
+            previous = state.get("view", {}).get("panes")
             state["view"] = _snapshot(application, state)
+            panes = state["view"]["panes"]
+            busy = any(r["active"] or r["status"] == "queued" for r in state["inventory"])
+            delay = 2000 if busy else 8000
+            if previous != panes and any(p["run"]["active"] for p in panes):
+                delay = 600
             # Identical component props are coalesced while the provider buffers
             # its first delta. Timestamp actual polls, never extrapolate tokens.
-            if state["view"]["counts"]["active"]:
+            if any((r := p.get("request")) and r["status"] == "active" and not (r["text"] or r["reasoning"])
+                   for p in panes):
                 state["view"]["observed_at"] = int(time() * 1000)
         except (OSError, ValueError):
             st.warning("Cannot read the task list." if st.session_state.get("ui_language") == "en"
                        else "暂时无法读取任务列表，正在重试。")
+            monitor_refresh(ws, 2000)
             return
     widget = "workflow-monitor:" + ws
     _board(spec={**state["view"], "paused": state["paused"], "response": state.pop("response", None),
                  "language": st.session_state.get("ui_language", "zh")},
            key=widget, default=None, on_change=partial(_action, application, ws, widget, state))
+    if not state["paused"]:
+        monitor_refresh(ws, delay, on_resume=partial(_resume, state))
 
 
 def _open_task(ws, run_id, navigate):

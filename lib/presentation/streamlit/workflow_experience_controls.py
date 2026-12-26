@@ -63,7 +63,10 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
     st.session_state[text_key] = _field(workspace, text_key, default)
     st.session_state[enabled_key] = _field(workspace, enabled_key, True)
     # An occasional long-form editor does not expand the canvas/node window.
-    with st.popover("评审补充规则" if scope == "review" else "长期经验", width="stretch"):
+    panel = st.popover("评审补充规则" if scope == "review" else "长期经验", width="stretch",
+                       key=f"workflow-experience-panel:{workspace}:{scope}",
+                       on_change="ignore" if scope == "review" else "rerun")
+    with panel:
         st.caption(LABELS[scope])
         st.caption("预存处理经验、适用条件与正反例。按当前步骤加入系统指令；不会把历史答案当作知识。")
         st.caption("同类角色共用这份经验；节点完整模板仍各自保存。")
@@ -74,9 +77,20 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
                               defaults={"text": default, "enabled": True}, save_field=save_field,
                               restore_extras={f"workflow-agent-experience-parent:{workspace}:{scope}": None},
                               label="我的经验模板", save_label="保存经验")
-        from lib.presentation.streamlit.experience_evolution_controls import render_experience_evolution
-        render_experience_evolution(workspace, scope, prompt_id,
-            text_key=text_key, enabled_key=enabled_key, save_field=save_field)
+        # Listing editions verifies every stored file. Keep that work out of
+        # unrelated form edits. The review role only renders an explanatory note.
+        prefix = f"experience-evolution:{workspace}:{scope}:"
+        if scope == "review" or panel.open or st.session_state.get(prefix + "upload") is not None:
+            from lib.presentation.streamlit.experience_evolution_controls import render_experience_evolution
+            render_experience_evolution(workspace, scope, prompt_id,
+                text_key=text_key, enabled_key=enabled_key, save_field=save_field)
+        else:
+            # Retain unfinished edits when Streamlit unmounts the hidden fields.
+            # An active file uploader above has to stay mounted to retain bytes.
+            for field in ("instruction", "text", "version", "other", "google-outcome"):
+                key = prefix + field
+                if key in st.session_state:
+                    st.session_state[key] = st.session_state[key]
         st.text_area("评审补充规则正文" if scope == "review" else "经验正文", key=text_key, height=300, max_chars=32768,
                      on_change=save_field, args=(workspace, text_key))
         if experience_has_issue({scope: {"text": st.session_state[text_key], "enabled": st.session_state[enabled_key]}}):

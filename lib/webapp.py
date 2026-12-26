@@ -150,12 +150,15 @@ def _start_command_job(command):
     st.session_state[key] = job
 
 
-@st.fragment(run_every=1)
 def _render_command_job_status():
-    """Refresh the legacy command job and its recent log; workflow runs use their own view."""
     job = st.session_state.get("job:" + st.session_state["ws"])
-    if not job:
-        return
+    if job:
+        _command_job_progress(job)
+
+
+@st.fragment(run_every=1)
+def _command_job_progress(job):
+    """Only register a timer when the session actually has a command job."""
     code, lines = job.snapshot()
     if code is None:
         st.info("任务运行中")
@@ -811,7 +814,6 @@ if _sidebar_output is not None and page != "工作监看":
 top_page = translate_label("工作管理" if page == "任务管理" else page, st.session_state.get("ui_language", "zh"))
 if page != "工作监看":
     st.html(f'<div class="df-topbar"><div><strong>数简立方</strong><span>　/　{html.escape(top_page)}</span></div><div class="df-topbar-meta">本机缓存　·　数据简单生成</div></div>')
-st.query_params['page'] = page
 from lib.presentation.streamlit.context_guide import render_context_guide
 render_context_guide(page, _select_page)
 try:

@@ -1682,7 +1682,8 @@ def _restore_selection(workspace, key, default, choices):
 
 def _uploader_key(workspace, source_mode):
     serial = st.session_state.get(f"upload-batch:{workspace}:{source_mode}", 0)
-    return f"workflow-upload:{workspace}:{source_mode}:{serial}"
+    base = f"workflow-upload:{workspace}:{source_mode}"
+    return f"{base}:{serial}" if serial else base
 
 
 def _select_batch_sources(workspace, sources_key, paths):
@@ -2079,6 +2080,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                           selection_key, key=f"setup-canvas:{ws}",
                           inspector_key="workbench-node-panel", expanded=True,
                           reveal_key=f"workflow-setup-reveal:{ws}")
+            selected_node = st.session_state[selection_key]
             if graph_edges:
                 with st.expander(f"查看完整数据依赖 · {len(graph_edges)} 条"):
                     st.html(_workflow_dependency_list_html(graph_edges, node_generation,
@@ -2194,7 +2196,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             if "control_text" in node_tabs:
                 with node_tabs["control_text"]:
                     render_control_text_settings(selected_node, ws, save_fields=_commit_draft_fields,
-                                                 suggestions=control_suggestions)
+                        suggestions=control_suggestions if node_tabs["control_text"].open else None)
             with node_tabs["guide"]:
                 if agent_only_optimization and selected_node == "review":
                     st.caption("程序核对最终答案、工具参数、观察与顺序是否保留。不会调用评审模型，也不将一致性核对视为工具重放或任务成功认证。"

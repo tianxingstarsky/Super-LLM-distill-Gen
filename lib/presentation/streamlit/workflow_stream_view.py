@@ -6,6 +6,8 @@ from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
 
+from .workflow_monitor_refresh import monitor_refresh
+
 
 _output = components.declare_component(
     "workflow_stream", path=str(Path(__file__).resolve().parents[2] / "components" / "workflow_stream"))
@@ -158,7 +160,7 @@ def _diagnostic_stream(application, run_id, stage):
         st.info("Waiting for the diagnostic log" if english else "等待诊断日志")
 
 
-@st.fragment(run_every=0.5)
+@st.fragment
 def render_monitor_request(application, run_id: str, stage: str, request_id: str) -> None:
     """Read one journal directly, even if newer requests have filled the node's preview."""
     workspace = st.session_state.get("ws", "default")
@@ -177,6 +179,7 @@ def render_monitor_request(application, run_id: str, stage: str, request_id: str
         else:
             st.warning("Unable to read this request right now. Check the task records."
                        if english else "暂时无法读取这条请求，请检查任务记录。")
+            monitor_refresh(context, 2000)
 
 
 def _render_stream_reader(application, run_id: str, stage: str, context: str, *,
@@ -235,3 +238,6 @@ def _render_stream_reader(application, run_id: str, stage: str, context: str, *,
         st.session_state[view_key] = accepted
         st.session_state.pop(cursor_key, None)
         st.session_state.pop(offer_key, None)
+        delta = None  # The new reader still needs its first page.
+    if fixed_id is not None and (delta is None or not delta["done"] or offer_key in st.session_state):
+        monitor_refresh(context, 500)

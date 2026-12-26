@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 import re
+from time import monotonic
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -11,6 +12,7 @@ import streamlit.components.v1 as components
 from lib.domain.workflow_delivery import delivery_manifest_matches, has_deliverable_results
 
 from .workflow_monitor_data import supervision
+from .workflow_monitor_refresh import monitor_refresh
 from .workflow_images import question_previews
 
 
@@ -73,6 +75,7 @@ def _on_action(application, run_id, widget_key, view_key, monitor):
             # Never accept a model or supervisor identity from the iframe.
             application.advise(run_id, request_id=serial, speaker="user", text=event.get("text"),
                                reply_to=event.get("reply_to", ""), unit_id=event.get("unit_id", ""))
+            view.pop("supervision_until", None)
         else:
             return
         view["ack"]["ok"] = True
@@ -100,9 +103,18 @@ def _live_deltas(application, run_id, view):
     return deltas
 
 
-@st.fragment(run_every=0.85)
+def _resume_monitor(view):
+    view.pop("page_until", None)
+    view.pop("supervision_until", None)
+
+
 def render_workflow_conversation(application, run_id, *, monitor=False):
     """Only the visible reader polls. The iframe retains drafts, scroll and open details."""
+    fragment = st.fragment(run_every=None if monitor else 0.85)(_render_conversation)
+    fragment(application, run_id, monitor=monitor)
+
+
+def _render_conversation(application, run_id, *, monitor):
     if not _visible(run_id, monitor):
         return
     ws = st.session_state.get("ws", "default")
@@ -119,7 +131,7 @@ def render_workflow_conversation(application, run_id, *, monitor=False):
         state = application.state(run_id)
         active = application.is_active(run_id)
         current = (state.get("attempt"), state.get("updated_at"), active, cursor)
-        if view.get("cursor") != current or active:
+        if view.get("cursor") != current or (active and (not monitor or monotonic() >= view.get("page_until", 0))):
             if "accepts" not in view:
                 recipe = application.recipe(run_id)
                 view["accepts"] = bool((recipe.get("production_lead") or {}).get("discussion"))
@@ -127,11 +139,15 @@ def render_workflow_conversation(application, run_id, *, monitor=False):
             view.update(cursor=current, page=page, before=page.get("before"),
                         ids=[row["id"] for row in page["items"]],
                         delivery=delivery_summary(application, run_id, state, active))
+            if monitor:
+                view["page_until"] = monotonic() + 2
         # External readers can work on a finished run without changing its state.
-        activity, notes = supervision(application, run_id)
+        activity, notes = supervision(application, run_id, cache=view if monitor else None, active=active)
     except (ValueError, OSError, TypeError, KeyError):
         st.warning("Workflow records unavailable. Check the run files." if lang == "en" else
                    "暂时无法读取工作对话，请检查任务记录。")
+        if monitor:
+            monitor_refresh(widget_key, 2000)
         return
     stages = [{"id": key, "name": stage.get("label", key), "status": stage.get("status"),
                "done": stage.get("done"), "total": stage.get("total")}
@@ -145,3 +161,5 @@ def render_workflow_conversation(application, run_id, *, monitor=False):
                 calls=sum(s.get("calls", 0) for s in state.get("usage", {}).values()))
     _panel(spec=spec, key=widget_key, default=None,
            on_change=partial(_on_action, application, run_id, widget_key, view_key, monitor))
+    if monitor:
+        monitor_refresh(widget_key, 850 if active else 8000, on_resume=partial(_resume_monitor, view))

@@ -122,10 +122,12 @@ def _summary(path, identity, recipe_identity):
 
 def task_runs(output):
     rows = []
-    for path in (Path(output) / "workflows").glob("*/state.json"):
+    # Resolve the workspace once. Resolving every file on every fragment tick
+    # traverses the entire parent chain for every past run on Windows.
+    for path in (Path(output) / "workflows").resolve().glob("*/state.json"):
         for attempt in range(3):
             try:
-                row = _summary(str(path.resolve()), _identity(path),
+                row = _summary(str(path), _identity(path),
                                _recipe_identity(path.with_name("recipe.json")))
                 if "created_at" in row and "id" in row:
                     rows.append(deepcopy(row))
