@@ -6,7 +6,7 @@ from lib.domain.workflow_creation import validate_creation
 
 @pytest.mark.parametrize('field,value', [
     ('sample_count', True), ('sample_count', 100001), ('concurrency', 0),
-    ('batch_size', 501), ('conversation_turns', 1), ('brief', 42),
+    ('batch_size', 501), ('conversation_turns', 0), ('conversation_turns', 11), ('brief', 42),
     ('targets', ['unknown']), ('node_models', {'package': {'generation': {}}}),
 ])
 def test_invalid_creation_never_reaches_storage(field, value):
@@ -14,6 +14,16 @@ def test_invalid_creation_never_reaches_storage(field, value):
     with pytest.raises(ValueError):
         WorkflowApplication(driver).create_run(**{field: value})
     driver.create.assert_not_called()
+
+
+def test_one_turn_is_valid_for_adaptive_sft_but_not_explicit_multiturn():
+    driver = Mock()
+    app = WorkflowApplication(driver)
+    with pytest.raises(ValueError, match="2 到 10"):
+        app.create_run(targets=["multiturn"], conversation_turns=1)
+    driver.create.assert_not_called()
+    app.create_run(targets=["sft"], adaptive_sft=True, conversation_turns=1)
+    assert driver.create.call_args.kwargs["conversation_turns"] == 1
 
 
 def test_large_creation_preserves_recipe_and_copies_node_bindings():

@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 import pathlib
+import re
 import time
 import uuid
 from contextlib import ExitStack
@@ -267,6 +268,37 @@ class BudgetGuard:
                                     "reset_by": caller})
             self.spent = 0.0
             return previous
+
+
+def local_strata_progress(root: pathlib.Path, pin: dict | None) -> dict | None:
+    """Engine-wide telemetry for a buffered request. Never forward the response tail."""
+    if not isinstance(pin, dict) or pin.get("api_format") != "chat":
+        return None
+    origin = pin.get("endpoint_origin", "")
+    if not isinstance(origin, str) or not re.fullmatch(
+            r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", origin):
+        return None
+    import httpx
+    try:
+        # Inspect only a configured loopback server still matching the run.
+        if snapshot_backend_endpoint(root, pin["backend"], pin["model"]) != pin:
+            return None
+        if pin["base_url_sha256"] not in {hashlib.sha256((origin + suffix).encode()).hexdigest()
+                                         for suffix in ("/v1", "/v1/")}:
+            return None
+        response = httpx.get(origin + "/status", timeout=0.35, trust_env=False, follow_redirects=False)
+        data = response.json() if response.status_code == 200 else None
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict) or data.get("busy") is not True:
+        return None
+    generated, speed = data.get("generated"), data.get("tokens_per_s")
+    if type(generated) is not int or generated < 0:
+        return None
+    metrics = {"generated": generated}
+    if type(speed) in (int, float) and 0 <= speed < 1e9:
+        metrics["speed"] = round(speed, 1)
+    return metrics
 
 
 class ChatClient:

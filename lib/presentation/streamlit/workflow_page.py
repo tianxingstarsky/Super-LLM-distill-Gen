@@ -16,6 +16,7 @@ from filelock import Timeout
 from lib.application.workflow_service import WorkflowApplication
 from lib.application.creation_draft_service import CreationDraftApplication
 from lib.domain.creation_draft import CreationDraftConflict
+from lib.domain.workflow_production import delivery_goals
 from lib.domain.workflow_graph import execution_graph, sft_uses_cot_output, uses_shared_source_cleaning
 from lib.presentation.streamlit.i18n import UntranslatedText, translate, translate_label
 from lib.presentation.streamlit.shared import page_header, section_heading
@@ -977,7 +978,7 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
             '</div><div class="df-run-meta">'
             f'<span>任务编号 <b>{html.escape(run_id[:8])}</b></span><i>·</i>'
             f'<span>第 {attempt} 次运行</span><i>·</i>'
-            f'<span>本次目标 <b>{len(state.get("targets", []))}</b></span><i>·</i>'
+            f'<span>本次目标 <b>{len(delivery_goals(recipe))}</b></span><i>·</i>'
             f'<span>更新于 {html.escape(updated)} UTC</span></div></div>')
     if status == "running" and not active:
         st.warning("执行进程已中断。可从已完成的逐条断点继续。")
@@ -1677,9 +1678,19 @@ def _restore_selection(workspace, key, default, choices):
     _save_draft_value(workspace, key)
 
 
+def _uploader_key(workspace, source_mode):
+    serial = st.session_state.get(f"upload-batch:{workspace}:{source_mode}", 0)
+    return f"workflow-upload:{workspace}:{source_mode}:{serial}"
+
+
+def _select_batch_sources(workspace, sources_key, paths):
+    st.session_state[sources_key] = list(paths)
+    _save_draft_value(workspace, sources_key)
+
+
 def _cache_source_uploads(cache, workspace, source_mode):
     """Save dropped files once, then select their durable paths for this task."""
-    key = f"workflow-upload:{workspace}:{source_mode}"
+    key = _uploader_key(workspace, source_mode)
     error_key = f"workflow-upload-error:{workspace}:{source_mode}"
     uploads = st.session_state.get(key) or []
     st.session_state.pop(error_key, None)
@@ -1692,8 +1703,13 @@ def _cache_source_uploads(cache, workspace, source_mode):
         return
     sources_key = f"workflow-sources:{workspace}:{source_mode}"
     selected = st.session_state.get(sources_key, [])
-    st.session_state[sources_key] = list(dict.fromkeys([*selected, *(row["path"] for row in rows)]))
-    _save_draft_value(workspace, sources_key)
+    paths = list(dict.fromkeys(row["path"] for row in rows))
+    _select_batch_sources(workspace, sources_key, dict.fromkeys([*selected, *paths]))
+    # Streamlit otherwise sends all previous uploads again on the next drop,
+    # reselecting files the operator explicitly removed from this batch.
+    st.session_state[f"latest-upload:{workspace}:{source_mode}"] = paths
+    serial = f"upload-batch:{workspace}:{source_mode}"
+    st.session_state[serial] = st.session_state.get(serial, 0) + 1
 
 
 def _upload_cache_error(error):
@@ -2341,7 +2357,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         uploaded = st.file_uploader(upload_label, type=upload_types,
                                                 accept_multiple_files=True, max_upload_size=50,
                                                 help="选择文件或拖入此处。单文件最多 50 MiB，本次来源合计最多 200 MiB。",
-                                                key=f"workflow-upload:{ws}:{source_mode}", **upload_options)
+                                                key=_uploader_key(ws, source_mode), **upload_options)
                         if source_mode == "Agent 上下文":
                             st.caption("也可导入 NeMo 的 problem / generation 结果及 OpenThoughts 的带推理对话 JSON / JSONL；只拆分明确的推理标记。缺失推理在输入节点选择处理方式。")
                 if input_cache is not None:
@@ -2363,6 +2379,12 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         if len(selected) > 1:
                             st.caption(UntranslatedText(f"{len(selected):,} sources selected for this run"
                                        if language == "en" else f"本次已选 {len(selected):,} 份资料"))
+                            latest = st.session_state.get(f"latest-upload:{ws}:{source_mode}", [])
+                            if not use_dsh and latest and set(latest) < set(selected):
+                                st.button(f"Use only the {len(latest)} latest uploads" if language == "en"
+                                          else f"仅使用刚上传的 {len(latest)} 份资料",
+                                          key=f"workflow-only-latest:{ws}:{source_mode}",
+                                          on_click=_select_batch_sources, args=(ws, sources_key, latest))
                 else:
                     selected = []
                 upload_error = None if use_dsh else st.session_state.get(f"workflow-upload-error:{ws}:{source_mode}")

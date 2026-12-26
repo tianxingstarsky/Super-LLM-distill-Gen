@@ -8,6 +8,7 @@ from filelock import Timeout
 
 from lib.application.backend_service import BackendApplication
 from lib.application.workflow_node_models_service import WorkflowNodeModelsApplication
+from lib.domain.document_parser import supports_vision
 from lib.domain.workflow_scale import (DEFAULT_CONTEXT_WINDOW_TOKENS,
                                        DEFAULT_MAX_OUTPUT_TOKENS,
                                        MAX_CONTEXT_WINDOW_TOKENS, NODE_ROLES, node_roles,
@@ -81,12 +82,16 @@ def node_bindings(application: WorkflowNodeModelsApplication, nodes, source_mode
 
 
 def _persist_draft_value(workspace: str, key: str, value) -> None:
+    _persist_draft_fields(workspace, {key: value})
+
+
+def _persist_draft_fields(workspace: str, changes: dict) -> None:
     """Autosave this session's complete form, including prompt edits."""
     form_key = f"workflow-form-draft:{workspace}"
     previous = st.session_state.get(form_key, {})
-    changed = previous.get(key) != value or key not in previous
+    changed = any(key not in previous or previous[key] != value for key, value in changes.items())
     if changed:
-        st.session_state[form_key] = {**previous, key: deepcopy(value)}
+        st.session_state[form_key] = {**previous, **deepcopy(changes)}
     application = st.session_state.get(f"workflow-draft-application:{workspace}")
     if application is not None and (changed or st.session_state.get(f"workflow-draft-error:{workspace}")):
         try:
@@ -97,7 +102,7 @@ def _persist_draft_value(workspace: str, key: str, value) -> None:
             st.session_state.pop(f"workflow-draft-error:{workspace}", None)
 
 
-def _persist_bindings(workspace: str, bindings: dict) -> None:
+def _persist_bindings(workspace: str, bindings: dict, *, confirmed_nodes=()) -> None:
     draft_key = f"workflow-node-bindings:{workspace}"
     safe = validate_node_models(bindings)
     for node, roles in safe.items():
@@ -114,10 +119,12 @@ def _persist_bindings(workspace: str, bindings: dict) -> None:
     for node in set(previous) | set(safe):
         if previous.get(node) != safe.get(node):
             confirmations.pop(node, None)
+    for node in confirmed_nodes:
+        confirmations[node] = _model_fingerprint(node, safe[node])
     st.session_state[confirmation_key] = confirmations
-    _persist_draft_value(workspace, confirmation_key, confirmations)
     st.session_state[draft_key] = deepcopy(safe)
-    _persist_draft_value(workspace, draft_key, safe)
+    # A saved confirmation must always describe the model in the same write.
+    _persist_draft_fields(workspace, {confirmation_key: confirmations, draft_key: safe})
 
 
 def _model_fingerprint(node: str, bindings: dict) -> str:
@@ -252,21 +259,87 @@ def _save_model_selection(workspace: str, node: str, role: str, application=None
     _persist_bindings(workspace, draft)
 
 
-def _missing_role_copies(node: str, workspace: str, bindings: dict, endpoints: dict):
+def _active_roles(workspace):
     scope = st.session_state.get(f"workflow-node-scope:{workspace}", {})
-    copies = []
     for target in scope.get("nodes", []):
-        if target == node:
-            continue
         for role in node_roles(target, scope["source_mode"],
                                node_generation=scope.get("node_generation"),
                                package_review=scope.get("package_review"), cpt_processing=scope.get("cpt_processing"), review_repair=scope.get("review_repair"),
                                agent_trajectory_optimization=scope.get("agent_trajectory_optimization", False), targets=scope.get("targets")):
-            source = bindings.get(node, {}).get(role, {})
-            if (not bindings.get(target, {}).get(role) and source.get("backend") in endpoints
-                    and source.get("model")):
-                copies.append((target, role, source))
+            yield target, role
+
+
+def _missing_role_copies(node: str, workspace: str, bindings: dict, endpoints: dict):
+    copies = []
+    for target, role in _active_roles(workspace):
+        source = bindings.get(node, {}).get(role, {})
+        if (target != node and not bindings.get(target, {}).get(role) and source.get("backend") in endpoints
+                and source.get("model")):
+            copies.append((target, role, source))
     return copies
+
+
+def _can_share_model(active, binding, endpoints):
+    endpoint = endpoints.get(binding["backend"])
+    return endpoint is not None and (("ingest", "vision") not in active or supports_vision(endpoint, binding["model"]))
+
+
+def _apply_workflow_model(workspace, source, binding, active, application):
+    """Replace only previewed roles. Keep hidden roles and previous runs untouched."""
+    en = st.session_state.get("ui_language") == "en"
+    draft = deepcopy(st.session_state[f"workflow-node-bindings:{workspace}"])
+    try:
+        endpoints = {item["name"]: item for item in application.list_backends()["backends"]}
+        if (active != tuple(_active_roles(workspace)) or source not in active
+                or draft.get(source[0], {}).get(source[1]) != binding
+                or not _can_share_model(active, binding, endpoints)):
+            raise ValueError("workflow_model_selection_changed")
+        for node, role in active:
+            draft.setdefault(node, {})[role] = deepcopy(binding)
+        draft = validate_node_models(draft)
+    except (OSError, ValueError, RuntimeError, Timeout):
+        st.toast("Check the workflow and model capabilities again." if en else "请重新核对工作流和模型能力。")
+        return
+    for node, role in active:
+        if (node, role) != source:
+            _set_binding_widgets(workspace, node, role, draft[node][role])
+        st.session_state.pop(f"workflow-node-pending-binding:{workspace}:{node}", None)
+    _persist_bindings(workspace, draft, confirmed_nodes={node for node, _ in active})
+    if st.session_state.get(f"workflow-draft-error:{workspace}"):
+        st.toast("Draft not saved. Please retry." if en else "草稿尚未保存，请重试。")
+    else:
+        st.toast("Workflow models updated." if en else "已统一当前工作流的模型。")
+
+
+def _render_workflow_model(node, workspace, bindings, endpoints, application):
+    active = tuple(_active_roles(workspace))
+    options = {role: bindings[node][role] for target, role in active if target == node
+               and bindings.get(node, {}).get(role, {}).get("backend") in endpoints}
+    if len(active) < 2 or not options or application is None:
+        return
+    en = st.session_state.get("ui_language") == "en"
+    labels = {"generation": "生成模型", "question": "无线索提问模型", "vision": "多模态识别模型", "jev": "质量评审模型"}
+    stages = {"ingest": "输入解析", "director": "对话指导员", "preference": "偏好评审",
+              "review": "评分与修正", "trim": "推理链修剪", "package": "输出打包", "multiturn": "多轮对话"}
+    language = "en" if en else "zh"
+    key = f"workflow-unify:{workspace}:{node}"
+    with st.popover("Use one workflow model" if en else "统一工作流模型", width="stretch"):
+        role = next(iter(options))
+        if len(options) > 1:
+            role = st.selectbox("Copy from" if en else "沿用本节点的角色", list(options), key=key + ":role",
+                                format_func=lambda item: translate_label(labels[item], language))
+        binding = options[role]
+        st.text(UntranslatedText(f"{binding['backend']} · {binding['model']}"))
+        st.caption("Replace the model, token limits and reasoning settings for these roles in this draft only."
+                   if en else "仅替换当前草稿下列角色的模型、上下文、输出上限和思考设置。")
+        st.text("\n".join(translate_label(stages.get(target, target.upper()), language) + " · "
+                          + translate_label(labels[assigned], language) for target, assigned in active))
+        allowed = _can_share_model(active, binding, endpoints)
+        if not allowed:
+            st.warning("Confirm image support on the input node first." if en else "请先在输入解析节点确认该模型的图片输入能力。")
+        st.button("Apply to all active roles" if en else "确认并应用到全部启用角色", key=key + ":apply",
+                  disabled=not allowed, width="stretch", on_click=_apply_workflow_model,
+                  args=(workspace, (node, role), deepcopy(binding), active, application))
 
 
 def _fill_missing_models(workspace: str, copies) -> None:
@@ -581,6 +654,8 @@ def render_node_models(node, source_mode, workspace, bindings, endpoints, *,
         return
     _render_model_confirmation(node, roles, workspace, bindings, endpoints, backend_application,
                                confirmation_action=confirmation_action, confirmation_args=confirmation_args)
+    if confirmation_action is None:
+        _render_workflow_model(node, workspace, bindings, endpoints, backend_application)
     network_services = set()
     for role in roles:
         writer_label = ("对话指导员模型" if node == "director" else ("修正模型" if (package_review or {}).get("enabled") else "评分与修正模型") if node == "review" else "清洗模型" if node == "cpt" and source_mode != "开放需求" else

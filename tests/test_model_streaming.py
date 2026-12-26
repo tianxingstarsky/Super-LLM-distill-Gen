@@ -1,6 +1,7 @@
 """Real SDK SSE decoding and interrupted-output safety, with no network."""
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace as Obj
@@ -12,7 +13,26 @@ from lib.llm_client import BudgetGuard, ChatClient, chat_json
 from lib.model_request_reliability import ModelRequestError
 from lib.model_streaming import ModelStreamError, consume_stream
 
-import importlib.util
+
+def test_buffered_progress_only_reports_local_counters_for_the_pinned_server(tmp_path, monkeypatch):
+    from lib.contexts.models.infrastructure import request_runtime as runtime
+
+    pin = runtime._endpoint_pin("local", "model", {"base_url": "http://127.0.0.1:8080/v1"})
+    monkeypatch.setattr(runtime, "snapshot_backend_endpoint", lambda *args: pin)
+    calls = []
+
+    def status(url, **options):
+        calls.append(url)
+        assert not options["follow_redirects"] and not options["trust_env"]
+        return httpx.Response(200, json={"busy": True, "generated": 123, "tokens_per_s": 45.67,
+                                         "tail": "private output", "prompt_tokens": 20})
+
+    monkeypatch.setattr(httpx, "get", status)
+    assert runtime.local_strata_progress(tmp_path, pin) == {"generated": 123, "speed": 45.7}
+    assert runtime.local_strata_progress(tmp_path, {**pin, "endpoint_origin": "https://example.org"}) is None
+    assert runtime.local_strata_progress(tmp_path, {**pin, "config_sha256": "changed"}) is None
+    assert calls == ["http://127.0.0.1:8080/status"]
+
 
 _spec = importlib.util.spec_from_file_location("model_streaming_fixtures", Path(__file__).with_name("model_streaming_fixtures.py"))
 _helpers = importlib.util.module_from_spec(_spec)

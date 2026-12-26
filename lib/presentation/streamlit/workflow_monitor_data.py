@@ -6,6 +6,7 @@ import re
 
 from lib.domain.workflow_quality import SECRET
 from lib.domain.workflow_targets import STAGES
+from lib.domain.workflow_production import delivery_goals
 from .workflow_images import question_previews
 
 
@@ -131,11 +132,14 @@ def inventory(application) -> list[dict]:
             calls = sum(row["calls"] for row in (run.get("usage") or {}).values()
                         if isinstance(row, dict) and type(row.get("calls")) is int)
             tool = next((e for e in reversed(run.get("events", [])) if e.get("tool")), {})
+            sources = run.get("source_names") or []
+            source = _safe(sources[0]).replace("\\", "/").rsplit("/", 1)[-1] if sources else ""
             cards.append(dict(id=run_id, name=_safe(run.get("name")) or run_id[:8],
+                              source=source + (f" +{len(sources)-1}" if len(sources) > 1 else ""),
                               tool=_safe(tool.get("tool")), tool_at=tool.get("at", ""),
                               inputs_blocked=bool(run.get("inputs_blocked")),
                               accepts=bool(run.get("accepts_discussion") and (active or status == "queued")),
-                              status=status, active=active, targets=list(run.get("targets") or []),
+                              status=status, active=active, targets=delivery_goals(run),
                               updated_at=run.get("updated_at") or run.get("created_at") or "",
                               calls=calls, done=done, total=total, stage=stage,
                               stage_label=_safe(label) or STAGES.get(stage, stage)))

@@ -44,7 +44,7 @@ def visible_page(rows, selection, layout):
         if selection["filter"] not in {"all", category}:
             continue
         if query and not any(query in str(row.get(k, "")).casefold()
-                             for k in ("name", "id", "stage_label", "stage", "unit", "role", "targets")):
+                             for k in ("name", "source", "id", "stage_label", "stage", "unit", "role", "targets")):
             continue
         by_id[row["id"]] = row
     # A running request changes its update time on every chunk. Retain its position.
@@ -96,8 +96,30 @@ def _preview(application, row, cache):
     return preview
 
 
+def _buffered_progress(application, panes, state):
+    """One engine status read per board, never attribute shared counts to a sample."""
+    for pane in panes:
+        request = pane.get("request") or {}
+        if request.get("status") != "active" or not request.get("structured_buffering"):
+            continue
+        key = (pane["run"]["id"], request["stage"], request["role"])
+        if key != state.get("engine_key") or monotonic() >= state.get("engine_until", 0):
+            try:
+                value = application.engine_progress(*key)
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                value = None
+            state.update(engine_key=key, engine_until=monotonic() + 2, engine=value)
+        return state.get("engine")
+    return None
+
+
 def _snapshot(application, state):
-    runs = inventory(application)
+    # Reading the whole workspace every token poll can starve the live panes
+    # on a busy disk. Only the inventory is sampled at the task-list cadence.
+    if monotonic() >= state.get("inventory_until", 0):
+        state["inventory"] = inventory(application)
+        state["inventory_until"] = monotonic() + 2
+    runs = state["inventory"]
     scope = state.get("scope")
     parent = next((run for run in runs if run["id"] == scope), None)
     if not parent:
@@ -152,6 +174,7 @@ def _snapshot(application, state):
     for key in set(readers) - {p["run"]["id"] for p in panes}:
         del readers[key]
     return dict(scope=state["scope"], parent=parent, panes=panes, counts=counts, matches=matches,
+                engine=_buffered_progress(application, panes, state),
                 pages=pages, layout=state["layout"],
                 **{k: choice[k] for k in ("filter", "pins", "query", "page")})
 
@@ -174,6 +197,7 @@ def _action(application, ws, widget, state):
         return
     if action == "pause":
         state["paused"] = not state["paused"]
+        state.pop("inventory_until", None)
         return
     if state["paused"] and action != "open":
         return

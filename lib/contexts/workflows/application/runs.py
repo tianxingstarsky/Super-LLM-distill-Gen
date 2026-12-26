@@ -140,6 +140,9 @@ class WorkflowRunApplication:
         return self._driver.read_stream_delta(run_id, request_id, offset=offset,
                                               limit_bytes=limit_bytes, stage=stage)
 
+    def engine_progress(self, run_id: str, stage: str, role: str) -> dict | None:
+        return self._driver.engine_progress(run_id, stage, role)
+
     def recipe(self, run_id: str) -> dict:
         return self._driver.recipe(run_id)
 

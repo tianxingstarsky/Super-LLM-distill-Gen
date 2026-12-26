@@ -50,6 +50,10 @@ article:focus-within,article:hover{outline:1px solid #a6c5ee;outline-offset:-1px
 .rail{gap:8px;min-width:0;padding:0 10px 0 var(--pad);background:#f8fafc;border-bottom:1px solid #edf1f7}
 .rail .title{justify-content:flex-start;flex:1;min-width:0;font-size:14px;color:var(--ink);font-weight:620;padding:0;display:block;overflow:hidden;text-align:left;text-overflow:ellipsis}
 .rail .title:hover:not(:disabled){background:none}
+.rail .title:has(.batch-source){display:flex;align-items:baseline;gap:8px}
+.batch-name,.batch-source{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.batch-name{flex:0 1 auto;max-width:58%}
+.batch-source{flex:1;color:#48617b;font-size:12px;font-weight:450}
 .status{gap:5px;font-size:12px;white-space:nowrap;color:var(--dim)}
 .status:before,#sync:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor}
 article[data-status=active] .status{color:var(--blue)}
@@ -95,6 +99,7 @@ footer{padding:0 12px 0 var(--pad);font-size:12px;gap:9px;color:var(--dim)}
 #range{min-width:50px;text-align:center}
 #next{flex-direction:row-reverse}
 #total{padding-left:12px;border-left:var(--line)}
+#engine{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#275978;font-variant-numeric:tabular-nums}
 .empty{background:white;grid-column:1/-1;grid-row:1/-1;display:grid;justify-items:center;align-content:center;gap:12px;color:var(--dim)}
 .empty button{color:var(--blue);background:#eff5ff}
 @media(max-width:1080px){

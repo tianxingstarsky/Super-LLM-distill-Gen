@@ -16,6 +16,14 @@ def shares_sft_goal(recipe):
             and "sft" in recipe["targets"] and "multiturn" in recipe["targets"])
 
 
+def delivery_goals(recipe):
+    """Show the requested formats once, even when adaptive SFT uses two physical files."""
+    targets = recipe.get("targets") or []
+    if targets and shares_sft_goal(recipe):
+        return [target for target in targets if target != "multiturn"]
+    return list(targets)
+
+
 def goal_counts(recipe, file_counts):
     """Project file counts onto delivery goals without changing stored receipts."""
     if not shares_sft_goal(recipe):

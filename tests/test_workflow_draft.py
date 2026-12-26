@@ -2,6 +2,27 @@
 import pytest
 from streamlit.testing.v1 import AppTest
 
+
+def test_next_upload_does_not_reselect_removed_material(monkeypatch):
+    from types import SimpleNamespace
+    from lib.presentation.streamlit import workflow_page as page
+
+    key = "workflow-sources:fixture:文档资料"
+    state = {key: ["library.pdf"]}
+    monkeypatch.setattr(page.st, "session_state", state)
+    cache = SimpleNamespace(store=lambda uploads: [{"path": name} for name, _ in uploads])
+    for name in ("old.pdf", "new.pdf"):
+        uploader = page._uploader_key("fixture", "文档资料")
+        assert uploader not in state
+        state[uploader] = [SimpleNamespace(name=name, getvalue=lambda: b"page")]
+        page._cache_source_uploads(cache, "fixture", "文档资料")
+        assert state[key] == ["library.pdf", name]
+        if name == "old.pdf":
+            page._select_batch_sources("fixture", key, ["library.pdf"])
+    page._select_batch_sources("fixture", key, state["latest-upload:fixture:文档资料"])
+    assert state["workflow-form-draft:fixture"][key] == ["new.pdf"]
+
+
 SCRIPT = '''
 import streamlit as st
 from unittest.mock import patch

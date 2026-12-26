@@ -19,6 +19,7 @@ from lib.domain.workflow_graph import execution_graph
 from lib.presentation.streamlit.shared import format_task_time
 from lib.presentation.streamlit.task_management_styles import task_management_styles
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
+from lib.domain.workflow_production import delivery_goals
 from lib.presentation.streamlit.workflow_page import EVENT_LABELS, LABELS, TARGET_LABELS, render_run, _run_activity
 
 
@@ -85,7 +86,7 @@ def _run_card_html(run: dict, *, language: str = "zh") -> tuple[str, str]:
         expected = sum(goal["goal"] for goal in goals.values())
         output = ('<div class="df-task-card-output"><span>产出 / 期望</span>'
                   f'<b>{actual:,}/{expected:,}</b></div>')
-    targets = list(run.get("targets", []))
+    targets = delivery_goals(run)
     full_labels = [translate(TARGET_LABELS.get(target, str(target).upper()), language)
                    for target in targets]
     # Short types scan on one line. Both the tooltip and the accessible text
