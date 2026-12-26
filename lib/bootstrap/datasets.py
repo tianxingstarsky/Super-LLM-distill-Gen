@@ -5,6 +5,7 @@ from lib.contexts.datasets.api import DatasetApplication
 from lib.contexts.datasets.infrastructure.driver import FilesystemDatasetDriver
 from lib.contexts.datasets.infrastructure.paired_answer_files import write_paired_answer_files
 from lib.contexts.datasets.infrastructure.training_images import publish_training_images, verify_training_images
+from lib.contexts.datasets.infrastructure.portable_archive import open_training_bundle as open_training_bundle
 
 
 def dataset_application(root: Path, output: Path) -> DatasetApplication:

@@ -1,5 +1,7 @@
 # 数据集用例
 
+`bailian_delivery.convert_training_rows` 按来源逐条投影，记录无法转换的行，并通过注入的索引合并不同训练目标产生的完全相同的上传行。调用方负责写入、完整性校验与发布。
+
 `visual_latex.py` 的 `visual_latex_examples` 逐条核验转录记录，使用注入的裁图存储函数，分离模型输入与审计字段。[输入和发布格式](../README.md#学术裁图转-latex)
 
 `service.py` 面向页面提供预览、分布统计、文件和发布操作；`ports.py` 是它消费的存储端口；`trainer_export.py` 协调训练格式转换。

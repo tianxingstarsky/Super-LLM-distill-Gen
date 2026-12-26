@@ -13,9 +13,25 @@ from filelock import FileLock
 
 from lib.domain.dataset_assets import DIRECT_DOWNLOAD_LIMIT_BYTES
 from lib.io_utils import atomic_json
-from lib.infrastructure.workflow_store import file_hash, read_json, verify_artifacts
+from lib.infrastructure.workflow_store import file_hash, is_active, read_json, verify_artifacts
 from lib.contexts.datasets.infrastructure.verified_preview import LEASE_SECONDS
-from lib.contexts.workflows.contracts import valid_visual_reference
+from lib.contexts.workflows.contracts import TARGETS, valid_visual_reference
+from lib.workspace import is_linked
+from ..domain.delivery import require_packageable
+
+
+def verified_training_source(run: Path, *, require_recipe=False) -> dict:
+    """Only a stable, committed workflow version can feed a new training projection."""
+    paths = [run.parent, run, run / "artifacts", run / "artifacts" / "manifest.json", run / "state.json"]
+    if require_recipe:
+        paths.append(run / "recipe.json")
+    if any(is_linked(path) for path in paths):
+        raise ValueError("artifact_integrity_error")
+    manifest = verify_artifacts(run)
+    require_packageable(read_json(run / "state.json"), active=is_active(run), manifest=manifest)
+    if manifest.get("run_id") != run.name or not manifest.get("counts") or set(manifest["counts"]) - set(TARGETS):
+        raise ValueError("artifact_integrity_error")
+    return manifest
 
 
 def fingerprint(manifest: dict) -> str:

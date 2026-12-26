@@ -9,32 +9,19 @@ from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from filelock import FileLock
 
-from lib.contexts.workflows.contracts import TARGETS
 from lib.infrastructure.export_credentials import ExportCredentialGuard
 from lib.infrastructure.json_stream import iter_json_records
-from lib.infrastructure.workflow_store import digest, file_hash, is_active, read_json, verify_artifacts, visual_source_path
+from lib.infrastructure.workflow_store import digest, file_hash, read_json, visual_source_path
 from lib.workspace import is_linked
 from ..application.training_views import reviewed_training_views
-from ..domain.delivery import require_packageable
-from .archive import verified_archive_bytes, verify_archive
+from .archive import verified_archive_bytes, verified_training_source, verify_archive
 
 
 _FILENAME = "without-grade-b.zip"
 
 
-def _source(run):
-    if any(is_linked(path) for path in (run.parent, run, run / "artifacts", run / "artifacts" / "manifest.json",
-                                       run / "state.json", run / "recipe.json")):
-        raise ValueError("artifact_integrity_error")
-    manifest = verify_artifacts(run)
-    require_packageable(read_json(run / "state.json"), active=is_active(run), manifest=manifest)
-    if manifest.get("run_id") != run.name or not manifest.get("counts") or set(manifest["counts"]) - set(TARGETS):
-        raise ValueError("artifact_integrity_error")
-    return manifest
-
-
 def _guarded_source(run):
-    source = _source(run)
+    source = verified_training_source(run, require_recipe=True)
     ExportCredentialGuard.from_root().check_folder(run / "artifacts")
     return source
 
@@ -119,7 +106,7 @@ def export_without_grade_b(run):
                     output["sha256"][name] = source["sha256"][name]
             archive.writestr("manifest.json", json.dumps(output))
         verify_archive(pending, output)
-        if _source(run) != source:
+        if verified_training_source(run, require_recipe=True) != source:
             raise ValueError("archive_source_changed")
         receipt = {"path": str(delivery.resolve() / _FILENAME), "sha256": file_hash(pending),
                    "bytes": pending.stat().st_size, "counts": output["counts"],

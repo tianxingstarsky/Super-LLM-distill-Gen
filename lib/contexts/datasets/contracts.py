@@ -3,6 +3,7 @@ from lib.contexts.datasets.domain.visual_latex import restore_column_spec, visua
 from lib.contexts.datasets.domain.visual_readability import visual_readability
 from lib.contexts.datasets.domain.delivery import delivery_manifest_matches, has_deliverable_results
 from lib.contexts.datasets.domain.training_images import unsupported_visual_derivative
+from lib.contexts.datasets.domain.portable_records import for_training as for_training
 from lib.contexts.datasets.domain.training_projection import (
     admitted_questions, formal_answer_record, paired_training_records, preferred_training_record,
 )

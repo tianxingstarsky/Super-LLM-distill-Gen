@@ -29,6 +29,17 @@ class DatasetApplication:
     def bundle(self, run_id: str) -> bytes:
         return self._driver.bundle(run_id)
 
+    def prepare_training_package(self, *, run_id=None, source=None, target="portable",
+                                 reasoning="preserve", system_policy="exclude_internal",
+                                 destination=None) -> dict:
+        """Project one verified run, or convert a portable file independent of its original run."""
+        return self._driver.prepare_training_package(
+            run_id=run_id, source=source, target=target, reasoning=reasoning,
+            system_policy=system_policy, destination=destination)
+
+    def training_file(self, key: str, name: str, sha256: str) -> bytes:
+        return self._driver.training_file(key, name, sha256)
+
     def export_without_grade_b(self, run_id: str) -> dict:
         """Publish a separate training ZIP, retaining ungraded rows."""
         return self._driver.export_without_grade_b(run_id)

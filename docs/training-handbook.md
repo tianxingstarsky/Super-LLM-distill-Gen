@@ -4,6 +4,8 @@
 
 第一次试用建议取一段普通问答、一段工具查询、一段失败后恢复的会话。先看脚本实际送入模型的文本和标签，再扩大批量。以下示例以文本模型为主。
 
+需要跨机器复用或上传阿里云百炼时，请从「输出打包」生成[通用训练母包或百炼训练文件](portable-training.md)。母包保存原记录，平台副本单独处理推理、角色和图片。
+
 ## 1. 从 DeepSeek Harness 取出完整会话
 
 在「自动工作流」选择「Agent 上下文」和「DSH 会话库」，上传原始 `.jsonl` 或 `.jsonl.zstd` 会话，预览后确认。SQLite 搜索索引缺少完整历史。入口不可用时查看[独立导入组件说明](../plugins/dsh-dataforge/README.md#import-dsh-conversation-storage)。

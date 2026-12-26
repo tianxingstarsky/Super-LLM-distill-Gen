@@ -108,6 +108,14 @@ class FilesystemDatasetDriver:
         self._check_export_credentials(run_id)
         return workflow_archive.bundle_bytes(run_path(self.output, run_id))
 
+    def prepare_training_package(self, **options) -> dict:
+        from .training_packages import prepare_training_package
+        return prepare_training_package(self.output, self.root, **options)
+
+    def training_file(self, key: str, name: str, sha256: str) -> bytes:
+        from .training_packages import download_training_file
+        return download_training_file(self.output, self.root, key, name, sha256)
+
     def export_without_grade_b(self, run_id: str) -> dict:
         from .filtered_archive import export_without_grade_b
         self._check_export_credentials(run_id)

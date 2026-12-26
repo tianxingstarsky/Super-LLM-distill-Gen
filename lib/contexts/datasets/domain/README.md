@@ -1,5 +1,7 @@
 # Dataset boundary
 
+`portable_records` normalizes admitted records into SFT, preference or corpus data. Keep original roles and control metadata here. `bailian` owns the platform-specific conversation and tool projections. Neither module reads files.
+
 At admission, `training_projection.admitted_questions` removes the generated
 heading between a reading passage and its question for runs with
 `training_question_version=1`. Keep the role, passage, question, subsequent

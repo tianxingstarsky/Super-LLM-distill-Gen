@@ -16,6 +16,7 @@ from lib.presentation.file_sizes import format_file_size as _size
 from lib.presentation.streamlit.sample_preview import render_sample_preview
 from lib.presentation.streamlit.workflow_images import render_published_images
 from lib.presentation.streamlit.package_style import PACKAGE_STYLE
+from lib.presentation.streamlit.training_packages import render_training_packages
 from lib.presentation.streamlit.shared import format_task_time, page_header
 from lib.presentation.streamlit.selection_labels import unique_choice_labels
 from lib.presentation.streamlit.i18n import UntranslatedText
@@ -424,7 +425,7 @@ def _render_format_cards(inventory: dict) -> None:
     images = sum(map(valid_visual_reference, names))
     evidence = len(names) - native - trainer - images + 1  # manifest.json is generated into the ZIP.
     cards = (
-        ("ZIP", "完整交付包", "训练文件、配图、质量证据和来源清单" if images else "训练文件、质量证据和来源清单", "推荐", "zip"),
+        ("ZIP", "完整交付包", "训练文件、配图、质量证据和来源清单" if images else "训练文件、质量证据和来源清单", "归档", "zip"),
         ("{}" , "原生 JSONL", f"{native} 个实际文件", "已包含" if native else "无文件", "jsonl"),
         ("TRL", "训练器辅助格式", f"{trainer} 个实际文件", "已包含" if trainer else "无文件", "trl"),
         ("✓", "质量与来源证据", f"{evidence} 个文件（含清单）", "已包含", "proof"),
@@ -494,26 +495,45 @@ def _render_grade_export(application, run_id, quality, manifest):
 
 def render_package_page(application: DatasetApplication) -> None:
     st.html(PACKAGE_STYLE)
-    page_header("输出打包", "核对真实训练文件、质量证据和来源信息，导出可校验的完整数据包。", "DATASET RELEASE　·　完整性校验",
+    en = st.session_state.get("ui_language") == "en"
+    page_header("输出打包", "Export portable data, prepare Model Studio files, or archive the full workflow." if en else
+                "导出通用母包、转换百炼训练文件，或归档完整工作流。", "DATASET RELEASE　·　完整性校验",
                 art_kind="delivery")
+    view = f"repack-mode:{st.session_state['ws']}"
+    selection_key = f"package-run:{st.session_state['ws']}"
+    last_run = f"{view}:last-run"
+    if st.session_state.get(view):
+        st.button("Back to workflows" if en else "返回工作流产物", icon=":material/arrow_back:",
+                  on_click=st.session_state.pop, args=(view, None))
+        render_training_packages(application)
+        return
     runs = application.task_runs()
     releases = application.list_releases()
     ready = [row for row in runs if has_deliverable_results(row) and row.get("id")]
     if not ready:
+        render_training_packages(application)
         _render_releases(application, releases)
         _render_empty(runs, has_releases=bool(releases))
         return
 
     labels = {row["id"]: row for row in ready}
-    navigation, selection = st.columns([1, 2.8], gap="small", vertical_alignment="bottom")
+    navigation, selection, convert = st.columns([1, 3.6, 1.25], gap="small", vertical_alignment="bottom")
+    with convert:
+        st.button("Repack a ZIP" if en else "从已有母包转换", icon=":material/folder_open:", width="stretch",
+                  on_click=st.session_state.update, args=({view: True},))
     with selection:
-        selection_key = f"package-run:{st.session_state['ws']}"
         if st.session_state.get(selection_key) not in labels:
             st.session_state.pop(selection_key, None)
+        # Streamlit removes the widget on the import screen. Set its actual
+        # initial index on return so the displayed label and run ID agree.
+        previous = st.session_state.get(last_run)
+        choices = list(labels)
         run_id = st.selectbox(
-            "选择工作流产物", list(labels), key=selection_key,
+            "选择工作流产物", choices, key=selection_key,
+            index=choices.index(previous) if previous in labels and selection_key not in st.session_state else 0,
             format_func=lambda key: UntranslatedText(f"{labels[key].get('name', '未命名任务')} · {key[:8]}"),
         )
+        st.session_state[last_run] = run_id
     with navigation:
         st.button("返回当前任务", key="package-back", on_click=return_to_task, args=(run_id,),
                   kwargs={"destination": "package:" + run_id}, help="返回此任务，保留报告或运行视图。")
@@ -580,8 +600,10 @@ def render_package_page(application: DatasetApplication) -> None:
                 st.warning("本次 AI 打包评审隔离了部分样本；通过检查的样本仍可导出，评审证据保留在 ZIP 中。")
             else:
                 st.warning("本次运行有目标缺少合格样本或达到处理上限。质量记录和隔离原因仍会保留在 ZIP 中。")
+        render_training_packages(application, run_id, manifest)
         with st.container(border=True):
-            st.html(_heading("⇩", "交付包与所含文件", "已验证的文件组成；生成完整 ZIP 后即可交付。"))
+            st.html(_heading("⇩", "交付包与所含文件", "For archiving only. Use the training files above for Model Studio." if en else
+                             "完整 ZIP 用于归档。上传百炼请选上方的训练文件。"))
             _render_format_cards(inventory)
             st.caption(f"完整 ZIP 包含 {len(manifest.get('sha256', {}))} 个已校验文件和 manifest.json · "
                        f"{len(manifest.get('sources', []))} 个输入来源")

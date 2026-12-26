@@ -10,6 +10,7 @@ from lib.contexts.workflows.contracts import EXPLORATORY_STYLE_V1, EXPLORATORY_S
 
 
 ZH_EN: dict[str, str] = {
+    "归档": "Archive",
     "程序一致性核对": "Program consistency checks",
     "检查方式": "Check method",
     "检查范围": "Check scope",
