@@ -53,6 +53,10 @@ class WorkflowRunApplication:
                                       **({"cpt_processing": validate_cpt_processing(recipe["cpt_processing"])}
                                          if "cpt_processing" in recipe else {})})
 
+    def recover_reviews(self, run_id: str) -> str:
+        """Resume failed reviewer submissions using the sealed author's checkpoints."""
+        return self._driver.recover_reviews(run_id)
+
     def default_sft_output_style(self) -> str:
         """Suggest the current preference when configuring a new SFT run."""
         return self._driver.default_sft_output_style()

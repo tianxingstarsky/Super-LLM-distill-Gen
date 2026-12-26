@@ -1003,6 +1003,7 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
     elif status == "completed":
         st.success("生产已结束，按实际合格数量交付；训练文件与质量报告已生成。")
     elif status == "needs_attention":
+        from lib.presentation.streamlit.workflow_reanswer_controls import render_review_recovery
         inputs = state.get("input_summary", {})
         if inputs.get("units") and not inputs.get("ready") and inputs.get("quarantined"):
             st.warning("没有可用的资料正文，生成未执行。请查看输入隔离记录，再复制配置调整来源或解析方式。")
@@ -1013,7 +1014,7 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
         elif any(row.get("package_review", {}).get("rejected", 0)
                for row in state.get("quality", {}).get("targets", {}).values()):
             st.warning("本次 AI 打包评审隔离了部分样本；通过检查的样本仍可导出，评审证据保留在 ZIP 中。")
-        else:
+        elif active or not render_review_recovery(application, run_id, state, recipe):
             st.warning("运行已结束；有目标没有合格样本，或输入超过本次处理上限。查看下方质量报告。")
     render_delivery_progress(state)
     _render_run_activity(state, recipe, run_id, active=active)

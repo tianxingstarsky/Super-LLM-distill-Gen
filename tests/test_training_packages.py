@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from lib.bootstrap.datasets import dataset_application, open_training_bundle
-from lib.infrastructure.workflow_store import file_hash, verify_artifacts
+from lib.infrastructure.workflow_store import digest, file_hash, verify_artifacts
 
 
 RUN = "e" * 32
@@ -209,3 +209,89 @@ def test_bailian_text_and_image_subsets_follow_the_turn_that_introduced_the_imag
         messages = json.loads(archive.read("data.jsonl"))["messages"]
         assert len(messages) == 4 and messages[0]["content"] == [{"text": "Question"}]
         assert archive.read(messages[2]["content"][0]["image"]) == raw
+
+
+def _legacy_release(tmp_path, *, stale=None):
+    from lib.infrastructure.document_vision import visual_part
+
+    text = "The plot shows a red line."
+    question = {**QUESTION, "content": f"Source material:\n{text}\n\nWhat color is the line?"}
+    native = {"messages": [GUIDE, question, ANSWER]}
+    run = _run(tmp_path, sft=[native, {"messages": [QUESTION, ANSWER]}])
+    path = run / "inputs" / "0000.png"
+    path.parent.mkdir()
+    Image.new("RGBA", (32, 8), "red").save(path)
+    key = file_hash(path)
+    source = dict(name="plot.png", file=path.name, sha256=key, bytes=path.stat().st_size)
+    recipe = dict(sources=[source], document_parser={"mode": "vision"})
+    (run / "recipe.json").write_text(json.dumps(recipe))
+    raster = visual_part(path, "image:1")["image_sha256"]
+    assert key != raster
+    reading = dict(mode="vision", evidence_level="model_transcribed_visual_source",
+                   image_sha256=raster if stale != "raster" else "0" * 64)
+    origin = dict(source_id=key, source_name=source["name"],
+                  source_location={"file": source["name"], "record": "image:1", "chunk": 0})
+    reviewed = dict(**native, **origin, status="eligible",
+                    source_context=dict(**origin, document_reading=reading, text=text),
+                    provided_source_context=dict(visibility="learner_visible", text_sha256=digest(text)))
+    if stale == "text":
+        reviewed["provided_source_context"]["text_sha256"] = digest("Different material")
+    if stale == "source":
+        reviewed["source_context"]["source_id"] = "0" * 64
+    other = dict(status="eligible", source_name="different.txt", source_id="f" * 64,
+                 messages=[QUESTION, ANSWER if stale != "ledger" else QUESTION])
+    ledger = run / "artifacts" / "sft.records.json"
+    ledger.write_text(json.dumps([{"status": "quarantined"}, reviewed, other]))
+    manifest_path = ledger.with_name("manifest.json")
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest.update(sources=[source], recipe_hash=digest(recipe))
+    manifest["sha256"][ledger.name] = file_hash(ledger)
+    manifest_path.write_text(json.dumps(manifest))
+    return run, path, key, raster, native
+
+
+def test_legacy_image_is_bound_only_in_portable_exports_and_preserved_in_vision_copy(tmp_path):
+    run, path, key, raster, native = _legacy_release(tmp_path)
+    original = verify_artifacts(run)
+    app = dataset_application(tmp_path, tmp_path)
+    receipt = app.prepare_training_package(run_id=RUN)
+    assert receipt["writer_version"] == 2 and receipt["files"][0]["images"] == 1
+    with open_training_bundle(BytesIO(_download(app, receipt))) as bundle:
+        row, plain = bundle.records()
+        assert "images" not in plain
+        assert row["images"] == [f"images/{key}.png"]
+        assert bundle.image(row["images"][0]) == path.read_bytes()
+        assert row["messages"] == [GUIDE, {**QUESTION, "content": "<image>\n" + native["messages"][1]["content"]}, ANSWER]
+        proof = row["metadata"]["image_provenance"]
+        assert proof["kind"] == "legacy_transcription" and proof["visual_reviewed"] is False
+        assert proof["source_sha256"] == key and proof["raster_sha256"] == raster
+    filtered = app.prepare_training_package(run_ids=[RUN], source_keys=[key], target="bailian", bailian_kind="vision")
+    assert filtered["accepted"] == 1 and filtered["portable"]["accepted"] == 1
+    with ZipFile(BytesIO(_download(app, filtered))) as archive:
+        user = json.loads(archive.read("data.jsonl"))["messages"][0]
+        assert archive.read(user["content"][0]["image"]) == path.read_bytes()
+    assert verify_artifacts(run) == original
+
+
+@pytest.mark.parametrize("stale", ["source", "text", "ledger"])
+def test_unverified_legacy_rows_keep_their_original_text_only(tmp_path, stale):
+    _, _, _, _, native = _legacy_release(tmp_path, stale=stale)
+    app = dataset_application(tmp_path, tmp_path)
+    result = app.prepare_training_package(run_id=RUN)
+    assert result["files"][0]["images"] == 0
+    with open_training_bundle(BytesIO(_download(app, result))) as bundle:
+        row, _ = bundle.records()
+        assert row["messages"] == native["messages"]
+        assert "image_provenance" not in row["metadata"]
+
+
+@pytest.mark.parametrize("stale", ["raster", "input"])
+def test_changed_legacy_image_blocks_only_selected_rows(tmp_path, stale):
+    _, path, _, _, _ = _legacy_release(tmp_path, stale=stale)
+    if stale == "input":
+        path.write_bytes(b"x" * path.stat().st_size)
+    app = dataset_application(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="training_image_binding_mismatch|invalid_visual_source"):
+        app.prepare_training_package(run_id=RUN)
+    result = app.prepare_training_package(run_id=RUN, source_keys=["f" * 64])
+    assert result["accepted"] == 1 and result["files"][0]["images"] == 0

@@ -35,6 +35,12 @@ class NodeModelRequest:
             return None
         if self.response_schema is not None:
             return self.response_schema
+        if (self.prompt_id == "workflow.document_vision" and isinstance(self.data, dict)
+                and set(self.data) == {"source", "location"}):
+            # Only plain transcription. Docling regions and visual checks have other contracts.
+            return {"type": "object", "properties": {"text": {"type": "string"},
+                    "uncertain": {"type": "boolean"}}, "required": ["text", "uncertain"],
+                    "additionalProperties": False}
         if self.prompt_id in _TEXT_ENVELOPES:
             return None
         return {"type": "object"}

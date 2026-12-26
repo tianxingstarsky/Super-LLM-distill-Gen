@@ -269,7 +269,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     observation_key = ["single_pass_advisory_observation", target, slot]
 
     def failure_details(error, retain):
-        details = deepcopy(getattr(error, "response_details", None) or {}) if retain else {}
+        saved = getattr(error, "response_details", None) or {}
+        details = deepcopy(saved) if retain or "review_format_recovery" in saved else {}
         if investigation and investigation.history:
             details["reading_basis_history"] = deepcopy(investigation.history)
             if investigation.logic_receipt:
@@ -341,7 +342,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if (conversation or investigation
+        if (conversation or investigation or details.get("review_format_recovery")
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((delivery or payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):

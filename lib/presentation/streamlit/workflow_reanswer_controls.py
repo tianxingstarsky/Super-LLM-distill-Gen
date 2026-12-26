@@ -4,9 +4,41 @@ from __future__ import annotations
 import streamlit as st
 from filelock import Timeout
 
-from lib.contexts.workflows.contracts import supports_planned_sft_reanswer
+from lib.contexts.workflows.contracts import recoverable_reviews, supports_planned_sft_reanswer
 from lib.presentation.streamlit.review_navigation import request_app_navigation
 from lib.presentation.streamlit.workflow_experience_controls import experience_configuration
+
+
+def _open_child(run_id, child):
+    workspace = st.session_state.get("ws", "default")
+    st.session_state[f"workflow-selected:{workspace}"] = child
+    st.session_state["workflow-open-run"] = {"workspace": workspace, "run_id": child}
+    request_app_navigation(run_id)
+
+
+def _queue_recovery(application, run_id):
+    try:
+        child = application.recover_reviews(run_id)
+    except (OSError, ValueError, TypeError, KeyError, Timeout):
+        st.session_state[f"review-recovery-error:{run_id}"] = True
+        return
+    st.session_state.pop(f"review-recovery-error:{run_id}", None)
+    _open_child(run_id, child)
+
+
+def render_review_recovery(application, run_id, state, recipe):
+    count = recoverable_reviews(state, recipe)
+    if not count:
+        return False
+    en = st.session_state.get("ui_language", "zh") == "en"
+    st.warning(f"{count} review submissions could not be read. Reuse existing drafts and review receipts in a separate run."
+               if en else f"{count} 条评审回执格式异常。续跑会保留原任务，复用首轮问答和已有评审，只补缺失的评审与后续轮次。")
+    st.button("Open review recovery" if en else "打开评审续跑任务", key=f"recover-reviews:{run_id}",
+              on_click=_queue_recovery, args=(application, run_id))
+    if st.session_state.get(f"review-recovery-error:{run_id}"):
+        st.error("The original checkpoints could not be verified. No drafts were regenerated."
+                 if en else "未能核验原任务的评审断点，未重新生成问答。")
+    return True
 
 
 def _queue_reanswer(application, run_id, candidate_ids, instruction_key=None):
@@ -22,9 +54,7 @@ def _queue_reanswer(application, run_id, candidate_ids, instruction_key=None):
         st.session_state[error_key] = True
         return
     st.session_state.pop(error_key, None)
-    st.session_state[f"workflow-selected:{workspace}"] = child
-    st.session_state["workflow-open-run"] = {"workspace": workspace, "run_id": child}
-    request_app_navigation(run_id)
+    _open_child(run_id, child)
 
 
 def render_sft_reanswer(application, run_id, target, page):

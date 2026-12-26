@@ -415,6 +415,53 @@ class Workshop(DirectorResponder):
         return super().chat(messages, **options)
 
 
+def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path):
+    from lib.bootstrap.workflows import workflow_application
+    from test_separated_dialogue_generation import Questioner
+
+    class FollowupUser(Questioner):
+        def chat(self, messages, **options):
+            if "<END_DIALOGUE>" in messages[0]["content"]:
+                return FOLLOWUP_QUESTION
+            return super().chat(messages, **options)
+
+    class PausedDelivery(Workshop):
+        unavailable = True
+
+        def chat(self, messages, **options):
+            body = task_payload(messages) or {}
+            if body.get("assessment") == "answer_delivery" and self.unavailable:
+                return ""
+            return super().chat(messages, **options)
+
+    writer = PausedDelivery()
+    targets = ["sft"]
+    run, _, user, jev = make_run(tmp_path, writer=writer, questioner=FollowupUser(), targets=targets, conversation_turns=2,
+        adaptive_sft=True, qa_director=config(learning_goal="knowledge_application"),
+        node_generation={t: dict(enabled=True, answer_mode="native_joint") for t in targets},
+        review_repair={"mode": "auto", "guided_rounds": 1})
+    state = run.execute()
+    assert state["status"] == "needs_attention"
+    opening, = records(run.path)
+    assert opening["reason"] == "guided_review_delivery_invalid"
+    assert not records(run.path, "multiturn")
+    draft_count = len(writer.drafts)
+    original = engine.verify_artifacts(run.path)
+    app = workflow_application(tmp_path, tmp_path / "out")
+    child_id = app.recover_reviews(state["id"])
+    assert app.recover_reviews(state["id"]) == child_id
+    writer.unavailable = False
+    child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+    result = child.execute()
+    assert result["status"] == "completed", result.get("error")
+    dialogue, = records(child.path, "multiturn")
+    assert dialogue["status"] == "eligible"
+    assert dialogue["messages"][:-2] == opening["messages"]
+    assert len(writer.drafts) == draft_count + 1
+    assert engine.verify_artifacts(run.path) == original
+    assert app.state(state["id"])["status"] == "needs_attention"
+
+
 @pytest.mark.parametrize("action", ["release", "check"])
 def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tmp_path, action):
     from lib.contexts.review.contracts import goal_example

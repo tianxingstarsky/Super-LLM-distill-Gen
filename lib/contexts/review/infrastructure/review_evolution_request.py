@@ -13,7 +13,8 @@ from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
 from ..domain.reading_commands import reading_premises as _reading_premises
-from ..domain.review_dialogue import missing_review_fields, project_tool_ids
+from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
+from ..domain.review_json import decode_review_json, resubmission_conflict
 from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
@@ -192,7 +193,7 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
         return request_json_review(runtime, key, role, payload, parse, instruction=system,
                                    response_schema=schema)
     instruction = system + "\n返回符合此结构的 JSON 对象。\n" + canonical(schema)
-    return request_json_review(runtime, key, role, payload, parse, instruction=instruction)
+    return request_json_review(runtime, key, role, payload, parse, instruction=instruction, review_schema=schema)
 
 
 def _review_question(runtime, payload):
@@ -200,29 +201,88 @@ def _review_question(runtime, payload):
         return (runtime.recipe.get("production_lead") or {}).get("review_question")
 
 
-def request_json_review(runtime, key, role, payload, parse, *, instruction=None, response_schema=None):
+def request_json_review(runtime, key, role, payload, parse, *, instruction=None, response_schema=None,
+                        review_schema=None):
     question = _review_question(runtime, payload)
+    schema = response_schema or review_schema
+    guided = schema is not None and payload.get("assessment") in {"guided_review", "answer_delivery"}
+    reminder = ("只补交完整 JSON 对象。按原结构返回，checks 必须是数组，正文中的双引号要转义。"
+                "保留原有结论、评分、引用和核查内容，不得因格式问题改变判断或补造依据。")
 
     def submit(call_key, exchange):
-        raw = runtime.ask(call_key, role, "workflow.review_score", payload, model_stage="review",
-            prompt_stage="review", instruction=instruction, allow_reasoning_fallback=False,
-            **({"response_schema": response_schema} if response_schema is not None else {}),
-            structured_response_attempts=1, **({"capture_response_details": True} if question else {}),
-            **({"review_exchange": exchange} if exchange else {}))
-        details = getattr(raw, "response_details", {})
+        note = instruction
+        if guided and call_key != key and not exchange:
+            note = (instruction or "") + "\n" + reminder
+        try:
+            raw = runtime.ask(call_key, role, "workflow.review_score", payload, model_stage="review",
+                prompt_stage="review", instruction=note, allow_reasoning_fallback=False,
+                **({"response_schema": response_schema} if response_schema is not None else {}),
+                structured_response_attempts=1, **({"capture_response_details": True} if question else {}),
+                **({"review_exchange": exchange} if exchange else {}))
+        except ModelJSONError as error:
+            visible = getattr(error, "visible_output", None)
+            if not guided or not visible:
+                raise
+            try:
+                raw = decode_review_json(visible)
+            except json.JSONDecodeError:
+                raise error from None
+            details = {"review_format_recovery": {"kind": "local", "original_text": visible}}
+        else:
+            details = getattr(raw, "response_details", {})
         assistant = {"role": "assistant", "content": canonical(raw)}
         if "reasoning_content" in details:
             assistant["reasoning_content"] = details["reasoning_content"]
+        # Ignore only the exact closed-schema marker echoed at the top level.
+        if guided and isinstance(raw, dict) and raw.get("additionalProperties") is False:
+            details = {"review_format_recovery": {"kind": "schema_echo"},
+                       **details, "original_submission": dict(raw)}
+            raw = {k: v for k, v in raw.items() if k != "additionalProperties"}
         # Some text-only providers unwrap a singleton array. Preserve the
         # wire value and let inspect_delivery validate the unmodified check.
-        if (payload.get("assessment") == "answer_delivery"
+        if (isinstance(raw, dict) and payload.get("assessment") == "answer_delivery"
                 and len(payload["candidate"]["turns"]) == 1
                 and isinstance(raw.get("checks"), dict)):
-            details = {**details, "original_submission": dict(raw)}
+            details = {"original_submission": dict(raw), **details}
             raw = {**raw, "checks": [raw["checks"]]}
         return raw, details, assistant
 
-    assessment, raw, details = review_in_context(key, payload, question, submit, parse)
+    def recover_format(error, read):
+        if error.attempts != 1:
+            raise error
+        previous = getattr(error, "visible_output", "") or ""
+        original = getattr(error, "submission", None)
+        fields = []
+        if hasattr(error, "submission"):
+            fields = review_field_conflicts(schema, original)
+            # Bad citations, conflicting decisions and ungrounded claims are
+            # not format defects. Keep the original validator's refusal.
+            if not fields or any(f["rule"] not in {"required", "type", "additionalProperties"} for f in fields):
+                raise error
+            previous = canonical(original)
+        feedback = canonical({"instruction": reminder, "fields_to_correct": fields})
+        exchange = ({"role": "assistant", "content": previous}, {"role": "system", "content": feedback})
+        retry_key = ["review_format_retry", key, candidate_digest(exchange)]
+        record = {"kind": "resubmission", "key": retry_key, "original_text": previous,
+                  "first_details": getattr(error, "response_details", {}), "feedback": feedback}
+        try:
+            assessment, raw, details, assistant = read(retry_key, exchange if previous.strip() else ())
+            if "review_format_recovery" in details:
+                record["replacement_recovery"] = details["review_format_recovery"]
+            if conflict := resubmission_conflict(schema, original, previous, raw):
+                record.update(conflict=conflict, replacement=raw)
+                raise ModelJSONError(2)
+        except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as failed:
+            if hasattr(failed, "visible_output"):
+                record["replacement_text"] = failed.visible_output
+            if hasattr(failed, "submission"):
+                record["replacement"] = failed.submission
+            failed.response_details = {**getattr(failed, "response_details", {}), "review_format_recovery": record}
+            raise
+        return assessment, raw, {**details, "review_format_recovery": record}, assistant
+
+    assessment, raw, details = review_in_context(key, payload, question, submit, parse,
+                                                 recover_format=recover_format if guided else None)
     if payload.get("reading_review_version") == 2 and assessment["verdict"]["keep"]:
         # Text-only reviewers do not have the paired tool protocol for a follow-up.
         from ..domain.revision_issues import unchecked_reading_issues, unchanged_reading_issues

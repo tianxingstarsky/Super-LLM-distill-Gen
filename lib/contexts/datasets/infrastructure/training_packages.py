@@ -111,7 +111,7 @@ def _portable(base, runs, guard, source_keys, expected_versions):
                 "accepted": total, "excluded": 0,
                 "files": [_file(folder, {"name": name, "kind": "portable", "rows": total, "images": images})]}
 
-    result = _publish(base, {"format": FORMAT, "source": origin, "writer_version": 1}, guard, build)
+    result = _publish(base, {"format": FORMAT, "source": origin, "writer_version": 2}, guard, build)
     if any(verified_training_source(run) != original for run, original in releases):
         raise ValueError("archive_source_changed")
     return result

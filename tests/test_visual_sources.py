@@ -126,7 +126,7 @@ def test_visual_schema_is_still_strict_and_custom_prompts_are_literal(tmp_path):
     assert runtime.prompt_text("workflow.document_vision", stage="ingest") == "custom transcript"
     runtime.ask = lambda *args, **kwargs: {"kind": "chart", "text": TEXT, "uncertain": False}
     row, = runtime.iter_source_units(runtime.recipe["sources"][0])
-    assert row["status"] == "quarantined" and row["reason"] == "document_vision_uncertain"
+    assert row["status"] == "quarantined" and row["reason"] == "invalid_document_parse_schema"
     assert not (runtime.path / "images").exists()
 
 

@@ -22,6 +22,10 @@ class FilesystemWorkflowRunDriver:
         from lib.infrastructure.training_workflow import create_run
         return create_run(self.output, settings_root=self.root, **recipe)
 
+    def recover_reviews(self, run_id):
+        from .review_recovery import create_review_recovery
+        return create_review_recovery(self.output, run_id)
+
     def reanswer_sft(self, parent_run_id, *, candidate_ids, agent_experience=None, task_instructions=None):
         from lib.bootstrap.planned_sft_reanswer import create_sft_reanswer
         return create_sft_reanswer(self.root, self.output, parent_run_id, candidate_ids, agent_experience,

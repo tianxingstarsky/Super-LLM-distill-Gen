@@ -12,6 +12,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 from lib.contexts.workflows.contracts import TARGETS, valid_visual_reference
 from lib.infrastructure.workflow_store import MAX_FILE_BYTES, read_visual_source
 from .archive import fingerprint
+from .legacy_training_images import may_have_legacy_images
 from ..domain.portable_records import to_portable
 
 FORMAT = "dataforge.training/v1"
@@ -46,7 +47,7 @@ def _compressed(name):
 def _native_rows(run, manifest, target, *, trace):
     """Zip admitted rows to their original sources before applying any selection."""
     from itertools import zip_longest
-    from .training_sources import iter_source_keys
+    from .training_sources import iter_source_bindings
 
     total = manifest["counts"][target]
     name = target + ".jsonl"
@@ -58,8 +59,9 @@ def _native_rows(run, manifest, target, *, trace):
     source_hash = hashlib.sha256()
     count = 0
     with (run / "artifacts" / name).open("rb") as source:
-        pairs = (zip_longest(source, iter_source_keys(run, manifest, target)) if trace
-                 else ((line, ("", "")) for line in source))
+        bind = trace or may_have_legacy_images(manifest, target)
+        pairs = (zip_longest(source, iter_source_bindings(run, manifest, target)) if bind
+                 else ((line, ("", "", None)) for line in source))
         for count, (line, attribution) in enumerate(pairs, 1):
             if line is None or attribution is None:
                 raise ValueError("training_view_mismatch")
@@ -90,7 +92,7 @@ def write_collection(path, releases, origin, guard, *, source_keys=None, trace=T
                 _check_counts(manifest["counts"])
                 contributed = 0
                 for target in sorted(manifest["counts"]):
-                    for count, line, (key, label) in _native_rows(run, manifest, target, trace=trace):
+                    for count, line, (key, label, image) in _native_rows(run, manifest, target, trace=trace):
                         if source_keys is not None and key not in source_keys:
                             continue
                         selected_sources.add(key)
@@ -99,6 +101,8 @@ def write_collection(path, releases, origin, guard, *, source_keys=None, trace=T
                         try:
                             row = to_portable(target, json.loads(line),
                                               record_id=_row_id(origin, target, totals[target]))
+                            if image:
+                                image.attach(row)
                             if trace:
                                 row.setdefault("metadata", {})["origin"] = {
                                     "run_id": run.name, "line": count, "source_key": key, "source_name": label}
@@ -107,9 +111,10 @@ def write_collection(path, releases, origin, guard, *, source_keys=None, trace=T
                         except (ValueError, KeyError, TypeError) as exc:
                             raise ValueError(f"{run.name[:8]}/{target}.jsonl [{count}] {exc}") from exc
                         for name in row.get("images", []):
-                            if not valid_visual_reference(name) or manifest["sha256"].get(name) != Path(name).stem:
+                            expected = image.source_sha256 if image else manifest["sha256"].get(name)
+                            if not valid_visual_reference(name) or expected != Path(name).stem:
                                 raise ValueError("training_image_binding_mismatch")
-                            images.setdefault(name, run / "artifacts")
+                            images.setdefault(name, set()).add((run, image))
                         rows_hash.update(data)
                         out.write(data)
                 if contributed:
@@ -120,8 +125,9 @@ def write_collection(path, releases, origin, guard, *, source_keys=None, trace=T
         counts = dict(totals) if trace else releases[0][1]["counts"]
         _check_counts(counts)
         checksums[ROWS] = rows_hash.hexdigest()
-        for name, folder in sorted(images.items()):
-            raw = read_visual_source(folder, name)
+        for name, bindings in sorted(images.items()):
+            for run, image in bindings:
+                raw = image.read(run) if image else read_visual_source(run / "artifacts", name)
             guard.check_bytes(raw)
             archive.writestr(ZipInfo(name), raw)
             checksums[name] = Path(name).stem

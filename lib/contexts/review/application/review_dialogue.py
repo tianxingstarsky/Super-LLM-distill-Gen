@@ -112,7 +112,7 @@ def decide_in_conversation(key, payload, prepared, submit, parse, question, conf
             receipt.update(location=location, reason=assessment["verdict"]["reason"])
 
 
-def review_in_context(key, payload, question, submit, parse):
+def review_in_context(key, payload, question, submit, parse, *, recover_format=None):
     """Reuse the exact prior reviewer turn, including its native tool call, if any."""
     def read(call_key, exchange):
         raw, details, assistant = submit(call_key, exchange)
@@ -121,9 +121,18 @@ def review_in_context(key, payload, question, submit, parse):
         except (KeyError, TypeError, ValueError) as error:
             invalid = ModelJSONError(1)
             invalid.response_details = details
+            if recover_format:
+                invalid.submission = raw
             raise invalid from error
 
-    assessment, raw, details, assistant = read(key, ())
+    try:
+        assessment, raw, details, assistant = read(key, ())
+    except ModelJSONError as error:
+        if not recover_format:
+            raise
+        # Only the initial text submission may request a format correction.
+        # Its replacement and any later substantive dispute are not retried.
+        assessment, raw, details, assistant = recover_format(error, read)
     dispute = source_dispute(payload, assessment) if question else None
     if not dispute:
         return assessment, raw, details

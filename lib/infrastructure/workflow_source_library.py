@@ -362,7 +362,9 @@ class WorkflowSourceLibrary:
                                 {"source": stable_name, "location": location}, image=part["image"]), valid=valid)
                         if not valid(result):
                             self.invalidate_checkpoint(["call", key])
-                            yield {"location": location, "status": "quarantined", "reason": "document_vision_uncertain"}
+                            yield {"location": location, "status": "quarantined",
+                                   "reason": "document_vision_uncertain" if isinstance(result, dict)
+                                   and result.get("uncertain") is True else "invalid_document_parse_schema"}
                             continue
                         if visual_sft and path.suffix in {".pdf", ".docx"}:
                             from lib.contexts.workflows.infrastructure.visual_sources import cache_visual_raster

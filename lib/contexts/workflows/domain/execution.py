@@ -13,6 +13,20 @@ class WorkflowCancelled(Exception):
 
 ExecutionRoute = Literal["batch", "production", "repair"]
 
+FORMAT_FAILURES = frozenset({"guided_review_review_invalid", "guided_review_delivery_invalid"})
+
+
+def recoverable_reviews(state, recipe):
+    """Sealed, directed SFT batches can reuse their original author checkpoints."""
+    if (state.get("status") != "needs_attention" or state.get("review_recovery")
+            or recipe.get("production") or recipe.get("repair_inputs") or not recipe.get("production_lead")
+            or not (recipe.get("qa_director") or {}).get("enabled")
+            or not set(recipe.get("targets", ())) <= {"sft", "multiturn"}):
+        return 0
+    targets = state.get("quality", {}).get("targets", {})
+    return sum(count for target in targets.values() for reason, count in target.get("reasons", {}).items()
+               if reason in FORMAT_FAILURES)
+
 
 def execution_route(*, repair_requested: bool, production_enabled: bool) -> ExecutionRoute:
     # A repair run must never regenerate its original source batch.

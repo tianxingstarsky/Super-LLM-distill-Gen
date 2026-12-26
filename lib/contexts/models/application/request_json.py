@@ -93,7 +93,12 @@ class RequestJSONResponse:
                         "Return the complete JSON value, retaining all content, reasoning, numbers and claims. "
                         "Do not add premises, change quality decisions, summarize or omit fields. "
                         "This is parser feedback, not a new learner task or a semantic verdict.")}]
-                return RetryDirective(ModelJSONError(attempt + 1))
+                invalid = ModelJSONError(attempt + 1)
+                # Only a completed visible response is eligible for a caller's
+                # protocol-specific decoding. Never expose it in the error text.
+                if retries == 1 and not allow_reasoning_fallback:
+                    invalid.visible_output = out
+                return RetryDirective(invalid)
             # Publication errors are program/storage failures, not invalid
             # model JSON. They must never purchase another model response.
             self.port.commit_details(response_details, attempt_details)

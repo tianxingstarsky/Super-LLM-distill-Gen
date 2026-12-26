@@ -1,0 +1,123 @@
+"""Text-only review recovery, using the real JSON request and release policies offline."""
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from lib.contexts.models.application.request_json import RequestJSONResponse
+from lib.contexts.models.contracts import ModelRequestError, ModelStreamError
+from lib.contexts.models.infrastructure.retry import TenacityRetry
+from lib.contexts.review.application.review_candidate import ReviewCandidate
+from lib.contexts.review.contracts import decode_review_json, guided_release_valid
+import test_guided_review as guided
+
+mock_llm_server = guided.mock_llm_server
+setup_guided = guided.setup_guided
+grade = guided.grade
+
+
+def _review(setup, *responses):
+    port, first, _, author = setup
+    port.client.return_value = SimpleNamespace(strata_json_schema=True)
+    port.recipe["guided_review"].update(delivery="单独检查末答", delivery_version="answer-delivery/3")
+    port.recipe["review_repair"].update(paired_answers=True, score_threshold=.8)
+    chat = Mock(side_effect=responses)
+    model = SimpleNamespace(chat=chat, parse_json=json.loads, commit_details=lambda *_: None)
+    transport = RequestJSONResponse(model, retry=TenacityRetry())
+
+    def ask(key, role, prompt, payload, **options):
+        assert options["allow_reasoning_fallback"] is False and options["structured_response_attempts"] == 1
+        return transport.execute([{"role": "system", "content": options["instruction"]},
+                                  *options.get("review_exchange", ())],
+                                 retries=1, response_schema=options["response_schema"],
+                                 allow_reasoning_fallback=options["allow_reasoning_fallback"])
+
+    port.ask = Mock(side_effect=ask)
+    reviewer = ReviewCandidate(port, port.recipe)
+    task = {"target": "sft", "record": first}
+    row, = reviewer.execute(task)
+    assert reviewer.execute(task) == [row]  # Resume even after a terminal invalid reply.
+    assert len(author.calls) == 1 and chat.call_count == len(responses)
+    if row["status"] == "eligible":
+        assert guided_release_valid(row, port.payload("sft", row), port.recipe["review_repair"])
+    return row, chat
+
+
+_DELIVERY = json.dumps({"checks": {"turn": 1, "ok": True, "quote": "A1.1", "test": "已核对。"},
+                        "anchor": "", "retain": "", "guidance": ""})
+
+
+def test_review_repairs_only_prose_quotes_and_exact_top_level_schema_echo(setup_guided):
+    raw = grade(True, additionalProperties=False)
+    raw["checks"][0]["test"] = '原文的"操作顺序"与"前提"一致。'
+    text = json.dumps(raw, ensure_ascii=False).replace(r'\"', '"')
+    assert decode_review_json(text) == raw
+    row, _ = _review(setup_guided, text, _DELIVERY)
+    assert row["status"] == "eligible"
+    observed = row["review_observation"]
+    assert observed["checkpoint"]["kind"] == "review_observation"
+    assert observed["response_details"]["original_submission"] == raw
+    assert observed["response_details"]["review_format_recovery"]["original_text"] == text
+    assert observed["raw_response"]["checks"] == raw["checks"]
+
+
+@pytest.mark.parametrize("bad", [
+    '{"reason":"text "quoted" here"', '{"keep":false,"keep":true}', '{"test":"abc" "keep":true}',
+    '{"test":"ok"}{}', '{"keep":true} extra', '{"test":"abc","safety":NaN}', '{"safety":1e999}', "[]", "",
+])
+def test_review_decoder_does_not_select_or_complete_a_decision(bad):
+    with pytest.raises(json.JSONDecodeError):
+        decode_review_json(bad)
+
+
+@pytest.mark.parametrize("response", ["", '{"checks":[', '{}'])
+def test_review_allows_one_format_resubmission_in_same_schema(setup_guided, response):
+    row, chat = _review(setup_guided, response, json.dumps(grade(True)), _DELIVERY)
+    assert row["status"] == "eligible"
+    details = row["review_observation"]["response_details"]["review_format_recovery"]
+    assert details["kind"] == "resubmission" and details["original_text"] == response
+    first, second, _ = chat.call_args_list
+    assert first.kwargs["response_schema"] == second.kwargs["response_schema"]
+
+
+@pytest.mark.parametrize("response", ['{"keep":false}', '{"keep":false,"checks":['])
+def test_format_resubmission_cannot_overwrite_a_rejection(setup_guided, response):
+    row, _ = _review(setup_guided, response, json.dumps(grade(True)))
+    assert row["status"] == "quarantined"
+    assert row["review_observation"]["response_details"]["review_format_recovery"]["conflict"] == "keep"
+
+
+def test_incomplete_delivery_cannot_turn_a_failed_check_into_approval(setup_guided):
+    row, _ = _review(setup_guided, json.dumps(grade(True)), '{"checks":[{"turn":1,"ok":false}]}', _DELIVERY)
+    assert row["guided_review"]["stop"] == "delivery_invalid"
+    details = row["guided_review"]["attempts"][0]["delivery"]["response_details"]
+    assert details["review_format_recovery"]["conflict"] == "checks"
+
+
+def test_complete_refusal_is_not_a_format_retry(setup_guided):
+    setup_guided[0].recipe["review_repair"]["guided_rounds"] = 0
+    row, _ = _review(setup_guided, json.dumps(grade(False)))
+    assert row["guided_review"]["stop"] == "round_limit"
+
+
+def test_empty_resubmission_stays_invalid_and_never_gets_a_third_attempt(setup_guided):
+    row, _ = _review(setup_guided, "", "")
+    assert row["guided_review"]["stop"] == "review_invalid"
+
+
+def test_bad_delivery_citation_is_not_a_format_retry(setup_guided):
+    row, _ = _review(setup_guided, json.dumps(grade(True)), _DELIVERY.replace("A1.1", "A1.99"))
+    assert row["guided_review"]["stop"] == "delivery_invalid"
+
+
+def test_interrupted_review_does_not_purchase_a_format_retry(setup_guided):
+    row, _ = _review(setup_guided, ModelStreamError("model_stream_incomplete"))
+    assert row["review_observation"]["error"] == "model_stream_incomplete"
+
+
+def test_unavailable_delivery_retry_keeps_first_receipt(setup_guided):
+    row, _ = _review(setup_guided, json.dumps(grade(True)), '{"checks":', ModelRequestError("offline", "fatal", 1))
+    assert row["guided_review"]["stop"] == "delivery_unavailable"
+    details = row["guided_review"]["attempts"][0]["delivery"]["response_details"]
+    assert details["review_format_recovery"]["original_text"] == '{"checks":'

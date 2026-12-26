@@ -524,6 +524,12 @@ class CheckpointedModelRequest:
     def invoke(self, request):
         runtime = self.runtime
         key, role, prompt_id = request.key, request.role, request.prompt_id
+        if getattr(runtime, "state", {}).get("review_recovery"):
+            if runtime.stage in {"ingest", "cpt", "director", "sft"}:
+                raise ValueError("missing_recovery_checkpoint")
+            if runtime.stage == "review" and prompt_id == "workflow.review_score":
+                from .review_recovery import replay_review_text
+                replay_review_text(runtime, self.hooks["digest"](["call", key]))
         model_stage, prompt_stage = request.model_stage, request.prompt_stage
         capture, allow_reasoning_fallback = request.capture, request.allow_reasoning_fallback
         reasoning_prefix, native_request_attempts = request.reasoning_prefix, request.native_request_attempts

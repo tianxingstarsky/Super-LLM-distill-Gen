@@ -16,6 +16,7 @@ from lib.infrastructure.json_stream import iter_json_records
 from lib.infrastructure.workflow_store import digest, read_json
 from lib.workspace import is_linked
 from ..application.training_views import reviewed_training_views
+from .legacy_training_images import LegacyImage, legacy_image_binding, may_have_legacy_images
 
 _UNKNOWN = (digest(["training-source", None]), "未标注来源")
 _HASH = re.compile("[a-f0-9]{64}")
@@ -78,6 +79,9 @@ def _scan(run, manifest, target, keys):
     recipe = read_json(run / "recipe.json") if (run / "recipe.json").is_file() else {}
     if manifest.get("recipe_hash") and digest(recipe) != manifest["recipe_hash"]:
         return {}
+    legacy = (keys is not None and may_have_legacy_images(manifest, target)
+              and "visual_sft_version" not in recipe and recipe.get("sources") == manifest["sources"]
+              and (recipe.get("document_parser") or {}).get("mode") == "vision")
     with closing(iter_json_records(ledger)) as records, (folder / f"{target}.jsonl").open("rb") as native:
         for row in records:
             if row.get("status") != "eligible":
@@ -89,7 +93,8 @@ def _scan(run, manifest, target, keys):
             totals[key] = (name, totals.get(key, (None, 0))[1] + 1)
             count += 1
             if keys is not None:
-                keys.write(bytes.fromhex(key))
+                image = legacy_image_binding(row, views["native"], sources.get(key)) if legacy else None
+                keys.write(bytes.fromhex(key) + (json.dumps(image).encode() if image else b"") + b"\n")
         if native.read(1) or count != manifest["counts"][target]:
             return {}
     return totals
@@ -108,21 +113,22 @@ def _totals(run, manifest, target, keys=None):
     return result or {_UNKNOWN[0]: (_UNKNOWN[1], total)}
 
 
-def iter_source_keys(run: Path, manifest: dict, target: str) -> Iterator[tuple[str, str]]:
-    """Yield one source per native row. Legacy or unalignable ledgers supply no attribution."""
+def iter_source_bindings(run: Path, manifest: dict, target: str) -> Iterator[tuple[str, str, LegacyImage | None]]:
+    """Release per-row bindings only once the entire reviewed ledger matches."""
     identity = _identity(run, [target])
     with SpooledTemporaryFile(max_size=1024 * 1024) as keys:
         totals = _totals(run, manifest, target, keys)
         if _identity(run, [target]) != identity:
             raise ValueError("preview_file_changed")
-        if len(totals) == 1:
+        if len(totals) == 1 and (_UNKNOWN[0] in totals or not may_have_legacy_images(manifest, target)):
             key, (name, count) = next(iter(totals.items()))
-            yield from repeat((key, name), count)
+            yield from repeat((key, name, None), count)
             return
         keys.seek(0)
         while raw := keys.read(32):
             key = raw.hex()
-            yield key, totals[key][0]
+            image = keys.readline().rstrip(b"\n")
+            yield key, totals[key][0], LegacyImage(*json.loads(image)) if image else None
 
 
 @lru_cache(maxsize=128)

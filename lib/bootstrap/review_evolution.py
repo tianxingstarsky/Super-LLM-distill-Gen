@@ -60,6 +60,10 @@ def run_review_python(code: str) -> dict:
 
 def record_review_memory(runtime, target, original, observation):
     """Archive the same-call general proposal without loading or calling a model."""
+    if runtime.state.get("review_recovery"):
+        from lib.contexts.workflows.infrastructure.review_recovery import prior_review_memory
+        if previous := prior_review_memory(runtime, observation):
+            return previous
     from copy import deepcopy
     from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
     from lib.contexts.workflows.domain.experience_evolution import digest

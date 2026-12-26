@@ -27,7 +27,9 @@ def native_sft_optimizer(runtime, *, stage="sft"):
     from lib.contexts.workflows.api import OptimizeNativeSft
     from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
     return OptimizeNativeSft(CheckpointedDialogueAdapter(runtime, model_stage=stage),
-        runtime.recipe, runtime.state["id"])
+        # A delivery-only recovery may have an already corrected author draft.
+        # Its checkpoint identity includes the original run, decision and experience.
+        runtime.recipe, (runtime.state.get("review_recovery") or {}).get("parent", runtime.state["id"]))
 
 
 def cot_generator(runtime) -> GenerateCot:

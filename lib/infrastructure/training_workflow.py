@@ -1411,7 +1411,9 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                           {"source": source["name"], "location": location}, image=part["image"])
                         if (not isinstance(result, dict) or result.get("uncertain") is not False
                                 or not isinstance(result.get("text"), str) or len(result["text"]) > 120_000):
-                            yield unit(location, status="quarantined", reason="document_vision_uncertain",
+                            reason = ("document_vision_uncertain" if isinstance(result, dict)
+                                      and result.get("uncertain") is True else "invalid_document_parse_schema")
+                            yield unit(location, status="quarantined", reason=reason,
                                        source_location={"file": source["name"], "record": location})
                             continue
                         text = result["text"]
