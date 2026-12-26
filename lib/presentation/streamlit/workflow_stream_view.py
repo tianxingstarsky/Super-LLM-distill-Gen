@@ -11,7 +11,7 @@ _output = components.declare_component(
     "workflow_stream", path=str(Path(__file__).resolve().parents[2] / "components" / "workflow_stream"))
 _FIELDS = ("id", "stage", "unit", "role", "status", "text", "reasoning", "updated_at",
            "started_at", "attempt", "run_attempt", "text_chars", "reasoning_chars", "truncated",
-           "structured_buffering")
+           "structured_buffering", "reasoning_repeats")
 
 
 def stream_spec(rows: list[dict], run_id: str, stage: str, language: str, *,
@@ -106,6 +106,58 @@ def render_stream_output(application, run_id: str, stage: str, *, reader_height=
         st.caption("实时输出暂时无法读取；已完成的样本断点仍会保留。")
 
 
+def render_diagnostic_link(application):
+    """Expose a diagnostic journal without registering it as a training task."""
+    import re
+    english = st.session_state.get("ui_language") == "en"
+    run_id = st.query_params.get("diagnostic", "")
+    if re.fullmatch("[a-f0-9]{32}", run_id):
+        try:
+            state = application.state(run_id)
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+        if st.button("Back to monitor" if english else "返回工作监看"):
+            del st.query_params["diagnostic"]
+            st.rerun()
+        st.subheader(state.get("name") or ("Diagnostics" if english else "诊断任务"))
+        _diagnostic_stream(application, run_id, state.get("stage", "review"))
+        return True
+    _diagnostic_links(application)
+    return False
+
+
+@st.fragment(run_every=3)
+def _diagnostic_links(application):
+    english = st.session_state.get("ui_language") == "en"
+    try:
+        runs = list(application.task_runs())
+        if not runs:
+            return
+        live = [r for r in runs if r["status"] == "running" and application.is_active(r["id"])]
+        label = ("Live diagnostics" if english else "查看实时诊断") if live else (
+            "Last diagnostic" if english else "最近诊断")
+        for run in live or [max(runs, key=lambda r: r.get("updated_at", ""))]:
+            if st.button(f'{label} · {run["name"]}', key="diagnostic-" + run["id"]):
+                st.query_params["diagnostic"] = run["id"]
+                st.rerun()
+    except (OSError, ValueError, TypeError, KeyError):
+        st.caption("Diagnostics unavailable" if english else "诊断记录暂不可用")
+
+
+@st.fragment(run_every=0.5)
+def _diagnostic_stream(application, run_id, stage):
+    english = st.session_state.get("ui_language") == "en"
+    try:
+        requests = application.read_streams(run_id, stage=stage)
+        if requests:
+            _render_stream_reader(application, run_id, stage, "diagnostic:" + run_id,
+                                  requests=requests, reader_height=600)
+        else:
+            st.caption("Waiting for the first request" if english else "等待首个请求")
+    except (OSError, ValueError, KeyError):
+        st.info("Waiting for the diagnostic log" if english else "等待诊断日志")
+
+
 @st.fragment(run_every=0.5)
 def render_monitor_request(application, run_id: str, stage: str, request_id: str) -> None:
     """Read one journal directly, even if newer requests have filled the node's preview."""
@@ -169,8 +221,9 @@ def _render_stream_reader(application, run_id: str, stage: str, context: str, *,
                        selected_id=selected_id, ack_serial=view["serial"], delta=delta,
                        follow_latest=view["follow"], delta_enabled=read_delta is not None,
                        reader_height=reader_height)
+    spec["context"] = context
     if fixed_id is not None:
-        spec.update(context=context, monitor_request=True)
+        spec["monitor_request"] = True
     event = _output(spec=spec, key=f"workflow-token-output:{context}", default=None)
     consumed = accept_receipt(event, context, selected_id, view["serial"], st.session_state.get(offer_key))
     if consumed is not None:

@@ -58,10 +58,42 @@ def decode_review_json(text: str) -> dict:
         return value
 
 
+def joint_review_body(text):
+    """Separate a prose preface without searching among competing JSON votes."""
+    preface, separator, body = text.partition("{")
+    if (separator and preface.strip() and re.search(r"\n\s*\n\s*\Z", preface)
+            and not any(mark in preface for mark in ("}", "```", "<tool_call", '"keep"', '"ok"'))):
+        return separator + body
+    return text
+
+
+def flat_guided_scores(submission):
+    """Recognize a complete nested scorecard without inferring any absent vote."""
+    if not isinstance(submission, dict) or not isinstance(submission.get("scores"), dict):
+        return submission
+    from .review_evolution import review_evolution_schema
+
+    scores = submission["scores"]
+    scorecard = review_evolution_schema()["properties"]["verdict"]["properties"]["scores"]
+    if (set(scores) != set(scorecard["required"])
+            or any(type(value) is not int for value in scores.values())
+            or not Draft202012Validator(scorecard).is_valid(scores)):
+        return submission
+    # Repeated scores must agree exactly. An empty input-only list carries no claims.
+    if any(canonical(submission[k]) != canonical(scores[k]) for k in scores.keys() & submission.keys()):
+        raise ValueError("conflicting_review_scores")
+    result = {k: v for k, v in submission.items() if k != "scores"}
+    if result.get("recheck_answer_refs") == []:
+        del result["recheck_answer_refs"]
+    return {**result, **scores}
+
+
 def resubmission_conflict(schema, original, previous_text, replacement):
     """An incomplete response can veto a changed vote, never supply evidence."""
     partial = original is None
     if partial and previous_text:
+        if "answer_check" in schema["properties"]:
+            previous_text = joint_review_body(previous_text)
         try:
             original = from_json(previous_text, allow_partial=True)
         except ValueError:
@@ -75,11 +107,19 @@ def resubmission_conflict(schema, original, previous_text, replacement):
         if (not partial or name == "action" or type(value) in (bool, int)) and Draft202012Validator(field).is_valid(value):
             if name not in replacement or canonical(replacement[name]) != canonical(value):
                 return name
+        elif name == "answer_check" and isinstance(value, dict):
+            # The incomplete first response may already contain a veto. A
+            # format-only retry cannot replace or drop that decision.
+            other = replacement.get(name)
+            if not isinstance(other, dict) or resubmission_conflict(field, value, "", other):
+                return name
         elif name == "checks" and isinstance(value, list):
             # A missing test or quote must not let a failed delivery turn pass.
             for index, check in enumerate(value):
                 if (isinstance(check, dict) and type(check.get("ok")) is bool
-                        and (index >= len(replacement["checks"])
+                        and (not isinstance(replacement.get("checks"), list)
+                             or index >= len(replacement["checks"])
+                             or not isinstance(replacement["checks"][index], dict)
                              or replacement["checks"][index].get("ok") is not check["ok"])):
                     return name
     return None

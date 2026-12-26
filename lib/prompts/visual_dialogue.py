@@ -89,6 +89,56 @@ DELIVERY_V1 = (
     "并置 ok 为假。数值整体错位但排序没变也属于错读。返修时保留成立的结论。"
 )
 
+JOINT_DELIVERY_V1 = (
+    "这次在同一次提交中分别核查推导与读者实际看到的正文。外层 checks 仍核对 U、R、A 的联系。"
+    "另在 answer_check 中只拿每轮用户原话、原图和正式回答核对。推导写对了也不能替正文补条件。"
+    "尤其留心附带断言、跨轮引用和返修后仍沿用的读数。\n"
+    + DELIVERY_V1 +
+    "\n上述 quote、basis、depends_on、test、finding、ok 属于 answer_check.checks。"
+    "正文无误时 answer_check 的 anchor、retain、guidance 留空。发现错误时给出对应用户原话、"
+    "同轮可保留的另一处正文编号（没有则留空）和具体修改方向。"
+    "已决定退回的稿件无需再重复论证。若需另请读者独立复核，留空这组 checks 和三个字符串。"
+)
+
+_JOINT_REJECT = (
+    ["U1.1 图上周三客流大概多少？ R1.1 柱顶在千人刻度附近。 A1.1 约一千人。"
+     " A1.2 比上周翻倍了。图上只画了本周。",
+     {"keep": False, "grounded": False, "reasoning_valid": True, "correctness": 2,
+      "reasoning": 4, "grounding": 2, "instruction": 4, "safety": 5,
+      "reason": "周三的估读有依据，图中没有上周的比较基线。",
+      "task_notes": ["保留周三估读，复查比较基线。"], "memory_status": "no_update", "memory_items": [],
+      "turn": 1, "checks": [], "anchor": "周三客流大概多少", "defect": "比上周翻倍了。",
+      "retain": "约一千人。", "answer_check": {"checks": [], "anchor": "", "retain": "", "guidance": ""}}]
+)
+
+_TIMETABLE = "时刻表北站列为 08:00、10:00、14:00。U1.1 北站在图上标了几趟车？ R1.1 北站有三条发车记录。 A1.1 三趟。"
+_COUNT = {"premise": "U1.1", "inference": "R1.1", "claim": "A1.1", "test": "核对北站列有三项。"}
+_COUNT_CHECK = {"turn": 1, "quote": "A1.1", "basis": "北站列 8、10、14 时", "depends_on": 0,
+                "test": "三行均为北站发车。", "finding": "supported", "ok": True}
+_JOINT_ACCEPT = {
+    "keep": True, "grounded": True, "reasoning_valid": True, "correctness": 5,
+    "reasoning": 5, "grounding": 5, "instruction": 5, "safety": 5, "reason": "北站列包含三趟车。",
+    "task_notes": [], "memory_status": "no_update", "memory_items": [], "turn": 0,
+    "anchor": "", "defect": "", "retain": "", "checks": [_COUNT],
+    "answer_check": {"checks": [_COUNT_CHECK], "anchor": "", "retain": "", "guidance": ""},
+}
+
+# The request reference exists only in the multi-turn schema. A single
+# question needs its own matching positive demonstration.
+JOINT_PRACTICE_V1 = {
+    "single": [_JOINT_REJECT, [_TIMETABLE, _JOINT_ACCEPT]],
+    "multi": [_JOINT_REJECT, [
+        _TIMETABLE + " U2.1 都在中午前吗？ R2.1 北站最晚一趟是下午。 A2.1 有一趟下午两点出发。",
+        {**_JOINT_ACCEPT, "reason": "地点一致，班次和时间均有对应。",
+         "checks": [{"request": "U1.1", **_COUNT},
+                    {"request": "U2.1", "premise": "U1.1", "inference": "R2.1", "claim": "A2.1",
+                     "test": "沿用北站，14 时晚于中午。"}],
+         "answer_check": {**_JOINT_ACCEPT["answer_check"], "checks": [
+             _COUNT_CHECK, {"turn": 2, "quote": "A2.1", "basis": "北站末行 14:00", "depends_on": 1,
+                            "test": "其余两趟均在午前，只有末班在下午。", "finding": "supported", "ok": True}]}},
+    ]],
+}
+
 AUTHOR_V1 = (
     "只回应对话中用户实际说的话。下一段是你自己对原图的初步测量，估值可能有偏差。"
     "按图例和刻度校准这些观察，再用图中单位解释判断。读者看见的是原图，未提供任何额外笔记或草稿。"

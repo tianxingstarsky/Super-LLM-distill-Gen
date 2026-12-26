@@ -181,6 +181,13 @@ def _read(path: Path) -> dict:
         raise ValueError("model_stream_storage_invalid")
     for key in ("text", "reasoning"):
         safe[key] = safe[key][-TEXT_LIMIT:]
+    # Signal long verbatim repetitions in the cached preview only. Never stop
+    # generation, edit the transcript or infer a review decision from this.
+    tail = safe["reasoning"]
+    if len(tail) >= 3 * 512:
+        repeats = max(tail.count(tail[i:i + 512]) for i in range(0, len(tail) - 511, 512))
+        if repeats >= 3:
+            safe["reasoning_repeats"] = repeats
     cost = sys.getsizeof(safe) + sum(sys.getsizeof(value) for value in safe.values())
     key = _cache_key(path)
     with _CACHE_LOCK:
@@ -362,6 +369,8 @@ def read_stream_delta(run: Path, request_id: str, *, active: bool, run_attempt: 
     result = {"id": row["id"], "stage": row["stage"], "status": row["status"], "offset": offset,
               "next_offset": offset, "events": [], "done": False, "truncated": False,
               "legacy": False, "text": "", "reasoning": ""}
+    if "reasoning_repeats" in row:
+        result["reasoning_repeats"] = row["reasoning_repeats"]
     if row["delta_version"] is None:
         if offset:
             raise ValueError("invalid_model_stream_cursor")

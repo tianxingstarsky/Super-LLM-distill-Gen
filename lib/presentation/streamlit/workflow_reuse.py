@@ -18,7 +18,7 @@ from lib.domain.workflow_generation import validate_node_generation
 from lib.domain.workflow_package_review import validate_package_review
 from lib.domain.workflow_qa_director import validate_qa_director
 from lib.domain.reasoning_trim import validate_reasoning_trim
-from lib.domain.workflow_node_prompts import validate_node_prompts, active_node_prompt_ids
+from lib.domain.workflow_node_prompts import active_node_prompt_ids, is_builtin_node_prompt, validate_node_prompts
 from lib.domain.workflow_graph import execution_graph
 from lib.domain.workflow_production import validate_production
 from lib.domain.review_repair import validate_review_repair
@@ -326,6 +326,10 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         prompt_mode = "补全对话推理"
     copied_prompts = validate_node_prompts(recipe.get("node_prompt_templates", recipe.get("node_prompts")),
         agent_trajectory_optimization=recipe.get("agent_trajectory_optimization_version") == 1)
+    # Historical runs retain the exact templates they used. A new draft
+    # inherits edits, while each active protocol selects its own defaults.
+    copied_prompts = {node: {key: text for key, text in prompts.items() if not is_builtin_node_prompt(key, text)}
+                      for node, prompts in copied_prompts.items()}
     if recipe.get("agent_experience_version") == 1:
         experience = validate_agent_experience_snapshot(recipe.get("agent_experience"))
         for scope, guidance in experience["scopes"].items():

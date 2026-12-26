@@ -234,6 +234,11 @@ class CheckpointedModelRequest:
                 if goal.get("conversation") and (lead := getattr(runtime, "production_lead", None)):
                     current = {"role": "user", "content": canonical(data)}
                     prefix.extend(lead.review_dialogue(client, request.role, [*prefix, current]))
+            elif data.get("joint_delivery_version") == 1:
+                from lib.contexts.review.contracts import joint_examples
+                for question, submission in joint_examples(runtime.recipe, data):
+                    prefix.extend([{"role": "user", "content": question},
+                                   {"role": "assistant", "content": canonical(submission)}])
             elif practice:
                 # Use the snapshot, never a later prompt or a previous grade.
                 pairs = practice["pairs"] if data["assessment"] == "answer_delivery" else guided["pairs"]
@@ -669,7 +674,8 @@ class CheckpointedModelRequest:
                     value = {"answer": visible}
                 elif (request.response_schema is not None and isinstance(client, ChatClient)
                       and client.buffered_structured_stream and isinstance(request.data, dict)
-                      and (runtime.state.get("review_recovery") or first == "review_format_retry")
+                      and (runtime.state.get("review_recovery") or first == "review_format_retry"
+                           or request.data.get("joint_delivery_version") == 1)
                       and ((prompt_id == "workflow.review_score"
                             and request.data.get("assessment") in {"guided_review", "answer_delivery"})
                            or (prompt_id == "workflow.preference_design_check"

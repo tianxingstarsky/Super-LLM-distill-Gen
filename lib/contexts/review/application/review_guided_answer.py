@@ -10,7 +10,7 @@ from ..domain.answer_delivery import delivery_feedback
 from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
     admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
-    draft_was_revised, resolved_author_objection, review_score, same_assignment, unchanged_task,
+    draft_was_revised, joint_delivery, resolved_author_objection, review_score, same_assignment, unchanged_task,
 )
 from ..domain.reading_commands import editor_access, editor_action_allowed, reading_protocol
 
@@ -89,8 +89,10 @@ class ReviewGuidedAnswer:
             # On images a correct rationale can mask a contradictory number
             # in the visible answer. Even an explicit release needs that view.
             if paired and passed and (action != "release" or visual):
-                delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1",
-                    **({"prior_attempts": history[:-1]} if visual and step else {}))
+                delivery = joint_delivery(observed, payload)
+                if delivery is None:
+                    delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1",
+                        **({"prior_attempts": history[:-1]} if visual and step else {}))
                 entry["delivery"] = delivery
                 passed = delivery.get("status") == "observed" and delivery.get("passed") is True
                 if not passed and delivery.get("status") == "observed":

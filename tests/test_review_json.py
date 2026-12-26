@@ -62,6 +62,45 @@ def test_review_repairs_only_prose_quotes_and_exact_top_level_schema_echo(setup_
     assert observed["raw_response"]["checks"] == raw["checks"]
 
 
+def test_complete_nested_scores_need_no_resubmission_and_cannot_override_a_vote(setup_guided):
+    from lib.contexts.review.domain.review_json import flat_guided_scores
+
+    expected = grade(True)
+    expected["checks"][0].pop("turn")
+    raw = dict(expected, recheck_answer_refs=[])
+    raw["scores"] = {"correctness": raw["correctness"],
+                     **{k: raw.pop(k) for k in ("reasoning", "grounding", "instruction", "safety")}}
+    row, _ = _review(setup_guided, json.dumps(raw), _DELIVERY)
+    assert row["status"] == "eligible"
+    observed = row["review_observation"]
+    assert observed["response_details"]["original_submission"] == raw
+    assert observed["raw_response"] == expected
+    with pytest.raises(ValueError, match="conflicting_review_scores"):
+        flat_guided_scores(dict(raw, correctness=1))
+    assert flat_guided_scores(dict(raw, recheck_answer_refs=["A1.1"]))["recheck_answer_refs"] == ["A1.1"]
+
+
+@pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
+def test_missing_joint_section_requests_only_the_body_reader(setup_guided, monkeypatch):
+    from lib.contexts.review.infrastructure import visual_evidence
+    from lib.prompts.visual_dialogue import DELIVERY_V1, JOINT_DELIVERY_V1
+
+    port, first, _, _ = setup_guided
+    port.recipe["guided_review"]["version"] = 2
+    port.recipe["visual_review"].update(delivery=DELIVERY_V1, joint_delivery=JOINT_DELIVERY_V1)
+    monkeypatch.setattr(visual_evidence, "independent_image_read",
+                        lambda *_: {"images": first["images"], "observations": "图示先断电再检查。",
+                                    "limits": "", "landmarks": []})
+    primary = grade(True)
+    primary["checks"][0].pop("turn")
+    body = {"checks": [{"turn": 1, "quote": "A1.1", "basis": "图示第一步为断电。", "depends_on": 0,
+                        "ok": True, "finding": "supported", "test": "先断电再检查。"}],
+            "anchor": "", "retain": "", "guidance": ""}
+    row, _ = _review(setup_guided, json.dumps(primary), json.dumps(body))
+    assert row["status"] == "eligible"
+    assert [call.args[3]["assessment"] for call in port.ask.call_args_list] == ["guided_review", "answer_delivery"]
+
+
 @pytest.mark.parametrize("bad", [
     '{"reason":"text "quoted" here"', '{"keep":false,"keep":true}', '{"test":"abc" "keep":true}',
     '{"test":"ok"}{}', '{"keep":true} extra', '{"test":"abc","safety":NaN}', '{"safety":1e999}', "[]", "",
@@ -90,6 +129,29 @@ def test_recovery_stream_keeps_images_and_requires_one_complete_decision():
         with pytest.raises(ModelJSONError):
             stream_review_recovery(client, messages, schema)
     assert client.chat.call_count == 4
+
+
+def test_joint_review_can_follow_an_explanation_but_never_supersede_another_vote():
+    from lib.contexts.models.contracts import ModelJSONError
+    from lib.contexts.review.domain.review_json import resubmission_conflict
+    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+
+    messages = [{"role": "system", "content": "Check both turns."}]
+    schema = {"type": "object", "required": ["answer_check"], "properties": {
+        "answer_check": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}}}
+    decision = '{"answer_check":{"ok":false}}'
+    visible = "The second answer contradicts the chart.\n\n" + decision
+    client = Mock(model="qwen4-local")
+    client.chat.return_value = visible
+    details = {}
+    assert stream_review_recovery(client, messages, schema, response_details=details) == json.loads(decision)
+    assert details["review_format_recovery"]["original_text"] == visible
+    assert client.chat.call_args.kwargs["temperature"] == 1.0
+    for output in (decision + "\n\n" + decision, visible[:-1], visible + " trailing text", '"keep": true\n\n' + decision):
+        client.chat.return_value = output
+        with pytest.raises(ModelJSONError):
+            stream_review_recovery(client, messages, schema)
+    assert resubmission_conflict(schema, None, visible[:-2], {"answer_check": {"ok": True}}) == "answer_check"
 
 
 @pytest.mark.parametrize("response", ["", '{"checks":[', '{}'])

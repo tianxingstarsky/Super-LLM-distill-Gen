@@ -157,6 +157,8 @@ def request_preview(request, *, preview_chars=_STREAM_PREVIEW) -> dict:
                stage=request.get("stage", ""), role=request.get("role", ""),
                status=request.get("status", ""), updated_at=request.get("updated_at", ""),
                delta_truncated=bool(request.get("delta_truncated")))
+    if type(request.get("reasoning_repeats")) is int and request["reasoning_repeats"] >= 3:
+        row["reasoning_repeats"] = request["reasoning_repeats"]
     limit = max(1, int(preview_chars))
     for field in ("text", "reasoning"):
         raw = request.get(field) or ""

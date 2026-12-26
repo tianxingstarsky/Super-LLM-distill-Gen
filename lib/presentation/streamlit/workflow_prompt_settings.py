@@ -7,7 +7,7 @@ from pathlib import Path
 import streamlit as st
 
 from lib.domain.workflow_node_prompts import (
-    MAX_NODE_PROMPT_CHARS, active_node_prompt_ids, builtin_node_prompt,
+    MAX_NODE_PROMPT_CHARS, active_node_prompt_ids, builtin_node_prompt, is_builtin_node_prompt,
 )
 from lib.presentation.streamlit.i18n import translate, translate_label
 from lib.presentation.streamlit.conversation_reasoning_controls import conversation_reasoning_snapshot
@@ -75,9 +75,14 @@ def _prompt_key(workspace: str, node: str, prompt_id: str) -> str:
     return f"workflow-node-prompt:{workspace}:{node}:{prompt_id}"
 
 
-def _field(workspace: str, key: str, default):
+def _draft_prompt(workspace: str, key: str, prompt_id: str, default: str):
     draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
-    return draft.get(key, st.session_state.get(key, default))
+    body = draft.get(key, st.session_state.get(key, default))
+    # Older workbenches persisted the entire default catalog in the draft,
+    # including scoring instructions for incompatible response schemas.
+    if body != default and is_builtin_node_prompt(prompt_id, body):
+        return default
+    return body
 
 
 def _editable_prompts(node, source_mode, adaptive_followups, **settings):
@@ -103,7 +108,7 @@ def node_prompt_snapshot(workspace: str, nodes, source_mode: str, *, node_genera
                                                 conversation_reasoning_version=reasoning_version,
                                                 agent_trajectory_optimization=agent_trajectory_optimization).items():
             default = builtin_node_prompt(prompt_id, conversation_reasoning_version=reasoning_version)
-            body = _field(workspace, _prompt_key(workspace, owner, prompt_id), default)
+            body = _draft_prompt(workspace, _prompt_key(workspace, owner, prompt_id), prompt_id, default)
             if body != default:
                 result.setdefault(owner, {})[prompt_id] = body
     return result
@@ -198,7 +203,7 @@ def render_node_prompts(node: str, source_mode: str, workspace: str, *, save_fie
         node = owners[prompt_id]
         body_key = _prompt_key(workspace, node, prompt_id)
         default = builtin_node_prompt(prompt_id, conversation_reasoning_version=reasoning_version)
-        st.session_state[body_key] = _field(workspace, body_key, default)
+        st.session_state[body_key] = _draft_prompt(workspace, body_key, prompt_id, default)
         custom = st.session_state[body_key] != default
         with reset:
             st.button("恢复默认模板", key=f"workflow-node-prompt-reset:{workspace}:{node}:{prompt_id}",

@@ -14,7 +14,7 @@ from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
 from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
-from ..domain.review_json import decode_review_json, resubmission_conflict
+from ..domain.review_json import decode_review_json, flat_guided_scores, joint_review_body, resubmission_conflict
 from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
@@ -96,6 +96,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
         return request_reading_decision(runtime, key, role, _reading_wire(payload), practice, investigation)
     from ..domain.guided_review import guided_schema, goal_review_schema, parse_guided_submission
     goal = payload.get("submission_contract") == "goal_review_v1"
+    joint = not goal and payload.get("joint_delivery_version") == 1
     tracking = goal and practice.get("issue_tracking") == 1
     reading = tracking and payload.get("reading_review_version") == 2
     linked = reading and payload.get("linked_reading_repair") == 1
@@ -106,7 +107,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     def parse(raw):
         if goal and not tracking and isinstance(raw, dict) and "watch" in raw:
             raise ValueError("invalid_goal_decision")
-        parsed = parse_guided_submission(raw, goal=goal)
+        parsed = parse_guided_submission(raw, goal=goal, joint=joint)
         if tracking and any(("impact" in issue) != reading for issue in raw.get("watch", [])):
             raise ValueError("invalid_reading_impact")
         if goal and not linked and any("also_repair" in patch for patch in raw["correction"]):
@@ -125,6 +126,11 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
                                  reading_edit_refs=linked and payload.get("reading_edit_refs") == 1,
                                  draft_changes=draft_changes, direct_edit=direct_edit)
               if goal else guided_schema(payload["candidate"]["turns"]))
+    if joint:
+        from ..domain.answer_delivery import delivery_schema
+        schema["properties"]["answer_check"] = delivery_schema(
+            turns=payload["candidate"]["turns"], retain_by_id=True, visual=True)
+        schema["required"].append("answer_check")
     if linked and payload.get("reading_focus") == 1:
         fields = schema["properties"]
         fields["checks"]["description"] = (
@@ -227,17 +233,29 @@ def stream_review_recovery(client, messages, schema, **options):
         note += ("\n输入是匿名候选，交付物是裁决。先核对各方推导的数量、比较与范围，再核对回答。"
                  "直接返回 A、B 两份评分及裁决，contrast 为空值。不回传候选原文或输入字段。")
     outgoing = [{**system, "content": system["content"] + note}, *messages[1:]]
-    text = client.chat(outgoing, retries=1, temperature=0.2, json_mode=False,
+    joint = "answer_check" in schema.get("properties", {})
+    # Qwen4 on local Strata can fall into verbatim loops on long visual
+    # reviews at the generic JSON temperature. Explicit workflow settings win.
+    qwen4 = joint and "qwen4" in str(getattr(client, "model", "")).lower()
+    text = client.chat(outgoing, retries=1, temperature=1.0 if qwen4 else 0.2, json_mode=False,
                        allow_reasoning_fallback=False, **options)
     try:
-        raw = decode_review_json(text)
+        body = joint_review_body(text) if joint else text
+        raw = decode_review_json(body)
+        if body != text and options.get("response_details") is not None:
+            options["response_details"]["review_format_recovery"] = {
+                "kind": "joint_with_explanation", "original_text": text}
     except json.JSONDecodeError as error:
         invalid = ModelJSONError(1)
         invalid.visible_output = text
+        if options.get("response_details"):
+            invalid.response_details = dict(options["response_details"])
         raise invalid from error
     if review_field_conflicts(schema, raw):
         invalid = ModelJSONError(1)
         invalid.submission = raw
+        if options.get("response_details"):
+            invalid.response_details = dict(options["response_details"])
         raise invalid
     return raw
 
@@ -293,6 +311,7 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
             raise error
         previous = getattr(error, "visible_output", "") or ""
         original = getattr(error, "submission", None)
+        votes = original
         fields = []
         if (response_schema and payload.get("assessment") == "answer_delivery"
                 and payload.get("independent_image_read")
@@ -310,6 +329,28 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
                 raise error
             return assessed, raw, details, {"role": "assistant", "content": canonical(raw)}
         if hasattr(error, "submission"):
+            if payload.get("assessment") == "guided_review" and payload.get("submission_contract") == "guided_v1":
+                try:
+                    votes = flat_guided_scores(original)
+                    validate_against = schema
+                    kind = "nested_scores" if votes is not original else None
+                    if (payload.get("joint_delivery_version") == 1 and isinstance(votes, dict)
+                            and "answer_check" not in votes):
+                        # A complete primary assessment can be retained. The
+                        # paired reader must still check the missing section.
+                        from ..domain.guided_review import guided_schema
+                        validate_against = guided_schema(payload["candidate"]["turns"])
+                        kind = "primary_only"
+                    if kind and not review_field_conflicts(validate_against, votes):
+                        assessed = parse(votes)
+                        details = {**getattr(error, "response_details", {}), "original_submission": original,
+                                   "review_format_recovery": {"kind": kind}}
+                        assistant = {"role": "assistant", "content": canonical(original)}
+                        if "reasoning_content" in details:
+                            assistant["reasoning_content"] = details["reasoning_content"]
+                        return assessed, votes, details, assistant
+                except (KeyError, TypeError, ValueError):
+                    raise error
             fields = review_field_conflicts(schema, original)
             # Bad citations, conflicting decisions and ungrounded claims are
             # not format defects. Keep the original validator's refusal.
@@ -325,7 +366,7 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
             assessment, raw, details, assistant = read(retry_key, exchange if previous.strip() else ())
             if "review_format_recovery" in details:
                 record["replacement_recovery"] = details["review_format_recovery"]
-            if conflict := resubmission_conflict(schema, original, previous, raw):
+            if conflict := resubmission_conflict(schema, votes, previous, raw):
                 record.update(conflict=conflict, replacement=raw)
                 raise ModelJSONError(2)
         except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as failed:

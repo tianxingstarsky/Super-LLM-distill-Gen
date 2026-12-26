@@ -1,7 +1,7 @@
 """Literal prompt templates bound to individual workflow nodes."""
 from __future__ import annotations
 
-from lib.prompts import get, render
+from lib.prompts import get, registry_versions, render
 from lib.domain.workflow_package_review import validate_package_review, package_review_stage
 
 
@@ -59,6 +59,12 @@ NODE_PROMPT_IDS = {**VERSION_25_NODE_PROMPT_IDS,
                   "preference": (*VERSION_22_NODE_PROMPT_IDS["preference"], "workflow.preference_design_check"),
                   "review": (*VERSION_22_NODE_PROMPT_IDS["review"], "workflow.learner_context_check",
                              "workflow.review_reference")}
+
+
+def is_builtin_node_prompt(prompt_id: str, body: str) -> bool:
+    """Recognize a verbatim frozen default only within its own prompt family."""
+    return any(not spec.variables and body == render(spec)
+               for spec in registry_versions().get(prompt_id, {}).values())
 
 
 def builtin_node_prompt(prompt_id: str, *, conversation_reasoning_version=None) -> str:

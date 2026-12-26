@@ -101,6 +101,24 @@ def test_json_retry_uses_new_slot_instead_of_joining_invalid_output(tmp_path):
         client.client.close()
 
 
+def test_repeated_reasoning_is_visible_without_interrupting_or_editing_the_stream(tmp_path):
+    from lib.presentation.streamlit.workflow_monitor_data import request_preview
+    from lib.presentation.streamlit.workflow_stream_view import stream_spec
+
+    journal = StreamJournal(tmp_path, stage="review", unit="single_pass_advisory_review",
+                            role="generation", run_attempt=1)
+    journal({"type": "start"})
+    body = ("图文推导" * 128 + "。") * 6
+    journal({"type": "delta", "channel": "reasoning", "text": body})
+    row, = read_streams(tmp_path, active=True, run_attempt=1)
+    assert row["status"] == "active" and row["reasoning"] == body
+    assert request_preview(row)["reasoning_repeats"] == 6
+    assert stream_spec([row], "run", "review", "zh", delta_enabled=True)["rows"][0]["reasoning_repeats"] == 6
+    journal({"type": "delta", "channel": "text", "text": "decision"})
+    journal({"type": "response_completed"})
+    assert read_streams(tmp_path, active=True, run_attempt=1)[0]["text"] == "decision"
+
+
 def test_active_prefix_is_durable_and_dead_or_previous_worker_becomes_retryable(tmp_path):
     tmp_path.mkdir(exist_ok=True)
     journal = StreamJournal(tmp_path, stage="sft", unit="sample-1", role="generation", run_attempt=1)

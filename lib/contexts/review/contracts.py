@@ -4,7 +4,7 @@ from .domain.candidate_content import preserve_provider_reasoning
 from .domain.candidate_content import _payload_issue as candidate_payload_issue
 from .domain.advisory_policy import advisory_release_valid
 from .domain.guided_review import (
-    freeze_guided_review, guided_review_summary, guided_release_valid, guided_schema, requires_guided_review,
+    freeze_guided_review, guided_review_summary, guided_release_valid, guided_schema, joint_examples, requires_guided_review,
 )
 from .domain.guided_review import next_hint as grounded_revision_hint
 from .domain.answer_delivery import (

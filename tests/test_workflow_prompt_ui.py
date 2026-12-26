@@ -152,6 +152,24 @@ def test_import_preserves_literal_braces_and_saves_only_selected_node_step(monke
     assert settings.node_prompt_snapshot("w", ["sft"], "文档资料")["sft"]["workflow.sft"] == body.lstrip("\ufeff")
 
 
+def test_copied_review_defaults_follow_active_protocol_without_discarding_edits(monkeypatch):
+    from lib.prompts import get, render
+    old = render(get("workflow.review_score", version="1.21.0"))
+    key = "workflow-node-prompt:w:review:workflow.review_score"
+    config = {"mode": "auto", "guided_rounds": 2}
+    recipe = {"targets": ["sft"], "sources": [], "brief": "Check chart", "version": 42,
+              "review_repair": config, "node_prompt_templates": {"review": {"workflow.review_score": old}}}
+    assert key not in recipe_to_draft(recipe, "Copy", "w", [])["values"]
+    saved = {key: old}
+    monkeypatch.setattr(settings, "st", SimpleNamespace(session_state={"workflow-form-draft:w": saved}))
+    assert settings.node_prompt_snapshot("w", ["review"], "文档资料", review_repair=config) == {}
+    assert saved[key] == recipe["node_prompt_templates"]["review"]["workflow.review_score"] == old
+    saved[key] = old + "\n核对图中单位。"
+    recipe["node_prompt_templates"]["review"]["workflow.review_score"] = saved[key]
+    assert recipe_to_draft(recipe, "Copy", "w", [])["values"][key] == saved[key]
+    assert settings.node_prompt_snapshot("w", ["review"], "文档资料", review_repair=config) == recipe["node_prompt_templates"]
+
+
 def test_reusing_run_copies_actual_pinned_active_prompts_and_keeps_source_immutable():
     pinned = snapshot_node_prompts({"sft": {"workflow.sft": "Pinned writer instructions."}})
     pinned["sft"]["workflow.jev_score"] = "Previous built-in quality template."

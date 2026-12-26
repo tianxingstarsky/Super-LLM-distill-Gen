@@ -80,6 +80,13 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
     return snapshot
 
 
+def joint_examples(recipe, payload):
+    if not recipe["guided_review"].get("pairs"):
+        return []
+    kind = "multi" if len(payload["candidate"]["turns"]) > 1 else "single"
+    return recipe["visual_review"].get("joint_examples", {}).get(kind, [])
+
+
 def guided_schema(turns=()):
     schema = review_evolution_submission_schema()
     fields = {name: {"type": "string"} for name in ("premise", "inference", "claim", "test")}
@@ -127,11 +134,14 @@ def goal_review_schema(turns=(), *, track_issues=False, reading_impact=False, li
     return schema
 
 
-def parse_guided_submission(raw, *, goal=False):
+def parse_guided_submission(raw, *, goal=False, joint=False):
     if goal:
         # Per-turn fields are parsed below and resolved against the authenticated payload by passes().
         submission = expand_goal_decision(raw, {"type": "array"})
         return {"action": raw["action"], **parse_guided_submission(submission)}
+    if joint and isinstance(raw, dict):
+        # This section is checked against the visible conversation separately.
+        raw = {k: v for k, v in raw.items() if k != "answer_check"}
     if not isinstance(raw, dict) or set(raw) != set(guided_schema()["required"]):
         raise ValueError("invalid_guided_submission")
     focus = {field: raw[field] for field in _FIELDS}
@@ -657,6 +667,39 @@ def review_score(verdict):
     return min(verdict["scores"].values()) / 5
 
 
+def joint_delivery(observation, payload):
+    """Project a second set of findings from one call. None requests a fresh reader."""
+    checkpoint = observation.get("checkpoint", {})
+    if checkpoint.get("joint_delivery_version") != 1:
+        return None
+    raw = observation["raw_response"]
+    read = observation.get("independent_image_read")
+    if (not read or not payload.get("images") or read.get("images") != payload["images"]
+            or checkpoint.get("response_sha256") != digest(raw)
+            or checkpoint.get("candidate_sha256") != digest(payload)):
+        return {"status": "invalid", "error": "joint_review_source_mismatch"}
+    if "answer_check" not in raw:
+        return None
+    answer = raw["answer_check"]
+    visible = formal_answer_record(payload)
+    try:
+        checked = inspect_delivery(answer, visible, visual=True, retain_by_id=True)
+    except ValueError as error:
+        # A partial set of positive checks cannot approve the draft. A veto
+        # or a contradiction must never be replaced by another model's vote.
+        if (str(error) == "invalid_delivery_submission" and isinstance(answer, dict)
+                and set(answer) == {"checks", "anchor", "retain", "guidance"}
+                and all(answer[k] == "" for k in ("anchor", "retain", "guidance"))
+                and isinstance(answer["checks"], list)
+                and all(isinstance(c, dict) and c.get("ok") is True for c in answer["checks"])):
+            return None
+        return {"status": "invalid", "error": str(error)}
+    return {"status": "observed", "independent_image_read": read, **checked,
+            "checkpoint": {"kind": "joint_delivery", "parent_sha256": digest(checkpoint),
+                           "candidate_sha256": checked["candidate_sha256"],
+                           "response_sha256": checked["response_sha256"]}}
+
+
 def guided_release_valid(row, payload, config):
     """An export must agree with the final inspected body and the full correction history."""
     try:
@@ -711,6 +754,9 @@ def guided_release_valid(row, payload, config):
         for i, attempt in enumerate(history):
             obs = attempt["observation"]
             goal = config.get("goal_review") == 1
+            joint = obs["checkpoint"].get("joint_delivery_version") == 1
+            if joint and (not paired or goal or protocol or not obs.get("independent_image_read")):
+                return False
             if protocol in (1, 2):
                 from .reading_commands import matches_editor_call
                 details = obs["response_details"]
@@ -736,7 +782,7 @@ def guided_release_valid(row, payload, config):
                     return False
                 parsed = parse_editor_submission(obs["raw_response"])
             else:
-                parsed = parse_guided_submission(obs["raw_response"], goal=goal)
+                parsed = parse_guided_submission(obs["raw_response"], goal=goal, joint=joint)
             if (obs["status"] != "observed" or obs["checkpoint"]["response_sha256"] != digest(obs["raw_response"])
                     or obs["checkpoint"]["candidate_sha256"] != digest(attempt["payload"])
                     or any(obs[k] != v for k, v in parsed.items())):
@@ -756,6 +802,10 @@ def guided_release_valid(row, payload, config):
                     return False
             elif paired and accepted_draft:
                 delivery = attempt["delivery"]
+                projection = joint_delivery(obs, attempt["payload"])
+                if projection is not None or delivery["checkpoint"].get("kind") == "joint_delivery":
+                    if projection != delivery or delivery.get("status") != "observed":
+                        return False
                 if image_read and delivery.get("independent_image_read") != image_read:
                     return False
                 visible = formal_answer_record(attempt["payload"])
@@ -819,8 +869,11 @@ def guided_review_summary(records):
         summary["candidates"] += 1
         summary["assessed_drafts"] += sum(a["observation"].get("status") == "observed" for a in audit["attempts"])
         if audit.get("version") == 2:
-            summary["answer_only_reviews"] = summary.get("answer_only_reviews", 0) + sum(
-                "delivery" in a for a in audit["attempts"])
+            deliveries = [a["delivery"] for a in audit["attempts"] if "delivery" in a]
+            joint = sum(d.get("checkpoint", {}).get("kind") == "joint_delivery" for d in deliveries)
+            summary["answer_only_reviews"] = summary.get("answer_only_reviews", 0) + len(deliveries) - joint
+            if joint:
+                summary["joint_delivery_reviews"] = summary.get("joint_delivery_reviews", 0) + joint
         if audit["stop"] == "accepted" and row.get("status") == "eligible":
             grade = row.get("review_repair", {}).get("grade")
             if grade:

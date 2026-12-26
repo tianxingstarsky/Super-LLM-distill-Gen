@@ -593,6 +593,11 @@ def page_data_management():
 def page_work_monitor():
     from lib.bootstrap.workflows import workflow_application
     from lib.presentation.streamlit.workflow_monitor import render_monitor
+    from lib.presentation.streamlit.workflow_stream_view import render_diagnostic_link
+
+    diagnostics = _workspace_output_dir() / "diagnostics"
+    if diagnostics.is_dir() and render_diagnostic_link(workflow_application(ROOT, diagnostics)):
+        return
 
     render_monitor(workflow_application(ROOT, _workspace_output_dir()), st.session_state["ws"], _select_page)
 

@@ -648,6 +648,41 @@ def test_revision_credits_only_verified_improvement_and_preserves_the_scores(set
 
 
 @pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
+@pytest.mark.parametrize("fresh_reader", [False, True])
+def test_joint_visual_review_binds_body_veto_and_only_buys_missing_evidence(setup_guided, monkeypatch, fresh_reader):
+    from lib.contexts.review.infrastructure import visual_evidence
+    from lib.contexts.review.domain.guided_review import guided_review_summary
+    from lib.prompts.visual_dialogue import DELIVERY_V1, JOINT_DELIVERY_V1
+
+    port, first, grades, author = setup_guided
+    config = port.recipe["review_repair"]
+    config["paired_answers"] = True
+    port.recipe["guided_review"].update(version=2, delivery="读正文", delivery_version="answer-delivery/3")
+    port.recipe["visual_review"].update(delivery=DELIVERY_V1, joint_delivery=JOINT_DELIVERY_V1)
+    monkeypatch.setattr(visual_evidence, "independent_image_read",
+                        lambda *_: {"images": first["images"], "observations": "图示先断电再检查。",
+                                    "limits": "", "landmarks": []})
+    check = {"turn": 1, "quote": "A1.1", "basis": "图示第一步为断电。", "depends_on": 0}
+    reject = {"checks": [{**check, "ok": False, "finding": "other_error", "test": "正式答复漏了断电。"}],
+              "anchor": "维护时先做什么？", "guidance": "确保正式答复也包含前提。", "retain": ""}
+    accept = {"checks": [{**check, "ok": True, "finding": "supported", "test": "先断电再检查。"}],
+              "anchor": "", "guidance": "", "retain": ""}
+    grades.extend([grade(True, answer_check=reject),
+                   grade(True, answer_check={**accept, "checks": []} if fresh_reader else accept)])
+    if fresh_reader:
+        grades.append(accept)
+    final, = ReviewCandidate(port, port.recipe).execute({"target": "sft", "record": first})
+    assert final["status"] == "eligible" and len(author.calls) == 2
+    assert [name for name, _ in port.submissions] == ["submit_guided_review"] * 2 + (
+        ["submit_answer_delivery"] if fresh_reader else [])
+    assert guided_release_valid(final, port.payload("sft", final), config)
+    summary = guided_review_summary([final])
+    assert summary["answer_only_reviews"] == int(fresh_reader)
+    assert summary["joint_delivery_reviews"] == 2 - int(fresh_reader)
+    assert not final["guided_review"]["attempts"][0]["delivery"]["passed"]
+
+
+@pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
 def test_visual_revision_without_independent_image_review_cannot_supply_a_pair(setup_guided, monkeypatch):
     from lib.contexts.review.infrastructure import visual_evidence
 
