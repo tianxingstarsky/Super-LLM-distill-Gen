@@ -1,13 +1,16 @@
 # 通用训练母包与跨平台转换
 
-保存一次通用母包，按需生成不同平台的副本。导出与转换均在本机完成，不发送模型请求、不上传数据、不启动训练。默认平台是阿里云百炼。
+按任务名称合并多次运行，保存一次通用母包，按需生成不同平台的副本。导出与转换均在本机完成，不发送模型请求、不上传数据、不启动训练。
 
 ## 从界面操作
 
-1. 在「输出打包」选择工作流。只需要长期保存时，点击「生成通用母包」并下载 ZIP。
-2. 在「训练平台」选择目标，按需切换「只导出正式答案」「保留全部系统消息」，点击对应平台的生成按钮。软件会先保存母包，再从中转换。展开「转换报告与本地文件」可另存母包。
-3. 在另一台安装了数简立方的机器上，选择「从已有母包转换」，导入 ZIP 即可。没有工作流历史也能转换。
-4. 云平台按训练任务分别上传文件。使用本地训练框架时，请先解压目标 ZIP，保持图片目录与各 JSONL 的相对位置。
+1. 在「输出打包」选择一个或多个任务名称。同名任务的多次运行自动汇总。可用「任务发布时间」选一天或起止日期，按任务提交时的北京时间归类，包含首尾两天。需要限定到某一次运行时再选「发布批次」。留空表示该项不限。
+2. 打开「按数据来源细分」可选具体来源。首次需逐条比对各次运行的入库台账和主文件。同名但内容不同的来源会显示短编号。旧版本缺少台账、原始记录与台账无法对齐时，该次运行的对应类型单列为「未标注来源」。展开「查看合并明细」核对条数。
+3. 合并页默认选「通用 JSONL」。点击生成即可下载一份 `records.jsonl`，混合任务按 `type` 和 `source_target` 区分。有图片时下载一个 ZIP，内含这份文件及其引用的原图。需要换平台时可单独保存「通用母包」，其中还有校验清单，可在另一台机器通过「从已有母包转换」离线复用。
+4. 对接训练平台时，在「导出格式」中改选目标平台，按需切换「只导出正式答案」「保留全部系统消息」。同类数据跨运行写入同一个文件。不同格式、平台容量限制可能要求分开。展开「转换报告与本地文件」可另存母包。
+5. 打开「按行数切分训练文件」，设定每份最多的**转换后训练行数**。百炼、方舟等平台可能将一条多轮对话展开成多行。通用 JSONL 保持每条对话完整。各个 ZIP 分片自带所需图片，请分别解压以免覆盖同名文件。通用母包保持完整。
+
+从任务详情进入或仅有一次运行时，先显示单次归档。点「按任务合并与来源筛选」切换到合并页。单次归档可查看预览、质量报告和人工审核版本。
 
 **只上传对应的训练文件。** 通用母包、转换报告、问题清单，以及含审核证据的完整交付 ZIP 都留在本地。工作流导出读取自动入库的主文件，包括已入库的 B 级样本。单独发布的人工审核版本、排除 B 级的归档和原任务的主文件互不覆盖。部分交付只包含已经提交的批次。
 
@@ -22,6 +25,10 @@
 
 ```shell
 python -m lib.cli training-pack --run-id RUN_ID --out packages
+python -m lib.cli training-pack --run-id RUN_A --run-id RUN_B --format jsonl --out packages
+python -m lib.cli training-pack --run-id RUN_A --run-id RUN_B --format bailian --rows-per-file 50000 --out packages
+python -m lib.cli training-pack --run-id RUN_A --run-id RUN_B --format bailian --bailian-kind text --out packages
+python -m lib.cli training-pack --input training.zip --format bailian --bailian-kind vision --out packages
 python -m lib.cli training-pack --run-id RUN_ID --format bailian --out packages
 python -m lib.cli training-pack --input training.zip --out packages
 python -m lib.cli training-pack --input training.zip --answer-only --keep-system --out packages
@@ -38,7 +45,8 @@ python -m lib.cli training-pack --input training.zip --format trl --out packages
 
 | 目标及官方格式 | 可转换内容 | 关键差异 |
 | --- | --- | --- |
-| [百炼](https://help.aliyun.com/zh/model-studio/text-generation-tuning-data-upload-rules) `bailian` | 文本、图文、工具、偏好、CPT | 每个任务单独输出，详见下方百炼副本说明 |
+| 通用 JSONL `jsonl` | 所有入库类型 | 一个文件，可按行切分。多次运行合并或筛选来源后，`metadata.origin` 可追溯原任务 ID、原目标内行号及来源 |
+| [百炼](https://help.aliyun.com/zh/model-studio/text-generation-tuning-data-upload-rules) `bailian` | 文本、图文、工具、偏好、CPT | 跨运行合并，按百炼训练类型分别输出，详见下方百炼副本说明 |
 | [火山方舟](https://docs.volcengine.com/docs/ark/multimodal-fine-tuning-data-format?lang=zh) `ark` | 文本、图文、工具、偏好、CPT | 逐类输出 JSONL，图片内嵌。使用支持样本级 `thinking` 的模型 |
 | [Vertex AI Gemini](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/supervised-tuning/prepare-data) `vertex` | 文本和[函数调用 SFT](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/function-calling) | 含推理时需明确选择仅答案。此转换器不上传原图，也不生成虚构的[托管图片地址](https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning/image) |
 | [LLaMA-Factory](https://github.com/hiyouga/LlamaFactory/blob/v0.9.5/data/README.md) `llamafactory` | 文本、图文、串行工具、偏好、CPT | 目录包含 `dataset_info.json`，对话为 ShareGPT，CPT 使用 Alpaca 列映射 |
@@ -114,6 +122,10 @@ with open_training_bundle("training.zip") as bundle:
 不依赖本项目的工具也能用标准 ZIP 和 JSON 库读取这三个部分。请先核对格式版本和文件摘要，再按目标模型选择分词模板、监督范围和结束标记。多轮拆分前按原对话或来源分训练集和验证集，避免相同前缀落到两边。
 
 ## 百炼副本
+
+在「导出格式」选「阿里云百炼」。默认「全部分开导出」会为每个有数据的类型分别生成文件。只建一个数据集时，可直接选择「文本生成」「图片理解」「工具调用」「DPO」或「CPT」。未选中的记录记为 `skipped`，仅不兼容的记录记为 `excluded`。没有匹配项时不生成空文件。
+
+**文本生成和图片理解要在百炼分开建数据集。** 文本生成上传 `text.jsonl`，图片理解直接上传 `vision.zip`。一段对话中途才出现图片时，展开后的早期纯文本样本进入文本文件，含图样本和此前的完整对话上下文进入图片包。只导出正式答案时保留整段对话，根据整段是否含图归类。
 
 | 文件 | 处理方式 |
 | --- | --- |

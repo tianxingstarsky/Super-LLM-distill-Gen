@@ -132,9 +132,10 @@ class _Part:
 class BailianFiles:
     """Validate a whole source sample before writing any of its projections."""
 
-    def __init__(self, output_dir: Path, read_image: Callable[[str], bytes]):
+    def __init__(self, output_dir: Path, read_image: Callable[[str], bytes], *, rows_per_file: int | None = None):
         self._directory = output_dir
         self._read_image = read_image
+        self._rows_per_file = rows_per_file
         self._parts = {}
         self._numbers = {}
         self.files = []
@@ -155,14 +156,16 @@ class BailianFiles:
     def _plan(self, items):
         # Model rotations for this sample only. Share existing name sets read-only
         # so that a late invalid record leaves all previously written parts intact.
-        positions = {kind: (part.size, part.images, set()) for kind, part in self._parts.items()}
+        positions = {kind: (part.size, part.rows, part.images, set()) for kind, part in self._parts.items()}
         copies = {}
         for item in items:
             kind, line, refs = _encode(item)
-            size, existing, added = positions.get(kind, (_initial_size(kind), set(), set()))
+            size, rows, existing, added = positions.get(kind, (_initial_size(kind), 0, set(), set()))
             for rotate in (False, True):
                 if rotate:
-                    size, existing, added = _initial_size(kind), set(), set()
+                    size, rows, existing, added = _initial_size(kind), 0, set(), set()
+                if self._rows_per_file is not None and rows >= self._rows_per_file:
+                    continue
                 new = {}
                 size += len(line)
                 for ref in refs:
@@ -174,7 +177,7 @@ class BailianFiles:
                     size += _member_size(Path(ref).name, len(new[ref][0]))
                 if size <= _LIMITS[kind] and len(existing) + len(added) + len(new) < ZIP_FILECOUNT_LIMIT:
                     added.update(new)
-                    positions[kind] = size, existing, added
+                    positions[kind] = size, rows + 1, existing, added
                     yield kind, rotate, line, new, size
                     break
             else:

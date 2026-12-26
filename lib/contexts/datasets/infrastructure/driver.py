@@ -55,7 +55,16 @@ class FilesystemDatasetDriver:
 
     def task_runs(self) -> list[dict]:
         from lib.infrastructure.workflow_task_inventory import task_runs
-        return task_runs(self.output)
+        from .training_catalog import training_summary
+        runs = task_runs(self.output)
+        for row in runs:
+            if has_deliverable_results(row):
+                row["training_summary"] = training_summary(self.output, row)
+        return runs
+
+    def training_sources(self, run_ids) -> dict:
+        from .training_catalog import training_sources
+        return training_sources(self.output, run_ids)
 
     def state(self, run_id: str) -> dict:
         return read_json(run_path(self.output, run_id) / "state.json")

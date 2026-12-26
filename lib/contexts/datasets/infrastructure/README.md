@@ -1,5 +1,7 @@
 # 数据集存储与交付
 
+`training_catalog.py` 为任务列表读取发布清单摘要。选择来源时，`training_sources.py` 逐条核对最终入库台账与训练主文件。多次运行先合成一个可追溯的母包，通用 JSONL 和训练平台副本都从母包生成。按行切分在平台转换后执行，不改动原始任务。
+
 `portable_archive.py` 流式封装并校验母包。`training_packages.py` 管理版本、文件摘要和发布。`platform_files.py` 负责云端 JSONL 分片、方舟图片内嵌和本地训练目录封装，百炼的图片缩放及 ZIP 分片使用 `bailian_files.py`。接口与示例见[二次打包说明](../../../../docs/portable-training.md)。
 
 `visual_latex.py` 读取 PDF 页面尺寸与区域原图，用临时 SQLite 索引检查论文分区、重复裁图和来源，暂存完整版本后再发布。复查从审计记录重建两组图文对，核实图像和清单摘要。转录样本复用 `tutor_qwen.py` 中的图像加载与目标掩码，并要求恰好一张图。[操作入口](../README.md#学术裁图转-latex)

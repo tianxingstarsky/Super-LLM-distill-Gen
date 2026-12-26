@@ -182,6 +182,19 @@ def to_portable(target: str, record: dict, *, record_id: str) -> dict:
     return result
 
 
+def project_jsonl(row: dict, *, reasoning="preserve") -> list[dict]:
+    """Keep all objectives in one typed stream, with no per-turn expansion."""
+    record = row
+    if reasoning == "answer_only":
+        record = dict(row)
+        for field in ("messages", "chosen", "rejected"):
+            if field in row:
+                record[field] = sft_training_messages(row[field], drop=True)
+        if "metadata" in record:
+            record["metadata"] = {k: v for k, v in row["metadata"].items() if k != "reasoning_part_lengths"}
+    return [{"kind": "records", "record": record, "images": row.get("images", [])}]
+
+
 def _wrapped(text, tag):
     start, end = f"<{tag}>", f"</{tag}>"
     if (text.startswith(start + "\n") and text.endswith("\n" + end)

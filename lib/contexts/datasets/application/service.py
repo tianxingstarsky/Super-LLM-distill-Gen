@@ -12,6 +12,10 @@ class DatasetApplication:
     def task_runs(self) -> list[dict]:
         return self._driver.task_runs()
 
+    def training_sources(self, run_ids) -> dict:
+        """Resolve row-level provenance only for the selected task releases."""
+        return self._driver.training_sources(run_ids)
+
     def state(self, run_id: str) -> dict:
         return self._driver.state(run_id)
 
@@ -29,11 +33,15 @@ class DatasetApplication:
     def bundle(self, run_id: str) -> bytes:
         return self._driver.bundle(run_id)
 
-    def prepare_training_package(self, *, run_id=None, source=None, target="portable",
+    def prepare_training_package(self, *, run_id=None, run_ids=None, source_keys=None,
+                                 expected_versions=None, rows_per_file=None, bailian_kind=None,
+                                 source=None, target="portable",
                                  reasoning="preserve", system_policy="exclude_internal",
                                  destination=None) -> dict:
-        """Project one verified run, or convert a portable file independent of its original run."""
+        """Project verified releases together, or convert a standalone portable ZIP."""
         return self._driver.prepare_training_package(
+            run_ids=run_ids, source_keys=source_keys, expected_versions=expected_versions,
+            rows_per_file=rows_per_file, bailian_kind=bailian_kind,
             run_id=run_id, source=source, target=target, reasoning=reasoning,
             system_policy=system_policy, destination=destination)
 

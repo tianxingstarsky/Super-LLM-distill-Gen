@@ -17,6 +17,7 @@ from lib.presentation.streamlit.sample_preview import render_sample_preview
 from lib.presentation.streamlit.workflow_images import render_published_images
 from lib.presentation.streamlit.package_style import PACKAGE_STYLE
 from lib.presentation.streamlit.training_packages import render_training_packages
+from lib.presentation.streamlit.package_selection import render_collection
 from lib.presentation.streamlit.shared import format_task_time, page_header
 from lib.presentation.streamlit.selection_labels import unique_choice_labels
 from lib.presentation.streamlit.i18n import UntranslatedText
@@ -400,8 +401,8 @@ def _render_trainer_exports(application, run_id, quality: dict, inventory: dict,
         reasons = summary.get("reasons", {})
         if not ready and isinstance(reasons, dict) and set(reasons) == {"trl_multimodal_content_unsupported"}:
             st.caption(f"{target.upper()} · " + (
-                "For images, select Hugging Face TRL under Training platform. The separate ZIP includes originals."
-                if en else "图文记录请在「训练平台」选择 Hugging Face TRL，单独生成的训练包包含原图。"))
+                "For images, select Hugging Face TRL under Export format. The separate ZIP includes originals."
+                if en else "图文记录请在「导出格式」选择 Hugging Face TRL，单独生成的训练包包含原图。"))
             continue
         reason_text = "、".join(str(reason) for reason in reasons) if isinstance(reasons, dict) else ""
         st.html(
@@ -501,11 +502,16 @@ def _render_grade_export(application, run_id, quality, manifest):
                 st.code(saved["path"], language=None, wrap_lines=True)
 
 
+def _open_collection(selection_key):
+    st.session_state.pop(selection_key, None)
+    st.session_state[selection_key + ":collection"] = True
+
+
 def render_package_page(application: DatasetApplication) -> None:
     st.html(PACKAGE_STYLE)
     en = st.session_state.get("ui_language") == "en"
-    page_header("输出打包", "Prepare training files, save a portable dataset or archive the workflow." if en else
-                "按训练平台导出文件，保存通用母包或归档完整工作流。", "DATASET RELEASE　·　完整性校验",
+    page_header("输出打包", "Combine task releases by name, date and source or inspect a single archive." if en else
+                "按任务名称、发布时间和来源汇总入库数据，也可查看单次归档。", "DATASET RELEASE　·　完整性校验",
                 art_kind="delivery")
     view = f"repack-mode:{st.session_state['ws']}"
     selection_key = f"package-run:{st.session_state['ws']}"
@@ -525,6 +531,15 @@ def render_package_page(application: DatasetApplication) -> None:
         return
 
     labels = {row["id"]: row for row in ready}
+    releases_with_rows = [r for r in ready if any((r.get("training_summary") or {}).get("counts", {}).values())]
+    if releases_with_rows:
+        # A lone run needs immediate access to polling, QA, and archive controls.
+        if (len(ready) > 1 or st.session_state.get(selection_key + ":collection")) and (
+                st.session_state.get(selection_key) not in labels):
+            render_collection(application, releases_with_rows, selection_key, view, en)
+            return
+        st.button("Group by task and source" if en else "按任务合并与来源筛选", icon=":material/filter_alt:",
+                  on_click=_open_collection, args=(selection_key,))
     navigation, selection, convert = st.columns([1, 3.6, 1.25], gap="small", vertical_alignment="bottom")
     with convert:
         st.button("Repack a ZIP" if en else "从已有母包转换", icon=":material/folder_open:", width="stretch",
@@ -539,7 +554,8 @@ def render_package_page(application: DatasetApplication) -> None:
         run_id = st.selectbox(
             "选择工作流产物", choices, key=selection_key,
             index=choices.index(previous) if previous in labels and selection_key not in st.session_state else 0,
-            format_func=lambda key: UntranslatedText(f"{labels[key].get('name', '未命名任务')} · {key[:8]}"),
+            format_func=lambda key: UntranslatedText(
+                f"{labels[key].get('name', '未命名任务')} · {_stamp(labels[key].get('created_at'))} · {key[:8]}"),
         )
         st.session_state[last_run] = run_id
     with navigation:

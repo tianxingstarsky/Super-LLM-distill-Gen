@@ -176,3 +176,36 @@ def test_original_image_in_local_archives_and_inline_in_ark(tmp_path):
     assert second["messages"][0]["content"] == blocks
     assert blocks[0] == blocks[2] and blocks[1]["text"] == "Compare"
     assert base64.b64decode(blocks[0]["image_url"]["url"].split(",")[1]) == raw
+
+
+def test_bailian_text_and_image_subsets_follow_the_turn_that_introduced_the_image(tmp_path):
+    image = BytesIO()
+    Image.new("RGB", (16, 8), "red").save(image, format="PNG")
+    raw = image.getvalue()
+    digest = sha256(raw).hexdigest()
+    ref = f"images/{digest}.png"
+    mixed = {"messages": [QUESTION, ANSWER, {**QUESTION, "content": "<image>Compare"}, ANSWER], "images": [ref]}
+    run = _run(tmp_path, multiturn=[mixed], cpt=[{"text": "Document"}])
+    folder = run / "artifacts"
+    (folder / "images").mkdir()
+    (folder / ref).write_bytes(raw)
+    records = folder / "multiturn.records.json"
+    records.write_text(json.dumps([{"status": "eligible", **mixed}]))
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    manifest["visual_sft_version"] = 1
+    manifest["sha256"].update({records.name: file_hash(records), ref: digest})
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    app = dataset_application(tmp_path, tmp_path)
+    text, vision, empty = (app.prepare_training_package(run_id=RUN, target="bailian", bailian_kind=kind)
+                           for kind in ("text", "vision", "dpo"))
+    assert len({r["key"] for r in (text, vision, empty)}) == 3
+    assert text["portable"]["key"] == vision["portable"]["key"]
+    assert [f["name"] for f in text["files"]] == ["text.jsonl"]
+    assert len(json.loads(_download(app, text))["messages"]) == 2
+    assert [f["name"] for f in vision["files"]] == ["vision.zip"]
+    assert text["skipped"] == vision["skipped"] == 1
+    assert empty["skipped"] == 2 and not empty["files"] and not empty["excluded"]
+    with ZipFile(BytesIO(_download(app, vision))) as archive:
+        messages = json.loads(archive.read("data.jsonl"))["messages"]
+        assert len(messages) == 4 and messages[0]["content"] == [{"text": "Question"}]
+        assert archive.read(messages[2]["content"][0]["image"]) == raw

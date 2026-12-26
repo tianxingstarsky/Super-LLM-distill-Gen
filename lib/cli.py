@@ -146,10 +146,11 @@ def cmd_training_pack(args) -> int:
     from lib.bootstrap.datasets import dataset_application
 
     target = args.format or ("bailian" if args.input else "portable")
-    if target == "portable" and (args.input or args.answer_only or args.keep_system):
+    if target == "portable" and (args.input or args.answer_only or args.keep_system or args.rows_per_file is not None):
         raise ValueError("通用母包只读取工作流主记录。请用 --format 指定目标平台。")
     receipt = dataset_application(ROOT, OUT_DIR).prepare_training_package(
-        run_id=args.run_id, source=args.input, target=target, destination=args.out,
+        run_ids=args.run_id, source=args.input, target=target, destination=args.out,
+        rows_per_file=args.rows_per_file, bailian_kind=args.bailian_kind,
         reasoning="answer_only" if args.answer_only else "preserve",
         system_policy="preserve" if args.keep_system else "exclude_internal")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
@@ -1218,11 +1219,13 @@ def build_parser():
     p_preview.add_argument("--html", action="store_true", help="生成静态 HTML 预览页（人工过目）")
     p_preview.set_defaults(func=cmd_preview)
 
-    from lib.contexts.datasets.api import TRAINING_PLATFORMS
+    from lib.contexts.datasets.api import BAILIAN_KINDS, TRAINING_PLATFORMS
 
     pack = sub.add_parser("training-pack", help="从任务或通用母包离线生成指定平台的训练文件")
     source = pack.add_mutually_exclusive_group(required=True)
-    source.add_argument("--run-id", help="已入库的工作流任务 ID")
+    source.add_argument("--run-id", action="append", help="可重复指定多个运行 ID，合并已入库的记录")
+    pack.add_argument("--rows-per-file", type=int, help="平台文件每份最多训练行数，默认尽量合并")
+    pack.add_argument("--bailian-kind", choices=BAILIAN_KINDS, help="限定百炼训练类型，默认各类型分别输出")
     source.add_argument("--input", type=pathlib.Path, help="通用母包 ZIP，可脱离原工作目录转换")
     pack.add_argument("--format", choices=("portable", *TRAINING_PLATFORMS), help="从任务默认导出母包，已有母包默认转百炼")
     pack.add_argument("--out", type=pathlib.Path, help="输出根目录，每个版本单独存放")

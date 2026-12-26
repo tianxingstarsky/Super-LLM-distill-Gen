@@ -43,52 +43,93 @@ def _compressed(name):
     return entry
 
 
-def write_portable(path: Path, run: Path, manifest: dict, guard) -> None:
-    """Read only native, admitted rows. TRL/paired views and audit ledgers are not extra examples."""
-    counts = manifest["counts"]
-    _check_counts(counts)
-    origin = fingerprint(manifest)
+def _native_rows(run, manifest, target, *, trace):
+    """Zip admitted rows to their original sources before applying any selection."""
+    from itertools import zip_longest
+    from .training_sources import iter_source_keys
+
+    total = manifest["counts"][target]
+    name = target + ".jsonl"
     files = manifest["sha256"]
-    folder = run / "artifacts"
-    images = set()
+    if total == 0 and name not in files:
+        return
+    if name not in files:
+        raise ValueError("training_view_missing")
+    source_hash = hashlib.sha256()
+    count = 0
+    with (run / "artifacts" / name).open("rb") as source:
+        pairs = (zip_longest(source, iter_source_keys(run, manifest, target)) if trace
+                 else ((line, ("", "")) for line in source))
+        for count, (line, attribution) in enumerate(pairs, 1):
+            if line is None or attribution is None:
+                raise ValueError("training_view_mismatch")
+            source_hash.update(line)
+            yield count, line, attribution
+    if count != total or source_hash.hexdigest() != files[name]:
+        raise ValueError("training_view_mismatch")
+
+
+def write_portable(path: Path, run: Path, manifest: dict, guard) -> None:
+    """Preserve v1 single-run identifiers, including old archives without source ledgers."""
+    write_collection(path, [(run, manifest)], fingerprint(manifest), guard, trace=False)
+
+
+def write_collection(path, releases, origin, guard, *, source_keys=None, trace=True):
+    """One stream for all tasks, with stable IDs and only the images of selected rows."""
+    images = {}
     checksums = {}
+    totals = Counter()
+    source_keys = set(source_keys) if source_keys is not None else None
+    selected_sources = set()
+    included = {}
+    partial = False
     with ZipFile(path, "x", ZIP_DEFLATED) as archive:
         rows_hash = hashlib.sha256()
         with archive.open(_compressed(ROWS), "w", force_zip64=True) as out:
-            for target, total in sorted(counts.items()):
-                name = target + ".jsonl"
-                if total == 0 and name not in files:
-                    continue
-                if name not in files:
-                    raise ValueError("training_view_missing")
-                count = 0
-                source_hash = hashlib.sha256()
-                with (folder / name).open("rb") as source:
-                    for count, line in enumerate(source, 1):
-                        source_hash.update(line)
+            for run, manifest in releases:
+                _check_counts(manifest["counts"])
+                contributed = 0
+                for target in sorted(manifest["counts"]):
+                    for count, line, (key, label) in _native_rows(run, manifest, target, trace=trace):
+                        if source_keys is not None and key not in source_keys:
+                            continue
+                        selected_sources.add(key)
+                        totals[target] += 1
+                        contributed += 1
                         try:
-                            row = to_portable(target, json.loads(line), record_id=_row_id(origin, target, count))
+                            row = to_portable(target, json.loads(line),
+                                              record_id=_row_id(origin, target, totals[target]))
+                            if trace:
+                                row.setdefault("metadata", {})["origin"] = {
+                                    "run_id": run.name, "line": count, "source_key": key, "source_name": label}
                             guard.check_value(row)
                             data = _encode(row) + b"\n"
                         except (ValueError, KeyError, TypeError) as exc:
-                            raise ValueError(f"{name} [{count}] {exc}") from exc
-                        images.update(row.get("images", []))
+                            raise ValueError(f"{run.name[:8]}/{target}.jsonl [{count}] {exc}") from exc
+                        for name in row.get("images", []):
+                            if not valid_visual_reference(name) or manifest["sha256"].get(name) != Path(name).stem:
+                                raise ValueError("training_image_binding_mismatch")
+                            images.setdefault(name, run / "artifacts")
                         rows_hash.update(data)
                         out.write(data)
-                if count != total or source_hash.hexdigest() != files[name]:
-                    raise ValueError("training_view_mismatch")
+                if contributed:
+                    included[run.name] = contributed
+                    partial |= bool((manifest.get("production") or {}).get("partial_export", False))
+        if source_keys is not None and selected_sources != source_keys:
+            raise ValueError("training_source_selection_changed")
+        counts = dict(totals) if trace else releases[0][1]["counts"]
+        _check_counts(counts)
         checksums[ROWS] = rows_hash.hexdigest()
-        for name in sorted(images):
-            if not valid_visual_reference(name) or files.get(name) != Path(name).stem:
-                raise ValueError("training_image_binding_mismatch")
+        for name, folder in sorted(images.items()):
             raw = read_visual_source(folder, name)
             guard.check_bytes(raw)
             archive.writestr(ZipInfo(name), raw)
-            checksums[name] = files[name]
+            checksums[name] = Path(name).stem
         archive.writestr(_compressed("manifest.json"), _encode({
             "schema": FORMAT, "source_sha256": origin, "counts": counts, "sha256": checksums,
-            "partial": (manifest.get("production") or {}).get("partial_export", False),
+            "partial": partial,
         }))
+    return included
 
 
 class TrainingBundle:

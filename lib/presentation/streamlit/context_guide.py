@@ -49,8 +49,8 @@ _GUIDES: dict[str, tuple[tuple[tuple[str, str], ...], tuple[str, str] | None]] =
         ("查看输出打包", "输出打包"),
     ),
     "输出打包": (
-        (("选择任务或版本", "选择已完成任务或已有本地发布版本；没有结果时可先创建工作流。"),
-         ("核对并导出", "核对文件、质量与来源。生成训练包，或打开已有版本的下载与本地路径。")),
+        (("选择任务或版本", "按任务名称和发布时间合并，按需筛选数据来源。单次归档保留质量报告和审核入口。"),
+         ("核对并导出", "通用 JSONL 可合并不同类型。按平台转换时可指定每份行数，原始母包始终完整保留。")),
         None,
     ),
     "系统设置": (
@@ -136,10 +136,10 @@ def _target_candidates(route: str, step: int) -> tuple[str, ...]:
         return (f"df-review-actions-{kind}", queue_button)
     if route == "输出打包":
         if step == 0:
-            return ("package-run:", "package-release:", "package-empty-workflow")
+            return ("training-scope:", "package-run:", "package-release:", "package-empty-workflow")
         return ("download-package:", "prepare-package:", "stop-package:",
                 "package-release-download:", "package-release-file:",
-                "package-releases-panel", "package-empty-workflow")
+                "training-target:", "package-releases-panel", "package-empty-workflow")
     if route == "系统设置":
         return (("ui-language-choice",), ("settings-workflow-defaults",))[step]
     return ()

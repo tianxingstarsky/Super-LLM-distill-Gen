@@ -16,9 +16,10 @@ from lib.infrastructure.export_credentials import ExportCredentialGuard
 from lib.infrastructure.workflow_store import file_hash, run_path
 from lib.workspace import is_linked
 from ..application.training_delivery import TRAINING_PLATFORMS, convert_training_rows
+from ..domain.bailian import BAILIAN_KINDS
 from .archive import fingerprint, verified_archive_bytes, verified_training_source
 from .platform_files import platform_files
-from .portable_archive import FORMAT, open_training_bundle, write_portable
+from .portable_archive import FORMAT, open_training_bundle, write_collection, write_portable
 
 _REPORT = "conversion.json"
 
@@ -85,23 +86,33 @@ def _publish(base, config, guard, build):
         return result
 
 
-def _portable(base, run, guard):
-    original = verified_training_source(run)
-    origin = fingerprint(original)
+def _portable(base, runs, guard, source_keys, expected_versions):
+    releases = [(run, verified_training_source(run)) for run in runs]
+    releases.sort(key=lambda item: (str(item[1].get("created_at") or ""), item[0].name))
+    versions = {run.name: fingerprint(manifest) for run, manifest in releases}
+    if expected_versions is not None and versions != expected_versions:
+        raise ValueError("archive_source_changed")
+    collection = len(runs) > 1 or source_keys is not None
+    selection = {"releases": versions, "source_keys": source_keys}
+    origin = fingerprint(selection) if collection else versions[runs[0].name]
     name = f"training-{origin[:12]}.zip"
 
     def build(folder):
         path = folder / name
-        write_portable(path, run, original, guard)
+        summary = {}
+        if collection:
+            summary["run_counts"] = write_collection(path, releases, origin, guard, source_keys=source_keys)
+        else:
+            write_portable(path, *releases[0], guard)
         with open_training_bundle(path) as dataset:
             total = sum(1 for _ in dataset.records())
             images = len(dataset.manifest["sha256"]) - 1
-        return {"source_counts": original["counts"], "partial": dataset.manifest["partial"],
+        return {**summary, "source_counts": dataset.manifest["counts"], "partial": dataset.manifest["partial"],
                 "accepted": total, "excluded": 0,
                 "files": [_file(folder, {"name": name, "kind": "portable", "rows": total, "images": images})]}
 
     result = _publish(base, {"format": FORMAT, "source": origin, "writer_version": 1}, guard, build)
-    if verified_training_source(run) != original:
+    if any(verified_training_source(run) != original for run, original in releases):
         raise ValueError("archive_source_changed")
     return result
 
@@ -115,7 +126,7 @@ def _stream_hash(stream):
     return h.hexdigest()
 
 
-def _convert(base, source, guard, target, reasoning, system_policy):
+def _convert(base, source, guard, target, reasoning, system_policy, rows_per_file, bailian_kind):
     def build(folder):
         with open_training_bundle(source) as bundle, closing(sqlite3.connect("")) as db:
             manifest = bundle.manifest
@@ -132,11 +143,14 @@ def _convert(base, source, guard, target, reasoning, system_policy):
                     guard.check_value(row)
                     yield row
 
-            with platform_files(target, folder, image) as writer, issue_file.open("w", encoding="utf-8", newline="\n") as errors:
+            with (platform_files(target, folder, image, rows_per_file=rows_per_file,
+                                 has_images=len(manifest["sha256"]) > 1) as writer,
+                  issue_file.open("w", encoding="utf-8", newline="\n") as errors):
                 report = convert_training_rows(
                     records(), writer, target=target, reasoning=reasoning, system_policy=system_policy,
+                    bailian_kind=bailian_kind,
                     note_issue=lambda issue: errors.write(json.dumps(issue, ensure_ascii=False) + "\n"),
-                    seen=_Seen(db) if len(counts) > 1 else None)
+                    seen=_Seen(db) if len(counts) > 1 and target != "jsonl" else None)
             files = [_file(folder, info) for info in writer.files]
             for info in files:
                 if info["name"].endswith(".zip"):
@@ -157,34 +171,53 @@ def _convert(base, source, guard, target, reasoning, system_policy):
 
     config = {"format": f"{target}/v1", "source": _stream_hash(source),
               "reasoning": reasoning, "system_policy": system_policy}
+    if rows_per_file is not None:
+        config["rows_per_file"] = rows_per_file
+    if bailian_kind:
+        config["bailian_kind"] = bailian_kind
     return _publish(base, config, guard, build)
 
 
-def prepare_training_package(output, root, *, run_id=None, source=None, target="portable",
+def _selection(values):
+    if (not isinstance(values, (list, tuple, set)) or not values
+            or any(not isinstance(key, str) or not key for key in values)):
+        raise ValueError("invalid_training_export_options")
+    return sorted(set(values))
+
+
+def prepare_training_package(output, root, *, run_id=None, run_ids=None, source_keys=None,
+                             expected_versions=None, rows_per_file=None, bailian_kind=None,
+                             source=None, target="portable",
                              reasoning="preserve", system_policy="exclude_internal", destination=None):
-    """Build from an admitted workflow or repack an independent portable ZIP, without inference."""
-    if ((run_id is None) == (source is None) or target not in ("portable", *TRAINING_PLATFORMS)
-            or (source is not None and target == "portable")
-            or (target == "portable" and reasoning != "preserve")
+    """Package a set of verified releases, or repack a standalone portable ZIP."""
+    if (sum(x is not None for x in (run_id, run_ids, source)) != 1
+            or target not in ("portable", *TRAINING_PLATFORMS)
+            or (bailian_kind is not None and (target != "bailian" or bailian_kind not in BAILIAN_KINDS))
+            or (source is not None and (target == "portable" or source_keys is not None or expected_versions is not None))
+            or (target == "portable" and (reasoning != "preserve" or rows_per_file is not None))
+            or (rows_per_file is not None and (type(rows_per_file) is not int or rows_per_file <= 0))
             or reasoning not in ("preserve", "answer_only")
             or system_policy not in ("preserve", "exclude_internal")):
         raise ValueError("invalid_training_export_options")
     base = Path(destination) if destination else Path(output) / "training-packages"
     guard = ExportCredentialGuard.from_root(root)
-    if run_id is not None:
-        run = run_path(output, run_id)
-        if base.resolve().is_relative_to((run / "artifacts").resolve()):
+    master = None
+    if source is None:
+        ids = _selection([run_id] if run_id is not None else run_ids)
+        keys = _selection(source_keys) if source_keys is not None else None
+        runs = [run_path(output, value) for value in ids]
+        if any(base.resolve().is_relative_to((run / "artifacts").resolve()) for run in runs):
             raise ValueError("training_destination_overlaps_source")
-        master = _portable(base, run, guard)
+        master = _portable(base, runs, guard, keys, expected_versions)
         if target == "portable":
             return master
         source = Path(master["directory"]) / master["files"][0]["name"]
     if isinstance(source, (Path, str)):
         with Path(source).open("rb") as file:
-            result = _convert(base, file, guard, target, reasoning, system_policy)
+            result = _convert(base, file, guard, target, reasoning, system_policy, rows_per_file, bailian_kind)
     else:
-        result = _convert(base, source, guard, target, reasoning, system_policy)
-    if run_id is not None:
+        result = _convert(base, source, guard, target, reasoning, system_policy, rows_per_file, bailian_kind)
+    if master is not None:
         result["portable"] = master
     return result
 

@@ -9,6 +9,21 @@ import json
 
 from .platform_dialogue import answer as format_answer, check_record, conversation, normalize_sft
 
+BAILIAN_KINDS = ("text", "vision", "tools", "dpo", "cpt")
+
+
+def may_include_kind(row, kind):
+    """Skip unrelated objectives before validating. Exact routing uses each projected turn."""
+    if kind == "cpt":
+        return row["type"] == "cpt"
+    if kind == "dpo":
+        return row["type"] == "preference"
+    if row["type"] != "sft":
+        return False
+    if kind == "vision":
+        return bool(row.get("images"))
+    return bool(row.get("tools")) == (kind == "tools")
+
 
 def _preference(row: dict, preserve: bool) -> dict:
     if row.get("tools", []) != []:
