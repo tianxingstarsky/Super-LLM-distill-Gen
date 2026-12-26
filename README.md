@@ -133,6 +133,7 @@ Start with one goal. Combine goals when your collection needs more than one form
 | **CPT** | Clean reading material for continued pretraining. |
 | **SFT** | Set a limit of 1–10 turns. Conversations can end after the first reply. Imported sessions keep their original length. |
 | **[Open conversations](docs/open-conversations.md)** | Share the facts once. Replies adapt to each user's language, tone and follow-up questions. |
+| **[Custom workflow branches · 自定义分支](docs/workflow-branches.md)** | Install your own multi-turn text generator. The workbench handles settings, live progress, checkpoints and Bailian export. |
 | **DPO · ORPO** | Preferred and rejected answers for the same prompt. |
 | **RLAIF** | Examples with AI feedback. |
 | **CoT** | Reasoning and answers you can inspect together. |

@@ -22,6 +22,14 @@ WORKBENCH_STYLE = """<style>
   width:28px;height:28px;font-size:18px;border-radius:7px}
 [data-testid="stApp"] [class*="st-key-workflow-source-mode"] [data-testid="stButtonGroup"] [role="radiogroup"] > button[data-selected="true"] {
   background:#edf5ff;border-color:#7fa9dd;box-shadow:inset 0 1px 0 #fff}
+[data-testid="stApp"] [class*="st-key-workflow-source-mode"] [role="radiogroup"] > button:nth-child(5)::before {
+  content:"⑂";background:#fff2de;color:#975912}
+[data-testid="stApp"] [class*="st-key-workflow-source-mode"] [role="radiogroup"] > button:nth-child(5)::after {
+  content:"TXT / Markdown"}
+@container workbench-sources (min-width:960px) {
+  [data-testid="stApp"] [class*="st-key-workflow-source-mode"] [data-testid="stButtonGroup"] [role="radiogroup"]:has(> button:nth-child(5)) {
+    grid-template-columns:repeat(5,minmax(0,1fr))}
+}
 @container workbench-sources (max-width:959px) {
   [data-testid="stApp"] [class*="st-key-workflow-source-mode"] [data-testid="stButtonGroup"] [role="radiogroup"]:has(> button[data-variant="segmented_control"]) {
     grid-template-columns:repeat(2,minmax(0,1fr))}

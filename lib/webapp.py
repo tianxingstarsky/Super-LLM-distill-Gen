@@ -213,6 +213,7 @@ def page_workflow():
     from lib.bootstrap.prompt_library import prompt_library_application
     from lib.bootstrap.workflows import human_augmentation_application
     render_workbench(workflow_application(ROOT, _workspace_output_dir()), _start_command_job, workflow_node_models_application(ROOT),
+                     branch_root=_workspace_output_dir(),
                      input_cache=local_input_application(),
                      conversation_importer=conversation_import_application(ROOT),
                      draft_application=creation_draft_application(_workspace_output_dir()),

@@ -653,6 +653,25 @@ def _events_html(events, *, limit=12, node_generation=None):
     return '<div class="df-run-log">' + "".join(rows) + "</div>"
 
 
+def _input_statistics_html(state):
+    """Keep source-level index reuse distinct from chunk reuse and task checkpoints."""
+    summary = state.get("input_summary") or {}
+    stats = [(label, summary.get(key, 0)) for label, key in (
+        ("解析单元", "units"), ("可处理", "ready"), ("输入隔离", "quarantined"), ("超出上限", "deferred"))]
+    cleaned = (summary.get("source_cleaning") or {}).get("library_hits", 0)
+    if cleaned:
+        stats.append(("复用清洗片段", cleaned))
+    reuse = (state.get("source_context") or {}).get("index_reuse") or {}
+    if reuse.get("hits") or reuse.get("misses"):
+        stats.append(("检索方式", "向量 + 全文" if reuse.get("embedding_model") else "全文"))
+        stats.extend([("复用 RAG 索引", reuse.get("hits", 0)), ("新建 RAG 索引", reuse.get("misses", 0))])
+        if reuse.get("units_reused"):
+            stats.append(("复用索引片段", reuse["units_reused"]))
+    return '<div class="df-run-input-summary">' + ''.join(
+        f'<span><b>{html.escape(str(value))}</b><small>{label}</small></span>' for label, value in stats
+    ) + '</div>'
+
+
 def _quality_html(targets):
     cards = []
     for target, info in targets.items():
@@ -1265,14 +1284,9 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
                 if human_application is not None and not active and st.button("打开人工评分与修正",
                         key=f"workflow-human-review:{run_id}", type="primary", width="stretch"):
                     _open_human_correction(human_application, run_id)
-    summary = state.get("input_summary", {})
-    if summary:
+    if state.get("input_summary"):
         with st.container(key=f"workflow-run-input-statistics:{run_id}"):
-            st.html('<div class="df-run-input-summary">' + ''.join(
-                f'<span><b>{html.escape(str(summary.get(key, 0)))}</b><small>{label}</small></span>'
-                for label, key in [("解析单元", "units"), ("可处理", "ready"),
-                                   ("输入隔离", "quarantined"), ("超出上限", "deferred")]
-            ) + '</div>')
+            st.html(_input_statistics_html(state))
     tabs = st.tabs(["产物与质量", "节点日志", "全部事件", "来源与配方"])
     with tabs[0]:
         render_live_artifacts(application, run_id, state=state, recipe=recipe)
@@ -1729,7 +1743,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                      draft_application: CreationDraftApplication | None = None,
                      backend_application=None, input_cache=None, manual_application=None, document_preview=None,
                      knowledge_application=None, prompt_library=None, human_application=None,
-                     conversation_importer=None, control_suggestions=None):
+                     conversation_importer=None, control_suggestions=None, branch_root: Path | None = None):
     page_header("数据生成工作台", "选择数据源和任务，按工作流生成所需的训练数据。")
     en = st.session_state.get("ui_language") == "en"
     st.html(workbench_style(st.session_state.get("ui_language", "zh")))
@@ -1789,6 +1803,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         f"workflow-targets:{ws}:自选目标": [entry_target]}
         if entry_target in {"cpt", "agent"}:
             entry_values[f"workflow-source-mode:{ws}"] = "文档资料" if entry_target == "cpt" else "Agent 上下文"
+        elif st.session_state.get(f"workflow-source-mode:{ws}", saved.get(f"workflow-source-mode:{ws}")) == "自定义分支":
+            entry_values[f"workflow-source-mode:{ws}"] = "文档资料"
         for entry_key, entry_value in entry_values.items():
             st.session_state[entry_key] = entry_value
             _save_draft_value(ws, entry_key)
@@ -1803,6 +1819,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     _restore_selection(ws, preset_key, "自动推荐", PRESETS)
     source_key = f"workflow-source-mode:{ws}"
     source_modes = ("文档资料", "Agent 上下文", "知识库检索", "开放需求")
+    if branch_root is not None and creation_mode == "自动生成":
+        source_modes += ("自定义分支",)
     _restore_selection(ws, source_key, "文档资料", source_modes)
     source_mode = st.segmented_control(
         "选择来源类型", source_modes, required=True, label_visibility="collapsed",
@@ -1811,6 +1829,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         default=None, key=source_key, on_change=_change_source_mode, args=(ws, source_key),
         help="按来源选择合适的输入；文档或 Agent 记录还可以附加生成要求。",
     ) or "文档资料"
+    if source_mode == "自定义分支":
+        from lib.presentation.streamlit.workflow_branches import render_branches
+        render_branches(application, ws, branch_root)
+        return
     recorded_conversations = False
     conversation_import_unavailable = False
     # Keep the actual source selection before its processing graph. Populate
