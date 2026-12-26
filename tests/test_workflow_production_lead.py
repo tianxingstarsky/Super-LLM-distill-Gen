@@ -1445,6 +1445,7 @@ def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):
     ("tie", "preference_tie"),
     ("unverifiable", "preference_repair_evidence_mismatch"),
     ("resolved", None),
+    ("wrapped", None),
     ("legacy_retry", None),
 ])
 def test_sealed_revision_tie_rechecks_only_the_original_pair(tmp_path, monkeypatch, outcome, reason):
@@ -1462,6 +1463,8 @@ def test_sealed_revision_tie_rechecks_only_the_original_pair(tmp_path, monkeypat
             verdict = json.loads(response)
             if self.decision == "legacy_retry":
                 return '{"preferred":"tie"}'  # incomplete review receipt
+            if self.decision == "wrapped":
+                return json.dumps({"status": "ok", "output": response})
             if self.decision == "tie":
                 verdict.update(A=quality(5), B=quality(5), preferred="tie", reason="两稿无实质差异。",
                     repair_check=dict(side="none", dimension="none", status="unchanged",

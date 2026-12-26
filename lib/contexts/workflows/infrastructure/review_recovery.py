@@ -218,6 +218,63 @@ def _revision_inputs(output, parent, manifest, expected, reason):
     return validate_repair_inputs(inputs, read_json(parent / "recipe.json")["review_repair"])
 
 
+def _restore_pair_calls(parent, child, inputs):
+    """Restore exact wire replies, never a previous admission or a tie-break score."""
+    from lib.contexts.review.contracts import comparison_body
+
+    source = parent / "production-checkpoints.sqlite3"
+    if source.exists() and (source.is_symlink() or source.resolve() != source.absolute()):
+        raise ValueError("invalid_recovery_source")
+    connection = sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True) if source.exists() else None
+
+    def restore(key, value):
+        if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("checkpoint_integrity_error")
+        if connection:
+            row = connection.execute("SELECT payload,sha256 FROM checkpoints WHERE stage='review' AND key=?",
+                                     (key,)).fetchone()
+            if not row:
+                return
+            cached = {"data": json.loads(row[0]), "sha256": row[1]}
+        else:
+            path = parent / "checkpoints" / "review" / f"{key}.json"
+            if not path.exists():
+                return
+            if path.is_symlink() or path.resolve() != path.absolute():
+                raise ValueError("invalid_recovery_source")
+            cached = read_json(path)
+        if cached.get("sha256") != digest(value) or digest(cached.get("data")) != digest(value):
+            raise ValueError("checkpoint_integrity_error")
+        atomic_json(child / "checkpoints" / "review" / f"{key}.json", cached)
+
+    try:
+        for item in inputs:
+            row = item["record"]
+            observation = row.get("review_observation") or {}
+            image = observation.get("independent_image_read")
+            if image and image.get("images") == row.get("images"):
+                restore(image["checkpoint_sha256"], {k: image[k] for k in ("observations", "limits")})
+            if row.get("reason") != "preference_review_invalid" or observation.get("status") != "invalid":
+                continue
+            raw = observation.get("raw_response")
+            try:
+                body = comparison_body(raw)
+            except ValueError:
+                continue
+            if body is raw or set(body) != {"A", "B", "preferred", "reason", "contrast", "repair_check"}:
+                continue
+            stamp = observation["checkpoint"]
+            call = ["single_pass_advisory_review", "dpo", stamp["request_sha256"]]
+            key = digest(["call", call])
+            if (stamp["key"] != call or stamp["checkpoint_sha256"] != key
+                    or stamp["response_sha256"] != digest(raw)):
+                raise ValueError("checkpoint_integrity_error")
+            restore(key, raw)
+    finally:
+        if connection:
+            connection.close()
+
+
 def _recheck_pairs(output, parent, state, recipe, reason):
     from lib.prompts.visual_dialogue import PAIR_V2
     count = state["quality"]["targets"]["dpo"]["reasons"][reason]
@@ -248,17 +305,7 @@ def _recheck_pairs(output, parent, state, recipe, reason):
             child = Path(temp) / child_id
             child.mkdir()
             _copy_inputs(parent, child, with_history=False)
-            # An interrupted comparison can reuse the independent image read.
-            # Copy no grades, advice, candidate calls or old comparison.
-            for path in (parent / "checkpoints" / "review").glob("*.json"):
-                if path.is_symlink() or path.resolve() != path.absolute():
-                    raise ValueError("invalid_recovery_source")
-                cached = read_json(path)
-                notes = cached.get("data")
-                if isinstance(notes, dict) and set(notes) == {"observations", "limits"}:
-                    if digest(notes) != cached["sha256"]:
-                        raise ValueError("checkpoint_integrity_error")
-                    atomic_json(child / "checkpoints" / "review" / path.name, cached)
+            _restore_pair_calls(parent, child, inputs)
             atomic_json(child / "recipe.json", recipe)
             atomic_json(child / "state.json", queued)
             child.rename(destination)

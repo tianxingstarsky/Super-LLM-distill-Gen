@@ -110,8 +110,21 @@ def comparison_input_issue(row, recipe):
     return contrastive_reasoning_issue(row, recipe["preference_design"])
 
 
+def comparison_body(raw):
+    """Unpack one successful JSON transport envelope. The signed raw reply stays intact."""
+    if (isinstance(raw, dict) and set(raw) == {"status", "output"}
+            and raw["status"] == "ok" and isinstance(raw["output"], str)):
+        from .review_json import decode_review_json
+        try:
+            return decode_review_json(raw["output"])
+        except ValueError:
+            raise ValueError("invalid_preference_comparison") from None
+    return raw
+
+
 def assessed_comparison(row, raw, *, design, threshold, repair=False):
     """Bind the model's grades to the actual bodies, even if its ranking disagrees."""
+    raw = comparison_body(raw)
     expected = {"A", "B", "preferred", "reason", "contrast"}
     if repair:
         expected.add("repair_check")
@@ -191,6 +204,8 @@ def repair_assessment_matches(row, observation):
     raw = observation["raw_response"]
     if observation.get("submission_contract") == "preference_comparison_flat_v1":
         raw = parse_comparison_submission(raw, contrast_required=False, repair=True)
+    else:
+        raw = comparison_body(raw)
     return (not audit.get("design_issue") and observation["labels"] == labels
             and raw["preferred"] == labels["chosen"] == audit["preferred"]
             and raw["reason"] == audit["comparison_reason"]

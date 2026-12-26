@@ -38,8 +38,8 @@ def render_review_recovery(application, run_id, state, recipe):
                    if en else f"{count} 条评审回执格式异常。续跑会保留原任务，复用首轮问答和已有评审，只补缺失的评审与后续轮次。")
         label = "Open review recovery" if en else "打开评审续跑任务"
     elif reason == "preference_review_invalid":
-        st.warning(f"{pairs} revision comparisons returned no usable verdict. Reuse the original pairs."
-                   if en else f"{pairs} 对返修样本未收到有效裁决。复用原问答与图像，只补交偏好评审。")
+        st.warning(f"{pairs} comparisons could not be read. Reuse verified replies first. Only missing comparisons need model calls."
+                   if en else f"{pairs} 对返修样本的评审未能解析。先核验并复用原回执，缺失时才重新评审，不重新生成问答。")
         label = "Recover DPO comparison" if en else "恢复 DPO 评审"
     else:
         st.info(f"{pairs} tied revision pairs. Compare the original reasoning and answers again in a separate run. The original verdict and SFT stay intact."

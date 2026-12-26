@@ -14,7 +14,7 @@ from .domain.goal_review import goal_example
 from .domain.review_dialogue import project_tool_ids
 from .domain.review_json import decode_review_json as decode_review_json
 from .domain.reading_commands import pending_review_calls, editor_tools
-from .domain.preference_comparison import comparison_submission_schema
+from .domain.preference_comparison import comparison_body, comparison_submission_schema
 from .domain.generation_control_history import retire_generation_controls
 from .domain.claim_windows import validate_windowed_claim_audit, project_review_window_hints
 from .domain.consolidated_claim_review import (
