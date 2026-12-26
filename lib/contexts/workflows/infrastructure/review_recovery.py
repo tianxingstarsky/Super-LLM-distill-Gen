@@ -200,7 +200,7 @@ def _revision_inputs(output, parent, manifest, expected, reason):
     from lib.bootstrap.automatic_review import reviewed_checkpoint_input
     from lib.contexts.review.contracts import validate_reviewed_failure_pair
     from lib.infrastructure.json_stream import iter_json_records
-    from lib.domain.review_repair import validate_repair_inputs
+    from lib.contexts.review.contracts import validate_repair_inputs
 
     if not 1 <= expected <= 200 or "dpo.records.json" not in manifest["sha256"]:
         raise ValueError("invalid_recovery_source")

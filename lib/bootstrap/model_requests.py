@@ -7,6 +7,12 @@ from lib.contexts.models.infrastructure.request_adapter import SDKModelRequestAd
 from lib.contexts.models.infrastructure.tool_request_adapter import SDKToolRequestAdapter
 
 
+def engine_progress(root, pin):
+    """Resolve the local telemetry adapter only when monitoring a request."""
+    from lib.contexts.models.infrastructure.request_runtime import local_strata_progress
+    return local_strata_progress(root, pin)
+
+
 def model_request(client) -> ExecuteModelRequest:
     """Build text-request admission, retry and settlement for an existing client."""
     return ExecuteModelRequest(SDKModelRequestAdapter(client), retry=TenacityRetry())

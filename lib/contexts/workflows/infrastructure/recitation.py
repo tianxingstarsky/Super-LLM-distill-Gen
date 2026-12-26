@@ -111,7 +111,7 @@ class RecitationBatch:
                 (row["id"], target, pos))
 
     def write(self, history, records, training, pos=None):
-        from lib.infrastructure.workflow_review_repair import _row_training_surface_issue
+        from lib.contexts.review.contracts import training_surface_issue
 
         # A multi-turn-only passage is delivered at the end of the SFT stream.
         items = self.db.execute("""SELECT id,body,parent,question,lang FROM passages
@@ -122,7 +122,7 @@ class RecitationBatch:
                 self.stats["already_published"] += 1
                 continue
             row = recitation_record(json.loads(body), parent, question, lang)
-            if conversation_issue(row["messages"]) or _row_training_surface_issue("sft", row, self.runtime.recipe):
+            if conversation_issue(row["messages"]) or training_surface_issue("sft", row, self.runtime.recipe):
                 self.stats["skipped_question"] += 1
                 continue
             if self.runtime.final_qa_duplicate(row, "sft", history):

@@ -681,7 +681,7 @@ class CheckpointedModelRequest:
                            or (prompt_id == "workflow.preference_design_check"
                                and request.data.get("assessment") == "single_pass_preference"
                                and first == "single_pass_advisory_review"))):
-                    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+                    from lib.bootstrap.review_evolution import stream_review_recovery
                     value = stream_review_recovery(client, outgoing, request.response_schema,
                         max_tokens=binding.get("max_output_tokens"), **streaming,
                         qwen4_sampling=(runtime.recipe.get("visual_review") or {}).get("qwen4_joint_sampling"),

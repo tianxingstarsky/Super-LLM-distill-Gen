@@ -4,6 +4,12 @@ from functools import lru_cache
 from pathlib import Path
 
 
+def stream_review_recovery(*args, **kwargs):
+    """Select the review context's transport without exposing its internal adapter."""
+    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery as submit
+    return submit(*args, **kwargs)
+
+
 def review_evolution_tool_transport(runtime):
     from lib.contexts.workflows.infrastructure.reasoning_agent_adapter import CheckpointedReasoningAgent
     return CheckpointedReasoningAgent(runtime)

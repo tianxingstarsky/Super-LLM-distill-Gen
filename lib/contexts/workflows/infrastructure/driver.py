@@ -167,9 +167,9 @@ class FilesystemWorkflowRunDriver:
                                  limit_bytes=limit_bytes, stage=stage)
 
     def engine_progress(self, run_id: str, stage: str, role: str) -> dict | None:
-        from lib.contexts.models.infrastructure.request_runtime import local_strata_progress
+        from lib.bootstrap.model_requests import engine_progress
         pins = self.recipe(run_id).get("endpoint_pins") or {}
-        return local_strata_progress(self.root, pins.get(stage, {}).get(role))
+        return engine_progress(self.root, pins.get(stage, {}).get(role))
 
     def recipe(self, run_id: str) -> dict:
         return read_json(run_path(self.output, run_id) / "recipe.json")
