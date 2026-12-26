@@ -252,8 +252,22 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if (row.get("qa_contract") or {}).get("visual_images"):
             payload["source_evidence"] = {"source_kind": "original_images"}
             payload["learner_context_only"] = True
+    verify_repair = False
     if revision_pair:
-        payload["comparison_task"] = runtime.recipe["revision_preference"]["instruction"]
+        from ..domain.preference_comparison import checks_revision
+        from ..domain.revision_pairs import comparison_focus, common_claims
+        verify_repair = checks_revision(row, runtime.recipe)
+        if verify_repair:
+            payload["repair_check_version"] = 1
+            if focus := comparison_focus(row, labels):
+                payload["comparison_focus"] = focus
+            if shared := common_claims(row):
+                payload["shared_passages"] = shared
+                payload["shared_check"] = (
+                    "两方都留下的句子也可能有错。请在 regression_check 中单独核实这些共同断言，"
+                    "区分证据缺失和事实不可能，对照同一回答其他段落有无自相矛盾。仍有问题选 unresolved。")
+        else:
+            payload["comparison_task"] = revision_pair.get("legacy_instruction", revision_pair["instruction"])
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
@@ -277,9 +291,11 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     if pair:
         identity.update(preference_review_version=1, candidate_id=row["id"],
                         template=runtime.recipe["node_prompt_templates"]["preference"]["workflow.preference_design_check"])
+        if verify_repair:
+            identity["repair_instruction"] = revision_pair["instruction"]
         if revision_pair and not pair_tool:
             from ..domain.preference_comparison import revision_comparison_schema
-            identity["revision_comparison_schema"] = revision_comparison_schema()
+            identity["revision_comparison_schema"] = revision_comparison_schema(repair=verify_repair)
         if pair_tool and runtime.recipe.get("preference_review_examples"):
             identity["review_examples"] = runtime.recipe["preference_review_examples"]
     elif target != "sft" and runtime.recipe.get("non_sft_advisory_prompt"):
@@ -336,6 +352,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     # A local structured stream can end without a JSON value.
                     # Only transport decoding may retry, never a submitted grade.
                     structured_response_attempts=2 if revision_pair else 1,
+                    **({"instruction": identity["repair_instruction"]} if verify_repair else {}),
                     **({"response_schema": identity["revision_comparison_schema"]} if revision_pair else {}))
             elif evolving or dialogue_tool:
                 from .review_evolution_request import request_review_evolution
@@ -420,6 +437,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         return observation
 
     result = runtime.checkpoint(observation_key, observe_with_discussion if supervised else observe)
+    if verify_repair and result.get("status") == "received":
+        from .revision_quotes import locate_missing_quotes
+        result = locate_missing_quotes(runtime, observation_key, role, row, payload, result)
     if "independent_image_read" in payload:
         result = {**result, "independent_image_read": payload["independent_image_read"]}
     if supervised:

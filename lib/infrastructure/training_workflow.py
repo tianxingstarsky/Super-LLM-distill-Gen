@@ -885,8 +885,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                     recipe["review_repair"]["reading_admission_version"] = 2
         if preference_review_version:
             if "dpo" in targets and guided_quality and preference_design.get("reuse_reviewed_failures"):
-                from lib.prompts.visual_dialogue import PAIR_V1
-                recipe["revision_preference"] = {"version": 1, "instruction": PAIR_V1}
+                from lib.prompts.visual_dialogue import PAIR_V1, PAIR_V2
+                recipe["revision_preference"] = {"version": 2, "instruction": PAIR_V2, "legacy_instruction": PAIR_V1}
             recipe["preference_review_version"] = preference_review_version
             recipe["preference_review_transport_version"] = 1
             if (preference_design.get("reuse_reviewed_failures") or guided_quality) and native_sft_review_evolution_version:
@@ -2262,7 +2262,7 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                 "CPT 未配置评测集参照，外部评测集污染状态未知")
         if "rlaif" in self.recipe["targets"]:
             report["limitations"].append(
-                "RLAIF 当前仅产出任务正确性准则下的 AI 反馈和奖励模型偏好候选；未训练奖励模型、提供在线奖励或运行强化学习")
+                "RLAIF 产出按偏好维度评分的 AI 反馈和奖励模型偏好候选。未训练奖励模型、提供在线奖励或运行强化学习。")
         review_targets = [target for target in self.recipe["targets"]
                           if not self.skips_post_generation_review(target)]
         review_config = (validate_package_review(None) if self.recipe.get("review_repair") is not None or not review_targets

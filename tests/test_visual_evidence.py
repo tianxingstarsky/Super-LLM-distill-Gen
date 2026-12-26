@@ -126,8 +126,21 @@ def test_auto_director_links_image_sft_to_real_dpo(tmp_path):
                    review_repair={"mode": "auto", "guided_rounds": 2}, preference_design={"reviewed_only": True})
     assert run.recipe["qa_director"]["enabled"]
     assert run.recipe["visual_preference_version"] == run.recipe["preference_source_review_version"] == 1
-    assert run.recipe["revision_preference"]["version"] == 1
+    assert run.recipe["revision_preference"]["version"] == 2
+    assert "repair_check" in run.recipe["revision_preference"]["instruction"]
     assert run.recipe["visual_review"]["delivery"]
+
+
+def test_repair_evidence_keeps_exact_lines_and_surfaces_shared_claims():
+    from lib.contexts.review.domain.revision_pairs import bind_repair_quotes, common_claims
+
+    source = "低档 0.5 秒。\n中档 0.8 秒。\n高档 2.5 秒。"
+    pair = {"chosen": [{"content": source}], "rejected": [{"content": "旧稿：中档 0.8 秒。\n高档 2.7 秒。"}]}
+    assert common_claims(pair) == ["中档 0.8 秒。"]
+    proof = {"status": "resolved", "fix_quote": "低档 0.5 秒。... 高档 2.5 秒。"}
+    assert bind_repair_quotes(pair, proof)["fix_quote"] == source
+    for quote in ("高档 2.5 秒。...低档 0.5 秒。", "低档 0.5 秒。... 高档 2.7 秒。", "低档 0...5 秒。"):
+        assert bind_repair_quotes(pair, dict(proof, fix_quote=quote))["fix_quote"] not in source
 
 
 @pytest.mark.parametrize("repeat", [True, False])

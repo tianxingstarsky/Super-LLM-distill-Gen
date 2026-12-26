@@ -1,10 +1,76 @@
 """Project real, reviewed edits onto exactly the input seen at the changed turn."""
 from copy import deepcopy
+import re
 
 from lib.contexts.datasets.contracts import with_source_control_text, without_control_text_metadata
 from lib.domain.workflow_quality import same_answer, text_issue
 from .candidate_content import candidate_digest
 from .guided_review import guided_release_valid, answer_positions
+from .answer_delivery import review_document, review_fragments, _source_excerpt
+
+
+def checked_passages(source, side, *, failed_only=False):
+    """Cite inspected passages, never a previous verdict or an answer from another turn."""
+    if source.get("version") != 3:
+        return []
+    attempts = source["revision"]["guided_review"]["attempts"]
+    entry = attempts[source["attempt"] if side == "rejected" else -1]
+    turn = source["turn"]
+    checks = (entry.get("delivery") or {}).get("raw_response", {}).get("checks", [])
+    if not checks:
+        return []
+    answer = review_document(entry["payload"]["messages"])[turn - 1]["answer"]
+    refs = {ref.strip() for check in checks if check["turn"] == turn and (not failed_only or not check["ok"])
+            for ref in check["quote"].split(",")}
+    return [value.strip() for key, value in answer.items() if key in refs and value.strip()]
+
+
+def comparison_focus(row, labels):
+    source = row["preference_negative_source"]
+    passages = {labels[side]: checked_passages(source, side) for side in labels}
+    return dict(sorted(passages.items())) if all(passages.values()) else {}
+
+
+def common_claims(row):
+    """The same claim in both answers is not corroboration by a second source."""
+    left, right = (row[k][0]["content"] for k in ("chosen", "rejected"))
+    return sorted({part.strip() for body, other in ((left, right), (right, left))
+                   for part in review_fragments(body) if any(c.isalpha() for c in part)
+                   and part.strip() in other})
+
+
+def _quoted_span(original, quote):
+    # A reviewer can cite several complete lines with an ellipsis. Only
+    # restore omitted text if every line exists exactly once, in that order.
+    pieces = [p.strip() for p in re.split(r"\.{3}|…+", quote)]
+    lines = {line.strip() for line in original.splitlines()}
+    if len(pieces) > 1 and all(p and p in lines and original.count(p) == 1 for p in pieces):
+        start = end = original.index(pieces[0])
+        for piece in pieces:
+            offset = original.index(piece)
+            if offset < end:
+                return quote
+            end = offset + len(piece)
+        return original[start:end]
+    span = _source_excerpt(quote, {"answer": original}, set())
+    if isinstance(span, str) and span.replace("**", "") == quote and span in original:
+        return span
+    return quote
+
+
+def bind_repair_quotes(row, proof):
+    """Resolve rendered emphasis to its exact source. Never use approximate text or numbers."""
+    bound = deepcopy(proof)
+    if not isinstance(proof, dict) or proof.get("status") != "resolved":
+        return bound
+    for side, key in (("chosen", "fix_quote"), ("rejected", "defect_quote")):
+        quote = proof.get(key)
+        if not isinstance(quote, str) or not quote.strip():
+            continue
+        original = row[side][0]["content"]
+        if quote not in original and quote not in (row[side][0].get("reasoning_content") or ""):
+            bound[key] = _quoted_span(original, quote)
+    return bound
 
 
 def _authored_prefix(attempts, step, position):

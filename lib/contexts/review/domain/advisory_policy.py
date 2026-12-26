@@ -25,7 +25,7 @@ def advisory_release_valid(row, payload, config, *, preference_review_version=No
                     or min(check["scores"].values()) / 5 < config["score_threshold"]):
                 return False
         if preference_review_version is not None or "preference_review_version" in receipt:
-            from .preference_comparison import comparison_evidence_digest
+            from .preference_comparison import comparison_evidence_digest, repair_assessment_matches
             from .reviewed_failure import validate_reviewed_failure_pair
             from lib.contexts.workflows.contracts import preference_score_issue
             from lib.domain.workflow_quality import accepted, verdict
@@ -39,6 +39,8 @@ def advisory_release_valid(row, payload, config, *, preference_review_version=No
             source = row.get("preference_negative_source")
             if isinstance(source, dict) and source.get("version") in (2, 3):
                 validate_reviewed_failure_pair(row)
+                if not repair_assessment_matches(row, observation):
+                    return False
         return (receipt.get("candidate_sha256") == candidate_digest(payload)
                 and receipt.get("config_sha256") == candidate_digest(config)
                 and receipt.get("observation_sha256") == candidate_digest(observation))

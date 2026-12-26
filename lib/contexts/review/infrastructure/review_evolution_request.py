@@ -36,10 +36,17 @@ def request_preference_review(runtime, key, role, payload):
     name = "submit_preference_review"
     prompt_id = "workflow.preference_design_check"
     system = runtime.prompt_text(prompt_id, stage="preference") + experience_system(runtime.recipe, prompt_id)
+    repair = payload.get("repair_check_version") == 1
+    if repair:
+        system += "\n" + runtime.recipe["revision_preference"]["instruction"]
     tool = {"type": "function", "function": {"name": name, "strict": True,
         "description": "Compare A and B on the original task. Submit both grades and the decision once.",
-        "parameters": comparison_submission_schema(payload["contrast_required"])}}
+        "parameters": comparison_submission_schema(payload["contrast_required"], repair=repair)}}
     practice = runtime.recipe.get("preference_review_examples")
+    if practice and repair:
+        # Older examples contain no verification of a revision. Do not teach
+        # an incomplete tool invocation or fabricate evidence for those cases.
+        practice = None
     if practice:
         if practice.get("version") != 1:
             raise ValueError("invalid_preference_review_examples_version")

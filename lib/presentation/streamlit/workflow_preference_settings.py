@@ -31,9 +31,11 @@ def render_preference_settings(workspace, *, save_field):
         st.caption("Select automatic review to use reviewed failures only."
                    if language == "en" else "仅复用真实失败稿需要在评审节点选择自动评审。")
     if automatic:
-        st.caption("For DPO, compare real edits on the same turn and the same history. The reviewer reads the original image first. "
-                   "If the revised answer does not win blind comparison, skip the pair and keep eligible SFT data."
-                   if language == "en" else "DPO 按同一轮、相同上文配对。图文评审先独立读原图，修订稿盲比胜出才收为正例。配对失败不影响已合格的 SFT。")
+        st.caption("DPO compares real revisions with the same history and original images. A blind win needs a verified "
+                   "gain of at least two points in correctness, grounding, reasoning or instruction following, with no "
+                   "regression. Unpaired SFT records keep their own grades."
+                   if language == "en" else "DPO 在相同上文和原图下盲比真实返修。确认修复且没有退步后，正确性、依据、"
+                   "推理或指令遵循中的主改进项至少提升 2 分才配对。未配对不影响已合格的 SFT。")
     if reviewed_only:
         st.caption("Keep the original answer and reasoning from a confirmed failure on this task. "
                    "Skip unpaired answers without generating a substitute. Each pair still undergoes comparison."

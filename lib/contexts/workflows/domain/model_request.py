@@ -50,7 +50,11 @@ class NodeModelRequest:
         return ([self.image] if isinstance(self.image, str) else self.image) if self.image is not None else []
 
     def validate(self):
-        if self.review_exchange and (self.prompt_id != "workflow.review_score" or self.model_stage != "review"
+        quote_recovery = (self.prompt_id == "workflow.preference_design_check" and self.prompt_stage == "preference"
+                          and isinstance(self.data, dict) and self.data.get("repair_check_version") == 1
+                          and isinstance(self.key, list) and self.key[:1] == ["revision_quote_refs_v1"])
+        if self.review_exchange and ((self.prompt_id != "workflow.review_score" and not quote_recovery)
+                or self.model_stage != "review"
                 or [m["role"] for m in self.review_exchange] != ["assistant", "system"]):
             raise ValueError("invalid_review_continuation")
         images = self.image_values

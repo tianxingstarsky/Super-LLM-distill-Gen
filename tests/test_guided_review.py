@@ -581,6 +581,65 @@ def test_guided_revision_pair_uses_only_the_edited_turn_and_needs_a_blind_win(
     assert advisory_release_valid(reviewed, port.payload("dpo", reviewed), port.recipe["review_repair"]) is wins
 
 
+@pytest.mark.parametrize("dimension", ["grounding", "instruction", "reasoning", "correctness"])
+def test_revision_credits_only_verified_improvement_and_preserves_the_scores(setup_guided, dimension):
+    from lib.prompts.visual_dialogue import PAIR_V2
+    from lib.contexts.review.contracts import advisory_release_valid
+    from lib.contexts.review.domain.preference_comparison import (
+        assessed_comparison, comparison_labels, parse_comparison_submission,
+    )
+    from lib.contexts.review.domain.preference_candidates import rlaif_view
+    from lib.contexts.workflows.contracts import training_record, preference_score_issue
+    from test_contrastive_preference import grade as pair_grade
+
+    port, first, grades, _ = setup_guided
+    port.recipe["revision_preference"] = {"version": 2, "instruction": PAIR_V2}
+    grades.extend([grade(False), grade(True)])
+    reviewer = ReviewCandidate(port, port.recipe)
+    final, = reviewer.execute({"target": "sft", "record": first})
+    pair, = GeneratePreferencePair(Mock(), port.recipe).execute(final)
+    labels = comparison_labels(pair["id"])
+    old = pair_grade(5)
+    old["scores"][dimension] = 3
+    old["correctness"] = old["scores"]["correctness"]
+    proof = {"side": labels["chosen"], "status": "resolved", "dimension": dimension,
+             "defect_quote": "直接检查线路", "fix_quote": "先断电，再检查线路",
+             "basis": "检查前必须断电", "regression_check": "后续记录顺序仍符合要求"}
+    raw = {labels["chosen"]: pair_grade(5), labels["rejected"]: old,
+           "preferred": labels["chosen"], "contrast": None, "reason": "先断电", "repair_check": proof}
+    flat = {"preferred": raw["preferred"], "reason": raw["reason"],
+            **{"repair_" + k: v for k, v in proof.items()}}
+    for label in "AB":
+        scores = dict(raw[label])
+        scores.update(scores.pop("scores"))
+        flat.update({label + "_" + k: v for k, v in scores.items()})
+    assert parse_comparison_submission(flat, contrast_required=False, repair=True) == raw
+    port.ask = Mock(return_value=raw)
+    row, = reviewer.execute({"target": "dpo", "record": pair})
+    port.ask.assert_called_once()
+    assert "repair_check" in port.ask.call_args.kwargs["response_schema"]["required"]
+    assert row["status"] == "eligible" and row["preference"]["dimension"] == dimension
+    assert row["preference"]["rejected"] == old and preference_score_issue(row) is None
+    assert advisory_release_valid(row, port.payload("dpo", row), port.recipe["review_repair"])
+    view = training_record("rlaif", rlaif_view(row, judge_role="generation"))
+    assert view["criterion"] == dimension and [m["score"] for m in view["responses"]] == [5, 3]
+    if dimension != "grounding":
+        return
+    for change in ({"side": labels["rejected"]}, {"status": "regression"}, {"status": "uncertain"},
+                   {"basis": ""}, {"defect_quote": "捏造引文"}, {"dimension": "reasoning"}):
+        _, decision = assessed_comparison(pair, dict(raw, repair_check={**proof, **change}),
+            design=port.recipe["preference_design"], threshold=.8, repair=True)
+        assert not decision["keep"]
+    worse = deepcopy(raw)
+    worse[labels["chosen"]]["scores"]["instruction"] = 4
+    _, decision = assessed_comparison(pair, worse, design=port.recipe["preference_design"],
+                                      threshold=.8, repair=True)
+    assert not decision["keep"] and "regression" in decision["reason"]
+    row["preference_assessment"]["repair_check"]["status"] = "unresolved"
+    assert preference_score_issue(row) == "preference_repair_unresolved"
+    assert not advisory_release_valid(row, port.payload("dpo", row), port.recipe["review_repair"])
+
+
 @pytest.mark.parametrize("setup_guided", ["visual"], indirect=True)
 def test_visual_revision_without_independent_image_review_cannot_supply_a_pair(setup_guided, monkeypatch):
     from lib.contexts.review.infrastructure import visual_evidence

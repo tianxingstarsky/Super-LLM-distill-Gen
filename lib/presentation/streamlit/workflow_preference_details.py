@@ -7,6 +7,9 @@ from lib.presentation.streamlit.i18n import translate_label
 PREFERENCE_LABELS = {
     "dpo": "DPO 偏好对", "rlaif": "RLAIF AI 反馈", "orpo": "ORPO 偏好对",
 }
+PREFERENCE_DIMENSION_LABELS = {
+    "correctness": "正确性", "reasoning": "推理", "grounding": "依据", "instruction": "指令遵循",
+}
 
 
 def selected_preferences(targets):
@@ -43,7 +46,7 @@ def preference_details_html(targets, *, language="zh"):
     descriptions = {
         "dpo": "同一问题的优选与对照回答，供 DPO 训练使用。",
         "orpo": "同一问题的优选与对照回答，供 ORPO 训练使用。",
-        "rlaif": "两份回答的排名、正确性分、各项评分与 AI 评语。",
+        "rlaif": "两份回答的排名、偏好维度、各项评分与 AI 评语。",
     }
     fields = {
         "dpo": "prompt · chosen · rejected",

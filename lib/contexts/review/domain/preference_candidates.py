@@ -94,7 +94,7 @@ def rlaif_view(record, *, judge_role):
     """Project feedback from the same validated comparison, not a new verdict."""
     row = deepcopy(record)
     chosen, rejected = row["preference"]["chosen"], row["preference"]["rejected"]
-    row["rlaif"] = {"criterion": "correctness", "chosen_feedback": chosen["reason"],
+    row["rlaif"] = {"criterion": row["preference"]["dimension"], "chosen_feedback": chosen["reason"],
         "rejected_feedback": rejected["reason"], "judge": "jev", "judge_role": judge_role,
         "review_node": "review", "chosen_dimensions": deepcopy(chosen["scores"]),
         "rejected_dimensions": deepcopy(rejected["scores"])}

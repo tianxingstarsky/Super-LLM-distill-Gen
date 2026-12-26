@@ -11,6 +11,7 @@ from lib.presentation.streamlit.shared import page_header, review_empty_state
 from lib.presentation.streamlit.review_queue_controls import PAGE_SIZE, review_queue_controls
 from lib.presentation.streamlit.review_release_controls import render_active_release, render_review_release
 from lib.presentation.streamlit.review_navigation import render_review_task_return
+from lib.presentation.streamlit.workflow_preference_details import PREFERENCE_DIMENSION_LABELS
 from lib.render import MESSAGE_CSS, render_message_sequence
 
 
@@ -159,9 +160,13 @@ def render_preference_review(application: PreferenceReviewApplication, *, show_h
                                 html.escape("、".join(names) or "已记录") + '</strong></div></div>')
                 if target == "rlaif":
                     st.caption("AI 评分与反馈绑定原始回答。需要改写或交换回答时，请重新生成并评审。")
+                    preference = pair["preference"]
+                    dimension = preference.get("dimension", "correctness")
+                    st.html('<div class="df-review-record-meta"><span>偏好维度 <strong>'
+                            f'{PREFERENCE_DIMENSION_LABELS[dimension]}</strong></span></div>')
                     a, b = st.columns(2)
-                    a.metric("更优回答评分", pair["preference"]["chosen"]["correctness"])
-                    b.metric("对照回答评分", pair["preference"]["rejected"]["correctness"])
+                    a.metric("更优回答评分", preference["chosen"]["scores"][dimension])
+                    b.metric("对照回答评分", preference["rejected"]["scores"][dimension])
                     with st.expander("查看 AI 反馈证据"):
                         st.json(pair["rlaif"])
                 edit_mode = target != "rlaif" and st.session_state.get(_key(f"preference-review-edit:{run_id}:{chosen_id}", target), False)

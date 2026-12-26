@@ -10,7 +10,9 @@ from lib.domain.workflow_targets import PREFERENCE_TARGETS, training_record
 from lib.presentation.streamlit.artifact_preview import render_message_sequence, render_training_sample
 from lib.presentation.streamlit.artifact_preview_style import ARTIFACT_PREVIEW_STYLE
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
-from lib.presentation.streamlit.workflow_preference_details import PREFERENCE_LABELS, preference_stage_label
+from lib.presentation.streamlit.workflow_preference_details import (
+    PREFERENCE_DIMENSION_LABELS, PREFERENCE_LABELS, preference_stage_label,
+)
 
 
 _STAGE_LABELS = {
@@ -24,8 +26,7 @@ _ROW_STATUS = {
     "rejected": "已隔离", "pending": "等待处理", "skipped": "已跳过",
 }
 _PREFERENCE_LABELS = PREFERENCE_LABELS
-_DIMENSION_LABELS = {"correctness": "正确性", "reasoning": "推理", "grounding": "依据",
-                     "instruction": "指令遵循", "safety": "安全性"}
+_DIMENSION_LABELS = {**PREFERENCE_DIMENSION_LABELS, "safety": "安全性"}
 
 
 def _stage_label(key, *, source_cleaning=False, targets=None):
@@ -68,7 +69,8 @@ def _rlaif_html(stage, row, *, awaiting_review=False):
             # Preserve existing native previews only when all displayed fields
             # are explicit. The shared renderer otherwise invents default ranks.
             responses = row["responses"]
-            if (row.get("criterion") != "correctness" or not isinstance(responses, list)
+            criterion = row.get("criterion", "correctness")
+            if (criterion not in PREFERENCE_DIMENSION_LABELS or not isinstance(responses, list)
                     or len(responses) != 2):
                 raise ValueError("incomplete_rlaif_preview")
             for rank, response in enumerate(responses, 1):
@@ -80,7 +82,7 @@ def _rlaif_html(stage, row, *, awaiting_review=False):
                         or not isinstance(response.get("dimensions"), dict)
                         or any(type(response["dimensions"].get(key)) is not int
                                or not 1 <= response["dimensions"][key] <= 5 for key in _DIMENSION_LABELS)
-                        or response["dimensions"]["correctness"] != response["score"]):
+                        or response["dimensions"][criterion] != response["score"]):
                     raise ValueError("incomplete_rlaif_preview")
             if (any(value < 4 for value in responses[0]["dimensions"].values())
                     or responses[0]["score"] - responses[1]["score"] < 2):
@@ -88,6 +90,7 @@ def _rlaif_html(stage, row, *, awaiting_review=False):
             payload = row
         else:
             payload = training_record("rlaif", row)
+            criterion = payload["criterion"]
     except (ValueError, TypeError, KeyError, IndexError):
         waiting = (stage == "preference" and awaiting_review and not native
                    and row.get("status") not in {"quarantined", "rejected"}
@@ -102,7 +105,9 @@ def _rlaif_html(stage, row, *, awaiting_review=False):
         dimensions.append('<div class="df-live-dimensions"><strong>'
                           + ("chosen 评分维度" if response["preference_rank"] == 1 else "rejected 评分维度")
                           + '</strong><div>' + facts + '</div></div>')
-    return render_training_sample("rlaif", payload) + ''.join(dimensions), ""
+    heading = ('<p class="df-live-preference-note">偏好维度 <strong>'
+               + PREFERENCE_DIMENSION_LABELS[criterion] + '</strong></p>')
+    return heading + render_training_sample("rlaif", payload) + ''.join(dimensions), ""
 
 
 def _result_html(stage, row, target=None, *, awaiting_review=False):
@@ -132,6 +137,14 @@ def _result_html(stage, row, target=None, *, awaiting_review=False):
                     + _raw_preference_html(row, sample_target))
         else:
             body = render_training_sample(sample_target, row)
+        if sample_target in {"dpo", "orpo"} and isinstance(row.get("preference"), dict):
+            scores = row["preference"]
+            dimension = scores.get("dimension")
+            label = PREFERENCE_DIMENSION_LABELS.get(dimension) if isinstance(dimension, str) else None
+            if label and (row.get("preference_assessment") or {}).get("repair_check", {}).get("status") == "resolved":
+                old, new = (scores.get(k, {}).get("scores", {}).get(dimension) for k in ("rejected", "chosen"))
+                if type(old) is int and type(new) is int:
+                    metadata.append(f'<span>偏好维度 <strong>{label}</strong> {old} → {new}</span>')
     reason = (f'<div class="df-live-result-reason" data-user-content>{html.escape(str(row["reason"]))}</div>'
               if row.get("reason") else "")
     return ('<section class="df-live-result"><div class="df-live-result-meta">'

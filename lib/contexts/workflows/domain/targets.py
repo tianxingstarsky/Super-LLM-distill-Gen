@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from lib.domain.workflow_quality import accepted, same_answer, text_issue, verdict
+from .preference_gain import GAIN_DIMENSIONS, revision_gain_issue
 
 TARGETS = ("cpt", "sft", "dpo", "rlaif", "gsm8k", "cot", "orpo", "agent", "multiturn")
 PREFERENCE_TARGETS = frozenset({"dpo", "rlaif", "orpo"})
@@ -58,7 +59,7 @@ def preference_score_issue(pair: dict) -> str | None:
         except (KeyError, TypeError, IndexError):
             return "manual_preference_evidence_invalid"
     evidence = pair.get("preference")
-    if not isinstance(evidence, dict) or evidence.get("dimension") != "correctness":
+    if not isinstance(evidence, dict) or evidence.get("dimension") not in GAIN_DIMENSIONS:
         return "preference_score_evidence_missing"
     checks = (evidence.get("chosen"), evidence.get("rejected"))
     for check in checks:
@@ -70,9 +71,20 @@ def preference_score_issue(pair: dict) -> str | None:
             return "preference_correctness_score_mismatch"
     if not accepted(checks[0]):
         return "preference_chosen_not_accepted"
+    return _preference_gap_issue(pair, evidence, checks)
+
+
+def _preference_gap_issue(pair, evidence, checks):
+    dimension = evidence["dimension"]
+    audit = pair.get("preference_assessment")
+    if dimension != "correctness" or (isinstance(audit, dict) and "repair_check" in audit):
+        if issue := revision_gain_issue(pair):
+            return issue
+        if audit.get("design_issue"):
+            return audit["design_issue"]
     gap = evidence.get("minimum_gap")
     if (type(gap) is not int or gap < 2
-            or checks[0]["correctness"] - checks[1]["correctness"] < gap):
+            or checks[0]["scores"][dimension] - checks[1]["scores"][dimension] < gap):
         return "preference_gap_mismatch"
     return None
 
@@ -84,7 +96,8 @@ def rlaif_feedback_issue(pair: dict) -> str | None:
     preference, feedback = pair.get("preference"), pair.get("rlaif")
     if not isinstance(preference, dict) or not isinstance(feedback, dict):
         return "rlaif_feedback_evidence_missing"
-    if preference.get("dimension") != "correctness" or feedback.get("criterion") != "correctness":
+    dimension = preference.get("dimension")
+    if dimension not in GAIN_DIMENSIONS or feedback.get("criterion") != dimension:
         return "rlaif_criterion_mismatch"
     if feedback.get("judge") != "jev":
         return "rlaif_feedback_origin_missing"
@@ -102,11 +115,12 @@ def rlaif_feedback_issue(pair: dict) -> str | None:
         reason = check.get("reason")
         if text_issue(reason) or feedback.get(f"{name}_feedback") != reason:
             return "rlaif_feedback_reason_mismatch"
+        if feedback.get(f"{name}_dimensions", check["scores"]) != check["scores"]:
+            return "rlaif_feedback_dimensions_mismatch"
     if not accepted(checks[0]):
         return "rlaif_chosen_not_accepted"
-    if (type(preference.get("minimum_gap")) is not int or preference["minimum_gap"] < 2 or
-            checks[0]["correctness"] - checks[1]["correctness"] < preference["minimum_gap"]):
-        return "rlaif_preference_gap_mismatch"
+    if issue := _preference_gap_issue(pair, preference, checks):
+        return "rlaif_" + issue
     chosen, rejected = pair.get("chosen"), pair.get("rejected")
     if (not isinstance(chosen, list) or not isinstance(rejected, list) or
             not chosen or not rejected or not isinstance(chosen[-1], dict) or
@@ -124,15 +138,16 @@ def rlaif_record(pair: dict) -> dict:
     if issue:
         raise ValueError(issue)
     preference = pair["preference"]
+    dimension = preference["dimension"]
     return {
         "prompt": pair["prompt"],
         "responses": [
             {"response": pair["chosen"], "preference_rank": 1,
-             "score": preference["chosen"]["correctness"],
+             "score": preference["chosen"]["scores"][dimension],
              "feedback": pair["rlaif"]["chosen_feedback"],
              "dimensions": preference["chosen"]["scores"]},
             {"response": pair["rejected"], "preference_rank": 2,
-             "score": preference["rejected"]["correctness"],
+             "score": preference["rejected"]["scores"][dimension],
              "feedback": pair["rlaif"]["rejected_feedback"],
              "dimensions": preference["rejected"]["scores"]},
         ],

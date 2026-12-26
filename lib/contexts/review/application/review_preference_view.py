@@ -5,7 +5,7 @@ from ..domain.candidate_content import candidate_digest
 from ..domain.preference_candidates import rlaif_view, unscored_preference
 from ..domain.preference_comparison import (
     assessed_comparison, comparison_evidence_digest, comparison_input_issue, comparison_labels,
-    parse_comparison_submission,
+    parse_comparison_submission, checks_revision,
 )
 from lib.contexts.workflows.contracts import PREFERENCE_TARGETS, rlaif_feedback_issue
 
@@ -26,10 +26,12 @@ def review_preference_once(port, recipe, config, original, instruction):
     if observation["status"] == "received":
         try:
             raw = observation["raw_response"]
+            repair = checks_revision(row, recipe)
             if observation.get("submission_contract") == "preference_comparison_flat_v1":
-                raw = parse_comparison_submission(raw, contrast_required=not row.get("preference_negative_source"))
+                raw = parse_comparison_submission(raw, contrast_required=not row.get("preference_negative_source"),
+                                                  repair=repair)
             row, check = assessed_comparison(row, raw,
-                design=recipe["preference_design"], threshold=config["score_threshold"])
+                design=recipe["preference_design"], threshold=config["score_threshold"], repair=repair)
         except ValueError as error:
             observation.update(status="invalid", error=str(error))
         else:

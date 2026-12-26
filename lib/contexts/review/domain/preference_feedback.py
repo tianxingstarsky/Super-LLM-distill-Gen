@@ -25,6 +25,9 @@ def preference_release_feedback(record, chosen_verdict):
     rejected = preference.get("rejected", {})
     facts = {"dimension": preference.get("dimension"), "minimum_gap": preference.get("minimum_gap"),
              "chosen_correctness": chosen.get("correctness"), "rejected_correctness": rejected.get("correctness")}
+    if facts["dimension"] != "correctness":
+        facts.update(chosen_score=chosen.get("scores", {}).get(facts["dimension"]),
+                     rejected_score=rejected.get("scores", {}).get(facts["dimension"]))
     return {**deepcopy(chosen_verdict), "keep": False,
             "reason": chosen_verdict["reason"] + "; preference_release_guard: " + issue + "; " + canonical(facts)}
 
