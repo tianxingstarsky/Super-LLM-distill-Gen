@@ -70,6 +70,12 @@ def test_image_stays_on_opening_and_does_not_leak_across_workers(tmp_path):
         assert sent[2]["content"][1]["text"] == "Which region?"
         assert sent[:2] == chat[:2] and sent[3:] == chat[3:]
         assert chat[2]["content"].startswith("<image>")
+        from lib.contexts.workflows.domain.reading_session import participant_history
+        actor = participant_history([chat[2], {**chat[3], "reasoning_content": "private"}], shared_images=1)
+        wire = visual_messages(worker, actor, "generation", "multiturn")
+        assert wire[0]["content"][0]["type"] == "image_url"
+        assert wire[1:] == [{"role": "assistant", "content": "Which region?"}, {"role": "user", "content": "D"}]
+        assert chat[2]["content"].startswith("<image>")
         worker.recipe["node_models"]["review"] = {"judge": {"backend": "vision", "model": "text-only"}}
         with pytest.raises(ValueError, match="visual_sft_vision_required"):
             visual_messages(worker, chat, "judge", "review")

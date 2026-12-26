@@ -354,7 +354,8 @@ def test_web_search_explains_private_query_and_agent_only_goal(monkeypatch):
 
 def test_new_task_name_and_sources_survive_switch_to_existing_task():
     ui = AppTest.from_string(SCRIPT.replace("def task_runs(self): return []",
-        "def task_runs(self): return [{'name': 'Daily'}, {'name': 'Daily '}]")).run()
+        "def task_runs(self): return [{'name': 'Daily'}, {'name': 'Daily '}, "
+        "{'name':'Daily', 'is_review_recovery': True}]")).run()
     ui.text_input(key="workflow-name:fixture").set_value("New batch").run()
     sources = "workflow-sources:fixture:文档资料"
     ui.multiselect(key=sources).select("fixture.txt").run()
@@ -362,7 +363,7 @@ def test_new_task_name_and_sources_survive_switch_to_existing_task():
     assert ui.selectbox(key=selector).options == ["新增任务", "Daily"]
     ui.selectbox(key=selector).set_value("Daily").run()
     assert ui.session_state["workflow-form-draft:fixture"]["workflow-name:fixture"] == "Daily"
-    assert any("已有 2 个批次" in caption.value for caption in ui.caption)
+    assert any("已有 2 个批次 · 1 次评审续跑" in caption.value for caption in ui.caption)
     ui.selectbox(key=selector).set_value("").run()
     assert ui.text_input(key="workflow-name:fixture").value == "New batch"
     assert ui.multiselect(key=sources).value == ["fixture.txt"]

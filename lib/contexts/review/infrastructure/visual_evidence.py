@@ -15,6 +15,10 @@ _SCHEMA = {"type": "object", "properties": {k: {"type": "string"} for k in _FIEL
 
 def _chart_table(item):
     """Expose chart units to the model. Raw downward pixel coordinates stay in the geometry checkpoint."""
+    if item.get("curve_samples"):
+        return {**item, "measurement_note": (
+            "同一列的色带中心位置，像素 y 向下增大。先在相应子图辨认线型和网格标签，"
+            "线性轴上用到两条邻线的距离占格距的比例估读。色带可能重合，不代表其他细线或精确终值。")}
     axis = item.get("axis_ocr")
     if not axis:
         return item
@@ -38,15 +42,18 @@ def independent_image_read(runtime, role, images):
     active = getattr(runtime._local, "visual_inputs", None)
     if not active or tuple(images) != active[0] or len(images) != len(active[1]):
         raise ValueError("training_image_binding_mismatch")
-    ref = digest([policy["read"], policy.get("read_axes"), images, role, _SCHEMA, "grid-v7"])
+    curves = policy.get("curve_samples_version") == 1
+    ref = digest([policy["read"], policy.get("read_axes"), images, role, _SCHEMA,
+                  "grid-v8" if curves else "grid-v7"])
     key = ["visual_readback_v1", ref]
     # Different questions can reach the same chart concurrently.
     with _READ_LOCKS[int(ref[:4], 16) % len(_READ_LOCKS)]:
         cached = runtime.checkpoint_has(["call", key])
         def locate():
             return [{"image": i, **marks} for i, url in enumerate(active[1], 1)
-                    if (marks := measure_landmarks(b64decode(url.split(",", 1)[1])))]
-        landmarks = runtime.checkpoint(["visual_landmarks_v5", images], locate)
+                    if (marks := measure_landmarks(b64decode(url.split(",", 1)[1])))
+                    and (curves or not marks.get("curve_samples"))]
+        landmarks = runtime.checkpoint(["visual_landmarks_v6" if curves else "visual_landmarks_v5", images], locate)
         instruction = policy["read"]
         if len(landmarks) == len(images) and all(item.get("axis_ocr") for item in landmarks):
             instruction = policy.get("read_axes", instruction)

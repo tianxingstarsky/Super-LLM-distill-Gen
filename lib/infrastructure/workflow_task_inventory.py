@@ -93,6 +93,7 @@ def _summary(path, identity, recipe_identity):
     return {**{key: state[key] for key in
                ("id", "name", "status", "created_at", "updated_at", "targets") if key in state},
             **sources,
+            "is_review_recovery": bool(state.get("review_recovery")),
             "adaptive_sft_version": recipe.get("adaptive_sft_version", 0) if isinstance(recipe, dict) else 0,
             "accepts_discussion": isinstance(lead, dict) and bool(lead.get("discussion")),
             "inputs_blocked": isinstance(inputs, dict) and inputs.get("ready") == 0 and bool(inputs.get("quarantined")),

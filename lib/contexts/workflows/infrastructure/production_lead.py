@@ -232,7 +232,8 @@ class CheckpointedLeadReviews:
     def review_discussion(self, request_id, unit_id):
         from .run_discussion import review_discussion
         self.runtime.check_cancel()
-        return review_discussion(self.runtime.path, request_id=request_id, unit_id=unit_id)
+        return review_discussion(self.runtime.path, request_id=request_id, unit_id=unit_id,
+                                 retain_advice=bool(self.runtime.recipe.get("visual_review")))
 
     def reply_to_discussion(self, receipt, reason):
         from .run_discussion import post_lead_reply

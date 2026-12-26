@@ -153,7 +153,19 @@ def _pending_threads(db, unit_id):
         yield thread
 
 
-def review_discussion(run: Path, *, request_id: str, unit_id: str) -> list[dict]:
+def _review_threads(db, unit_id, retain_advice):
+    yield from _pending_threads(db, unit_id)
+    if retain_advice and unit_id:
+        # A measurement can matter on several revisions. Keep it in this
+        # unit's review context, after pending threads, without claiming it twice.
+        for note in db.execute("""SELECT m.id, length(m.text) AS size FROM messages m
+                JOIN reviews r ON r.request_id=m.claimed_by
+                WHERE m.speaker='supervisor' AND r.unit_id=?
+                ORDER BY m.seq DESC LIMIT ?""", (unit_id, MAX_REVIEW_MESSAGES)):
+            yield [note]
+
+
+def review_discussion(run: Path, *, request_id: str, unit_id: str, retain_advice=False) -> list[dict]:
     """Freeze the input window even when empty. A replay must never claim newer advice."""
     check_discussion_target(request_id, unit_id)
     with _journal(run, write=True) as db:
@@ -163,7 +175,7 @@ def review_discussion(run: Path, *, request_id: str, unit_id: str) -> list[dict]
                 raise ValueError("control_request_id_conflict")
             ids = json.loads(review["message_ids"])
         else:
-            ids = review_message_ids(_pending_threads(db, unit_id))
+            ids = review_message_ids(_review_threads(db, unit_id, retain_advice))
             db.execute("INSERT INTO reviews VALUES (?, ?, ?)", (request_id, unit_id, json.dumps(ids)))
             db.executemany("""UPDATE messages SET claimed_by=? WHERE id=?
                 AND claimed_by IS NULL AND speaker!='lead' AND unit_id IN ('', ?)""",

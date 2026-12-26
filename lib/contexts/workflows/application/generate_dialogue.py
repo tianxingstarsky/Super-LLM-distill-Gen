@@ -351,7 +351,8 @@ class GenerateMultiturnDialogue:
                                          public_experience_text(self.recipe, "question"))))
         if retry_reason:
             system += f"\n\n上次发言未送出，原因是{retry_reason}。请根据当前对话重新决定是否继续。"
-        history = participant_history(dialogue.messages)
+        shared_images = (len(unit.get("images") or []) if self.recipe.get("visual_followup_version") == 2 else 0)
+        history = participant_history(dialogue.messages, shared_images=shared_images)
         task = {"messages": [{"role": "system", "content": system}, *history]}
         role = "question" if self._port.separated_questions() else "generation"
         reply = self._port.request([unit["id"], "sft_followup_v1", turn, digest(task)],

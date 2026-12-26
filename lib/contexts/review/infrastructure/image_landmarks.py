@@ -43,8 +43,79 @@ def _markers(mask):
     return []
 
 
+def _curve_samples(masks, horizontal, neutral):
+    """Sample aligned panels only where distinct narrow strokes persist across columns."""
+    import numpy as np
+    if len(masks) < 2 or len(horizontal) < 3:
+        return []
+    steps = np.diff(horizontal)
+    spacing = np.median(steps)
+    if spacing < 12 or np.max(abs(steps - spacing)) > .12 * spacing:
+        return []
+    # Multiple disjoint runs of one color can be text, a key or another curve.
+    # Discard the whole column for that color instead of averaging across them.
+    top, bottom = horizontal[0], horizontal[-1]
+    width = neutral.shape[1]
+    present = np.zeros(width, dtype=int)
+    traces = {}
+    for rgb, mask in masks.items():
+        strip = mask[top:bottom + 1]
+        thickness = strip.sum(axis=0)
+        present += thickness > 0
+        first = strip.argmax(axis=0) + top
+        last = bottom - strip[::-1].argmax(axis=0)
+        y = (first + last) / 2
+        # Exclude strokes clipped by the measurement window.
+        narrow = ((first > top) & (last < bottom) & (thickness == last - first + 1)
+                  & (thickness <= max(3, .15 * spacing)))
+        # Test local continuity before selecting the actual measurement column.
+        continuous = narrow[1:] & narrow[:-1] & (np.abs(np.diff(y)) <= 2)
+        stable = np.convolve(continuous, np.ones(4), mode="valid") == 4
+        traces[rgb] = y, np.pad(stable, 2), thickness
+
+    # Short gaps at crossings should not split a panel. Longer gutters should.
+    window = max(5, width // 48)
+    shared = np.convolve(present >= 2, np.ones(window), mode="same") >= .6 * window
+    samples = []
+    for start, end in _bands(shared):
+        span = end - start
+        if span < max(48, .15 * width):
+            continue
+        if any(neutral[max(0, y - 1):y + 2, start:end].any(axis=0).mean() < .18 for y in horizontal):
+            continue
+        columns = np.arange(start, end)
+        panel = {}
+        for rgb, (y, stable, thickness) in traces.items():
+            supported = columns[stable[columns]]
+            if len(supported) < .55 * span:
+                continue
+            if np.ptp(np.percentile(y[supported], [5, 95])) < .1 * spacing:
+                continue  # flat rules
+            panel[rgb] = y, stable & (thickness >= 2)
+        if len(panel) < 2:
+            continue
+        available = columns[np.logical_and.reduce([ok[columns] for _, ok in panel.values()])]
+        if not len(available):
+            continue
+        group = []
+        for fraction in (.5, .82, .985):
+            target = start + fraction * (span - 1)
+            x = int(available[np.argmin(abs(available - target))])
+            if abs(x - target) > .06 * span:
+                continue
+            centers = {rgb: float(y[x]) for rgb, (y, _) in panel.items()}
+            nearby = set()
+            for center in centers.values():
+                i = np.searchsorted(horizontal, center)
+                nearby.update(horizontal[i - 1:i + 1])
+            group.append({"x": x, "y_by_rgb": centers, "nearby_horizontal_y": sorted(nearby)})
+        if len(group) >= 2:
+            samples.extend(group)
+    return samples
+
+
 def measure_landmarks(data):
-    """Return location candidates only for graphics with clear rules and repeated color marks."""
+    """Return location candidates only for graphics with clear rules and repeated color marks or strokes."""
     import numpy as np
     from PIL import Image
     with Image.open(BytesIO(data)) as image:
@@ -63,12 +134,13 @@ def measure_landmarks(data):
         return None
     colors = (colored.astype(np.int32) @ np.array([65536, 256, 1], dtype=np.int32))
     palette, counts = np.unique(colors, return_counts=True)
-    marks, levels = {}, {}
+    marks, levels, masks = {}, {}, {}
     for i in counts.argsort()[::-1][:6]:
         if counts[i] < chroma.size * .001:
             break
         color = int(palette[i])
         mask = np.all(pixels == [color >> 16, color >> 8 & 255, color & 255], axis=2)
+        masks[f"#{color:06x}"] = mask
         # Dashed baselines can coincide with a marker. Report their center,
         # not the first colored row (the upper edge of the stroke).
         if lines := _guides(mask, bands=True):
@@ -91,4 +163,6 @@ def measure_landmarks(data):
                 color: [round((bottom - y) / (bottom - top), 3) for _, y in points]
                 for color, points in marks.items()}
         return result
+    if samples := _curve_samples(masks, horizontal, neutral):
+        return {"size": list(image.size), "horizontal_y": horizontal, "curve_samples": samples}
     return None

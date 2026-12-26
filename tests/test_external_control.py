@@ -220,6 +220,9 @@ def test_scoped_advice_and_followup_use_real_control_and_leave_run_unchanged(tmp
         assert all({"actor", "parent_actor"}.isdisjoint(item) for item in assigned)
         assert assigned == [
             {**first, "pending": False}, {**answer, "pending": False}, {**last, "pending": True}]
+        carried = review_discussion(run, request_id="visual", unit_id="case-1", retain_advice=True)
+        assert carried == [{**m, "pending": False} for m in [first, last] if m["speaker"] == "supervisor"]
+        assert review_discussion(run, request_id="other", unit_id="case-2", retain_advice=True) == []
     assert all(path.read_bytes() == content for path, content in original.items())
     assert not (run / "events.jsonl").exists()
 

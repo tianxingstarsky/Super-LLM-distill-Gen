@@ -30,7 +30,8 @@ def render_task(workspace, application, *, render_name, save):
     draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
     name_key = f"workflow-name:{workspace}"
     try:
-        groups = task_groups(application.task_runs())
+        runs = application.task_runs()
+        groups = task_groups(runs)
     except (OSError, ValueError):
         groups = {}
         st.warning("History unavailable. Enter a task name." if en else "暂时读不到历史任务，可直接填写任务名。")
@@ -49,9 +50,12 @@ def render_task(workspace, application, *, render_name, save):
                             help="Select a task to add a batch with the current sources and settings."
                             if en else "选择已有任务即可追加批次，使用本次资料和设置，不覆盖旧批次。")
     if selected:
-        count = groups[selected]
-        title.caption(f"{count} previous batches. This run adds a batch." if en
-                   else f"已有 {count} 个批次。本次追加新批次，可合并打包。")
+        retries = sum(1 for run in runs if run.get("is_review_recovery")
+                      and str(run.get("name", "")).strip() == selected)
+        count = groups[selected] - retries
+        extra = (f" · {retries} review retries" if en else f" · {retries} 次评审续跑") if retries else ""
+        title.caption(f"{count} previous batches{extra}. Add a batch and merge admitted samples." if en
+                      else f"已有 {count} 个批次{extra}。本次追加新批次，入库后可合并打包。")
         return selected
     with title:
         name = render_name(default if default not in groups else "", workspace).strip()

@@ -815,9 +815,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if not repair_inputs and document_parser["mode"] == "vision":
         if set(targets).intersection({"sft", "multiturn"}) or (preference_review_version and "dpo" in targets):
             recipe["visual_sft_version"] = 1
+            recipe["visual_followup_version"] = 2
             if review_repair and review_repair["mode"] == "auto":
                 from lib.prompts.visual_dialogue import AUTHOR_V1, AXIS_READBACK_V1, DELIVERY_V1, READBACK_V1, VERIFY_V1
                 recipe["visual_review"] = {"version": 1, "read": READBACK_V1, "verify": VERIFY_V1,
+                                           "curve_samples_version": 1,
                                            "read_axes": AXIS_READBACK_V1,
                                            "delivery": DELIVERY_V1, "author": AUTHOR_V1}
                 if "dpo" in targets and preference_review_version:

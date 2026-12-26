@@ -90,10 +90,18 @@ def adaptive_opening(unit, rows, recipe):
     return deepcopy(messages), audit
 
 
-def participant_history(messages):
+def participant_history(messages, *, shared_images=0):
     """The simulated reader can see utterances, never an answerer's private fields."""
-    return [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}
-            for m in messages if m["role"] in {"user", "assistant"}]
+    history = [{"role": "assistant" if m["role"] == "user" else "user", "content": m["content"]}
+               for m in messages if m["role"] in {"user", "assistant"}]
+    if shared_images and history and history[0]["role"] == "assistant":
+        # Flipping the speakers would otherwise put a literal image token on
+        # the simulator's line and the pixels on the *answerer's* latest reply.
+        marker = "<image>\n" * shared_images
+        history[0]["content"] = history[0]["content"].removeprefix(marker)
+        history.insert(0, {"role": "user", "content": marker +
+            "这是双方正在看的图。你是带着自己的需求来问的人。接下来是你已经发过的话和对方的回答。"})
+    return history
 
 
 def simulator_messages(template, scene, source, messages, *, protocol_version=1):
