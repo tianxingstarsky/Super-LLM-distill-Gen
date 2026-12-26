@@ -674,7 +674,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"conversation_reasoning": conversation_reasoning} if conversation_reasoning else {}),
               **({"source_cleaning": True, "source_context_pack_version": 1,
                   "source_line_protocol_version": 1, "source_context_capacity_version": 2,
-                  "source_context_scope_version": 1,
+                  "source_context_scope_version": 1, "document_index_version": 1,
                   **({"answer_retrieval_version": 1} if not repair_inputs and "sft" in targets
                      and qa_director.get("enabled") else {})} if source_cleaning else {}),
               "source_memory_protocol_version": 2,

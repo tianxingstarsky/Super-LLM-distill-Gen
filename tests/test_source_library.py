@@ -33,6 +33,28 @@ def parse(run):
     return list(run.iter_source_units(run.recipe["sources"][0]))
 
 
+def test_workflows_reuse_lossless_document_boundaries_across_targets(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from lib.infrastructure import workflow_source_library
+
+    source = tmp_path / "book.md"
+    source.write_text("# 第一章\n" + "段落。\n\n" * 290 + "# 第二章\n正文。", encoding="utf-8")
+    output = tmp_path / "output"
+    split = Mock(wraps=workflow_source_library.chunk_text)
+    monkeypatch.setattr(workflow_source_library, "chunk_text", split)
+
+    def run(target, size):
+        identity = engine.create_run(output, sources=[source], targets=[target], chunk_chars=size)
+        return parse(engine.Workflow(output, identity, tmp_path))
+
+    first = run("cpt", 400)
+    assert len(first) > 1
+    assert run("sft", 400) == first
+    assert split.call_count == 1
+    assert len(run("sft", 1000)) < len(first)
+    assert split.call_count == 2
+
+
 def test_native_reading_is_persistent_and_not_truncated_by_first_run(tmp_path, monkeypatch):
     source = tmp_path / "long.md"
     source.write_text("\n\n".join(f"Section {i}. " + PAGE_ONE * 8 for i in range(50)), encoding="utf-8")

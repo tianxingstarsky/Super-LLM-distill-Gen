@@ -305,13 +305,15 @@ class SourceLibrary:
             finally:
                 pending.unlink(missing_ok=True)
 
-    def cached_value(self, source, signature, key, action, *, valid, refresh_invalid=False):
+    def cached_value(self, source, signature, key, action, *, valid, refresh_invalid=False, check_cancel=None):
         """Save successful individual model readings, including across restarts."""
         parse_key = self.parse_id(source, signature)
         value_key = _digest([parse_key, key])
         path = self.path / "readings" / source["id"] / parse_key / (value_key + ".json")
         _unlinked(path)
-        with self._lock(value_key):
+        with self._locked(value_key, check_cancel):
+            if check_cancel:
+                check_cancel()
             if path.exists():
                 try:
                     saved = json.loads(path.read_text(encoding="utf-8"))

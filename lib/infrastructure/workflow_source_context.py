@@ -331,9 +331,15 @@ def prepare_source_context_packs(workflow, rows):
             CREATE TABLE units(seq INTEGER PRIMARY KEY, unit_id TEXT UNIQUE, source TEXT,
                 material TEXT, size INTEGER);
             CREATE INDEX source_order ON units(source,seq);
-            CREATE VIRTUAL TABLE search USING fts5(terms);
             CREATE TABLE assignments(unit_id TEXT PRIMARY KEY, reference TEXT);
         """)
+        indexes = None
+        if workflow.recipe.get("document_index_version") == 1:
+            from lib.contexts.workflows.infrastructure.document_index import DocumentIndexes
+            indexes = DocumentIndexes(workflow, database, _terms)
+            source_hash.update(b"document-index-v1")
+        else:
+            database.execute("CREATE VIRTUAL TABLE search USING fts5(terms)")
         for sequence, unit in enumerate(rows):
             workflow.check_cancel()
             if unit.get("kind") != "document":
@@ -356,6 +362,8 @@ def prepare_source_context_packs(workflow, rows):
                 has_images = True
                 source = "image/" + _digest([source, material["source_location"].get("record"), unit["images"]])
                 source_hash.update(source.encode("ascii"))
+            elif indexes is not None:
+                indexes.add(source, sequence, material)
             else:
                 database.execute("INSERT INTO search(rowid,terms) VALUES(?,?)",
                                  (sequence, " ".join(_terms(material["text"], limit=4096))))
@@ -379,6 +387,7 @@ def prepare_source_context_packs(workflow, rows):
                 pending.unlink(missing_ok=True)
                 return ContextPackRows(rows, index_path)
 
+        reuse = indexes.prepare() if indexes is not None else None
         pack_count = 0
         material_bytes = capacity - 512  # pack envelope and separators
 
@@ -404,9 +413,12 @@ def prepare_source_context_packs(workflow, rows):
                 if used + row[4] <= material_bytes:
                     selected[row[0]] = row
                     used += row[4]
-            if not source.startswith("image/") and used < min(4096, material_bytes * 0.6):
+            if (not source.startswith("image/") and used < min(4096, material_bytes * 0.6)
+                    and (indexes is None or len(indexes.sources) > 1)):
                 query = " OR ".join(_terms("\n".join(json.loads(row[3])["text"] for row in base), limit=16))
                 if query:
+                    if indexes is not None:
+                        indexes.prepare_cross_source_search()
                     related = database.execute("SELECT units.* FROM search JOIN units ON units.seq=search.rowid "
                         "WHERE search MATCH ? AND units.source!=? ORDER BY bm25(search),units.seq LIMIT 24",
                         (query, source))
@@ -460,6 +472,7 @@ def prepare_source_context_packs(workflow, rows):
         database.commit()
         manifest = {"version": VERSION, "source_sha256": signature, "capacity_bytes": capacity,
                     "pack_count": pack_count, "document_units": total_count,
+                    **({"index_reuse": reuse} if reuse else {}),
                     **({"source_context_scope_version": 1,
                         "material_scope": "all_accepted_sources" if shared_corpus else "document_windows"}
                        if corpus_scope else {})}
@@ -467,4 +480,7 @@ def prepare_source_context_packs(workflow, rows):
     temporary_manifest = directory / "manifest.pending.json"
     temporary_manifest.write_text(canonical(manifest), encoding="utf-8")
     temporary_manifest.replace(manifest_path)
+    if reuse and hasattr(workflow, "state"):
+        workflow.state.setdefault("source_context", {})["index_reuse"] = reuse
+        workflow.save()
     return ContextPackRows(rows, index_path)

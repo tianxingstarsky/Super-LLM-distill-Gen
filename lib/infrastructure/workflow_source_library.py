@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from itertools import pairwise
 from pathlib import Path
 
 from lib.doc2corpus import chunk_text, SUPPORTED_EXTS
@@ -19,6 +20,35 @@ def _digest(value):
 def _hash_file(path):
     with Path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _document_chunks(library, source, text, chunk_chars, processing_version, check_cancel):
+    """Cache only boundaries. Legacy paragraphs and TeX can discard separators."""
+    if processing_version != 2 or len(text) <= chunk_chars or source["suffix"] in {".json", ".jsonl"}:
+        # Do not allocate a separate cache entry and lock for every input record.
+        return chunk_text(text, chunk_chars, source_processing_version=processing_version)
+
+    def boundaries():
+        offsets = [0]
+        for chunk in chunk_text(text, chunk_chars, source_processing_version=processing_version):
+            if not text.startswith(chunk, offsets[-1]):
+                raise ValueError("source_library_integrity_error")
+            offsets.append(offsets[-1] + len(chunk))
+        if offsets[-1] != len(text):
+            raise ValueError("source_library_integrity_error")
+        return offsets
+
+    def valid(offsets):
+        return (isinstance(offsets, list) and len(offsets) >= 2 and offsets[0] == 0
+                and offsets[-1] == len(text) and all(type(value) is int for value in offsets)
+                and all(start < end for start, end in pairwise(offsets)))
+
+    policy = {"mode": "document_chunk_offsets", "version": 1, "format": source["suffix"],
+              "source_processing_version": processing_version, "chunk_chars": chunk_chars}
+    offsets, _ = library.cached_value(
+        source, policy, hashlib.sha256(text.encode("utf-8")).hexdigest(), boundaries,
+        valid=valid, refresh_invalid=True, check_cancel=check_cancel)
+    return (text[start:end] for start, end in pairwise(offsets))
 
 
 class WorkflowSourceLibrary:
@@ -155,8 +185,8 @@ class WorkflowSourceLibrary:
                 from lib.infrastructure.latex_document import chunk_latex
                 chunks = chunk_latex(text, self.recipe["chunk_chars"])
             else:
-                chunks = chunk_text(text, self.recipe["chunk_chars"],
-                                    source_processing_version=self.recipe.get("source_processing_version", 1))
+                chunks = _document_chunks(library, saved_source, text, self.recipe["chunk_chars"],
+                                          self.recipe.get("source_processing_version", 1), self.check_cancel)
             if visual_sft and (part.get("document_reading") or {}).get("mode") == "vision":
                 from lib.contexts.workflows.infrastructure.visual_sources import pin_visual_source
                 image = pin_visual_source(self.path, library.path, path, source["sha256"], part)

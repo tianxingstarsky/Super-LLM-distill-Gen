@@ -17,6 +17,27 @@ _LOG = logging.getLogger(__name__)
 _MAX_HITS = 3
 
 
+@lru_cache(maxsize=1)
+def _script_converters():
+    try:
+        from opencc import OpenCC
+        return OpenCC("s2t"), OpenCC("t2s")
+    except (ImportError, OSError):
+        return ()
+
+
+def _lexical_query(question):
+    """Expand the query only. Conversion of the source could invalidate quotation offsets."""
+    if not re.search(r"[\u3400-\u9fff]", question):
+        return question
+    variants = [question, *(cc.convert(question) for cc in _script_converters())]
+    return "\n".join(dict.fromkeys(variants))
+
+
+def _quotations(query):
+    return set(re.findall(r'[“「"]([^”」"\n]{2,120})[”」"]', query))
+
+
 def _search_text(text):
     # The FTS tokenizer retains decimal dots. Mask only trailing punctuation
     # with equal-length spaces so every offset still addresses the raw text.
@@ -33,12 +54,11 @@ def _snapshot(path, identity, stamp):
 
 def _indexed_materials(path, index, source_id, record, question):
     """Use the ingest index for ranking only. Read quotations from verified packs."""
-    expression = " OR ".join(_terms(question, limit=64))
-    if not expression:
-        return
+    query = _lexical_query(question)
+    expression = " OR ".join(_terms(query, limit=64))
     # Drive the join from the matching FTS rowids, even for large documents.
     sql = """
-        SELECT units.unit_id, assignments.reference FROM search
+        SELECT units.unit_id, assignments.reference, NULL FROM search
         CROSS JOIN units ON units.seq=search.rowid
         JOIN assignments ON assignments.unit_id=units.unit_id
         WHERE search MATCH ? AND units.source=?
@@ -46,9 +66,23 @@ def _indexed_materials(path, index, source_id, record, question):
         ORDER BY bm25(search), units.seq LIMIT 8
     """
     with closing(sqlite3.connect(index.absolute().as_uri() + "?mode=ro", uri=True)) as db:
-        rows = db.execute(sql, (expression, source_id, record, record)).fetchall()
+        rows = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='retrieval_sources'").fetchone():
+            from .document_index import lookup
+            rows = lookup(db, path, source_id, record, question, expression, query, _quotations(query))
+            if rows is None and expression:
+                # A moved archive or cleared library still has its own frozen units.
+                # Recover lexical ranking locally without publishing an untrusted cache.
+                db.execute("CREATE VIRTUAL TABLE temp.search USING fts5(terms)")
+                chunks = db.execute("SELECT seq,material FROM units WHERE source=?", (source_id,))
+                db.executemany("INSERT INTO search(rowid,terms) VALUES(?,?)",
+                    ((seq, " ".join(_terms(json.loads(raw)["text"], limit=4096))) for seq, raw in chunks))
+        if rows is None:
+            if not expression:
+                return
+            rows = db.execute(sql, (expression, source_id, record, record)).fetchall()
     packs = {}
-    for unit_id, reference in rows:
+    for unit_id, reference, span in rows:
         if reference not in packs:
             pack = load_context_pack(path, json.loads(reference))
             packs[reference] = {m["unit_id"]: m for m in pack["materials"]}
@@ -56,7 +90,49 @@ def _indexed_materials(path, index, source_id, record, question):
         if not material or material["source_id"] != source_id or (
                 record is not None and material["source_location"].get("record") != record):
             raise ValueError("source_context_pack_changed")
-        yield material
+        yield {**material, "semantic_span": span} if span else material
+
+
+def _ranked_matches(materials, passages, question):
+    query = _lexical_query(question)
+    lexical = search_generation_sources(passages, query, 8)
+    # A short window containing a single common bigram can win BM25 over the
+    # passage quoting the whole expression multiple times. Use literal evidence
+    # first, still taking every offset from the current authenticated material.
+    quotes = _quotations(query)
+    if quotes:
+        literal = []
+        for i, material in enumerate(materials):
+            text = material["text"]
+            starts = [pos for quote in quotes if (pos := text.find(quote)) >= 0]
+            if starts:
+                left = max(0, min(min(starts) - 480, len(text) - 1400))
+                literal.append({"source_id": str(i), "start": left, "length": min(len(text), 1400)})
+        if literal:
+            yield from literal
+            return
+    if not any("semantic_span" in m for m in materials):
+        yield from lexical
+        return
+    # Keep the fused document ordering. An exact match and a semantic match
+    # can point at different parts of the same long chunk.
+    grouped = [[] for _ in materials]
+    for match in lexical:
+        grouped[int(match["source_id"])].append(match)
+    for i, material in enumerate(materials):
+        matches = grouped[i]
+        if "semantic_span" in material:
+            start, end = material["semantic_span"]
+            if not 0 <= start < end <= len(material["text"]):
+                raise ValueError("source_context_pack_changed")
+            if not any(m["start"] <= start and m["start"] + m["length"] >= end for m in matches):
+                left = max(0, start - 240)
+                right = min(len(material["text"]), end + 240, left + 1400)
+                matches.append({"source_id": str(i), "start": left, "length": right - left})
+        if matches:
+            yield matches.pop(0)
+    for matches in grouped:
+        yield from matches
 
 
 def _passages(runtime, unit, question):
@@ -110,7 +186,7 @@ def retrieve_answer_evidence(runtime, unit: dict, question: str) -> list[dict]:
     if not passages:
         return []
     hits, seen = [], set()
-    for match in search_generation_sources(passages, question, 8):
+    for match in _ranked_matches(materials, passages, question):
         material = materials[int(match["source_id"])]
         start = match["start"]
         end = start + match["length"]

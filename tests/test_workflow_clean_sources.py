@@ -309,6 +309,51 @@ def test_cpt_and_sft_reuse_one_cleaning_result(tmp_path):
     assert sum("original_source_text" in call for call in reviewer.calls) == 1
 
 
+def test_cpt_library_reuses_only_matching_documents_after_target_and_position_change(tmp_path):
+    from lib.contexts.workflows.infrastructure.execution_runtime import CheckpointedBatchRuntime
+
+    output, first, path = make_run(tmp_path, targets=("cpt",))
+    state = engine.Workflow(output, first, tmp_path, generator=DirectedGenerator(), jev=DirectedReviewer()).execute()
+    assert state["status"] == "completed"
+    original, = engine.read_json(path / "input_records.json")
+    other = tmp_path / "other.txt"
+    other.write_text(ORIGINAL + "\n页码 13", encoding="utf-8")
+    second = engine.create_run(output, sources=[other, tmp_path / "manual.txt"], targets=["sft"],
+        cpt_processing={"mode": "model", "review_mode": "text"}, qa_director=directed_config())
+    author, reviewer = DirectedGenerator(), DirectedReviewer()
+    workflow = engine.Workflow(output, second, tmp_path, generator=author, jev=reviewer)
+    batch = CheckpointedBatchRuntime(workflow)
+    _, reused = batch.prepare_inputs(batch.plan()).generation_candidates
+    _, current = engine.read_json(workflow.path / "input_records.json")
+    assert workflow.state["input_summary"]["source_cleaning"]["library_hits"] == 1
+    assert [row["source_location"]["file"] for row in author.clean_calls] == ["other.txt"]
+    assert [row["source_location"]["file"] for row in reviewer.calls] == ["other.txt"]
+    assert reused["text"] == CLEAN and reused["id"] == current["id"] != original["id"]
+    assert reused["judge"]["preservation"]["coverage_sufficient"]
+
+
+def test_cpt_library_excludes_failed_checks_and_respects_review_changes(tmp_path):
+    from lib.contexts.workflows.infrastructure.execution_runtime import CheckpointedBatchRuntime
+    from tests.test_cpt_model_processing import Cleaner, Reviewer as SourceReviewer
+
+    def prepare(reviewer, **options):
+        output, run_id, _ = make_run(tmp_path, **options)
+        author = Cleaner()
+        workflow = engine.Workflow(output, run_id, tmp_path, generator=author, jev=reviewer)
+        batch = CheckpointedBatchRuntime(workflow)
+        batch.prepare_inputs(batch.plan())
+        assert len(author.calls) == len(reviewer.calls) == 1
+        return workflow.state["input_summary"]["source_cleaning"]
+
+    assert prepare(SourceReviewer(fail_dimension="coverage_sufficient"))["quarantined"] == 1
+    assert prepare(SourceReviewer())["accepted"] == 1
+    assert prepare(SourceReviewer(), node_prompts={
+        "cpt": {"workflow.cpt_review": "Check the pressure units explicitly."}})["library_hits"] == 0
+    replacement = SourceReviewer()
+    replacement.model = "another-reviewer"
+    assert prepare(replacement)["library_hits"] == 0
+
+
 def test_uncertain_document_never_reaches_sft_or_sample_expansion(tmp_path):
     output, run_id, path = make_run(tmp_path, sample_count=20)
     generator, reviewer = Generator(uncertain=True), Reviewer()
