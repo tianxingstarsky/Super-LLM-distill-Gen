@@ -69,7 +69,7 @@ def pin_visual_source(run: Path, library: Path, source: Path, source_sha256: str
 def _repair_images(inputs):
     for item in inputs:
         images = item["record"].get("images")
-        if item["target"] not in {"sft", "multiturn"} or images is None:
+        if item["target"] not in {"sft", "multiturn", "dpo"} or images is None:
             continue
         if (not isinstance(images, list) or not 1 <= len(images) <= MAX_VISUAL_IMAGES
                 or not all(map(valid_visual_reference, images))):

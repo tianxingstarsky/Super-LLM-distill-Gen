@@ -16,14 +16,50 @@ ExecutionRoute = Literal["batch", "production", "repair"]
 FORMAT_FAILURES = frozenset({"guided_review_review_invalid", "guided_review_delivery_invalid"})
 
 
+def revision_recheck_reason(state, recipe):
+    """One comparison per sealed tie, plus recovery of a missing transport reply."""
+    previous = state.get("review_recovery") or {}
+    if (state.get("status") not in {"completed", "needs_attention"}
+            or recipe.get("repair_inputs") and (not previous.get("revision_pairs") or previous.get("receipt_version"))
+            or (recipe.get("revision_preference") or {}).get("version") != 2
+            or not (recipe.get("preference_design") or {}).get("reviewed_only")
+            or recipe.get("preference_review_version") != 1
+            or recipe.get("review_advisory_policy_version") != 1
+            or (recipe.get("review_repair") or {}).get("max_rounds") != 0):
+        return None
+    reasons = state.get("quality", {}).get("targets", {}).get("dpo", {}).get("reasons", {})
+    if reasons.get("preference_review_invalid"):
+        return "preference_review_invalid"
+    if not recipe.get("repair_inputs") and reasons.get("preference_tie"):
+        return "preference_tie"
+    return None
+
+
 def recoverable_reviews(state, recipe):
     """Sealed, directed SFT batches can reuse their original author checkpoints."""
-    if (state.get("status") != "needs_attention" or state.get("review_recovery")
-            or recipe.get("production") or recipe.get("repair_inputs") or not recipe.get("production_lead")
-            or not (recipe.get("qa_director") or {}).get("enabled")
-            or not set(recipe.get("targets", ())) <= {"sft", "multiturn"}):
-        return 0
+    previous = state.get("review_recovery") or {}
     targets = state.get("quality", {}).get("targets", {})
+    # An earlier rescue can reach a new review after a real revision. A
+    # repeated failure at the same draft must never start a retry chain.
+    assessed = sum(r.get("guided_review", {}).get("assessed_drafts", 0) for r in targets.values())
+    if (state.get("status") != "needs_attention"
+            or previous and not (previous.get("round_sha256") and
+                                 (not previous.get("receipt_version") or assessed > previous.get("assessed_drafts", 0)))
+            or recipe.get("repair_inputs") or not recipe.get("production_lead")
+            or not (recipe.get("qa_director") or {}).get("enabled")
+            or not set(recipe.get("targets", ())) <= {"sft", "multiturn", "dpo"}):
+        return 0
+    if config := recipe.get("production"):
+        # Replaying a later round would need the exact committed history and
+        # deduplication index. Never duplicate a delivered batch or expand its quota.
+        ledger = state.get("production") or {}
+        if (ledger.get("round") != 1 or ledger.get("attempted") != 1
+                or ledger.get("counts") != dict.fromkeys(recipe["targets"], 0)
+                or any(row.get("eligible") for row in targets.values())
+                or not (config.get("max_attempts") == 1 or (
+                    config.get("quantity_policy") == "quality_first"
+                    and max(config.get("goals", {}).values(), default=0) == 1))):
+            return 0
     return sum(count for target in targets.values() for reason, count in target.get("reasons", {}).items()
                if reason in FORMAT_FAILURES)
 

@@ -112,6 +112,19 @@ class ReviewCandidate:
                 raise ValueError("checkpoint_review_parent_not_authenticated")
             row["checkpoint_context"] = deepcopy(item["checkpoint_context"])
             row.update(deepcopy(item["checkpoint_context"]["author_control"]))
+            if self.recipe.get("revision_recheck_version") == 1:
+                from ..domain.reviewed_failure import validate_reviewed_failure_pair
+                # Restore candidacy for comparison only. The original tie stays
+                # sealed, and review_preference_once still requires a new verdict.
+                if (target != "dpo" or row.get("reason") not in {"preference_tie", "preference_review_invalid"}
+                        or row.get("status") != "quarantined" or row["checkpoint_context"]["version"] != 2
+                        or self.recipe.get("preference_review_version") != 1
+                        or self.recipe.get("review_advisory_policy_version") != 1
+                        or row.get("preference_negative_source", {}).get("version") != 3
+                        or not validate_reviewed_failure_pair(row, recipe=self.recipe)):
+                    raise ValueError("invalid_revision_recheck")
+                row.pop("reason")
+                row["status"] = "eligible"
         if self.recipe.get("review_advisory_policy_version") == 1 and config["mode"] == "auto":
             if target in PREFERENCE_TARGETS and self.recipe.get("preference_review_version") == 1:
                 from .review_preference_view import review_preference_once

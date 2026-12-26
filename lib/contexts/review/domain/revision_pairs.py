@@ -25,10 +25,36 @@ def checked_passages(source, side, *, failed_only=False):
     return [value.strip() for key, value in answer.items() if key in refs and value.strip()]
 
 
+def _distinct_passages(text, other, *, budget=1200):
+    """Bound only the duplicate excerpts; the reviewer still receives both full candidates."""
+    shared = {p.strip() for p in review_fragments(other, version=2)}
+    excerpts = []
+    for part in review_fragments(text, version=2):
+        quote = part.strip()
+        if quote and quote not in shared and len(quote) <= budget:
+            excerpts.append(quote)
+            shared.add(quote)
+            budget -= len(quote)
+    return excerpts
+
+
 def comparison_focus(row, labels):
+    """Show both sides of a revised turn without exposing the earlier review or edit direction."""
     source = row["preference_negative_source"]
-    passages = {labels[side]: checked_passages(source, side) for side in labels}
-    return dict(sorted(passages.items())) if all(passages.values()) else {}
+    if source.get("version") != 3:
+        return {}
+    messages = {labels[side]: row[side][0] for side in labels}
+    checked = {labels[side]: checked_passages(source, side) for side in labels}
+    # A reasoning defect can stop review before the visible answer is checked.
+    # In that case use the same comparison for both answers, never one side's checks.
+    focus = {}
+    for label, other in (("A", "B"), ("B", "A")):
+        own, peer = messages[label], messages[other]
+        focus[label] = {
+            "reasoning": _distinct_passages(own.get("reasoning_content") or "", peer.get("reasoning_content") or ""),
+            "answer": checked[label] if all(checked.values()) else _distinct_passages(own["content"], peer["content"]),
+        }
+    return focus if any(any(parts.values()) for parts in focus.values()) else {}
 
 
 def common_claims(row):

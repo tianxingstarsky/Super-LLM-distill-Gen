@@ -71,6 +71,27 @@ def test_review_decoder_does_not_select_or_complete_a_decision(bad):
         decode_review_json(bad)
 
 
+def test_recovery_stream_keeps_images_and_requires_one_complete_decision():
+    from lib.contexts.models.contracts import ModelJSONError
+    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+
+    messages = [{"role": "system", "content": "Review."},
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:..."}}]}]
+    schema = {"type": "object", "properties": {"keep": {"type": "boolean"}},
+              "required": ["keep"], "additionalProperties": False}
+    fenced = '```json\n{"keep":false}\n```'
+    client = Mock()
+    client.chat.side_effect = [fenced, fenced + "\n" + fenced, '{"keep":1}', '{"keep":true,"keep":false}']
+    assert stream_review_recovery(client, messages, schema) == {"keep": False}
+    call = client.chat.call_args
+    assert not call.kwargs["json_mode"] and not call.kwargs["allow_reasoning_fallback"]
+    assert call.args[0][1] == messages[1] and messages[0]["content"] == "Review."
+    for _ in range(3):
+        with pytest.raises(ModelJSONError):
+            stream_review_recovery(client, messages, schema)
+    assert client.chat.call_count == 4
+
+
 @pytest.mark.parametrize("response", ["", '{"checks":[', '{}'])
 def test_review_allows_one_format_resubmission_in_same_schema(setup_guided, response):
     row, chat = _review(setup_guided, response, json.dumps(grade(True)), _DELIVERY)

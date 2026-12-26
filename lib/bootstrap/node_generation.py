@@ -26,10 +26,11 @@ def native_sft_optimizer(runtime, *, stage="sft"):
     """Bind each replacement to the original answer node while review owns the stage."""
     from lib.contexts.workflows.api import OptimizeNativeSft
     from lib.contexts.workflows.infrastructure.dialogue_adapter import CheckpointedDialogueAdapter
+    recovery = runtime.state.get("review_recovery") or {}
     return OptimizeNativeSft(CheckpointedDialogueAdapter(runtime, model_stage=stage),
         # A delivery-only recovery may have an already corrected author draft.
         # Its checkpoint identity includes the original run, decision and experience.
-        runtime.recipe, (runtime.state.get("review_recovery") or {}).get("parent", runtime.state["id"]))
+        runtime.recipe, recovery.get("author_run") or recovery.get("parent", runtime.state["id"]))
 
 
 def cot_generator(runtime) -> GenerateCot:

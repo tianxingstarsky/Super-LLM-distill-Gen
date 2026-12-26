@@ -7,6 +7,7 @@ from .domain.targets import TRAINING_FIELDS, preference_score_issue
 from .domain.preference_gain import repair_check_fields
 from .domain.director_audit import director_delivery_audit
 from .domain.execution import recoverable_reviews as recoverable_reviews
+from .domain.execution import revision_recheck_reason as revision_recheck_reason
 from .domain.visual_sources import MAX_VISUAL_IMAGES, valid_visual_reference
 from .domain.training_identity import actual_qa_input_identity, actual_qa_input_messages
 from .domain.preference_design import validate_preference_design, preference_design_requested, new_preference_design

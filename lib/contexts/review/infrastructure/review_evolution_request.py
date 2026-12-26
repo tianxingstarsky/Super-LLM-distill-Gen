@@ -213,6 +213,35 @@ def _review_question(runtime, payload):
         return (runtime.recipe.get("production_lead") or {}).get("review_question")
 
 
+def stream_review_recovery(client, messages, schema, **options):
+    """A buffering server can discard the entire review on a schema failure.
+
+    On recovery, retain visible tokens, submit the identical schema once and
+    validate it here. Only the completed visible object can be a decision.
+    """
+    system = messages[0]
+    if system["role"] != "system" or not isinstance(system["content"], str):
+        raise ValueError("missing_review_system")
+    note = "\n按以下字段定义提交一个完整 JSON 对象，直接给出各字段的值。\n" + canonical(schema)
+    if "preferred" in schema.get("properties", {}):
+        note += ("\n输入是匿名候选，交付物是裁决。先核对各方推导的数量、比较与范围，再核对回答。"
+                 "直接返回 A、B 两份评分及裁决，contrast 为空值。不回传候选原文或输入字段。")
+    outgoing = [{**system, "content": system["content"] + note}, *messages[1:]]
+    text = client.chat(outgoing, retries=1, temperature=0.2, json_mode=False,
+                       allow_reasoning_fallback=False, **options)
+    try:
+        raw = decode_review_json(text)
+    except json.JSONDecodeError as error:
+        invalid = ModelJSONError(1)
+        invalid.visible_output = text
+        raise invalid from error
+    if review_field_conflicts(schema, raw):
+        invalid = ModelJSONError(1)
+        invalid.submission = raw
+        raise invalid
+    return raw
+
+
 def request_json_review(runtime, key, role, payload, parse, *, instruction=None, response_schema=None,
                         review_schema=None):
     question = _review_question(runtime, payload)
@@ -224,7 +253,7 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
     def submit(call_key, exchange):
         note = instruction
         if guided and call_key != key and not exchange:
-            note = (instruction or "") + "\n" + reminder
+            note = (instruction or "") + "\n上次没有收到可读回执。请依据本次输入独立核实，提交完整的 JSON 对象。"
         try:
             raw = runtime.ask(call_key, role, "workflow.review_score", payload, model_stage="review",
                 prompt_stage="review", instruction=note, allow_reasoning_fallback=False,

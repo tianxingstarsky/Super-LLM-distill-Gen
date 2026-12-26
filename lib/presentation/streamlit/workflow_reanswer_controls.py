@@ -4,7 +4,7 @@ from __future__ import annotations
 import streamlit as st
 from filelock import Timeout
 
-from lib.contexts.workflows.contracts import recoverable_reviews, supports_planned_sft_reanswer
+from lib.contexts.workflows.contracts import recoverable_reviews, supports_planned_sft_reanswer, revision_recheck_reason
 from lib.presentation.streamlit.review_navigation import request_app_navigation
 from lib.presentation.streamlit.workflow_experience_controls import experience_configuration
 
@@ -28,12 +28,24 @@ def _queue_recovery(application, run_id):
 
 def render_review_recovery(application, run_id, state, recipe):
     count = recoverable_reviews(state, recipe)
-    if not count:
+    reason = revision_recheck_reason(state, recipe)
+    pairs = state["quality"]["targets"]["dpo"]["reasons"][reason] if reason else 0
+    if not count and not 1 <= pairs <= 200:
         return False
     en = st.session_state.get("ui_language", "zh") == "en"
-    st.warning(f"{count} review submissions could not be read. Reuse existing drafts and review receipts in a separate run."
-               if en else f"{count} 条评审回执格式异常。续跑会保留原任务，复用首轮问答和已有评审，只补缺失的评审与后续轮次。")
-    st.button("Open review recovery" if en else "打开评审续跑任务", key=f"recover-reviews:{run_id}",
+    if count:
+        st.warning(f"{count} review submissions could not be read. Reuse existing drafts and review receipts in a separate run."
+                   if en else f"{count} 条评审回执格式异常。续跑会保留原任务，复用首轮问答和已有评审，只补缺失的评审与后续轮次。")
+        label = "Open review recovery" if en else "打开评审续跑任务"
+    elif reason == "preference_review_invalid":
+        st.warning(f"{pairs} revision comparisons returned no usable verdict. Reuse the original pairs."
+                   if en else f"{pairs} 对返修样本未收到有效裁决。复用原问答与图像，只补交偏好评审。")
+        label = "Recover DPO comparison" if en else "恢复 DPO 评审"
+    else:
+        st.info(f"{pairs} tied revision pairs. Compare the original reasoning and answers again in a separate run. The original verdict and SFT stay intact."
+                if en else f"{pairs} 对返修样本判为平局。可单独对照原推导和答案重新盲审，保留原判，不重复生成或收录 SFT。")
+        label = "Open DPO tie recheck" if en else "仅复核 DPO 平局"
+    st.button(label, key=f"recover-reviews:{run_id}",
               on_click=_queue_recovery, args=(application, run_id))
     if st.session_state.get(f"review-recovery-error:{run_id}"):
         st.error("The original checkpoints could not be verified. No drafts were regenerated."

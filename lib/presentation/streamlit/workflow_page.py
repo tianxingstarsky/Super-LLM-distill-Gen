@@ -1014,6 +1014,8 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
         inputs = state.get("input_summary", {})
         if inputs.get("units") and not inputs.get("ready") and inputs.get("quarantined"):
             st.warning("没有可用的资料正文，生成未执行。请查看输入隔离记录，再复制配置调整来源或解析方式。")
+        elif not active and render_review_recovery(application, run_id, state, recipe):
+            pass  # The actionable recovery notice takes precedence over a generic quota warning.
         elif (state.get("production") or {}).get("version", 1) >= 2:
             st.warning("本次生产有未完成的处理，请查看停止原因与质量报告；已合格结果仍可导出。")
         elif state.get("production"):
@@ -1021,7 +1023,7 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
         elif any(row.get("package_review", {}).get("rejected", 0)
                for row in state.get("quality", {}).get("targets", {}).values()):
             st.warning("本次 AI 打包评审隔离了部分样本；通过检查的样本仍可导出，评审证据保留在 ZIP 中。")
-        elif active or not render_review_recovery(application, run_id, state, recipe):
+        else:
             st.warning("运行已结束；有目标没有合格样本，或输入超过本次处理上限。查看下方质量报告。")
     render_delivery_progress(state)
     _render_run_activity(state, recipe, run_id, active=active)

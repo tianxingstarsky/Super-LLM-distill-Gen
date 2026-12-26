@@ -33,6 +33,10 @@ def decode_review_json(text: str) -> dict:
             raise json.JSONDecodeError("Non-finite review number", text, 0)
         return value
 
+    # Accept one envelope, never select a decision out of prose or multiple blocks.
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", text.strip(), re.I | re.S)
+    if fenced:
+        text = fenced[1]
     decoder = json.JSONDecoder(object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
     for attempt in range(_MAX_QUOTE_PAIRS + 1):
         try:

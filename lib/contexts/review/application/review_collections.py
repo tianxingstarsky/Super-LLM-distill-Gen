@@ -95,7 +95,8 @@ class ReviewGeneratedCollections:
                 return [checked]
             pair_version = (self.recipe.get("preference_review_version")
                             if item["target"] in PREFERENCE_TARGETS else None)
-            if pair_version == 1 and port.finalizing and record.get("status") != "eligible":
+            if (pair_version == 1 and (port.finalizing or self.recipe.get("revision_recheck_version") == 1)
+                    and record.get("status") != "eligible"):
                 # Frozen negative outcomes retain the original raw reply and
                 # failure, including generation failures without any payload.
                 return [{**record, "_review_target": item["target"]}]

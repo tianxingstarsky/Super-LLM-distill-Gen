@@ -131,6 +131,29 @@ def test_auto_director_links_image_sft_to_real_dpo(tmp_path):
     assert run.recipe["visual_review"]["delivery"]
 
 
+def test_blind_revision_shows_both_derivations_when_first_review_stopped_before_delivery():
+    from lib.contexts.review.domain.revision_pairs import comparison_focus
+
+    prompt = {"role": "user", "content": "哪些配置用时小于 0.30 秒？"}
+    first = {"role": "assistant", "content": "两个达标。MQA 和 GQA。",
+             "reasoning_content": "There are four rows. Most of them exceed that threshold."}
+    second = {"role": "assistant", "content": "两个达标。MQA 0.24 秒，GQA 0.28 秒。",
+              "reasoning_content": "There are four rows. Two of them exceed that threshold."}
+    attempts = [
+        {"payload": {"messages": [prompt, first]}, "observation": {"reason": "首评意见不对外展示"}},
+        {"payload": {"messages": [prompt, second]}, "delivery": {"raw_response": {
+            "checks": [{"turn": 1, "quote": "A1.1", "ok": True}]}}},
+    ]
+    row = {"chosen": [second], "rejected": [first], "preference_negative_source": {
+        "version": 3, "turn": 1, "attempt": 0, "revision": {"guided_review": {"attempts": attempts}}}}
+    focus = comparison_focus(row, {"chosen": "B", "rejected": "A"})
+    assert focus == {
+        "A": {"reasoning": ["Most of them exceed that threshold."], "answer": ["MQA 和 GQA。"]},
+        "B": {"reasoning": ["Two of them exceed that threshold."], "answer": ["MQA 0.24 秒，GQA 0.28 秒。"]},
+    }
+    assert comparison_focus(row, {"chosen": "A", "rejected": "B"}) == {"A": focus["B"], "B": focus["A"]}
+
+
 def test_repair_evidence_keeps_exact_lines_and_surfaces_shared_claims():
     from lib.contexts.review.domain.revision_pairs import bind_repair_quotes, common_claims
 

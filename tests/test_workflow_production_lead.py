@@ -391,8 +391,15 @@ class Workshop(DirectorResponder):
             self.reviews.append(body)
             labels = {label: ("8 * 7 = 54" not in str(body["candidate"][label])) for label in "AB"}
             assert sorted(labels.values()) == [False, True]
-            return json.dumps({**{key: quality(5 if win else 1) for key, win in labels.items()},
-                "preferred": next(k for k, win in labels.items() if win), "contrast": None, "reason": "核对乘积。"})
+            comparison = {**{key: quality(5 if win else 1) for key, win in labels.items()},
+                "preferred": next(k for k, win in labels.items() if win), "contrast": None, "reason": "核对乘积。"}
+            if body.get("repair_check_version") == 1:
+                comparison["repair_check"] = {
+                    "side": comparison["preferred"], "status": "resolved", "dimension": "correctness",
+                    "defect_quote": "8 * 7 = 54", "fix_quote": "记录检查结果。",
+                    "basis": "原稿夹杂错误乘积，修订稿删除了该断言。",
+                    "regression_check": "断电、检查、记录的先后顺序保持不变。"}
+            return json.dumps(comparison)
         if body.get("assessment") in {"guided_review", "answer_delivery"}:
             self.reviews.append(body)
             turns = body["candidate"]["turns"]
@@ -415,7 +422,8 @@ class Workshop(DirectorResponder):
         return super().chat(messages, **options)
 
 
-def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path):
+@pytest.mark.parametrize("production,interrupt_revision", [(False, False), (True, False), (True, True)])
+def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path, production, interrupt_revision):
     from lib.bootstrap.workflows import workflow_application
     from test_separated_dialogue_generation import Questioner
 
@@ -427,24 +435,36 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path):
 
     class PausedDelivery(Workshop):
         unavailable = True
+        interrupt = interrupt_revision
 
         def chat(self, messages, **options):
             body = task_payload(messages) or {}
-            if body.get("assessment") == "answer_delivery" and self.unavailable:
+            failure = "guided_review" if production else "answer_delivery"
+            if body.get("assessment") == failure and self.unavailable:
                 return ""
+            if self.interrupt and body.get("assessment") == "guided_review" and len(self.drafts) == 2:
+                from lib.model_request_reliability import ModelOutputLimitError
+                raise ModelOutputLimitError()
             return super().chat(messages, **options)
 
     writer = PausedDelivery()
-    targets = ["sft"]
+    targets = ["sft", "dpo"] if production else ["sft"]
     run, _, user, jev = make_run(tmp_path, writer=writer, questioner=FollowupUser(), targets=targets, conversation_turns=2,
         adaptive_sft=True, qa_director=config(learning_goal="knowledge_application"),
-        node_generation={t: dict(enabled=True, answer_mode="native_joint") for t in targets},
+        node_generation={"sft": dict(enabled=True, answer_mode="native_joint")},
+        production={"version": 2, "goals": {"sft": 1, "dpo": 1}, "round_size": 1} if production else None,
         review_repair={"mode": "auto", "guided_rounds": 1})
+    if production:
+        note = post_discussion(run.path, request_id="before", speaker="supervisor", text="检查电源操作顺序。")
     state = run.execute()
     assert state["status"] == "needs_attention"
     opening, = records(run.path)
-    assert opening["reason"] == "guided_review_delivery_invalid"
+    assert opening["reason"] == ("guided_review_review_invalid" if production else "guided_review_delivery_invalid")
     assert not records(run.path, "multiturn")
+    if production:
+        post_discussion(run.path, request_id="after", speaker="supervisor", text="保留核对依据。",
+                        reply_to=note["id"], unit_id=opening["id"])
+        parent_discussion = read_discussion(run.path)
     draft_count = len(writer.drafts)
     original = engine.verify_artifacts(run.path)
     app = workflow_application(tmp_path, tmp_path / "out")
@@ -452,12 +472,34 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path):
     assert app.recover_reviews(state["id"]) == child_id
     writer.unavailable = False
     child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+    assert child.state["name"] == state["name"]
+    if production:
+        assert not (child.path / "production" / "round-000001" / "receipt.json").exists()
+        assert [m["status"] for m in read_discussion(child.path)] == ["pending", "pending"]
     result = child.execute()
+    if interrupt_revision:
+        assert result["status"] == "needs_attention"
+        assert len(writer.drafts) == 2
+        post_discussion(child.path, request_id="late", speaker="supervisor", text="复核修订中的乘积。",
+                        unit_id=opening["id"])
+        writer.interrupt = False
+        child_id = app.recover_reviews(child_id)
+        child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+        result = child.execute()
     assert result["status"] == "completed", result.get("error")
     dialogue, = records(child.path, "multiturn")
     assert dialogue["status"] == "eligible"
-    assert dialogue["messages"][:-2] == opening["messages"]
-    assert len(writer.drafts) == draft_count + 1
+    if production:
+        assert read_discussion(run.path) == parent_discussion
+        assert [m["status"] for m in read_discussion(child.path) if m["speaker"] == "supervisor"] == (
+            ["answered"] * (3 if interrupt_revision else 2))
+        assert dialogue["messages"][0] == opening["messages"][0]
+        assert len(writer.drafts) == draft_count + 2  # repair and follow-up only
+        pair, = records(child.path, "dpo")
+        assert pair["status"] == "eligible" and pair["rejected"] == opening["messages"][-1:]
+    else:
+        assert dialogue["messages"][:-2] == opening["messages"]
+        assert len(writer.drafts) == draft_count + 1
     assert engine.verify_artifacts(run.path) == original
     assert app.state(state["id"])["status"] == "needs_attention"
 
@@ -1368,6 +1410,99 @@ def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):
     for target in ("sft", "cot"):
         row, = records(runtime.path, target)
         assert row["review_repair"]["grade"] == "A"
+
+
+@pytest.mark.parametrize("outcome,reason", [
+    ("tie", "preference_tie"),
+    ("unverifiable", "preference_repair_evidence_mismatch"),
+    ("resolved", None),
+    ("legacy_retry", None),
+])
+def test_sealed_revision_tie_rechecks_only_the_original_pair(tmp_path, monkeypatch, outcome, reason):
+    from lib.bootstrap.workflows import workflow_application
+    from lib.prompts import visual_dialogue
+    from test_contrastive_preference import grade as quality
+
+    class BlindReviewer(Workshop):
+        decision = "tie"
+
+        def chat(self, messages, **options):
+            response = super().chat(messages, **options)
+            if (task_payload(messages) or {}).get("assessment") != "single_pass_preference":
+                return response
+            verdict = json.loads(response)
+            if self.decision == "legacy_retry":
+                return '{"preferred":"tie"}'  # incomplete review receipt
+            if self.decision == "tie":
+                verdict.update(A=quality(5), B=quality(5), preferred="tie", reason="两稿无实质差异。",
+                    repair_check=dict(side="none", dimension="none", status="unchanged",
+                        defect_quote="", fix_quote="", basis="判断相同。", regression_check="无新增错误。"))
+            elif self.decision == "unverifiable":
+                verdict["repair_check"]["defect_quote"] = "稿中不存在的断言"
+            return json.dumps(verdict)
+
+    with monkeypatch.context() as previous:
+        previous.setattr(visual_dialogue, "PAIR_V2", "旧盲审说明")
+        run, writer, user, jev = make_run(tmp_path, writer=BlindReviewer(), targets=["sft", "dpo"],
+            qa_director=config(learning_goal="knowledge_application"),
+            node_generation={"sft": dict(enabled=True, answer_mode="native_joint")},
+            preference_design={"reviewed_only": True}, review_repair={"mode": "auto", "guided_rounds": 1})
+        state = run.execute()
+    original = engine.verify_artifacts(run.path)
+    pair, = records(run.path, "dpo")
+    assert pair["reason"] == "preference_tie" and original["counts"] == {"sft": 1, "dpo": 0}
+    assert pair["preference_negative_source"]["version"] == 3
+
+    def generation_counts():
+        return len(writer.drafts), len(writer.calls), len(user.calls), len(jev.calls)
+
+    before = len(writer.reviews)
+    counts = generation_counts()
+    app = workflow_application(tmp_path, tmp_path / "out")
+    child_id = app.recover_reviews(state["id"])
+    assert app.recover_reviews(state["id"]) == child_id
+    child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+    assert child.recipe["targets"] == ["dpo"] and child.recipe["revision_recheck_version"] == 1
+    assert child.recipe["revision_preference"]["instruction"] == visual_dialogue.PAIR_V2
+    if outcome == "legacy_retry":
+        # Emulate an older queued branch before its first execution. Its sealed
+        # invalid result can be recovered once, without replacing either parent.
+        child.state["review_recovery"].pop("receipt_version")
+        child.save()
+        writer.decision = "legacy_retry"
+        assert child.execute()["status"] == "needs_attention"
+        missing, = records(child.path, "dpo")
+        assert missing["reason"] == "preference_review_invalid"
+        parent, sealed = child, engine.verify_artifacts(child.path)
+        child_id = app.recover_reviews(child_id)
+        child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+        assert len(writer.reviews) == before + 1
+        before += 1
+    writer.decision = "resolved" if outcome == "legacy_retry" else outcome
+    result = child.execute()
+    assert result["status"] == ("needs_attention" if reason else "completed"), (
+        result.get("error"), result.get("quality", {}).get("targets", {}).get("dpo", {}).get("reasons"))
+    review, = writer.reviews[before:]
+    assert review["assessment"] == "single_pass_preference" and generation_counts() == counts
+    assert "两稿无实质差异" not in str(review) and review["comparison_focus"].keys() == {"A", "B"}
+    checked, = records(child.path, "dpo")
+    assert all(checked[k] == pair[k] for k in ("prompt", "chosen", "rejected", "preference_negative_source"))
+    assert checked["status"] == ("quarantined" if reason else "eligible") and checked.get("reason") == reason
+    assert engine.verify_artifacts(child.path)["counts"] == {"dpo": int(not reason)}
+    assert engine.verify_artifacts(run.path) == original and records(run.path, "dpo") == [pair]
+    if outcome == "legacy_retry":
+        assert checked["checkpoint_context"]["parent_run_id"] == parent.state["id"]
+        assert engine.verify_artifacts(parent.path) == sealed
+    else:
+        assert checked["checkpoint_context"]["parent_run_id"] == state["id"]
+    if not reason:
+        owner = {"run_id": state["id"], "id": state["id"] + ":" + pair["id"]}
+        assert not child.qa_revision_duplicate_allowed({**checked, "chosen": pair["rejected"]}, "dpo", owner)
+        assert not child.qa_revision_duplicate_allowed(checked, "dpo", dict(owner, id=owner["id"] + "0"))
+        unrelated = {"run_id": "f" * 32, "id": "f" * 32 + ":" + pair["id"]}
+        assert not child.qa_revision_duplicate_allowed(checked, "dpo", unrelated)
+    with pytest.raises(ValueError, match="no_recoverable_review"):
+        app.recover_reviews(child_id)
 
 
 def test_incomplete_grade_stays_quarantined_without_buying_another_at_packaging(tmp_path):

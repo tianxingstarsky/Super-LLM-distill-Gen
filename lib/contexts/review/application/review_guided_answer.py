@@ -182,6 +182,9 @@ class ReviewGuidedAnswer:
                 # its critique or later questions. Remeasure against the original.
                 keep = [{k: v for k, v in item.items() if k != "reconsider"} for item in support]
                 instruction += revision_context(keep)
+                if len(keep) > 1:
+                    instruction += ("\n同一处读数有分歧时，以图像、刻度和可复算的关系核对最新意见。"
+                                    "下方初读和早先建议可能有误，先前误读推导出的解释也要一并复核。")
                 instruction += "\n" + self.recipe["visual_review"].get("author", "") + "\n" + canonical(
                     {key: read[key] for key in ("observations", "limits", "landmarks")})
             else:

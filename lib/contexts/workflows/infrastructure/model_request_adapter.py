@@ -667,6 +667,18 @@ class CheckpointedModelRequest:
                     if text_issue(visible):
                         raise ValueError("native_prefill_invalid_answer")
                     value = {"answer": visible}
+                elif (request.response_schema is not None and isinstance(client, ChatClient)
+                      and client.buffered_structured_stream and isinstance(request.data, dict)
+                      and (runtime.state.get("review_recovery") or first == "review_format_retry")
+                      and ((prompt_id == "workflow.review_score"
+                            and request.data.get("assessment") in {"guided_review", "answer_delivery"})
+                           or (prompt_id == "workflow.preference_design_check"
+                               and request.data.get("assessment") == "single_pass_preference"
+                               and first == "single_pass_advisory_review"))):
+                    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+                    value = stream_review_recovery(client, outgoing, request.response_schema,
+                        max_tokens=binding.get("max_output_tokens"), **streaming,
+                        **({"response_details": response_details} if capture else {}))
                 else:
                     contract = request.structured_contract
                     if (contract is not None and isinstance(client, ChatClient)
