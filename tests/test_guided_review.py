@@ -532,6 +532,10 @@ def test_guided_revision_pair_uses_only_the_edited_turn_and_needs_a_blind_win(
     images = first.get("images")
     readback = {"images": images, "observations": TEXT, "limits": "", "landmarks": [],
                 "checkpoint_sha256": "b" * 64}
+    if images and target == "multiturn":
+        from lib.prompts.visual_dialogue import AUTHOR_V2
+        port.recipe["visual_review"].update(author=AUTHOR_V2, author_evidence="landmarks")
+        readback.update(observations=TEXT + "初读误差值待核对", landmarks=[{"horizontal_y": [70, 90]}])
     read = Mock(return_value=readback)
     monkeypatch.setattr(visual_evidence, "independent_image_read", read)
     approval = _prepare_guided_dialogue(port, first, author) if target == "multiturn" else grade(True)
@@ -539,6 +543,9 @@ def test_guided_revision_pair_uses_only_the_edited_turn_and_needs_a_blind_win(
     reviewer = ReviewCandidate(port, port.recipe)
     final, = reviewer.execute({"target": target, "record": first})
     assert final["status"] == "eligible"
+    if images and target == "multiturn":
+        sent = str(author.calls[-1])
+        assert "horizontal_y" in sent and "初读误差值待核对" not in sent and "之后还要做什么" not in sent
     generator = Mock()
     pair, = GeneratePreferencePair(generator, port.recipe).execute(final)
     assert not generator.mock_calls

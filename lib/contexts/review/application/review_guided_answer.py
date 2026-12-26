@@ -181,12 +181,21 @@ class ReviewGuidedAnswer:
                 # The writer of an earlier turn must not see the rejected answer,
                 # its critique or later questions. Remeasure against the original.
                 keep = [{k: v for k, v in item.items() if k != "reconsider"} for item in support]
-                instruction += revision_context(keep)
-                if len(keep) > 1:
-                    instruction += ("\n同一处读数有分歧时，以图像、刻度和可复算的关系核对最新意见。"
-                                    "下方初读和早先建议可能有误，先前误读推导出的解释也要一并复核。")
-                instruction += "\n" + self.recipe["visual_review"].get("author", "") + "\n" + canonical(
-                    {key: read[key] for key in ("observations", "limits", "landmarks")})
+                visual_policy = self.recipe["visual_review"]
+                if visual_policy.get("author_evidence") == "landmarks":
+                    # A blind visual read can itself be the source of a defect.
+                    # Keep it in the audit, never present it as the writer's own finding.
+                    instruction += visual_policy["author"]
+                    if read.get("landmarks"):
+                        instruction += "\n" + canonical({"landmarks": read["landmarks"]})
+                    instruction += "\n" + revision_context(keep)
+                else:
+                    instruction += revision_context(keep)
+                    if len(keep) > 1:
+                        instruction += ("\n同一处读数有分歧时，以图像、刻度和可复算的关系核对最新意见。"
+                                        "下方初读和早先建议可能有误，先前误读推导出的解释也要一并复核。")
+                    instruction += "\n" + visual_policy.get("author", "") + "\n" + canonical(
+                        {key: read[key] for key in ("observations", "limits", "landmarks")})
             else:
                 instruction += revision_context(support) if paired else canonical(support)
             try:
