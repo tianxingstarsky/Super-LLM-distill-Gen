@@ -120,7 +120,7 @@ def _document_draft(current, turn, version):
     return draft
 
 
-def prepare_document_edit(instruction, session, current, hint):
+def prepare_document_edit(instruction, session, current, hint, *, preview=False):
     """The model edits by reference. The program owns quotes, turn boundaries and whitespace."""
     if hint.get("sections"):
         channel = "content"
@@ -138,8 +138,12 @@ def prepare_document_edit(instruction, session, current, hint):
         "edits": {"type": "array", "items": {"type": "object", "properties": {
             "ref": {"type": "string"}, "new_text": {"type": "string"}}}},
         "notes": {"type": "string"}}}
+    if preview:
+        schema["properties"]["reasoning_ref"] = {"type": "string", "description":
+            "对照的原推导句号，如 R1.2。没有对应句时留空。"}
     tool = {"type": "function", "function": {"name": "revise_document", "strict": True,
-            "description": "提交本轮指定问题和关联推导的原位替换。notes 仅供核对。",
+            "description": ("预览基于最初原稿的全部局部替换。edits 为空表示暂存待核。" if preview else
+                            "提交本轮指定问题和关联推导的原位替换。notes 仅供核对。"),
             "parameters": strict_tool_schema(schema)}}
     return channel, draft, messages, tool
 
@@ -150,6 +154,11 @@ def apply_document_edit(current, hint, turn, tool, channel, draft):
     if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
         raise ValueError("passage_submission_incomplete")
     patch = read_edit_tool({**turn["assistant"], "content": ""}, "revise_document", tool["function"]["parameters"])
+    return apply_document_patch(current, hint, patch, channel, draft)
+
+
+def apply_document_patch(current, hint, patch, channel, draft):
+    """Preview and single-submit protocols share the same two-channel validation."""
     if not patch["edits"]:
         return {"issue": "author_deferred", "reason": patch["notes"]}
     changes = []

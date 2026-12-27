@@ -17,6 +17,22 @@ from ..domain.passage_ranking import (
 from . import document_embeddings
 
 
+def related_reasoning(fragments, queries, *, limit=12):
+    """Look up the author's own premises, even across working languages."""
+    if not fragments or not queries:
+        return []
+    encoder = document_embeddings.get_embedder()
+    if encoder is None:
+        # The full numbered draft remains in the conversation without a local index.
+        return []
+    refs, texts = zip(*fragments.items())
+    scores = encoder.embed(queries) @ encoder.embed(list(texts)).T
+    # Give distinct observations a chance before filling from the global ranking.
+    best = scores.argmax(axis=1).tolist()
+    ranked = np.argsort(-scores.max(axis=0), kind="stable").tolist()
+    return [refs[i] for i in dict.fromkeys(best + ranked)][:limit]
+
+
 @lru_cache(maxsize=128)
 def _snapshot_vectors(model, pieces):
     """Reuse small batches without retaining a whole large attachment as a cache key."""

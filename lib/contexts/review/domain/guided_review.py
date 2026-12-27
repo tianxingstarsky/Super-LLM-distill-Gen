@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
 from lib.prompts.document_review import (
-    CONSOLIDATED_REVIEW, DOCUMENT_DELIVERY, DOCUMENT_MARGINS, DOCUMENT_REPAIR, INDEPENDENT_READING,
+    CONSOLIDATED_REVIEW, DOCUMENT_DELIVERY, DOCUMENT_MARGINS, DOCUMENT_PREVIEW, DOCUMENT_REPAIR, INDEPENDENT_READING,
     document_investigation,
 )
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
@@ -84,6 +84,8 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
                 snapshot["evidence_check"]["decision_last"] = True
                 snapshot["evidence_check"]["document_margins"] = DOCUMENT_MARGINS
                 snapshot["evidence_check"]["document_repair"] = DOCUMENT_REPAIR
+                snapshot["evidence_check"]["document_preview"] = {
+                    "version": 1, "max_calls": 5, "recall_reasoning": True, "instruction": DOCUMENT_PREVIEW}
                 if recipe["review_repair"].get("document_tools"):
                     snapshot["evidence_check"]["investigation"] = document_investigation()
                     if examples:

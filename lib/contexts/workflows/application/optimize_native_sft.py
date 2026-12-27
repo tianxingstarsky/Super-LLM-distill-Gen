@@ -21,6 +21,7 @@ from ..domain.passage_revision import (
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from ..domain.reading_composition import reading_replacement
 from .native_generation import generate_native_turn
+from .preview_document_edit import preview_document_edit
 
 
 def _restore_author_turn(messages, session, native, policy):
@@ -92,7 +93,7 @@ class OptimizeNativeSft:
                 row[key] = native[key]
         return {"record": row}
 
-    def _edit_passage(self, identity, author, current, hint):
+    def _edit_passage(self, identity, author, current, hint, *, earlier=()):
         """Continue the authenticated author, keeping tool deliberation out of both training channels."""
         native = author.get("native_generation", {})
         session = native.get("author_session")
@@ -101,14 +102,21 @@ class OptimizeNativeSft:
         if not session:
             return {"issue": "passage_author_session_missing"}
         if hint.get("document_edit"):
-            instruction = self.recipe["guided_review"]["evidence_check"]["document_repair"]
+            settings = self.recipe["guided_review"]["evidence_check"]
+            instruction = settings["document_repair"]
             try:
-                channel, draft, messages, tool = prepare_document_edit(instruction, session, current, hint)
-                turn = self.port.edit_document([identity, dialogue_digest([instruction, tool])],
-                                               session, messages, tool, opening=hint["turn"] == 1)
-                edit = apply_document_edit(current, hint, turn, tool, channel, draft)
+                if policy := settings.get("document_preview"):
+                    edit = preview_document_edit(self.port, identity, session, current, hint,
+                                                 instruction, policy, earlier)
+                else:
+                    channel, draft, messages, tool = prepare_document_edit(instruction, session, current, hint)
+                    turn = self.port.edit_document([identity, dialogue_digest([instruction, tool])],
+                                                   session, messages, tool, opening=hint["turn"] == 1)
+                    edit = apply_document_edit(current, hint, turn, tool, channel, draft)
             except ValueError as error:
                 return {"issue": "passage_revision_unavailable", "reason": str(error)}
+            if edit.get("issue"):
+                return edit
             edit["details"] = _edit_details(author, session)
             return edit
         goal = self.recipe["production_lead"]["goal"]
@@ -156,6 +164,14 @@ class OptimizeNativeSft:
         edit["details"] = _edit_details(author, session)
         return edit
 
+    def _attempt_key(self, name, identity, hint):
+        key = [name, identity]
+        if hint and hint.get("document_edit"):
+            settings = self.recipe["guided_review"]["evidence_check"]
+            if policy := settings.get("document_preview"):
+                key.append(dialogue_digest(["author_batch_v1", policy, settings["document_repair"], hint]))
+        return key
+
     def execute(self, original, evidence, observation, memory_receipt):
         self.port.authorize_native_sft_optimization(original)
         prepared = native_sft_optimization_input(original, self.recipe, evidence)
@@ -202,7 +218,8 @@ class OptimizeNativeSft:
                 "task_identity": {"original": prepared["task_sha256"],
                 "current": current["task_sha256"]}, "derived_snapshot": snapshot}
 
-        return self.port.checkpoint(["native_sft_optimization_attempt_v1", identity], generate_once)
+        key = self._attempt_key("native_sft_optimization_attempt_v1", identity, observation.get("passage_hint"))
+        return self.port.checkpoint(key, generate_once)
 
     def _dialogue_turn_inputs(self, current, turn):
         unit = deepcopy(current["source_context"])
@@ -239,7 +256,14 @@ class OptimizeNativeSft:
                 recipe = dialogue_revision_recipe(self.recipe, hint)
                 edit = None
                 if "passage" in hint:
-                    edit = self._edit_passage(identity, original, current["messages"][index], hint)
+                    earlier = []
+                    if hint.get("document_edit"):
+                        for prior in reviews[:turn-1]:
+                            receipt = (prior.get("native_generation") or {}).get("passage_edit") or {}
+                            if receipt.get("preview"):
+                                earlier.append({"turn": prior["turn"], "changes": [
+                                    c for c in receipt["changes"] if c["field"] == "answer"]})
+                    edit = self._edit_passage(identity, original, current["messages"][index], hint, earlier=earlier)
                     if edit.get("issue"):
                         return edit
                 native = generate_native_turn(self.port, recipe, stage="multiturn", unit=unit,
@@ -261,7 +285,7 @@ class OptimizeNativeSft:
                     **(_edit_receipt(edit) if edit else {}),
                     "author": audit["native_generation"], "prefix_sha256": dialogue_digest(prefix)}
 
-        return self.port.checkpoint(["guided_dialogue_turn_v1", identity], generate_once)
+        return self.port.checkpoint(self._attempt_key("guided_dialogue_turn_v1", identity, hint), generate_once)
 
 
 def _replace_dialogue_turn(row, turn, native):

@@ -1,5 +1,7 @@
 # 工作流用例
 
+`preview_document_edit.py` 在同一原作者会话中处理文档返修的提案、工具反馈和确认。单轮和多轮都由 `optimize_native_sft.py` 接入，模型请求沿用原节点的检查点，单个评审结论可供多轮使用。前轮确认后的答案改动只供后轮核对，不向前轮透露后续问题。
+
 工作台从 `runs.py` 的 `conversation` 读取工作记录，通过 `discussion`、`advise` 查看与追加任务讨论。
 `observe_operation` 在命令执行前后记录状态，`activity` 供监管端与工作监看读取。操作状态与候选的审核结论、训练数据的入库状态分别维护。
 阵列传入 `overview=True` 读取稿件中的有序问答和评审。默认模式仍按时间展示工作过程。

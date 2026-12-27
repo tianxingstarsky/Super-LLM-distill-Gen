@@ -14,7 +14,7 @@ def validate_review_repair(value):
         return None
     options = ("native_regeneration", "reference_sources", "guided_rounds", "paired_answers", "goal_review",
                "admission_version", "reading_admission_version", "qwen4_visual_repetition", "document_review",
-               "document_tools")
+               "document_tools", "document_preview_version")
     if (not isinstance(value, dict) or set(value) - {"mode", "max_rounds", "score_threshold", *options}
             or value.get("mode", "auto") not in {"auto", "human"}):
         raise ValueError("invalid_review_repair")
@@ -32,6 +32,9 @@ def validate_review_repair(value):
     if "document_tools" in value and (type(value["document_tools"]) is not bool or
             "guided_rounds" not in value or value.get("document_review", "single") != "single"):
         raise ValueError("invalid_document_tools")
+    if "document_preview_version" in value and (type(value["document_preview_version"]) is not int
+            or value["document_preview_version"] != 1 or value.get("document_review") != "single"):
+        raise ValueError("invalid_document_preview_version")
     if "paired_answers" in value and (value["paired_answers"] is not True or "guided_rounds" not in value):
         raise ValueError("paired_answers_require_guidance")
     if "admission_version" in value and (type(value["admission_version"]) is not int

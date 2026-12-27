@@ -202,7 +202,7 @@ class ReviewGuidedAnswer:
                     jobs = section_assignments(target, current, feedback, available)
                     if jobs and all(self.port.supports_document_edit(target, current, job["turn"]) for job in jobs):
                         hint = next(job for job in jobs if job["turn"] == feedback["focus"]["turn"])
-                    elif len(jobs) > 1:
+                    elif len(jobs) > 1 or self.config.get("document_preview_version"):
                         stop = "passage_revision_unavailable"
                         break
                     else:
@@ -343,7 +343,7 @@ class ReviewGuidedAnswer:
         return [row]
 
     def _revise_sections(self, current, jobs):
-        """Edit each affected turn once. Only publish the complete set of fixes."""
+        """Keep each author's tool conversation separate. Publish only the complete set."""
         edits = []
         for job in jobs:
             replacement = self.port.optimize_native_dialogue(current, job, canonical(job))

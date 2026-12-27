@@ -93,6 +93,12 @@ class CheckpointedDialogueAdapter:
     def edit_passage(self, key, session, messages, tool):
         return self.author_tool_turn(key, session, messages, tool)
 
+    def recall_document_reasoning(self, fragments, queries):
+        from ..domain.dialogue import dialogue_digest
+        from .document_search import related_reasoning
+        return self.checkpoint(["document_reasoning_lookup_v1", dialogue_digest([fragments, queries])],
+                               lambda: related_reasoning(fragments, queries))
+
     def edit_document(self, key, session, messages, tool, *, opening):
         # Adaptive dialogues reuse the SFT author's opening. Route that turn
         # back through its original node, including its model identity check.

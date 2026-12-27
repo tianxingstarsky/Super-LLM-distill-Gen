@@ -91,6 +91,29 @@ def revision_receipt(payload, audit, config):
             "candidate_sha256": digest(payload), "guided_sha256": digest(audit), "config_sha256": digest(config)}
 
 
+def _confirmed_changes(before, after, observed, hint, revision):
+    from lib.contexts.workflows.contracts import document_preview_valid
+
+    positions = answer_positions(before["messages"])
+    sections = assigned_sections(before["messages"], observed)
+    edits = revision.get("turn_edits") or [{"turn": hint["turn"], "passage_edit": revision["passage_edit"]}]
+    if document_edits(observed) and (not sections or [e["turn"] for e in edits] != list(sections)):
+        return False
+    for entry in edits:
+        turn = entry["turn"]
+        index = positions[turn - 1]
+        job = hint
+        if sections:
+            parts = sections[turn]
+            job = {"turn": turn, "sections": [{"refs": p["refs"], "note": p["note"]} for p in parts],
+                   "passage": hint["passage"] if turn == hint["turn"] else parts[0]["text"],
+                   "preserve": hint["preserve"] if turn == hint["turn"] else ""}
+        if not document_preview_valid(before["messages"][index], after["messages"][index],
+                                      job, entry["passage_edit"]):
+            return False
+    return True
+
+
 def guided_publication_valid(row, payload, config):
     """Publishing an ungraded edit grants no approval for preference or experience learning."""
     if row.get("semantic_status") != UNREVIEWED:
@@ -127,6 +150,9 @@ def guided_publication_valid(row, payload, config):
         turn = decision["focus"]["turn"]
         positions = answer_positions(original["messages"])
         hint = attempt["hint"]
+        if (config.get("document_preview_version") and (hint.get("document_edit") or document_edits(observed))
+                and not _confirmed_changes(before, row, observed, hint, attempt["revision"])):
+            return False
         if edits := attempt["revision"].get("turn_edits"):
             return (audit["target"] == "multiturn" and turn == hint["turn"]
                     and verified_document_changes(before, row, observed, edits))

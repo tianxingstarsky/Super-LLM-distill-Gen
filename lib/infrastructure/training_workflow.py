@@ -281,7 +281,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             targets, node_generation, qa_director, review_repair, reading_composition=reading_composition)
     if open_dialogue_question_mode == "separated":
         qa_director = {**(qa_director or {}), "question_separation": True}
-    if isinstance(review_repair, dict) and {"admission_version", "reading_admission_version"} & review_repair.keys():
+    if isinstance(review_repair, dict) and {
+            "admission_version", "reading_admission_version", "document_preview_version"} & review_repair.keys():
         raise ValueError("guided_admission_is_frozen_by_workflow")
     if isinstance(review_repair, dict) and "goal_review" in review_repair:
         raise ValueError("production_goal_internal_setting")
@@ -926,6 +927,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             if (source_cleaning and recipe["guided_review"].get("evidence_check", {}).get("document_basis")
                     and not objective and not recorded_conversations and not preference_goal):
                 recipe["review_repair"].setdefault("document_review", "single")
+                if recipe["review_repair"]["document_review"] == "single":
+                    recipe["review_repair"]["document_preview_version"] = 1
             else:
                 recipe["review_repair"].pop("document_review", None)
                 recipe["review_repair"].pop("document_tools", None)
