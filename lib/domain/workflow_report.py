@@ -101,7 +101,7 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
     audit = row.get("guided_review")
     grade = repair.get("grade") if isinstance(repair, dict) else None
     if isinstance(audit, dict) and audit.get("attempts") and (audit.get("version") == 1 or
-            (audit.get("version") == 2 and (grade in ("S", "A", "B") or
+            (audit.get("version") == 2 and (grade in ("S", "A", "B") or audit.get("stop") == "revised_unreviewed" or
              (row.get("status") == "quarantined" and audit.get("stop") not in (None, "accepted"))))):
         iterations = [_review_iteration(a) for a in audit["attempts"]]
         provenance["guided_review"] = {"stop": audit["stop"], "iterations": iterations}

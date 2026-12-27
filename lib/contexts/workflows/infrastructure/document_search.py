@@ -106,7 +106,7 @@ def _semantic_hits(db, question, model, source, record, fallback_query, *, detai
 
 
 def search_document(
-    db, source, record, question, expression, expanded_query, quotes, model, *, detailed, required
+    db, source, record, question, expression, expanded_query, quotes, model, *, detailed, required, complement=False
 ):
     """Return row addresses, never evidence bodies from a shared index."""
     lexical = []
@@ -131,7 +131,9 @@ def search_document(
     # and still gives an authenticated literal match precedence at delivery.
     semantic = []
     if literal:
-        lexical = literal
+        # A quoted phrase is often the director's own focus. Keep candidates
+        # for the rest of the question even if that phrase matches exactly.
+        lexical = literal + [item for item in lexical if item not in literal] if complement else literal
     if model and (detailed or not literal):
         fallback = None if lexical else (expanded_query or question)
         semantic = _semantic_hits(

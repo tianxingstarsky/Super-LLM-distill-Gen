@@ -242,11 +242,18 @@ class CheckpointedLeadReviews:
 
     def rank_author_experience(self, question, editions, kinds, *, limit, version=1):
         """Pin local ReasoningBank ordering. Never let a later global activation change a retry."""
-        from ..domain.reasoning_bank import memory_text
+        from sqlite3 import DatabaseError
+        from ..domain.reasoning_bank import ReasoningBankUnavailable, memory_text
 
         def rank():
-            selected = self.reasoning_bank().retrieve("reasoning", question, limit=limit,
-                                                      edition_ids=editions, context_types=kinds)
+            try:
+                selected = self.reasoning_bank().retrieve("reasoning", question, limit=limit,
+                                                          edition_ids=editions, context_types=kinds)
+            except (DatabaseError, OSError, ReasoningBankUnavailable):
+                if version == 1:
+                    raise
+                # A missing optional index must never be replaced by an unranked guess.
+                return {"status": "unavailable", "matches": []}
             if version == 1:
                 return {"status": selected["status"],
                         "keys": [digest(memory_text(match["entry"])) for match in selected["matches"]]}

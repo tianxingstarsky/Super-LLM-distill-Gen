@@ -10,9 +10,77 @@ from lib.infrastructure.workflow_store import digest, read_json, verify_artifact
 from lib.io_utils import atomic_json
 from ..application.lead_learning import ROUTES
 from ..domain.qa_learning_goal_routing import effective_learning_goal
-from ..domain.reasoning_bank import validate_proposed_memory_items
+from ..domain.reasoning_bank import memory_context_assignments, validate_proposed_memory_items
 
 MAX_ITEMS_PER_ROUTE = 4
+
+
+class AuthorMethodStore:
+    """A bounded, user/workspace-specific allow-list into the existing ReasoningBank.
+
+    A proposed edition can exist even if the draft later failed. Only the
+    packaging pass may contribute references. Never search all indexed proposals.
+    """
+
+    def __init__(self, repository, output):
+        self.repository = repository
+        workspace = digest(str(Path(output).resolve()))
+        self.path = repository.root / "author-workspaces" / (workspace + ".json")
+
+    def _references(self):
+        if self.path.is_symlink() or self.path.parent.is_symlink():
+            raise ValueError("author_method_store_unsafe_path")
+        if not self.path.exists():
+            return []
+        data = read_json(self.path)
+        if (not isinstance(data, dict) or not isinstance(data.get("refs"), list)
+                or data.get("sha256") != digest(data["refs"])):
+            raise ValueError("author_method_store_changed")
+        return data["refs"]
+
+    def remember(self, sources, limit):
+        if self.path.parent.is_symlink():
+            raise ValueError("author_method_store_unsafe_path")
+        self.path.parent.mkdir(exist_ok=True)
+        with FileLock(str(self.path) + ".lock", timeout=5):
+            shelves = {}
+            for row in [*self._references(), *sources]:
+                shelf = shelves.setdefault((row["route"], row["kind"]), {})
+                key = row["source"]["item_sha256"]
+                shelf.pop(key, None)
+                shelf[key] = row
+            refs = [row for shelf in shelves.values() for row in list(shelf.values())[-limit:]]
+            atomic_json(self.path, {"refs": refs, "sha256": digest(refs)})
+
+    def methods(self, routes):
+        # Freeze exact method text, never source conversations, decisions or marks.
+        editions = {}
+        for row in self._references():
+            if row["route"] not in routes:
+                continue
+            source = row["source"]
+            key = (source["edition_id"], source["edition_sha256"], source["observation_sha256"], source["target"])
+            if key not in editions:
+                try:
+                    edition = self.repository.get_version(source["edition_id"])
+                except ValueError as exc:
+                    # An edition deleted by the owner is no longer a candidate.
+                    if str(exc) != "experience_evolution_not_found":
+                        raise
+                    editions[key] = {}
+                    continue
+                receipt = edition.get("source_receipt") or {}
+                if (edition.get("scope") != "reasoning" or receipt.get("kind") != "single_review_evolution"
+                        or receipt.get("target") != source["target"]
+                        or edition["sha256"] != source["edition_sha256"]
+                        or receipt.get("review_observation_sha256") != source["observation_sha256"]):
+                    raise ValueError("author_method_edition_changed")
+                items = validate_proposed_memory_items(edition["upstream_memory_items"])
+                assignments = memory_context_assignments(items)
+                editions[key] = {(digest(text), kind): text for text in items for kind in assignments[digest(text)]}
+            text = editions[key].get((source["item_sha256"], row["kind"]))
+            if text:
+                yield {**row, "text": text, "source": {**source, "previous_delivery": True}}
 
 
 class LeadLessonStore:

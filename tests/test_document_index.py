@@ -56,6 +56,82 @@ def prepare(root, run, units, **config):
     return runtime, prepared, manifest["index_reuse"]
 
 
+@pytest.mark.parametrize("suffix", [".md", ".jsonl"])
+def test_ordinary_topic_cap_keeps_remote_answer_passages_out_of_questions_and_cpt(tmp_path, encoded, suffix):
+    from lib.contexts.workflows.application.document_branches import answer_index_tail
+    from lib.infrastructure import training_workflow as engine
+    from lib.infrastructure.workflow_source_context import load_context_pack
+
+    texts = [
+        "Opening instructions cover the first inspection of the warehouse doors.",
+        "A temperature alarm is installed in the dispatch room and tested every month.",
+        "The cold storage room is behind the loading area and has an independent power supply.",
+    ]
+    path = tmp_path / ("manual" + suffix)
+    document = "\n".join(texts)
+    other = "Another customer has a different cold storage system."
+    if suffix == ".jsonl":
+        document = "\n".join(json.dumps({"text": t}) for t in (document, other))
+    path.write_text(document, encoding="utf-8")
+    output = tmp_path / "output"
+    run_id = engine.create_run(
+        output, sources=[path], targets=["cpt", "sft"], max_units=1,
+        qa_director={"enabled": True, "learning_goal": "knowledge_application"},
+    )
+    runtime = engine.Workflow(output, run_id, tmp_path, generator=object(), jev=object())
+    source = runtime.recipe["sources"][0]["sha256"]
+    units = [cleaned(i, value, source=source) for i, value in enumerate(texts)]
+    if suffix == ".jsonl":
+        units.append(cleaned(3, other, source=source))
+        units[-1]["source_location"]["record"] = "chapter:2"
+    tail = answer_index_tail(runtime.recipe, units, 1, len(units))
+    (unit,) = runtime.prepare_clean_sources(units[:1], **tail)
+    visible = load_context_pack(runtime.path, unit["source_context_pack"])
+    assert [row["text"] for row in visible["materials"]] == texts[:1]
+    assert len(runtime._shared_cleaned_rows) == 1
+    assert runtime.state["input_summary"]["answer_index"]["indexed_extra"] == 2
+    assert encoded == texts
+    question = 'How do the "Opening instructions" relate to temperature and frigid conditions?'
+    hits = retrieve_answer_evidence(runtime, unit, question)
+    assert {h["text"] for h in hits} == set(texts[1:])
+    # A model-cleaned task may reuse its completed primary stage, but cannot
+    # run additional paid cleaning or index the unchecked remainder.
+    runtime.recipe["cpt_processing"] = {"mode": "model"}
+    runtime.stage_items = lambda *args: runtime._shared_cleaned_rows
+    (limited,) = runtime.prepare_clean_sources(units[:1], **answer_index_tail(runtime.recipe, units, 1, len(units)))
+    assert runtime.state["input_summary"]["answer_index"]["cleaning_limited"] is True
+    assert not retrieve_answer_evidence(runtime, limited, "frigid")
+    runtime.recipe.pop("answer_focus_complement")
+    assert answer_index_tail(runtime.recipe, units, 1, len(units)) == {}
+
+
+def test_mixed_director_reuses_local_window_while_author_searches_full_document(tmp_path, encoded):
+    director = {"enabled": True, "learning_goal": "mixed",
+                "learning_goal_mix": {"version": 1, "document_reading_probability": 0.2}}
+    units = [cleaned(i, text) for i, text in enumerate(("title", "opening", "details", "cold storage"))]
+    runtime, prepared, _ = prepare(
+        tmp_path, "mixed", units, answer_retrieval_version=2, answer_focus_complement=1,
+        source_context_scope_version=1, qa_director=director,
+    )
+    first, second, _, last = prepared
+    assert first["source_context_pack"] == second["source_context_pack"] != last["source_context_pack"]
+    assert [h["text"] for h in retrieve_answer_evidence(runtime, first, '"title" frigid')] == ["cold storage"]
+    runtime.recipe.pop("answer_focus_complement")
+    assert retrieve_answer_evidence(runtime, first, '"title" frigid') == []
+
+
+def test_repeated_matches_never_return_overlapping_offsets(tmp_path, encoded):
+    body = " ".join(f"pump outlet {i}" for i in range(320))
+    runtime, (anchor, _), _ = prepare(
+        tmp_path, "overlap", [cleaned(0, "service"), cleaned(1, body)],
+        answer_retrieval_version=2, answer_focus_complement=1, answer_sentence_context=1,
+    )
+    hits = sorted(retrieve_answer_evidence(runtime, anchor, "pump"), key=lambda h: h["start"])
+    assert len(hits) >= 2
+    assert all(body[h["start"] : h["end"]] == h["text"] for h in hits)
+    assert all(a["end"] <= b["start"] for a, b in zip(hits, hits[1:]))
+
+
 def test_question_limit_and_local_window_do_not_limit_answer_lookup(tmp_path, encoded):
     from lib.infrastructure.workflow_source_context import load_context_pack
 

@@ -358,6 +358,8 @@ class GenerateNativeCot:
                     "sha256": digest(examples)}} if examples else {}),
                 **({"dialogue_style_contexts": context_provenance} if context_provenance else {}),
                 **({"author_experience": details["author_experience"]} if details.get("author_experience") else {}),
+                **({"author_experience_lookup": details["author_experience_lookup"]}
+                   if details.get("author_experience_lookup") else {}),
                 **({"author_session": deepcopy(details["author_session"])} if details.get("author_session") else {}),
                 **({("review_guidance" if feedback_receipt.get("feedback_request_origin") ==
                        "system_review_guidance" else "tool_feedback"): deepcopy(feedback_receipt),

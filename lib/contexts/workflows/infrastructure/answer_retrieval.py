@@ -71,7 +71,7 @@ def _grounded_quotes(question, unit):
     return {quote for quote in previous if quote in unit["text"]}
 
 
-def _indexed_materials(path, index, source_id, record, question, *, detailed, required, quotes):
+def _indexed_materials(path, index, source_id, record, question, *, detailed, required, quotes, complement):
     """Use the ingest index for ranking only. Read quotations from verified packs."""
     query = _lexical_query(question)
     terms = _terms(query, limit=64)
@@ -104,6 +104,7 @@ def _indexed_materials(path, index, source_id, record, question, *, detailed, re
                 quotes,
                 detailed=detailed,
                 required=required,
+                complement=complement,
             )
             if rows is None and expression:
                 # A moved archive or cleared library still has its own frozen units.
@@ -137,13 +138,19 @@ def _indexed_materials(path, index, source_id, record, question, *, detailed, re
         yield {**material, "retrieval": details[0]} if details else material
 
 
+def is_document_collection(source, location):
+    """Each structured record is a distinct document, including in the deferred index."""
+    filename = source.get("file") or location.get("file", "")
+    return source.get("kind") == "document_collection" or Path(filename).suffix.lower() in {".json", ".jsonl"}
+
+
 def _passages(runtime, unit, question, quotes):
     source_id = unit["source_id"]
     source = next((s for s in runtime.recipe.get("sources", ()) if s["sha256"] == source_id), {})
     location = unit.get("source_location") or {}
     filename = source.get("file", "")
     suffix = Path(filename or location.get("file", "")).suffix.lower()
-    collection = source.get("kind") == "document_collection" or suffix in {".json", ".jsonl"}
+    collection = is_document_collection(source, location)
     record = location.get("record") if collection else None
     if collection and record is None:
         return []
@@ -169,6 +176,7 @@ def _passages(runtime, unit, question, quotes):
             detailed=detailed,
             required=required,
             quotes=quotes,
+            complement=runtime.recipe.get("answer_focus_complement") == 1,
         )
     elif required:
         raise ValueError("document_embedding_index_unavailable")
@@ -238,9 +246,10 @@ def retrieve_answer_evidence(runtime, unit: dict, question: str) -> list[dict]:
             lexical=lexical,
             required=runtime.recipe.get("require_document_embeddings") is True,
         )
-    matches = ranked_passages(materials, lexical, quotes)
+    complement = detailed and runtime.recipe.get("answer_focus_complement") == 1
+    matches = ranked_passages(materials, lexical, quotes, complement=complement)
     if detailed:
-        matches = outside_focus(materials, matches, unit)
+        matches = outside_focus(materials, matches, unit, disjoint=complement)
     chosen = []
     for match in matches:
         material = materials[int(match["source_id"])]

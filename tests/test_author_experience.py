@@ -162,7 +162,7 @@ class Workshop:
         }
 
 
-def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, rounds=0):
+def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, rounds=0, independent=False):
     sources = [tmp_path / ("source-%d.txt" % index) for index in range(len(SOURCES))]
     for path, text in zip(sources, SOURCES):
         path.write_text(text, encoding="utf8")
@@ -178,7 +178,8 @@ def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, 
         agent_experience={"reasoning": {"enabled": enabled}},
         production={"goals": {"sft": 2}, "round_size": 1} if production else None,
         package_review={"enabled": False},
-        review_repair={"mode": "auto", "guided_rounds" if guided else "max_rounds": rounds},
+        review_repair={"mode": "auto", "guided_rounds" if guided else "max_rounds": rounds,
+                       **({"document_review": "independent"} if independent else {})},
     )
 
 
@@ -273,7 +274,8 @@ def test_method_requires_a_delivered_draft_or_correction(tmp_path, outcome, roun
             return result
 
     writer = CorrectingWorkshop()
-    runtime = engine.Workflow(tmp_path / "out", create(tmp_path, guided=True, rounds=rounds), tmp_path, generator=writer)
+    run_id = create(tmp_path, guided=True, rounds=rounds, independent=True)
+    runtime = engine.Workflow(tmp_path / "out", run_id, tmp_path, generator=writer)
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     first, second = engine.read_json(runtime.path / "artifacts" / "sft.records.json")
@@ -291,6 +293,8 @@ def test_method_requires_a_delivered_draft_or_correction(tmp_path, outcome, roun
         assert "memory" not in history[0]
         return
     assert first["reviewed_first_draft"]["memory_receipt"]["status"] == "proposed"
+    policy.pop("proactive", None)
+    policy.pop("workspace_methods", None)
     legacy = AuthorExperience(policy)
     legacy.observe("sft", first)
     assert legacy.recent
@@ -326,6 +330,47 @@ def test_multiturn_uses_only_the_current_turn_style_and_keeps_the_full_episode(t
     edition = google_reasoning_bank_application().repository.get_version(edition_id)
     assert edition["episodes"][0]["conversation"]["messages"] == first["messages"]
     assert len([m for m in first["messages"] if m["role"] == "assistant"]) == 2
+
+
+def test_workspace_methods_reach_the_next_run_before_its_first_answer(tmp_path, monkeypatch):
+    from lib.bootstrap.lead_learning import freeze_author_learning
+
+    def run(writer):
+        run_id = create(tmp_path, guided=True, rounds=1)
+        runtime = engine.Workflow(tmp_path / "out", run_id, tmp_path, generator=writer)
+        state = runtime.execute()
+        assert state["status"] == "completed", state.get("error")
+        first = engine.read_json(runtime.path / "artifacts" / "sft.records.json")[0]
+        return runtime.recipe, first["native_generation"]
+
+    _, cold = run(Workshop())
+    assert cold["author_experience_lookup"]["reason"] == "empty"
+
+    class Revision(Workshop):
+        def chat(self, messages, **options):
+            previous = len(self.drafts)
+            answer = super().chat(messages, **options)
+            return "先检查再断电。" if not previous and self.drafts else answer
+
+        def tool_turn(self, messages, tools, **options):
+            result = super().tool_turn(messages, tools, **options)
+            if len(self.reviews) == 1:
+                defect = task_payload(messages)["candidate"]["turns"][0]["answer"]["A1.1"]
+                result["tool_calls"][0]["function"]["arguments"] = json.dumps(
+                    grade(False, anchor=QUESTIONS[0], defect=defect))
+            return result
+
+    monkeypatch.setitem(globals(), "QUESTIONS", ["机器通电时能开始检查吗？", "浇水取决于哪些条件？"])
+    writer = Revision()
+    recipe, warm = run(writer)
+    assert len(writer.drafts) == 3
+    for messages in writer.drafts[:2]:  # Draft and correction share the same relevant method.
+        assert messages[0]["content"].count(METHOD) == 1
+        assert METHOD not in str(messages[1:])
+    assert warm["author_experience"]["applied"][0]["previous_delivery"]
+    assert warm["author_experience"]["query_sha256"] == engine.digest(QUESTIONS[0])
+    freeze_author_learning(recipe, tmp_path / "other")
+    assert not recipe["production_lead"]["author_experience"]["workspace_methods"]
 
 
 def test_disabled_scope_does_not_apply_new_proposals(tmp_path):
@@ -390,6 +435,7 @@ def test_no_vector_match_never_falls_back_to_the_only_method(tmp_path, monkeypat
     assert "author_experience" not in second["native_generation"]
     (event,) = [e for e in state["events"] if e["kind"].startswith("author_experience_")]
     assert event["kind"] == "author_experience_skipped" and event["reason"] == reason
+    assert second["native_generation"]["author_experience_lookup"]["reason"] == reason
     assert not event["applied"] and event["request_sha256"] == engine.digest(writer.drafts[1])
     assert METHOD not in str(event) and QUESTIONS[1] not in str(event)
 

@@ -465,7 +465,7 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path, prod
         adaptive_sft=True, qa_director=config(learning_goal="knowledge_application"),
         node_generation={"sft": dict(enabled=True, answer_mode="native_joint")},
         production={"version": 2, "goals": {"sft": 1, "dpo": 1}, "round_size": 1} if production else None,
-        review_repair={"mode": "auto", "guided_rounds": 1})
+        review_repair={"mode": "auto", "guided_rounds": 1, "document_review": "independent"})
     if production:
         note = post_discussion(run.path, request_id="before", speaker="supervisor", text="检查电源操作顺序。")
     state = run.execute()
@@ -1350,7 +1350,7 @@ def test_director_handles_defect_before_other_author_and_replays_only_committed_
     runtime, _, questioner, jev = make_run(tmp_path, writer=writer, targets=targets, conversation_turns=2,
         qa_director=config(learning_goal="knowledge_application"),
         node_generation={t: dict(enabled=True, answer_mode="native_joint") for t in targets},
-        review_repair={"mode": "auto", "guided_rounds": 1},
+        review_repair={"mode": "auto", "guided_rounds": 1, "document_review": "independent"},
         production={"goals": {t: 1 for t in targets}, "round_size": 1} if production else None)
     path = runtime.path
     event = runtime.event

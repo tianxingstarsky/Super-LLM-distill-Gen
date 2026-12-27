@@ -1,4 +1,7 @@
-"""Two independent views of a document question. Neither writes training messages."""
+"""Document checks for a single joint review or a separate blind reading and delivery review."""
+
+CONSOLIDATED_REVIEW = """一次核对整段对话，兼看每轮推导和读者实际收到的答案。用户的问题决定重点，原文决定能支持什么。阅读题只看可见节选，知识应用还可以核对相应轮次的 author_passages。
+先想哪些条件尚不能确定，再看作者的建议是否依赖这些条件。优先检查会改变结论或用户行动的断言，已有正确限定的建议可以保留。若需修订，定位最早产生实质影响的地方，保留有依据的部分。可迁移的方法随本次判断提出，不把本题事实写成经验。"""
 
 INDEPENDENT_READING = """你负责在答案揭晓前，根据用户原话和能够查阅的证据独立读题。各轮只有用户发言，省略的助手发言不构成事实。
 逐轮写下能确定什么、哪些解释仍然可能。找能区分这些解释的情形，尤其是符合已知条件却会改变判断的例子。若只是核对一个明确事实，指出它的具体所指即可。无需猜测作者会怎么答。

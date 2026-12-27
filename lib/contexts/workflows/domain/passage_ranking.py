@@ -96,11 +96,12 @@ def _literal_passages(materials, quotes):
             }
 
 
-def ranked_passages(materials, lexical, quotes):
+def ranked_passages(materials, lexical, quotes, *, complement=False):
     """A literal quotation wins. Otherwise interleave chunks before repeats."""
     if quotes and (literal := list(_literal_passages(materials, quotes))):
         yield from literal
-        return
+        if not complement:
+            return
     lexical = [{**match, "bm25_rank": rank} for rank, match in enumerate(lexical, 1)]
     if not any("semantic_span" in m for m in materials):
         yield from lexical
@@ -168,22 +169,23 @@ def complete_passage_ends(materials, chosen, unit):
         yield hit
 
 
-def outside_focus(materials, matches, unit):
+def outside_focus(materials, matches, unit, *, disjoint=False):
     """Remove already supplied source lines without joining text across a gap."""
     ranges = (unit.get("qa_contract") or {}).get("source_line_ranges") or ()
     selected = {}
     for match in matches:
         material = materials[int(match["source_id"])]
         identity = material.get("unit_id")
-        if not identity or not ranges:
+        if not disjoint and (not identity or not ranges):
             yield match
             continue
+        if not identity:
+            identity = ("snapshot", match["source_id"])
         if identity not in selected:
-            lines = material["text"].splitlines(keepends=True)
+            blocks = [block for block in ranges if block["material_id"] == identity]
+            lines = material["text"].splitlines(keepends=True) if blocks else ()
             intervals = []
-            for block in ranges:
-                if block["material_id"] != identity:
-                    continue
+            for block in blocks:
                 start = len("".join(lines[: block["start_line"] - 1]))
                 end = len("".join(lines[: block["end_line"]]))
                 if start < end and material["text"][start:end] in unit["text"]:
@@ -199,3 +201,8 @@ def outside_focus(materials, matches, unit):
             cursor = max(cursor, right)
         if cursor < stop:
             yield {**match, "start": cursor, "length": stop - cursor}
+        if disjoint:
+            # BM25 scans overlapping windows. Only unseen source intervals
+            # may consume a second slot, even when the vector hit is offset.
+            selected[identity].append((match["start"], stop))
+            selected[identity].sort()

@@ -192,7 +192,7 @@ class CheckpointedBatchRuntime:
                          for i in range(runtime.recipe["tasks"])), runtime.check_cancel)
         input_statuses = Counter(record["status"] for record in input_records)
         ready_count = input_statuses["ready"]
-        from ..application.document_branches import source_processing_limit
+        from ..application.document_branches import answer_index_tail, source_processing_limit
         processing_limit = source_processing_limit(runtime.recipe, ready_count)
         ready_records = (input_records.ready(ready_count, processing_limit) if isinstance(input_records, WorkflowRows)
                     else [record for record in input_records if record["status"] == "ready"])
@@ -205,7 +205,8 @@ class CheckpointedBatchRuntime:
             "targets": list(runtime.recipe["targets"])}
         write_json_array(runtime.path / "input_records.json", input_records)
         selected_sources = ready_records if isinstance(ready_records, WorkflowRows) else ready_records[:processing_limit]
-        generation_sources = runtime.prepare_clean_sources(selected_sources)
+        tail = answer_index_tail(runtime.recipe, input_records, len(selected_sources), ready_count)
+        generation_sources = runtime.prepare_clean_sources(selected_sources, **tail)
         generation_candidates = (prepare_generation_rows(runtime.path / "stage-results" / "generation-inputs.jsonl",
                                              generation_sources, runtime.recipe.get("sample_count"), runtime.check_cancel,
                                              variant_policy_version=2 if runtime.recipe["version"] >= 11 else 1)

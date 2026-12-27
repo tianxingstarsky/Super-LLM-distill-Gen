@@ -1,4 +1,4 @@
-"""Bounded, evidence-led guidance. Only an inspected, complete draft can leave this branch."""
+"""Run the configured review policy and bind each decision to the draft actually inspected."""
 from copy import deepcopy
 
 from lib.contexts.workflows.contracts import review_answer_passages, routed_reading_excerpt
@@ -7,9 +7,10 @@ from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
+from ..domain.document_revision import UNREVIEWED, guided_publication_valid, revision_receipt
 from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
-    admission_grade, answer_positions, guided_release_valid, next_hint, passes, returned_reading_scope,
+    admission_grade, answer_positions, single_document_review, next_hint, passes, returned_reading_scope,
     draft_was_revised, joint_delivery, resolved_author_objection, review_score, same_assignment, unchanged_task,
 )
 from ..domain.reading_commands import editor_access, editor_action_allowed, reading_protocol
@@ -59,7 +60,7 @@ class ReviewGuidedAnswer:
         # original assignment, including any subsequent reviews of that draft.
         review_unit_id = original.get("id")
         if "guided_review" in original or "review_repair" in original:
-            if not guided_release_valid(original, payload, self.config):
+            if not guided_publication_valid(original, payload, self.config):
                 return [{**original, "_review_target": target, "status": "quarantined",
                          "reason": "guided_review_receipt_missing_or_changed"}]
             return [{**original, "_review_target": target}]
@@ -87,6 +88,7 @@ class ReviewGuidedAnswer:
                 allowed = {"teacher_evidence": excerpt}
         history, hints, seen = [], [], set()
         current = original
+        single = single_document_review(self.config, original)
         limit = self.config["guided_rounds"]
         editor = reading_protocol(self.config, target, original) == 2
         # A last local write has its own read-only inspection. It cannot
@@ -115,7 +117,7 @@ class ReviewGuidedAnswer:
             action = observed.get("action") if self.config.get("goal_review") else None
             # On images a correct rationale can mask a contradictory number
             # in the visible answer. Even an explicit release needs that view.
-            if paired and passed and (action != "release" or visual):
+            if paired and not single and passed and (action != "release" or visual):
                 delivery = joint_delivery(observed, payload)
                 if delivery is None:
                     revisit = visual or any(a.get("delivery", {}).get("independent_basis") for a in history[:-1])
@@ -277,6 +279,9 @@ class ReviewGuidedAnswer:
                 stop = "repeated_body"
                 break
             current, payload = updated, revised
+            if single:
+                stop = UNREVIEWED
+                break
 
         archive = {"record": deepcopy(original), "payload": history[0]["payload"],
                    "observation": history[0]["observation"], "memory_receipt": history[0].get("memory"),
@@ -289,7 +294,12 @@ class ReviewGuidedAnswer:
                "experience_observation": entry["experience"],
                "semantic_status": "model_assessed" if observed.get("status") == "observed" else "not_assessed",
                "review_repair": {**receipt, "guided_sha256": digest(audit)}}
-        if not passed:
+        if stop == UNREVIEWED:
+            receipt = revision_receipt(payload, audit, self.config)
+            row = {**current, "_review_target": target, "guided_review": audit, "reviewed_first_draft": archive,
+                   "semantic_status": UNREVIEWED, "review_repair": receipt}
+            row.pop("review_observation", None)
+        elif not passed:
             row["reason"] = "guided_review_" + stop
         if target == "multiturn":
             row["dialogue_progress"] = {**row.get("dialogue_progress", {}), "training_admission": row["status"]}
@@ -300,8 +310,11 @@ class ReviewGuidedAnswer:
             row["native_sft_review_evolution"] = {
                 "version": 2, "candidate_sha256": digest(payload), "archive_sha256": digest(archive),
                 "first_draft_candidate_sha256": digest(archive["payload"]),
-                "action": ("revised" if draft_was_revised(history) else "accepted") if passed else "not_optimized",
-                "issue": None if passed else stop}
+                "action": ("revised" if stop == UNREVIEWED or draft_was_revised(history) else "accepted")
+                          if passed or stop == UNREVIEWED else "not_optimized",
+                "issue": None if passed or stop == UNREVIEWED else stop}
+        if stop == UNREVIEWED and not guided_publication_valid(row, payload, self.config):
+            row.update(status="quarantined", reason="guided_review_receipt_missing_or_changed")
         return [row]
 
     def _receipt(self, payload, observed, passed, step):

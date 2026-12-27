@@ -169,12 +169,18 @@ class LeadProduction:
 
     def author_experience(self, stage, task, client, messages):
         memory = self.progress.author_experience
-        if (not memory or stage not in {"sft", "multiturn"} or task.get("guided_instruction")
-                or task.get("previous_candidate") or task.get("revision_feedback")):
+        if not memory or stage not in {"sft", "multiturn"}:
+            return
+        proactive = memory.policy.get("proactive")
+        if not proactive and (task.get("guided_instruction") or task.get("previous_candidate")
+                              or task.get("revision_feedback")):
             return
         candidates = memory.candidates(self.recipe, task)
         if not candidates:
             return
+        if not candidates["items"]:
+            status = "unavailable" if memory.policy.get("workspace_unavailable") else "empty"
+            return memory.select(candidates, {"status": status}, available=None)
         available = self.port.history_capacity(client, "generation", messages, [], stage=stage)
         if available is not None:
             available -= 2  # Separating newlines in the private system instruction.
@@ -197,7 +203,8 @@ class LeadProduction:
             ranking = self.port.rank_author_experience(
                 question, sorted(set(indexed)), candidates["context_types"],
                 limit=min(len(indexed), MAX_RETRIEVAL), version=2)
-        return memory.select(candidates, ranking, available=available)
+        existing = messages[0]["content"] if proactive else ""
+        return memory.select(candidates, ranking, available=available, existing=existing)
 
     def author_groups(self, stage, batch):
         """Review a route before its next edit, keeping independent assignments together in input order."""

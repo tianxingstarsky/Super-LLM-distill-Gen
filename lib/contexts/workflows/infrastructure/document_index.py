@@ -191,6 +191,7 @@ def lookup(
     *,
     detailed=False,
     required=False,
+    complement=False,
 ):
     """Keep the original three-column lookup API for frozen document indexes."""
     from .document_search import search_document
@@ -221,4 +222,5 @@ def lookup(
         model,
         detailed=detailed,
         required=required,
+        complement=complement,
     )

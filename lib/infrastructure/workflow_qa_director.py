@@ -393,11 +393,11 @@ class WorkflowQADirector:
             return "agent_optimization_consistency_changed"
         from lib.contexts.review.contracts import (
             native_sft_review_evolution_enabled, native_sft_review_evolution_release_valid,
-            guided_release_valid, requires_guided_review,
+            guided_publication_valid, requires_guided_review,
         )
         if requires_guided_review(self.recipe, target, row):
             try:
-                if guided_release_valid(row, self._review_payload(target, row), self.recipe["review_repair"]):
+                if guided_publication_valid(row, self._review_payload(target, row), self.recipe["review_repair"]):
                     return None
             except (KeyError, TypeError, ValueError):
                 pass

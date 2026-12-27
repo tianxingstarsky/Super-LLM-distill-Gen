@@ -74,7 +74,7 @@ class WorkflowCPTProcessing:
                 **({"cleaned_text_sha256": digest(row["text"])} if row.get("status") == "eligible" else {})}
         return rows
 
-    def prepare_clean_sources(self, units):
+    def prepare_clean_sources(self, units, *, retrieval_tail=None):
         """Only qualified text feeds dialogue planning or sample expansion.
 
         The complete cleaning result stays on disk for review and optional CPT
@@ -100,13 +100,54 @@ class WorkflowCPTProcessing:
                                predicate=lambda row: row.get("status") in {"ready", "eligible"},
                                transform=ready)
         from lib.infrastructure.workflow_source_context import prepare_source_context_packs
-        indexed = prepare_source_context_packs(self, cleaned)
+        extra = None
+        if retrieval_tail is not None:
+            coverage = {"indexed_extra": 0, "excluded": 0,
+                        "cleaning_limited": self.cpt_processing()["mode"] == "model"}
+            self.state["input_summary"]["answer_index"] = coverage
+            if not coverage["cleaning_limited"]:
+                extra = self._additional_answer_materials(cleaned, retrieval_tail, coverage)
+        indexed = prepare_source_context_packs(self, cleaned, retrieval_only=extra)
         if self.recipe.get("document_branch"):
             from lib.bootstrap.document_branches import resolve_document_branch
             from lib.contexts.workflows.infrastructure.document_scenarios import prepare_question_sources
             definition, selection = resolve_document_branch(self.recipe["document_branch"])
             self.question_scenario, indexed = prepare_question_sources(self, definition, selection, indexed)
         return indexed
+
+    def _additional_answer_materials(self, cleaned, deferred, coverage):
+        """Only local checks on the remaining text of an active document.
+
+        The model-cleaning path never enters here. This generator feeds only
+        the private index, not the completed cleaning spool or its exports.
+        """
+        from lib.contexts.workflows.infrastructure.answer_retrieval import is_document_collection
+
+        sources = {item["sha256"]: item for item in self.recipe.get("sources", ())}
+
+        def document(row):
+            if row.get("kind") != "document" or row.get("images"):
+                return None
+            source = row["source_id"]
+            location = row.get("source_location") or {}
+            if is_document_collection(sources.get(source, {}), location):
+                record = location.get("record")
+                return (source, record) if record is not None else None
+            return source
+
+        documents = {key for row in cleaned if (key := document(row)) is not None}
+        if not documents:
+            return
+        for row in deferred:
+            self.check_cancel()
+            if document(row) not in documents:
+                continue
+            for material in self.clean_source_unit(row):
+                if material["status"] == "eligible":
+                    coverage["indexed_extra"] += 1
+                    yield material
+                else:
+                    coverage["excluded"] += 1
 
     def shared_cpt_collection(self):
         """Reuse cleaned evidence for CPT; do not send it to the cleaner twice."""

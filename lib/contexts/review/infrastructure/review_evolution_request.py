@@ -250,7 +250,7 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
 
 
 def _review_question(runtime, payload):
-    if "production_context" in payload:
+    if "production_context" in payload and payload.get("document_review") != "single":
         return (runtime.recipe.get("production_lead") or {}).get("review_question")
 
 

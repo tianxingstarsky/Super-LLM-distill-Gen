@@ -543,6 +543,16 @@ def canvas_spec(targets, stages, selected, labels, glyphs, bindings=None, *, lan
         if advisory:
             if "guided_rounds" in review_repair:
                 limit = review_repair["guided_rounds"]
+                if review_repair.get("document_review") == "single":
+                    for node in result["nodes"]:
+                        if node["id"] == "review":
+                            node["label"] = "Document review" if english else "文档集中评审"
+                            node["description"] = ("One assessment per text dialogue. Images keep their own checks."
+                                if english else "全文档辅助知识应用，阅读题限定节选。每段纯文本对话集中评审一次。")
+                    result["labels"]["lineage"] = (("One review → optional ungraded correction → export" if english else
+                        "集中评审 → 需要时修订一次，未复审稿单独标识 → 导出") if limit else
+                        ("One review → export approved drafts" if english else "集中评审 → 仅导出通过稿"))
+                    return _with_qa_mix_routes(result, qa_director)
                 for node in result["nodes"]:
                     if node["id"] == "review":
                         node["label"] = "Guided review" if english else "逐步引导与复核"

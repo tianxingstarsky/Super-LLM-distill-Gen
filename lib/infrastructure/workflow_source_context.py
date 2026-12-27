@@ -12,11 +12,13 @@ from copy import deepcopy
 import hashlib
 import heapq
 import json
+from itertools import chain
 from pathlib import Path
 import re
 import sqlite3
 import threading
 
+from lib.contexts.workflows.application.document_branches import uses_document_focus
 from lib.domain.workflow_quality import canonical
 from lib.domain.workflow_scale import DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS
 from lib.domain.workflow_targets import PREFERENCE_TARGETS
@@ -27,6 +29,7 @@ from lib.infrastructure.workflow_rows import WorkflowRows
 
 VERSION = 1
 MAX_MATERIALS = 2048
+FOCUS_MATERIALS = 3
 MAX_CACHE_BYTES = 8 * 1024 * 1024
 _PACK_CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
@@ -308,7 +311,7 @@ class ContextPackRows(WorkflowRows):
                           if reference.get("source_line_protocol_version") == SOURCE_LINE_PROTOCOL_VERSION else {})}
 
 
-def prepare_source_context_packs(workflow, rows):
+def prepare_source_context_packs(workflow, rows, *, retrieval_only=None):
     """Build or reuse stable clean document windows without loading the corpus."""
     if workflow.recipe.get("source_context_pack_version") != VERSION:
         return rows
@@ -323,6 +326,10 @@ def prepare_source_context_packs(workflow, rows):
     corpus_scope = workflow.recipe.get("source_context_scope_version") == 1
     has_images = False
     source_hash = hashlib.sha256()
+    eligible = uses_document_focus(workflow.recipe)
+    if eligible or retrieval_only is not None:
+        # A changed topic cap may share the same document vectors, but not its plan windows.
+        source_hash.update(canonical({"focus_rows": len(rows), "focus_materials": FOCUS_MATERIALS}).encode())
     if neighbors is not None:
         source_hash.update(canonical({"director_focus_neighbors": neighbors}).encode())
     source_hash.update(canonical({"version": VERSION, "capacity": capacity,
@@ -346,7 +353,7 @@ def prepare_source_context_packs(workflow, rows):
                 source_hash.update(b"require-document-embeddings-v1")
         else:
             database.execute("CREATE VIRTUAL TABLE search USING fts5(terms)")
-        for sequence, unit in enumerate(rows):
+        for sequence, unit in enumerate(chain(rows, retrieval_only if retrieval_only is not None else ())):
             workflow.check_cancel()
             if unit.get("kind") != "document":
                 continue
@@ -358,7 +365,7 @@ def prepare_source_context_packs(workflow, rows):
             # bytes, while the audited raw body is not transmitted twice.
             size = _bytes(teacher_material(material)) + 1
             # Never clip away the useful body of a source unit.
-            if size + 512 > capacity:
+            if size + 512 > capacity and sequence < len(rows):
                 raise ValueError("source_context_model_capacity_too_small")
             source = unit["source_id"]
             if workflow.recipe.get("visual_sft_version") == 1 and unit.get("images"):
@@ -379,7 +386,7 @@ def prepare_source_context_packs(workflow, rows):
         # body is already in source memory. Legacy recipes retain their exact
         # reserve; unnumbered requests still need a second complete body.
         largest_anchor = (0 if numbered and workflow.recipe.get("source_context_capacity_version") == 2 else
-            database.execute("SELECT COALESCE(MAX(size),0) FROM units").fetchone()[0])
+            database.execute("SELECT COALESCE(MAX(size),0) FROM units WHERE seq<?", (len(rows),)).fetchone()[0])
         capacity -= largest_anchor
         if largest_anchor and capacity < largest_anchor + 512:
             raise ValueError("source_context_model_capacity_too_small")
@@ -396,11 +403,28 @@ def prepare_source_context_packs(workflow, rows):
         reuse = indexes.prepare() if indexes is not None else None
         pack_count = 0
         material_bytes = capacity - 512  # pack envelope and separators
+        # Preserve cross-document planning when multiple inputs were selected.
+        focused = eligible and not database.execute(
+            "SELECT 1 FROM units WHERE seq<? GROUP BY source LIMIT 1 OFFSET 1", (len(rows),)
+        ).fetchone()
+
+        def assign_window(base, selected):
+            nonlocal pack_count
+            # Fixed corpus order, never anchor-first: every base-window unit
+            # shares a byte-identical prefix even when its question ID differs.
+            materials = [json.loads(row[3]) for row in sorted(selected, key=lambda row: (row[2], row[0]))]
+            reference = _save_pack(directory, materials)
+            if reference["input_bytes"] > capacity and base[0][0] < len(rows):
+                raise ValueError("source_context_model_capacity_too_small")
+            database.executemany("INSERT INTO assignments VALUES(?,?)",
+                                 ((row[1], canonical(reference)) for row in base))
+            pack_count += 1
 
         def persist_window(base):
-            nonlocal pack_count
             if not base:
                 return
+            if focused:
+                return assign_window(base, base)
             selected = {row[0]: row for row in base}
             used = sum(row[4] for row in base)
             source = base[0][2]
@@ -410,8 +434,8 @@ def prepare_source_context_packs(workflow, rows):
             # Both candidate streams and the material buffer remain bounded.
             before = database.execute("SELECT * FROM units WHERE source=? AND seq<? ORDER BY seq DESC LIMIT ?",
                                       (source, base[0][0], neighbor_limit))
-            after = database.execute("SELECT * FROM units WHERE source=? AND seq>? ORDER BY seq LIMIT ?",
-                                     (source, base[-1][0], neighbor_limit))
+            after = database.execute("SELECT * FROM units WHERE source=? AND seq>? AND seq<? ORDER BY seq LIMIT ?",
+                                     (source, base[-1][0], len(rows), neighbor_limit))
             candidates = heapq.merge(before, after, key=lambda row:
                 (base[0][0] - row[0] if row[0] < base[0][0] else row[0] - base[-1][0], row[0]))
             for row in candidates:
@@ -427,29 +451,23 @@ def prepare_source_context_packs(workflow, rows):
                     if indexes is not None:
                         indexes.prepare_cross_source_search()
                     related = database.execute("SELECT units.* FROM search JOIN units ON units.seq=search.rowid "
-                        "WHERE search MATCH ? AND units.source!=? ORDER BY bm25(search),units.seq LIMIT 24",
-                        (query, source))
+                        "WHERE search MATCH ? AND units.source!=? AND units.seq<? ORDER BY bm25(search),units.seq LIMIT 24",
+                        (query, source, len(rows)))
                     for row in related:
                         if used + row[4] <= material_bytes and len(selected) < MAX_MATERIALS:
                             selected[row[0]] = row
                             used += row[4]
-            # Fixed corpus order, never anchor-first: all base-window units share
-            # byte-identical prefixes even when their question IDs differ.
-            materials = [json.loads(row[3]) for row in sorted(selected.values(), key=lambda row: (row[2], row[0]))]
-            reference = _save_pack(directory, materials)
-            if reference["input_bytes"] > capacity:
-                raise ValueError("source_context_model_capacity_too_small")
-            for row in base:
-                database.execute("INSERT INTO assignments VALUES(?,?)", (row[1], canonical(reference)))
-            pack_count += 1
+            assign_window(base, selected.values())
 
-        total_size, total_count = database.execute("SELECT COALESCE(SUM(size),0),COUNT(*) FROM units").fetchone()
-        shared_corpus = (neighbors is None and corpus_scope and not has_images
+        total_size, total_count = database.execute(
+            "SELECT COALESCE(SUM(size),0),COUNT(*) FROM units WHERE seq<?", (len(rows),)
+        ).fetchone()
+        shared_corpus = (not focused and neighbors is None and corpus_scope and not has_images
                          and 0 < total_count <= MAX_MATERIALS and total_size <= material_bytes)
-        if neighbors is not None:
+        if neighbors is not None and not focused:
             # Local reading windows are independent of the full answer index.
             # The director selects line ranges inside intact, adjacent passages.
-            for row in database.execute("SELECT * FROM units ORDER BY source,seq"):
+            for row in database.execute("SELECT * FROM units WHERE seq<? ORDER BY source,seq", (len(rows),)):
                 workflow.check_cancel()
                 persist_window([row])
         elif shared_corpus:
@@ -457,35 +475,45 @@ def prepare_source_context_packs(workflow, rows):
             # fact. Fixed source order and original within-document order make
             # all its anchors share one prefix, including unrelated chapters
             # whose facts would not be found by lexical similarity alone.
-            complete = list(database.execute("SELECT * FROM units ORDER BY source,seq"))
-            materials = []
-            for row in complete:
-                workflow.check_cancel()
-                materials.append(json.loads(row[3]))
-            reference = _save_pack(directory, materials)
-            if reference["input_bytes"] > capacity:
-                raise ValueError("source_context_model_capacity_too_small")
-            database.executemany("INSERT INTO assignments VALUES(?,?)",
-                                 ((row[1], canonical(reference)) for row in complete))
-            pack_count = 1
+            complete = list(database.execute("SELECT * FROM units WHERE seq<? ORDER BY source,seq", (len(rows),)))
+            workflow.check_cancel()
+            assign_window(complete, complete)
         else:
             # Larger input groups keep the existing complete-window/retrieval
             # policy. Do not clip source bodies to force a global pack to fit.
-            for source, total, count in database.execute("SELECT source,SUM(size),COUNT(*) FROM units GROUP BY source ORDER BY source"):
+            for source, total, count in database.execute(
+                    "SELECT source,SUM(size),COUNT(*) FROM units WHERE seq<? GROUP BY source ORDER BY source", (len(rows),)):
                 block, block_size = [], 0
                 whole_document = total <= material_bytes and count <= MAX_MATERIALS
                 base_capacity = material_bytes if whole_document else max(1, int(material_bytes * 0.7))
-                for row in database.execute("SELECT * FROM units WHERE source=? ORDER BY seq", (source,)):
+                # Batch adjacent anchors in a shared, non-overlapping prefix.
+                # Never expose index-only rows in a director's numbered view.
+                window = FOCUS_MATERIALS if focused and not source.startswith("image/") else MAX_MATERIALS
+                for row in database.execute("SELECT * FROM units WHERE source=? AND seq<? ORDER BY seq", (source, len(rows))):
                     workflow.check_cancel()
-                    if block and (block_size + row[4] > base_capacity or len(block) >= MAX_MATERIALS):
+                    if block and (block_size + row[4] > base_capacity or len(block) >= window):
                         persist_window(block)
                         block, block_size = [], 0
                     block.append(row)
                     block_size += row[4]
                 persist_window(block)
+        if retrieval_only is not None:
+            # These rows have no director or CPT assignment. Only the
+            # authenticated lookup path reads them, in bounded passages.
+            block = []
+            for row in database.execute("SELECT * FROM units WHERE seq>=? ORDER BY source,seq", (len(rows),)):
+                workflow.check_cancel()
+                if block and (len(block) >= FOCUS_MATERIALS or block[0][2] != row[2]):
+                    assign_window(block, block)
+                    block = []
+                block.append(row)
+                total_count += 1
+            if block:
+                assign_window(block, block)
         database.commit()
         manifest = {"version": VERSION, "source_sha256": signature, "capacity_bytes": capacity,
                     **({"director_focus_neighbors": neighbors} if neighbors is not None else {}),
+                    **({"director_focus_materials": FOCUS_MATERIALS} if focused else {}),
                     "pack_count": pack_count, "document_units": total_count,
                     **({"index_reuse": reuse} if reuse else {}),
                     **({"source_context_scope_version": 1,

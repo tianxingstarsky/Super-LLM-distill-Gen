@@ -14,6 +14,7 @@ from lib.infrastructure.workflow_stream_journal import review_stream_unit
 from ..domain.control_text_suggestions import build_control_text_review_context
 from ..domain.answer_delivery import delivery_recheck_refs, review_document
 from ..domain.document_basis import document_questions
+from ..domain.guided_review import single_document_review
 from ..domain.reading_commands import editor_access, reading_protocol
 from .control_text_suggestions import request_with_control_suggestions
 from .review_evolution_request import uses_review_tools
@@ -227,9 +228,13 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if evidence and evidence.get("teacher_evidence"):
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
     blind_packet = None
+    single = bool(guided and not delivery and single_document_review(runtime.recipe["review_repair"], row))
     if guided and not goal and not row.get("images") and (check := guided.get("evidence_check")):
         examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
-        if (delivery and check.get("continuity") and target == "multiturn"
+        if single:
+            payload["document_review"] = "single"
+            examples["system"] += "\n" + check["consolidated"]
+        if ((delivery or single) and check.get("continuity") and target == "multiturn"
                 and sum(message["role"] == "user" for message in row["messages"]) > 1):
             examples["system"] += "\n" + check["continuity"]
         if passages := review_answer_passages(runtime.recipe, target, row, evidence):
@@ -455,6 +460,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         "response_details": details}
         if guided:
             checkpoint["candidate_sha256"] = digest(candidate)
+            if single:
+                checkpoint["document_review"] = "single"
             if basis:
                 checkpoint.update(document_basis_version=1, document_basis_sha256=digest(basis))
             if payload.get("joint_delivery_version") in (1, 2):

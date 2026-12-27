@@ -694,7 +694,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"source_cleaning": True, "source_context_pack_version": 1,
                   "source_line_protocol_version": 1, "source_context_capacity_version": 2,
                   "source_context_scope_version": 1, "document_index_version": 1,
-                  **({"answer_retrieval_version": 2, "answer_sentence_context": 1}
+                  **({"answer_retrieval_version": 2, "answer_sentence_context": 1, "answer_focus_complement": 1}
                      if not repair_inputs and {"sft", "multiturn"}.intersection(targets)
                      and qa_director.get("enabled") else {})} if source_cleaning else {}),
               "source_memory_protocol_version": 2,
@@ -921,6 +921,13 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["review_repair"]["admission_version"] = admission["version"]
                 if reading_composition:
                     recipe["review_repair"]["reading_admission_version"] = 2
+            # Freeze the route only when creating a new document task. Old checkpoints
+            # and explicit preference comparisons retain their own delivery contracts.
+            if (source_cleaning and recipe["guided_review"].get("evidence_check", {}).get("document_basis")
+                    and not objective and not recorded_conversations and not preference_goal):
+                recipe["review_repair"].setdefault("document_review", "single")
+            else:
+                recipe["review_repair"].pop("document_review", None)
         if preference_review_version:
             if "dpo" in targets and guided_quality and preference_design.get("reuse_reviewed_failures"):
                 from lib.prompts.visual_dialogue import PAIR_V1, PAIR_V2
@@ -988,6 +995,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if objective and goal_coaching is None and reading_author_trial is None:
         from lib.bootstrap.lead_learning import freeze_lead_learning
         freeze_lead_learning(recipe, path.parent.parent)
+    from lib.bootstrap.lead_learning import freeze_author_learning
+    freeze_author_learning(recipe, path.parent.parent)
     freeze_reading_library(recipe, path)
     atomic_json(path / "recipe.json", recipe)
     atomic_json(path / "state.json", {"id": run_id, "name": name[:100], "created_at": now(), "updated_at": now(),

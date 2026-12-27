@@ -4,6 +4,7 @@ from .domain.candidate_content import preserve_provider_reasoning
 from .domain.candidate_content import _payload_issue as candidate_payload_issue
 from .domain.candidate_content import _row_training_surface_issue as training_surface_issue
 from .domain.advisory_policy import advisory_release_valid
+from .domain.document_revision import guided_publication_valid as guided_publication_valid
 from .domain.guided_review import (
     freeze_guided_review, guided_review_summary, guided_release_valid, guided_schema, joint_examples, requires_guided_review,
 )

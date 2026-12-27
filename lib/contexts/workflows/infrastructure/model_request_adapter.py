@@ -160,7 +160,11 @@ class CheckpointedModelRequest:
                 or request.prompt_id != "workflow.cot_native_joint" or request.reasoning_prefix
                 or not messages or messages[0]["role"] != "system"):
             return messages
-        selection = lead.author_experience(self.runtime.stage, request.data, client, messages)
+        # Guided revisions run in a review stage but still bind the original author.
+        stage = self.runtime.stage
+        if lead.policy["author_experience"].get("proactive"):
+            stage = request.model_stage or stage
+        selection = lead.author_experience(stage, request.data, client, messages)
         if not selection:
             return messages
         text, receipt = selection
@@ -669,8 +673,11 @@ class CheckpointedModelRequest:
                         receipt = {**receipt, "request_sha256": digest(outgoing)}
                         if receipt["status"] == "applied":
                             response_details["author_experience"] = receipt
-                        runtime.event("author_experience_" + receipt["status"],
-                                      checkpoint=digest(["call", key]), **receipt)
+                        elif runtime.recipe["production_lead"]["author_experience"].get("proactive"):
+                            response_details["author_experience_lookup"] = receipt
+                        if receipt.get("reason") != "empty":
+                            runtime.event("author_experience_" + receipt["status"],
+                                          checkpoint=digest(["call", key]), **receipt)
                     if (prompt_id == "workflow.cot_native_joint"
                             and runtime.recipe.get("native_author_session_version") == 1
                             and (runtime.recipe.get("knowledge_edit_version") == 1

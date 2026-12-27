@@ -454,9 +454,15 @@ def _render_format_cards(inventory: dict) -> None:
 def _render_grade_export(application, run_id, quality, manifest):
     grades = {target: counts for target, report in quality.get("targets", {}).items()
               if (counts := report.get("guided_review", {}).get("admitted_by_grade"))}
+    unreviewed = {target.upper(): count for target, report in quality.get("targets", {}).items()
+                  if (count := report.get("guided_review", {}).get("revised_unreviewed"))}
+    en = st.session_state.get("ui_language") == "en"
+    if unreviewed:
+        totals = " · ".join(f"{target} {count:,}" for target, count in unreviewed.items())
+        st.info(f"{totals} · Revised without re-review. Included as ungraded, even when grade B is excluded."
+                if en else f"{totals} · 修订后未复审。已计入未分级，导出时排除 B 级仍会保留这些记录。")
     if not grades:
         return
-    en = st.session_state.get("ui_language") == "en"
     with st.container(border=True):
         st.html(_heading("≡", "Admission grades" if en else "入库分级",
                          "Grade B retains a correct answer with a local reasoning error." if en else

@@ -58,14 +58,15 @@ class FilesystemProductionAdapter:
             from collections import Counter
             input_statuses = Counter(unit["status"] for unit in units)
             ready_count = input_statuses["ready"]
-            from ..application.document_branches import source_processing_limit
+            from ..application.document_branches import answer_index_tail, source_processing_limit
             sources = units.ready(ready_count, source_processing_limit(runtime.recipe, ready_count))
             runtime.state["input_summary"] = {"units": len(units), "ready": ready_count,
                 "quarantined": input_statuses["quarantined"], "skipped": input_statuses["skipped"],
                 "deferred": max(0, ready_count - len(sources)),
                 "targets": runtime.recipe["targets"], "generation_candidates": production["attempted"]}
             write_json_array(runtime.path / "input_records.json", units)
-            sources = runtime.prepare_clean_sources(sources)
+            tail = answer_index_tail(runtime.recipe, units, len(sources), ready_count)
+            sources = runtime.prepare_clean_sources(sources, **tail)
         else:
             sources = []
             runtime.state["input_summary"] = {"units": 0, "ready": 0, "quarantined": 0, "deferred": 0,

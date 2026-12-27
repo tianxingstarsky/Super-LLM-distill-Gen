@@ -42,7 +42,7 @@ from lib.domain.workflow_scale import MAX_CANDIDATES, MAX_CONCURRENCY, MAX_BATCH
 from lib.domain.workflow_node_models import missing_bindings
 from lib.domain.workflow_node_prompts import active_node_prompt_ids
 from lib.presentation.streamlit.workflow_review_repair_settings import (
-    review_repair_snapshot, render_review_repair_settings,
+    document_review_setting, document_review_snapshot, review_repair_snapshot, render_review_repair_settings,
 )
 from lib.presentation.streamlit.workflow_package_review_settings import (
     package_review_snapshot, render_package_review_toggle, render_package_review_settings,
@@ -673,6 +673,13 @@ def _input_statistics_html(state):
             ("出题位置", summary["question_anchors"]),
             ("可检索片段", summary.get("ready_after_cleaning", 0)),
         ])
+    if coverage := summary.get("answer_index"):
+        if coverage["cleaning_limited"]:
+            stats.append(("模型清洗受限", "仅检索已清洗片段"))
+        else:
+            stats.append(("仅供回答检索", coverage["indexed_extra"]))
+            if coverage["excluded"]:
+                stats.append(("检索补充未通过清洗", coverage["excluded"]))
     cleaned = (summary.get("source_cleaning") or {}).get("library_hits", 0)
     if cleaned:
         stats.append(("复用清洗片段", cleaned))
@@ -2003,7 +2010,9 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         preferences = (preference_design_snapshot(ws, real_revisions=pairing_preset)
                        if selected_preferences(targets) else None)
         review_targets = targets if source_mode != "Agent 上下文" else ()
-        review_repair = review_repair_snapshot(ws, review_targets)
+        document_qa = (uses_shared_source_cleaning(targets, source_mode=source_mode) and not recorded_conversations
+                       and not selected_preferences(targets) and bool({"sft", "multiturn"}.intersection(review_targets)))
+        review_repair = review_repair_snapshot(ws, review_targets, documents=document_qa)
         draft_generation = generation_snapshot(ws, ["sft"])
         if document_branch:
             # Show the same graph and model roles as create_run without replacing
@@ -2018,6 +2027,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             qa_director = branch_options["qa_director"]
             draft_generation = branch_options["node_generation"]
             review_repair = branch_options["review_repair"]
+            review_repair["document_review"] = document_review_snapshot(ws)
         package_review = (package_review_snapshot(ws) if not cpt_only and review_repair["mode"] == "auto"
                           else {"enabled": False, "node": "jev"})
         source_cleaning = uses_shared_source_cleaning(targets, source_mode=source_mode)
@@ -2204,9 +2214,9 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     render_generation_mode(selected_node, ws, save_field=_save_draft_value)
                 if (selected_node in {"sft", "multiturn"} and selected_node in review_targets
                         and node_generation[selected_node].get("answer_mode") == "native_joint" and "guided_rounds" in review_repair):
-                    st.caption("Approved answers also export in two files. Both share the same reply. Only one includes reasoning."
+                    st.caption("Both training files share the same reply. Only one includes reasoning."
                                if st.session_state.get("ui_language") == "en" else
-                               "通过复核后另存两份训练文件。两份正式回答完全相同，直答版只去掉推理。")
+                               "入库后另存两份训练文件。两份正式回答完全相同，直答版只去掉推理。")
                 if selected_node == "agent":
                     render_agent_processing(ws, agent_capabilities, getattr(application, "check_agent_sandbox", None),
                                             save_field=_save_draft_value)
@@ -2225,10 +2235,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     reviewer = bindings.get("review", {}).get(review_role) or {}
                     visual_reviewer = reviewer.get("model") if document_parser.get("mode") == "vision" else None
                     if document_branch:
-                        st.caption(f"自动评审 · 最多引导修订 {review_repair['guided_rounds']} 次，逐稿复核。")
+                        review_repair["document_review"] = document_review_setting(ws, save_field=_save_draft_value)
                     else:
                         review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
-                            targets=review_targets, visual_reviewer=visual_reviewer or "")
+                            targets=review_targets, visual_reviewer=visual_reviewer or "", documents=document_qa)
                     if "rlaif" in targets:
                         st.caption("RLAIF 的 AI 评分、评语与评价维度在这里生成，并随结果保存。")
                     if review_repair["mode"] == "auto":
@@ -2731,6 +2741,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 run_summary += " · " + translate("人工问答增强" if human_enabled else "对话指导员", language)
             review_summary = ("CPT 清洗后直接打包" if cpt_only else
                               "人工评分与修正" if review_repair["mode"] == "human" else
+                              ("Single document review" if language == "en" else "文档集中评审")
+                              if review_repair.get("document_review") == "single" else
                               ("Guided review" if language == "en" else "逐步引导与复核") if "guided_rounds" in review_repair else
                               "One advisory review" if language == "en" else "一次建议评审，随后输出")
             run_summary += " · " + translate(review_summary, language)

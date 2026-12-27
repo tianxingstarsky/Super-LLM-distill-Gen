@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import islice
 
 
 def knowledge_sft_options(*, node_generation=None, qa_director=None, review_repair=None) -> dict:
@@ -78,3 +79,25 @@ def validate_document_route(targets, director, generation, review, repair):
 def source_processing_limit(recipe, ready_count):
     """A branch's topic quota cannot silently shrink its answer corpus."""
     return ready_count if recipe.get("document_branch") else recipe["max_units"]
+
+
+def uses_document_focus(recipe):
+    """New ordinary knowledge tasks plan locally and answer from the full document."""
+    director = recipe.get("qa_director") or {}
+    mix = director.get("learning_goal_mix") or {}
+    return (
+        recipe.get("answer_focus_complement") == 1
+        and not recipe.get("document_branch")
+        and director.get("enabled") is True
+        and not (director.get("human_augmentation") or {}).get("enabled")
+        and (director.get("learning_goal") == "knowledge_application"
+             or mix.get("document_reading_probability", 1) < 1)
+    )
+
+
+def answer_index_tail(recipe, records, selected_count, ready_count):
+    """Expose deferred input only to the answer index, never to generation or CPT."""
+    if selected_count >= ready_count or not uses_document_focus(recipe):
+        return {}
+    ready = (row for row in records if row.get("status") == "ready")
+    return {"retrieval_tail": islice(ready, selected_count, None)}

@@ -6,36 +6,36 @@
 
 ## 普通文档问答怎样从原文走到入库
 
-下图对应启用指导员、原生联合回答和内置双重自动核查的新建文本任务。每条问答都保留自己的来源、轮次与审查记录。单轮与多轮共用这套判断。显式指定 `/goal` 的任务走下一节的自主调度。
+新建普通文档任务，启用指导员、原生联合回答、内置引导修订时，纯文本问答默认使用集中评审。在「自动工作流 → 评分与修正」中可以切换到独立盲读复核。现有任务按原配方恢复。
 
 ```mermaid
 flowchart TD
-    source["原文与可复用索引"] --> select["指导员选片段与行号"]
-    select --> bind["程序回取对应原文，绑定任务约定与来源"]
-    bind --> question["生成用户发言"]
-    question --> scope{"本题允许使用什么证据？"}
-    scope -->|阅读| excerpt["用户实际可见的节选"]
-    scope -->|知识应用| retrieve["选段与本轮检索到的相关原文"]
+    source["可复用原文与索引"] --> select["指导员在局部窗口内批量选片、选行"]
+    select --> bind["程序按行号取回原文，保存出处"]
+    bind --> question["本轮用户发言"]
+    question --> scope{"训练目标"}
+    scope -->|阅读| excerpt["仅用用户可见的节选"]
+    scope -->|知识应用| retrieve["保留选片，按问题从同一文档补检片外证据"]
     source --> retrieve
     excerpt --> author["作者生成推理与答案"]
     retrieve --> author
-    question --> memory["按当前问题向量检索经验"]
-    memory -->|命中时私下提供方法| author
+    question --> memory["按本轮问题检索经验证的方法"]
+    memory -->|相关才注入| author
     author -->|还有追问| question
-    author -->|对话完成| lead["主审看完整稿，返修后对照变化"]
-    lead -->|通过| read["独立读者先看问题和获准的原文，再核查正式回答"]
-    lead -->|定位错误| fix["返修最早有错的一轮，保留其他轮次"]
-    read -->|定位错误| fix
-    fix --> lead
-    fix -->|无法定位或返修已用尽| hold["隔离，保留分歧与断点"]
-    read -->|审查不完整| hold
-    read -->|通过| accept["验明终稿与收据，按等级入库"]
-    accept -->|经验证的非 B 级经验| memory
+    author -->|对话完成| lead["一次核对整段问答、推理与证据"]
+    lead -->|通过| accept["按等级入库"]
+    lead -->|可定位的实质问题且允许返修| fix["原作者定点修改一次，保留其他轮次"]
+    lead -->|依据不完整或不能修订| hold["隔离，保留断点与分歧"]
+    fix -->|有效修改| revised["修订后未复审 · 可导出，不计通过"]
+    fix -->|失败或没有实质修改| hold
+    accept -->|非 B 级且有可迁移经验| memory
 ```
 
-**两个检索用途不同。** 原文检索回答事实问题，经验检索提供解决方法。作者看过的经验不能替代原文。读者先独立判断，首次请求看不到作者答案、推理或评分。复核时只复用问题、证据和盲读协议都未变的记录。核查意见不写入训练对话。
+**选片限定出题焦点。** 知识题的作者同时拿到原选片与按当前问题找到的补充段落。选片中的引文不会占满补充名额。阅读题仍只用用户可见的内容。追问重新检索，补充原文和经验都留在生成端。
 
-**定位一条错稿。** 从 `guided_review.attempts` 找到最早出现问题的版本，对照作者的 `answer_lookup`、盲读的 `independent_basis` 和交付核查的 `checks`，可以区分取错证据、作者推断错误、评审漏检和收据不完整。详见[文档交付与返修](../../lib/contexts/review/README.md)和[经验检索](../../lib/contexts/workflows/README.md)。
+**经验传递方法。** 新任务启动时挂接工作区已签收的可用经验，同批后续题也可使用已经确认的方法。每轮在作者作答前自动检索，不需要模型先发起工具调用。没有相关经验时不注入。评语、经验和检索分数不写入训练对话。
+
+**定位一条错稿。** 从 `guided_review.attempts` 找到对应版本，核对 `answer_lookup` 中的原文、`author_experience` 中的命中与 `author_experience_lookup` 中的查询信息。选择独立盲读后，还可以查看 `independent_basis` 和交付核查的 `checks`。详见[文档交付与返修](../../lib/contexts/review/README.md)和[经验检索](../../lib/contexts/workflows/README.md)。
 
 ## 用 /goal 发起长期目标
 

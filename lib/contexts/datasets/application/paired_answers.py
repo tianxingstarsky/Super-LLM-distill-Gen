@@ -1,5 +1,5 @@
 """Stream reviewed native answers to aligned training files after final deduplication."""
-from lib.contexts.review.contracts import guided_release_valid, requires_guided_review
+from lib.contexts.review.contracts import guided_publication_valid, requires_guided_review
 from lib.contexts.workflows.contracts import training_record
 from ..domain.control_text_projection import without_control_text_metadata
 from ..domain.training_projection import admitted_questions, paired_training_records
@@ -13,7 +13,7 @@ def publish_paired_answers(target, records, recipe, write):
             continue
         payload = without_control_text_metadata(training_record(target, row))
         if (row.get("guided_review", {}).get("target") != target
-                or not guided_release_valid(row, payload, recipe["review_repair"])):
+                or not guided_publication_valid(row, payload, recipe["review_repair"])):
             raise ValueError("unverified_paired_answer")
         full, direct = paired_training_records(admitted_questions(target, row, payload, recipe))
         count += 1

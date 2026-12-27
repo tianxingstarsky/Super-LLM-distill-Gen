@@ -18,19 +18,41 @@ def _default_guidance(workspace, targets):
                for node in (targets or ()) if node in {"sft", "multiturn"})
 
 
-def review_repair_snapshot(workspace: str, targets=()) -> dict:
+def document_review_snapshot(workspace):
+    return _field(workspace, "document", "single")
+
+
+def review_repair_snapshot(workspace: str, targets=(), *, documents=False) -> dict:
     mode = _field(workspace, "mode", "auto")
     guided = mode == "auto" and _field(workspace, "guided", _default_guidance(workspace, targets))
     # New drafts use guided_rounds for model revisions. The old automatic
     # retry limit can remain in a copied draft but never applies to manual work.
     return {"mode": mode, "max_rounds": 0,
             **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
+            **({"document_review": document_review_snapshot(workspace)} if guided and documents else {}),
             **({"qwen4_visual_repetition": False} if guided and not _field(workspace, "qwen4-repetition", True) else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
 
+def document_review_setting(workspace, *, save_field):
+    en = st.session_state.get("ui_language", "zh") == "en"
+    key = f"workflow-review-repair-document:{workspace}"
+    st.session_state[key] = document_review_snapshot(workspace)
+    labels = {"single": "Single review" if en else "集中评审", "independent": "Independent reading" if en else "独立盲读复核"}
+    policy = st.segmented_control("Text document QA" if en else "文档问答 · 纯文本", tuple(labels), required=True,
+                                  key=key, format_func=labels.get, on_change=save_field, args=(workspace, key))
+    if policy == "single":
+        st.caption("One assessment for the entire dialogue. If revisions are enabled, one correction is exported "
+                   "as unreviewed without a grade. It is excluded from verified examples."
+                   if en else "整段对话集中核对一次。允许修订时最多重答一次，标注「修订后未复审」，不评级，不作已验证经验。")
+    else:
+        st.caption("Read the evidence independently, then check the answer by paragraph. Recheck each revision."
+                   if en else "主审通过后，独立读题、查阅原文，再逐段核对正式答案。修改后重新复核。")
+    return policy
+
+
 def render_review_repair_settings(workspace: str, package_review: dict, *, save_field, targets=(),
-                                  visual_reviewer="") -> dict:
+                                  visual_reviewer="", documents=False) -> dict:
     language = st.session_state.get("ui_language", "zh")
     en = language == "en"
     native = _default_guidance(workspace, targets)
@@ -46,26 +68,33 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
         on_change=save_field, args=(workspace, mode_key))
     if mode == "auto":
         guided = f"workflow-review-repair-guided:{workspace}"
-        if st.toggle("Guided revision and final review" if en else "逐步引导与复核",
+        if st.toggle("Guided revision" if en else "引导修订",
                      key=guided, on_change=save_field, args=(workspace, guided)):
-            if native:
+            single = documents and document_review_setting(workspace, save_field=save_field) == "single"
+            if native and not single:
                 st.caption("For document-reading SFT, the editor chooses a grade and decides whether to admit the draft. "
                            "The score threshold applies to scored reviews. You can exclude B from both versions in Export."
                            if en else "资料阅读 SFT 由主审决定等级和是否入库。最低分只用于打分评审。可在「输出打包」同时排除含推理版和直答版中的 B 级。")
-            else:
+            elif not single:
                 st.caption("Only approved drafts can be exported." if en else "通过复核的稿件才可导出。")
             limit = f"workflow-review-repair-guided-rounds:{workspace}"
             threshold = f"workflow-review-repair-threshold:{workspace}"
             left, right = st.columns(2, gap="small")
             with left:
-                count = st.number_input("Max revisions" if en else "最多引导次数", min_value=0, max_value=10,
+                label = ("Max revisions · text QA capped at 1" if en else "最多引导次数（纯文档上限 1 次）") if single else (
+                    "Max revisions" if en else "最多引导次数")
+                count = st.number_input(label, min_value=0, max_value=10,
                                         key=limit, on_change=save_field, args=(workspace, limit))
             with right:
                 st.number_input("Score per dimension (%)" if en else "各项最低分（%）", min_value=0,
                                 max_value=100, step=5, key=threshold, on_change=save_field, args=(workspace, threshold),
                                 help="Minimum 4/5. For grade B, only reasoning may score 3/5." if en else "各项至少 4/5。仅 B 级允许推理单项为 3/5。")
-            st.caption((f"Up to {count} targeted revisions. Each revised draft is checked again.") if en else
-                       f"最多定点重答 {count} 次，每稿重新核对。")
+            if single:
+                st.caption("Set revisions to 0 to disable corrections. Image QA and /goal keep independent checks."
+                           if en else "设为 0 可关闭返修。图文和 /goal 任务仍按各自流程复核，次数上限按上方设置。")
+            else:
+                st.caption((f"Up to {count} targeted revisions. Each revised draft is checked again.") if en else
+                           f"最多定点重答 {count} 次，每稿重新核对。")
             if native and "qwen4" in visual_reviewer.lower():
                 penalty = f"workflow-review-repair-qwen4-repetition:{workspace}"
                 st.session_state[penalty] = _field(workspace, "qwen4-repetition", True)
@@ -75,11 +104,11 @@ def render_review_repair_settings(workspace: str, package_review: dict, *, save_
                                 "Switch off to use 1.0. Author and preference sampling stay unchanged." if en else
                                 "仅对 Strata 图文联合评审生效。最近 512 个 token 使用 1.05，关闭为 1.0。"
                                 "不影响作者和偏好对比较。"))
-            if native and count:
+            if native and count and not single:
                 st.caption("After the last revision, the reading editor can make one local edit or undo a change. "
                            "The final check is read-only." if en else
                            "最后一次重答后，阅读主审还可局部修改或撤回一次。随后只读复核，决定入库或暂存。")
-            return review_repair_snapshot(workspace)
+            return review_repair_snapshot(workspace, targets, documents=documents)
         st.caption("Review once. For native SFT, accept the first answer or improve it once if needed, without another review. "
                    "The same review can also supply reusable experience. Other formats retain advisory delivery."
                    if language == "en" else "只评审一次。原生 SFT 首稿通过就交付；有实质问题才优化一次，第二稿不复审。通用经验由同次评审给出，其余格式保留建议评审后输出。")

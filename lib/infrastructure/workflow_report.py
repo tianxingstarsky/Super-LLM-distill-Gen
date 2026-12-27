@@ -575,6 +575,7 @@ def _guided_review_notice(audit, language):
     stop = audit["stop"]
     labels = {
         "accepted": ("Final review passed", "终稿复核通过"),
+        "revised_unreviewed": ("Revised once · unreviewed and ungraded", "修订后未复审 · 无等级"),
         "approval_not_supported": ("Approval lacks matching evidence", "评审证据与原文不一致"),
         "unsubstantiated_guidance": ("No grounded correction", "修改依据不足"),
         "review_invalid": ("Invalid review response", "评审返回无效"),

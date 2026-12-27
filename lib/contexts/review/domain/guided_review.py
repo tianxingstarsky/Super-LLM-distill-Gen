@@ -7,7 +7,7 @@ import re
 from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
-from lib.prompts.document_review import DOCUMENT_DELIVERY, INDEPENDENT_READING
+from lib.prompts.document_review import CONSOLIDATED_REVIEW, DOCUMENT_DELIVERY, INDEPENDENT_READING
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
 from lib.contexts.workflows.contracts import apply_linked_passages, apply_selected_passage
 from lib.prompts.answer_delivery import (
@@ -31,6 +31,15 @@ from .review_evolution import (
 )
 
 _FIELDS = ("turn", "anchor", "defect", "retain")
+
+
+def single_document_review(config, row):
+    """Only ordinary text QA can consolidate delivery into the primary review."""
+    return (config.get("document_review") == "single" and config.get("paired_answers") is True
+            and not config.get("goal_review") and bool(row.get("source_id"))
+            and (row.get("qa_contract") or {}).get("learning_goal") in ("knowledge_application", "document_reading")
+            and not row.get("images") and not row.get("tools")
+            and not any(m.get("tool_calls") or m["role"] == "tool" for m in row["messages"]))
 
 
 def requires_guided_review(recipe, target, row):
@@ -68,6 +77,7 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
             snapshot["evidence_check"] = {"version": 1, "instruction": EVIDENCE_CHECK_V1,
                                           "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
             if (recipe.get("qa_director") or {}).get("enabled"):
+                snapshot["evidence_check"]["consolidated"] = CONSOLIDATED_REVIEW
                 snapshot["evidence_check"]["document_basis"] = {
                     "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY,
                     "decision": "finding", "section_slots": 1}
@@ -738,6 +748,7 @@ def guided_release_valid(row, payload, config):
         final_local = protocol == 2 and limit > 0
         observed = history[-1]["observation"]
         paired = config.get("paired_answers") is True
+        single = single_document_review(config, row)
         grade = admission_grade(observed["verdict"], config) if config.get("admission_version") else None
         if receipt.get("grade") != grade:
             return False
@@ -825,6 +836,10 @@ def guided_release_valid(row, payload, config):
             elif goal and parsed["action"] == "restore":
                 if ((i and obs["raw_response"].get("command") != "rollback") or audit["target"] != "sft"
                         or "delivery" in attempt or i == len(history) - 1):
+                    return False
+            elif single:
+                if (len(history) != 1 or not accepted_draft or "delivery" in attempt
+                        or obs["checkpoint"].get("document_review") != "single"):
                     return False
             elif paired and accepted_draft:
                 delivery = attempt["delivery"]
@@ -915,7 +930,9 @@ def guided_review_summary(records):
             summary["answer_only_reviews"] = summary.get("answer_only_reviews", 0) + len(deliveries) - joint
             if joint:
                 summary["joint_delivery_reviews"] = summary.get("joint_delivery_reviews", 0) + joint
-        if audit["stop"] == "accepted" and row.get("status") == "eligible":
+        if audit["stop"] == "revised_unreviewed" and row.get("status") == "eligible":
+            summary["revised_unreviewed"] = summary.get("revised_unreviewed", 0) + 1
+        elif audit["stop"] == "accepted" and row.get("status") == "eligible":
             grade = row.get("review_repair", {}).get("grade")
             if grade:
                 counts = summary.setdefault("admitted_by_grade", {"S": 0, "A": 0, "B": 0})
