@@ -928,6 +928,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                 recipe["review_repair"].setdefault("document_review", "single")
             else:
                 recipe["review_repair"].pop("document_review", None)
+                recipe["review_repair"].pop("document_tools", None)
+                recipe["guided_review"].get("evidence_check", {}).pop("investigation", None)
         if preference_review_version:
             if "dpo" in targets and guided_quality and preference_design.get("reuse_reviewed_failures"):
                 from lib.prompts.visual_dialogue import PAIR_V1, PAIR_V2

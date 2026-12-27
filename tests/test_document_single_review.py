@@ -18,6 +18,88 @@ def mock_llm_server():
     yield
 
 
+def test_mark_can_cite_verified_search_results_but_not_other_questions():
+    from lib.bootstrap.review_evolution import make_review_source
+    from lib.contexts.review.application.reading_investigation import ReadingInvestigation
+    from lib.prompts.document_review import document_investigation
+
+    hit = dict(source_id="doc", unit_id="page8", start=60, text="Example: worst-case performance is 45.6%.")
+    policy = document_investigation()
+    review = ReadingInvestigation(policy, make_review_source("Selected introduction."), None,
+                                  lambda key, run: run(), lambda: None)
+    review.bind_draft([{"answer": {"A1.1": "45.6%"}, "user": {}, "reasoning": {}}],
+                      scope={"document": "doc"}, search_document=lambda _: [hit])
+
+    def invoke(name, **args):
+        return json.loads(review._observation_text({"function": {"name": name, "arguments": json.dumps(args)}}))
+
+    mark = dict(ref="A1.1", quote="worst-case performance is 45.6%", note="核实数字归属")
+    assert not invoke("mark_evidence", **mark)["citation"]["ok"]
+    for _ in range(2):
+        invoke("search_source", query="performance", mode="rag")
+    citation = invoke("mark_evidence", **mark)["citation"]
+    assert citation["unit_id"] == "page8" and citation["start"] == 69
+    assert hit["text"][citation["start"] - 60:citation["end"] - 60] == mark["quote"]
+    review.document_hits.append({**hit, "unit_id": "page10"})
+    assert invoke("mark_evidence", **mark)["citation"]["issue"] == "ambiguous_quote"
+    assert not invoke("mark_evidence", **{**mark, "ref": "A2.1"})["ok"]
+
+
+def test_document_lookups_stay_in_one_review_and_out_of_training(tmp_path):
+    def call(name, args, identifier):
+        return {"id": identifier, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+    class Investigator(Workshop):
+        model_info = {}  # Optional tools on a local chat endpoint with no advertised catalog.
+
+        def chat(self, messages, **options):
+            reply = super().chat(messages, **options)
+            return reply if task_payload(messages) else reply + "\n\n核对后再执行。"
+
+        def tool_turn(self, messages, tools, **options):
+            menu = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
+            assert options["strict"]
+            if messages[-1]["role"] == "user":
+                self.reviews.append(deepcopy(messages))
+                assert {"search_source", "mark_evidence", "submit_guided_review"} <= menu.keys()
+                return {"role": "assistant", "content": "", "reasoning_content": "核查原文。",
+                        "tool_calls": [
+                            call("search_source", {"mode": "keyword", "query": "检查"}, "look"),
+                            call("mark_evidence", {"ref": "A1.1", "quote": "", "note": "本次评审旁注"}, "mark")]}
+            if "complete_review_fields" in menu:
+                assert messages[-1]["tool_call_id"] == "submit"
+                assert messages[-3]["tool_call_id"] == "mark"
+                schema = menu["complete_review_fields"]
+                assert schema["required"] == ["margins"]
+                notes = dict.fromkeys(schema["properties"]["margins"]["required"], "")
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    call("complete_review_fields", {"margins": notes}, "completion")]}
+            assert messages[:-3] == self.reviews[-1]
+            assert messages[-3]["reasoning_content"] == "核查原文。"
+            assert [m["tool_call_id"] for m in messages[-2:]] == ["look", "mark"]
+            assert json.loads(messages[-2]["content"])["hits"]
+            assert json.loads(messages[-1]["content"])["decision"] is None
+            assert "margins" in menu["submit_guided_review"]["required"]
+            return {"role": "assistant", "content": "", "tool_calls": [call("submit_guided_review",
+                grade(True, checks=[{"premise": "U1.1", "inference": "R1.1", "claim": "A1.1",
+                                     "test": "核对了原文条件。"}]), "submit")]}
+
+    writer = Investigator()
+    run = create(tmp_path, guided=True, document_tools=True, enabled=False)
+    runtime = engine.Workflow(tmp_path / "out", run, tmp_path, generator=writer)
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    rows = engine.read_json(runtime.path / "artifacts/sft.records.json")
+    assert len(writer.reviews) == len(rows) == 2
+    for row in rows:
+        body = training_record("sft", row)
+        assert guided_release_valid(row, body, runtime.recipe["review_repair"])
+        assert "本次评审旁注" not in str(body)
+        details = row["guided_review"]["attempts"][0]["observation"]["response_details"]
+        assert len(details["document_tool_history"]) == 6
+        assert details["field_completion"]["fields"]["margins"] == details["document_margins"]
+
+
 @pytest.mark.parametrize("target,conflict", [("sft", False), ("multiturn", False), ("sft", True)])
 def test_one_document_review_separates_revised_from_assessed(tmp_path, target, conflict):
     class Writer(Workshop):

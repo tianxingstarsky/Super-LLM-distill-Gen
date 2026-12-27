@@ -251,6 +251,27 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if passages := review_answer_passages(runtime.recipe, target, row, evidence):
             payload["author_passages"] = passages
             examples["system"] += "\n" + check["author_passages"]["instruction"]
+        if single and (lookup := check.get("investigation")):
+            from lib.bootstrap.review_evolution import document_review_lookup, make_review_source, run_review_python
+            from ..application.reading_investigation import ReadingInvestigation
+            client = runtime.client(role, stage="review")
+            excerpt = (payload.get("source_evidence") or {}).get("teacher_evidence")
+            if (excerpt and getattr(client, "api_format", None) == "chat"
+                    and callable(getattr(client, "tool_turn", None))
+                    and (getattr(client, "model_info", None) or {}).get("tools") is not False):
+                source = make_review_source(excerpt)
+                investigation = ReadingInvestigation(lookup, source, run_review_python, runtime.checkpoint,
+                                                      runtime.check_cancel)
+                search = document_review_lookup(runtime, row)
+                payload["source_access"] = {"scope": "focus" if search else "excerpt",
+                                            "characters": len(excerpt), "source_sha256": source.source_sha256}
+                if search:
+                    payload["source_access"].update(document=row["source_id"],
+                        location=row["source_context"].get("source_location"),
+                        search="用 search_source 的 rag 模式补查同一文档。read_source 只展开当前证据，全文命中自带原文和位置。")
+                investigation.bind_draft(payload["candidate"]["turns"], scope=payload["source_access"],
+                                         search_document=search)
+                examples = {**examples, "closing": lookup["instruction"]}
         policy = check.get("document_basis") or {}
         if delivery and policy.get("version") == 1:
             blind_packet = document_questions(row, candidate["messages"], evidence, passages)
@@ -321,7 +342,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         identity["blind_packet"] = digest(blind_packet)
     if "independent_image_read" in payload:
         identity["visual_review"] = visual
-    if investigation:
+    if investigation and not single:
         identity["investigation"] = {k: v for k, v in policy.items() if k != "library"}
     if draft_changes:
         identity["draft_changes_sha256"] = digest(draft_changes)
@@ -373,7 +394,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 if hasattr(error, "submission"):
                     details["original_submission"] = deepcopy(error.submission)
         if investigation and investigation.history:
-            details["reading_basis_history"] = deepcopy(investigation.history)
+            details["document_tool_history" if single else "reading_basis_history"] = deepcopy(investigation.history)
             if investigation.logic_receipt:
                 details["logic_memory"] = investigation.logic_receipt
         return {"response_details": details} if details else {}
@@ -385,7 +406,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         key = ["single_pass_advisory_review", target, request_hash]
         basis = None
         try:
-            if investigation and not prior_attempts:
+            if investigation and not single and not prior_attempts:
                 from .review_evolution_request import establish_reading_basis
                 establish_reading_basis(runtime, role, payload, examples, investigation)
             if supervised and (discussion := lead.review_discussion(slot, unit_id)):
@@ -442,6 +463,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **failure_details(error, dialogue or investigation)}
         runtime.check_cancel()
+        if single and investigation:
+            details = {**details, "document_tool_history": investigation.history,
+                       "source_access": payload["source_access"]}
         if payload.get("reading_review_version") == 2:
             details = {**details, "reading_review_version": 2}
             if investigation and investigation.history:

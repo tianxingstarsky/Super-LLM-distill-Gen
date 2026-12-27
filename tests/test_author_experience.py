@@ -162,7 +162,8 @@ class Workshop:
         }
 
 
-def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, rounds=0, independent=False):
+def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, rounds=0, independent=False,
+           document_tools=False):
     sources = [tmp_path / ("source-%d.txt" % index) for index in range(len(SOURCES))]
     for path, text in zip(sources, SOURCES):
         path.write_text(text, encoding="utf8")
@@ -179,6 +180,7 @@ def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, 
         production={"goals": {"sft": 2}, "round_size": 1} if production else None,
         package_review={"enabled": False},
         review_repair={"mode": "auto", "guided_rounds" if guided else "max_rounds": rounds,
+                       **({"document_tools": True} if document_tools else {}),
                        **({"document_review": "independent"} if independent else {})},
     )
 

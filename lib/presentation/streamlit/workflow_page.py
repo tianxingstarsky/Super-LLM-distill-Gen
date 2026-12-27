@@ -42,7 +42,8 @@ from lib.domain.workflow_scale import MAX_CANDIDATES, MAX_CONCURRENCY, MAX_BATCH
 from lib.domain.workflow_node_models import missing_bindings
 from lib.domain.workflow_node_prompts import active_node_prompt_ids
 from lib.presentation.streamlit.workflow_review_repair_settings import (
-    document_review_setting, document_review_snapshot, review_repair_snapshot, render_review_repair_settings,
+    builtin_document_review, document_review_setting, document_review_snapshot, review_repair_snapshot,
+    render_review_repair_settings,
 )
 from lib.presentation.streamlit.workflow_package_review_settings import (
     package_review_snapshot, render_package_review_toggle, render_package_review_settings,
@@ -2010,10 +2011,12 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         preferences = (preference_design_snapshot(ws, real_revisions=pairing_preset)
                        if selected_preferences(targets) else None)
         review_targets = targets if source_mode != "Agent 上下文" else ()
-        document_qa = (uses_shared_source_cleaning(targets, source_mode=source_mode) and not recorded_conversations
-                       and not selected_preferences(targets) and bool({"sft", "multiturn"}.intersection(review_targets)))
-        review_repair = review_repair_snapshot(ws, review_targets, documents=document_qa)
         draft_generation = generation_snapshot(ws, ["sft"])
+        document_qa = (uses_shared_source_cleaning(targets, source_mode=source_mode) and not recorded_conversations
+                       and not selected_preferences(targets) and "sft" in review_targets
+                       and (document_branch or draft_generation["sft"].get("answer_mode") == "native_joint")
+                       and builtin_document_review(ws, source_scope))
+        review_repair = review_repair_snapshot(ws, review_targets, documents=document_qa)
         if document_branch:
             # Show the same graph and model roles as create_run without replacing
             # the user's normal document-generation, review or director settings.
@@ -2027,7 +2030,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             qa_director = branch_options["qa_director"]
             draft_generation = branch_options["node_generation"]
             review_repair = branch_options["review_repair"]
-            review_repair["document_review"] = document_review_snapshot(ws)
+            if document_qa:
+                review_repair.update(document_review_snapshot(ws))
         package_review = (package_review_snapshot(ws) if not cpt_only and review_repair["mode"] == "auto"
                           else {"enabled": False, "node": "jev"})
         source_cleaning = uses_shared_source_cleaning(targets, source_mode=source_mode)
@@ -2235,7 +2239,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     reviewer = bindings.get("review", {}).get(review_role) or {}
                     visual_reviewer = reviewer.get("model") if document_parser.get("mode") == "vision" else None
                     if document_branch:
-                        review_repair["document_review"] = document_review_setting(ws, save_field=_save_draft_value)
+                        if document_qa:
+                            document_review_setting(ws, save_field=_save_draft_value)
                     else:
                         review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
                             targets=review_targets, visual_reviewer=visual_reviewer or "", documents=document_qa)
@@ -2746,6 +2751,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                               ("Guided review" if language == "en" else "逐步引导与复核") if "guided_rounds" in review_repair else
                               "One advisory review" if language == "en" else "一次建议评审，随后输出")
             run_summary += " · " + translate(review_summary, language)
+            if review_repair.get("document_tools"):
+                run_summary += " · " + ("Evidence tools" if language == "en" else "原文查证工具")
             if evaluation_uploads:
                 run_summary += (f" · {len(evaluation_uploads)} evaluation references" if language == "en"
                                 else f" · 评测参照 {len(evaluation_uploads)} 份")

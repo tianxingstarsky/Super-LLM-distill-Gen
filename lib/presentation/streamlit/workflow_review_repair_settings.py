@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+from lib.contexts.workflows.domain.production_goal import requested_goal
+from lib.domain.workflow_node_prompts import is_builtin_node_prompt
 from lib.presentation.streamlit.i18n import translate_label
 
 
@@ -18,8 +20,26 @@ def _default_guidance(workspace, targets):
                for node in (targets or ()) if node in {"sft", "multiturn"})
 
 
+def builtin_document_review(workspace, source_scope):
+    """Custom scoring and /goal tasks use their own review protocols."""
+    draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
+    prompt_key = f"workflow-node-prompt:{workspace}:review:workflow.review_score"
+    prompt = draft.get(prompt_key, st.session_state.get(prompt_key))
+    if prompt is not None and not is_builtin_node_prompt("workflow.review_score", prompt):
+        return False
+    brief_key = f"workflow-source-brief:{workspace}:{source_scope}"
+    try:
+        return not requested_goal(st.session_state.get(brief_key, draft.get(brief_key)))
+    except ValueError:
+        return False  # Still typing the /goal command.
+
+
 def document_review_snapshot(workspace):
-    return _field(workspace, "document", "single")
+    policy = _field(workspace, "document", "single")
+    options = {"document_review": policy}
+    if policy == "single" and _field(workspace, "document-tools", False) is True:
+        options["document_tools"] = True
+    return options
 
 
 def review_repair_snapshot(workspace: str, targets=(), *, documents=False) -> dict:
@@ -29,7 +49,7 @@ def review_repair_snapshot(workspace: str, targets=(), *, documents=False) -> di
     # retry limit can remain in a copied draft but never applies to manual work.
     return {"mode": mode, "max_rounds": 0,
             **({"guided_rounds": int(_field(workspace, "guided-rounds", 2))} if guided else {}),
-            **({"document_review": document_review_snapshot(workspace)} if guided and documents else {}),
+            **(document_review_snapshot(workspace) if guided and documents else {}),
             **({"qwen4_visual_repetition": False} if guided and not _field(workspace, "qwen4-repetition", True) else {}),
             "score_threshold": float(_field(workspace, "threshold", 80)) / 100}
 
@@ -37,7 +57,7 @@ def review_repair_snapshot(workspace: str, targets=(), *, documents=False) -> di
 def document_review_setting(workspace, *, save_field):
     en = st.session_state.get("ui_language", "zh") == "en"
     key = f"workflow-review-repair-document:{workspace}"
-    st.session_state[key] = document_review_snapshot(workspace)
+    st.session_state[key] = _field(workspace, "document", "single")
     labels = {"single": "Single review" if en else "集中评审", "independent": "Independent reading" if en else "独立盲读复核"}
     policy = st.segmented_control("Text document QA" if en else "文档问答 · 纯文本", tuple(labels), required=True,
                                   key=key, format_func=labels.get, on_change=save_field, args=(workspace, key))
@@ -45,6 +65,14 @@ def document_review_setting(workspace, *, save_field):
         st.caption("One assessment for the entire dialogue. If revisions are enabled, one correction is exported "
                    "as unreviewed without a grade. It is excluded from verified examples."
                    if en else "整段对话集中核对一次。允许修订时最多重答一次，标注「修订后未复审」，不评级，不作已验证经验。")
+        tools = f"workflow-review-repair-document-tools:{workspace}"
+        st.session_state[tools] = _field(workspace, "document-tools", False)
+        st.checkbox("Search the source and mark evidence (experimental)" if en else "查阅原文并标记证据（实验性）",
+                    key=tools, on_change=save_field, args=(workspace, tools),
+                    help=("The reviewer can look up passages, mark evidence and check calculations in isolated Python. "
+                          "Reading questions use only the visible excerpt. This may add model calls." if en else
+                          "评审模型可检索原文、标记证据，并在隔离的 Python 环境中验算。阅读题的检索范围限于题面节选。"
+                          "启用后可能增加模型调用次数。"))
     else:
         st.caption("Read the evidence independently, then check the answer by paragraph. Recheck each revision."
                    if en else "主审通过后，独立读题、查阅原文，再逐段核对正式答案。修改后重新复核。")

@@ -45,6 +45,21 @@ def reading_source_text(runtime, row, excerpt):
     return reading_source_text(runtime, row, excerpt)
 
 
+def document_review_lookup(runtime, row):
+    """Reuse the author's verified document index without importing the author's claims."""
+    from lib.contexts.workflows.infrastructure.answer_retrieval import retrieve_answer_evidence
+
+    if row.get("qa_contract", {}).get("learning_goal") != "knowledge_application":
+        return None
+    source = row.get("source_context") or {}
+    if (source.get("kind") != "document" or not row.get("source_id")
+            or source.get("source_id") != row["source_id"] or source.get("images")):
+        return None
+    if not any(s.get("sha256") == row["source_id"] for s in runtime.recipe.get("sources", ())):
+        return None
+    return lambda query: retrieve_answer_evidence(runtime, source, query)
+
+
 def run_review_python(code: str) -> dict:
     """Bind one review observation to the exact cell in the original tool call."""
     from hashlib import sha256

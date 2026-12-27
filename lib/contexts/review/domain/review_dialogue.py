@@ -113,7 +113,7 @@ def missing_review_fields(schema, submission, *, reason_only=False):
     if not isinstance(submission, dict):
         return None
     missing = set(schema["required"]) - submission.keys()
-    allowed = {"reason"} if reason_only else {"correctness", "grounding", "instruction", "safety", "reasoning", "retain"}
+    allowed = {"reason"} if reason_only else {"correctness", "grounding", "instruction", "safety", "reasoning", "retain", "margins"}
     if not missing or not missing <= allowed:
         return None
     if any(e.validator != "required" or e.path for e in Draft202012Validator(schema).iter_errors(submission)):

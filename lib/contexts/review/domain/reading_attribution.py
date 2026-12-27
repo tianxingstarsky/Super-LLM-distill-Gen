@@ -2,6 +2,26 @@
 import re
 
 
+def locate_retrieved_quote(hits, quote):
+    """Map a quotation back to a unique position in the retrieved, verified units."""
+    if not quote.strip():
+        return {"ok": False, "issue": "empty_quote"}
+    pattern = re.compile(r"\s+".join(map(re.escape, quote.split())))
+    found = {}
+    for hit in hits:
+        text = hit["text"]
+        match = pattern.search(text)
+        if not match:
+            continue
+        start, end = hit["start"] + match.start(), hit["start"] + match.end()
+        key = (hit["source_id"], hit.get("unit_id"), start, end)
+        found[key] = {k: hit[k] for k in ("source_id", "unit_id", "source_location", "snapshot_sha256") if k in hit}
+        if len(found) > 1 or pattern.search(text, match.start() + 1):
+            return {"ok": False, "issue": "ambiguous_quote"}
+        found[key].update(ok=True, scope="document_hits", start=start, end=end, text=match.group())
+    return next(iter(found.values()), {"ok": False, "issue": "quote_not_found"})
+
+
 def locate_reader_quote(user_lines: dict[str, str], quote: str) -> dict:
     """Return a unique, contiguous source slice with half-open Unicode offsets."""
     return _locate(user_lines, quote, "U")

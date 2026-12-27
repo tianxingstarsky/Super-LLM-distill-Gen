@@ -56,7 +56,7 @@ def _example(keep, reason, *, notes=(), lesson=None):
             "memory_status": "proposed" if lesson else "no_update", "memory_items": [lesson] if lesson else []}
 
 
-def document_review_examples():
+def document_review_examples(*, tools=False):
     """Same evidence and main advice, different consequences of an extra explanation."""
     request = "U1.1 测试时关闭了联网搜索，本地索引仍可用。能说它只靠记忆吗？"
     trial = "U1.1 新工艺在短途运输中减少了破损。长途运输要换包装吗？"
@@ -64,7 +64,7 @@ def document_review_examples():
                 "R1.1 同一设备，改变湿度。 A1.1 这台设备对湿度敏感。 "
                 "U2.1 那我有必要给车间装除湿机吗？ "
                 "R2.1 先确定设备型号和误差来源。 A2.1 先拿同型号做对照。 ")
-    return [
+    pairs = [
         [request + " R1.1 不能联网，还可以查本地。 A1.1 不一定。 A1.2 关闭联网搜索相当于禁用所有检索。",
          {**_example(False, "首句答对，但解释把可用的本地索引说成不可用。读者会学错实验条件。",
                      notes=["检查关闭一个渠道后还有哪些渠道能取到信息。"]),
@@ -87,6 +87,18 @@ def document_review_examples():
           "correctness": 4, "grounding": 4, "checks": [], "turn": 2, "anchor": "保持干燥后误差消失",
           "defect": "如果设备一受潮就失灵，说明是设备本身不行，除湿意义不大。", "retain": "先拿同型号做对照。"}],
     ]
+    if tools:
+        # Demonstrate when an observation changes the assessment, and when it doesn't.
+        pairs[1][1]["margins"] = {"A1.1": "", "A1.2": ""}
+        pairs[1].append({"name": "search_source", "arguments": {"mode": "keyword", "query": "短途运输"},
+                         "observation": {"hits": [{"text": "新工艺在短途运输中减少了破损。"}]}})
+        pairs[-1][1]["margins"] = {"A1.1": "", "A2.1": "", "A2.2": "试验本身就是反例。"}
+        pairs[-1].append({"name": "mark_evidence", "arguments": {
+            "ref": "A2.2", "quote": "保持干燥后误差消失",
+            "note": "即使接受前半句，后半句建议能从试验结果推出吗？"},
+            "observation": {"ref": "A2.2", "draft": pairs[-1][1]["defect"], "noted": True,
+                            "citation": {"ok": True, "text": "保持干燥后误差消失"}, "decision": None}})
+    return pairs
 
 
 NATIVE_REVIEW_EXAMPLES_V3 = {

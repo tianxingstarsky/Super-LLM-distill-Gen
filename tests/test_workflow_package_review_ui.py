@@ -27,6 +27,66 @@ def source_script(tmp_path, code=SCRIPT):
     return code.replace("'fixture.txt'", repr(str(source))), str(source)
 
 
+def test_document_tools_are_opt_in_and_only_active_for_builtin_single_review():
+    ui = AppTest.from_string(SCRIPT).run()
+    ui.pills(key='workflow-targets:fixture:自动推荐').set_value(['sft']).run()
+    ui.button(key='fixture-node:review').click().run()
+    tools = 'workflow-review-repair-document-tools:fixture'
+    policy = 'workflow-review-repair-document:fixture'
+    guided = 'workflow-review-repair-guided:fixture'
+    score = 'workflow-node-prompt:fixture:review:workflow.review_score'
+
+    def review():
+        assert not ui.exception
+        return ui.session_state['workflow-node-scope:fixture']['review_repair']
+
+    assert not ui.checkbox(key=tools).value
+    assert '模型调用' in ui.checkbox(key=tools).help
+    assert 'document_tools' not in review()
+    ui.checkbox(key=tools).check().run()
+    assert ui.session_state['workflow-form-draft:fixture'][tools] is True
+    ui.button(key='fixture-node:sft').click().run()
+    assert review()['document_tools'] is True
+    ui.button(key='fixture-node:review').click().run()
+    ui.segmented_control(key=policy).set_value('independent').run()
+    assert not any(widget.key == tools for widget in ui.checkbox)
+    assert review()['document_review'] == 'independent' and 'document_tools' not in review()
+    ui.segmented_control(key=policy).set_value('single').run()
+    assert ui.checkbox(key=tools).value and review()['document_tools'] is True
+    ui.toggle(key=guided).set_value(False).run()
+    assert 'document_tools' not in review()
+    ui.toggle(key=guided).set_value(True).run()
+    ui.text_area(key=score).set_value('Custom scoring instructions.').run()
+    assert not any(widget.key == tools for widget in ui.checkbox)
+    assert 'document_tools' not in review()
+    ui.button(key='workflow-node-prompt-reset:fixture:review:workflow.review_score').click().run()
+    assert review()['document_tools'] is True
+    brief = 'workflow-source-brief:fixture:文档资料'
+    ui.text_area(key=brief).set_value('/goal Learn troubleshooting.').run()
+    assert 'document_tools' not in review()
+    ui.text_area(key=brief).set_value('').run()
+    ui.checkbox(key=tools).uncheck().run()
+    assert 'document_tools' not in review()
+
+
+def test_document_tools_restore_from_recipe_without_enabling_old_drafts():
+    tools = 'workflow-review-repair-document-tools:fixture'
+    review = {'mode': 'auto', 'guided_rounds': 1, 'document_review': 'single'}
+    recipe = {'targets': ['sft'], 'sources': [{'name': 'fixture.txt'}], 'review_repair': review,
+              'node_generation': {'sft': {'enabled': True, 'answer_mode': 'native_joint'}}}
+    assert not recipe_to_draft(recipe, 'Old', 'fixture', [])['values'].get(tools, False)
+    review['document_tools'] = True
+    ui = AppTest.from_string(SCRIPT)
+    ui.session_state['workflow-form-draft:fixture'] = recipe_to_draft(recipe, 'Copied', 'fixture', [])['values']
+    ui.session_state['ui_language'] = 'en'
+    ui.session_state['workflow-setup-node:fixture'] = 'review'
+    ui.run()
+    assert not ui.exception
+    assert ui.checkbox(key=tools).value
+    assert 'evidence' in ui.checkbox(key=tools).label and 'model calls' in ui.checkbox(key=tools).help
+    assert ui.session_state['workflow-node-scope:fixture']['review_repair']['document_tools'] is True
+
+
 def test_review_roles_prompts_and_policy_survive_node_and_mode_changes():
     ui = AppTest.from_string(SCRIPT).run()
     ui.button(key='fixture-node:review').click().run()

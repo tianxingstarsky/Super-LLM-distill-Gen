@@ -5,7 +5,7 @@ from jsonschema import Draft202012Validator
 
 from lib.contexts.models.contracts import ModelJSONError
 from ..domain.candidate_content import candidate_digest
-from ..domain.reading_attribution import locate_reader_quote, trace_claims
+from ..domain.reading_attribution import locate_reader_quote, locate_retrieved_quote, trace_claims
 from ..domain.reading_commands import pending_review_calls
 
 
@@ -45,6 +45,9 @@ class ReadingInvestigation:
         self.probe_followup = policy.get("probe_followup")
         self.contrasts = []
         self.history = []
+        self.draft_lines = {}
+        self.search_document = None
+        self.document_hits = []
         self.remaining = policy["rounds"]
         self.source = source
         self.python = python
@@ -55,6 +58,13 @@ class ReadingInvestigation:
         self.lesson_receipts = []
         self.schemas = {t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                         for t in self.tools}
+
+    def bind_draft(self, turns, *, scope, search_document=None):
+        """Annotations belong to this review conversation, never to the training transcript."""
+        self.search_document = search_document
+        self.scope_digest = candidate_digest(scope)
+        self.draft_lines = {ref: text for turn in turns for field in ("user", "reasoning", "answer")
+                            for ref, text in turn[field].items()}
 
     def enable_editor(self, tools, payload, *, allow_parallel_learning=False):
         self.tools = [*self.tools, *tools]
@@ -173,9 +183,27 @@ class ReadingInvestigation:
         name = call["function"]["name"]
         if name not in self.schemas:
             return _encode({"ok": False, "issue": "Submit the decision separately after reading the observations."})
-        args = json.loads(call["function"]["arguments"])
+        try:
+            args = json.loads(call["function"]["arguments"])
+        except (TypeError, ValueError):
+            return _encode({"ok": False, "issue": "Invalid arguments", "expected": self.schemas[name].schema})
         if not self.schemas[name].is_valid(args):
             return _encode({"ok": False, "issue": "Invalid arguments", "expected": self.schemas[name].schema})
+
+        if name == "mark_evidence":
+            ref = args["ref"]
+            if ref not in self.draft_lines or not args["note"].strip():
+                return _encode({"ok": False, "issue": "unknown_ref_or_empty_note"})
+            # A successful location is not a judgment of entailment.
+            location = self.source.citation(args["quote"]) if args["quote"].strip() else None
+            if location and location.get("issue") == "quote_not_found" and self.document_hits:
+                location = locate_retrieved_quote(self.document_hits, args["quote"])
+            if location and not location["ok"]:
+                return _encode({"ref": ref, "draft": self.draft_lines[ref], "citation": location,
+                                "noted": False, "decision": None,
+                                "hint": "未定位到唯一出处。quote 用原文或检索命中的原话，稿件译文可放在 note。"})
+            return _encode({"ref": ref, "draft": self.draft_lines[ref], "citation": location,
+                            "noted": True, "decision": None})
 
         if name == "compare_revision":
             revisions = self.editor_payload.get("prior_revisions")
@@ -195,7 +223,10 @@ class ReadingInvestigation:
 
         def execute():
             if name == "search_source":
-                return self.source.search(**args)
+                result = self.source.search(**args)
+                if self.search_document and result["ok"] and args["mode"] == "rag":
+                    result["document_hits"] = self.search_document(args["query"])
+                return result
             if name == "read_source":
                 return self.source.read(**args)
             if name == "check_python":
@@ -204,6 +235,13 @@ class ReadingInvestigation:
 
         self.check_cancel()
         identity = [self.source.source_sha256, name, candidate_digest(args)]
+        if self.draft_lines:
+            # A focus passage alone cannot identify the surrounding document or record.
+            identity.append(self.scope_digest)
+            value = self.checkpoint(["document_observation_v1", *identity], lambda: _encode(execute()))
+            if name == "search_source" and self.search_document:
+                self.document_hits.extend(json.loads(value).get("document_hits", ()))
+            return value
         if self.reading:
             # Canonical storage reorders dictionaries. Preserve the exact tool message
             # so replay matches the next model request's checkpoint and cached prefix.

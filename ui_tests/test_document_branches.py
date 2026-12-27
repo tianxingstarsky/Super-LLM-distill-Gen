@@ -11,7 +11,7 @@ from lib.console_jobs import Job
 from lib.contexts.workflows.infrastructure.branch_chat import LocalBranchChat
 from lib.workflow import read_json, run_path
 from tests.test_zhouyi_source import _book
-from ui_tests.test_workflow_ui import ROOT, canvas, setup_workspace
+from ui_tests.test_workflow_ui import ROOT, canvas, component_key, setup_workspace
 
 
 def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch):
@@ -69,6 +69,11 @@ def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch)
     assert not app.exception
     nodes = {node["id"] for node in canvas(app, f"setup-canvas:{name}")["nodes"]}
     assert {"ingest", "director", "sft", "review", "package"} <= nodes
+    app.session_state[component_key(app, f"setup-canvas:{name}")] = {"node": "review", "serial": "tools"}
+    app.run()
+    tools = app.checkbox(key=f"workflow-review-repair-document-tools:{name}")
+    assert not tools.value
+    tools.check().run()
     app.multiselect(key=f"workflow-sources:{name}:自定义分支").set_value([str(source)])
     app.number_input(key=f"workflow-document-seed:{name}").set_value(19)
     app.number_input(key=f"workflow-count:{name}").set_value(500)
@@ -89,6 +94,8 @@ def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch)
     assert recipe["qa_director"]["learning_goal"] == "knowledge_application"
     assert recipe["node_generation"]["sft"]["answer_mode"] == "native_joint"
     assert recipe["require_document_embeddings"] is True and recipe["review_repair"]["mode"] == "auto"
+    assert recipe["review_repair"]["document_review"] == "single"
+    assert recipe["review_repair"]["document_tools"] is True
     assert recipe["cpt_processing"]["mode"] == "native"
     assert recipe["node_models"]["sft"] == recipe["node_models"]["multiturn"]
     assert not workflow_branches.list_branch_jobs(workspace.out(name))

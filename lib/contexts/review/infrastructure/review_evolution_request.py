@@ -161,8 +161,10 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     decision_last = (payload.get("document_review") == "single" and
                      (practice.get("evidence_check") or {}).get("decision_last"))
     if decision_last:
+        check = practice["evidence_check"]
+        pairs = check.get("investigation", {}).get("pairs") if investigation else None
         practice = {**practice, "decision_last": True,
-                    "pairs": [*practice["pairs"], *practice["evidence_check"].get("document_pairs", [])]}
+                    "pairs": [*practice["pairs"], *(pairs or check.get("document_pairs", []))]}
     schema = (goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
                                  linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
                                  reading_edit_refs=linked and payload.get("reading_edit_refs") == 1,
@@ -184,7 +186,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     if decision_last and (instruction := practice["evidence_check"].get("document_margins")):
         from ..domain.review_json import document_margins
         client = runtime.client(role, stage="review")
-        if not uses_review_tools(client) and getattr(client, "strata_json_schema", False) is True:
+        if investigation or (not uses_review_tools(client) and getattr(client, "strata_json_schema", False) is True):
             margins = document_margins(payload["candidate"]["turns"])
             if margins:
                 schema["properties"] = {"margins": margins, **schema["properties"]}
@@ -233,7 +235,7 @@ def uses_review_tools(client):
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None,
                   investigation=None):
     client = runtime.client(role, stage="review")
-    if uses_review_tools(client):
+    if investigation or uses_review_tools(client):
         tool = {"type": "function", "function": {"name": name, "strict": True,
             "description": description, "parameters": schema}}
         if practice:
@@ -520,7 +522,8 @@ def _practice_messages(system, examples, name):
             prepared.append({"role": "user", "content": question})
             for step, lookup in enumerate(consultations):
                 call_id = f"practice_lookup_{index}_{step}"
-                prepared.append({"role": "assistant", "content": "", "tool_calls": [{
+                prepared.append({"role": "assistant", "content": "",
+                    **({"reasoning_content": ""} if examples.get("decision_last") else {}), "tool_calls": [{
                     "type": "function", "id": call_id, "function": {
                         "name": lookup["name"], "arguments": canonical(lookup["arguments"])}}]})
                 prepared.append({"role": "tool", "tool_call_id": call_id,
@@ -657,6 +660,22 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
     reading_focus = guided_goal and payload.get("reading_focus") == 1
     wire_tool = _subject_tool(tool, subject) if subject else tool
 
+    if investigation and payload.get("document_review") == "single":
+        def capture_document(prefix, reply):
+            investigation.history = [*prefix[len(prepared):], reply]
+
+        def submit_document(call_key, exchange):
+            turn = _tool_turn(runtime, call_key, role, [*prepared, *exchange], wire_tool, True,
+                              capture=capture_document, investigation=investigation, require_tool=True,
+                              document=True)
+            # Resolve only missing fields in the same dialogue, including all lookups.
+            history = [*prepared, *investigation.history[:-1]]
+            note = "只补交漏项。保留已交内容和判断，按原稿逐段填写缺少的勘误。"
+            return _complete_fields(runtime, call_key, role, history, wire_tool, turn, note,
+                                    capture=capture_document, document=True)
+
+        return review_in_context(key, payload, None, submit_document, parse)
+
     def submit(call_key, exchange, capture=None):
         messages = [*prepared, *exchange]
         revisions = (payload or {}).get("prior_revisions")
@@ -788,7 +807,8 @@ def _decision_fields(tool):
     return schema
 
 
-def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None):
+def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None,
+                     document=False):
     """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
@@ -804,7 +824,7 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     receipt = {**details, "field_completion": record}
     try:
         patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True,
-                                     capture=capture)
+                                     capture=capture, document=document, require_tool=document)
     except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt
@@ -818,7 +838,7 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
 
 
 def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None,
-               require_tool=False, investigation=None):
+               require_tool=False, investigation=None, document=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
 
@@ -826,9 +846,13 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         wire = project_tool_ids(messages) if capture else messages
         goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
         editor = (goal.get("reading_composition") or {}).get("reference_editor") or {}
-        menu = investigation and editor.get("require_menu") == 1
+        menu = document or (investigation and editor.get("require_menu") == 1)
+        options = {}
+        if document:
+            binding = runtime.recipe.get("node_models", {}).get("review", {}).get(role, {})
+            options["request_options"] = {"temperature": 0.2, "max_tokens": binding.get("max_output_tokens", 32768)}
         return review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, tools,
-            model_stage="review", strict=True, capture_details=True,
+            model_stage="review", strict=True, capture_details=True, **options,
             **({"require_tool": True} if require_tool and (len(tools) == 1 or menu) else {}),
             **({"checkpoint_incomplete": True} if retain_incomplete else {}))
     try:
