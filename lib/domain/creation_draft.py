@@ -46,6 +46,7 @@ NUMBER_FIELDS = {
 DECIMAL_FIELDS = {'workflow-package-review-percent': (MIN_PACKAGE_REVIEW_PERCENT, 100),
                   'workflow-preference-negative-ratio': (5, 50),
                   'workflow-director-reading-probability': (0, 100),
+                  'workflow-director-scene-probability': (0, 100),
                   'workflow-package-review-escalation': (0, 100),
                   'workflow-production-budget': (0, 1_000_000_000)}
 TEXT_FIELDS = {'workflow-name': 100, 'workflow-open-brief': 20000, 'workflow-math-theme': 20000,
@@ -62,6 +63,7 @@ TEXT_FIELDS = {'workflow-name': 100, 'workflow-open-brief': 20000, 'workflow-mat
                'workflow-trim-prompt': MAX_TRIM_PROMPT_CHARS,
                'workflow-director-question-rules': 12000,
                'workflow-director-answer-rules': 12000,
+               'workflow-director-scene-entries': 12000,
                'workflow-human-question-requirements': 6000,
                'workflow-human-answer-requirements': 6000,
                'workflow-node-prompt': MAX_NODE_PROMPT_CHARS,
@@ -104,6 +106,7 @@ BOOLEAN_FIELDS = {'workflow-generation-enabled', 'workflow-reading-session', 'wo
                   'workflow-preference-reuse-failures', 'workflow-preference-reviewed-only',
                   'workflow-docling-ocr', 'workflow-docling-formula', 'workflow-docling-assist', 'workflow-docling-page-review',
                   'workflow-package-review-enabled', 'workflow-director-enabled', 'workflow-director-recitation',
+                  'workflow-director-scene-lexicon',
                   'workflow-dialogue-style-contexts', 'workflow-native-answer-examples', 'workflow-knowledge-edit',
                   'workflow-human-enabled',
                   'workflow-production-enabled', 'workflow-agent-experience-enabled'}
@@ -180,6 +183,7 @@ def validate_creation_draft(values):
                      'workflow-review-repair-qwen4-repetition',
                      'workflow-director-learning-goal', 'workflow-director-user-languages', 'workflow-director-recitation',
                      'workflow-director-reading-probability', 'workflow-director-goal-mix-version',
+                     'workflow-director-scene-lexicon', 'workflow-director-scene-probability', 'workflow-director-scene-entries',
                      *HUMAN_FIELDS, *NATIVE_CHECKLIST_FIELDS} and len(parts) != 2 and not model_initialized:
             raise ValueError('invalid_creation_draft')
         if field in NODE_GENERATION_FIELDS:

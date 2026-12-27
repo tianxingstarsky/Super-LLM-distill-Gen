@@ -52,6 +52,7 @@ from .domain.native_sft_optimization import native_sft_optimization_input
 from .domain.passage_revision import apply_linked_passages, apply_selected_passage, verify_document_sections
 from .domain.document_preview import preview_valid as document_preview_valid
 from .domain.dialogue_style_context import authenticated_record_context_positions
+from .domain.scene_lexicon import DEFAULT_ENTRIES as DEFAULT_SCENE_ENTRIES
 from .domain.agent_trajectory_optimization import (
     agent_optimization_enabled, recorded_agent_issue, valid_agent_optimization_record,
     agent_optimization_surface_issue,

@@ -115,10 +115,12 @@ def answer_role_messages(system, memory_context, data, *, transport="tool", incl
 
 def question_role_messages(system, data, *, transport="tool", first_turn_policy_version=1,
                            expression_guide_version=1, question_brief_protocol_version=1,
-                           dialogue_style_context_version=None, dialogue_style_context_catalog=None):
+                           dialogue_style_context_version=None, dialogue_style_context_catalog=None,
+                           scene_lexicon=None):
     """Only a validated brief and public turns can cross to the questioner."""
     from lib.domain.workflow_qa_director import validate_question_brief
-    if set(data) - {"question_brief", "visible_dialogue", "question_rules", "retry_code", "natural_expression_guidance"}:
+    if set(data) - {"question_brief", "visible_dialogue", "question_rules", "retry_code",
+                    "natural_expression_guidance", "scene_index"}:
         raise ValueError("private_context_in_question_request")
     if "natural_expression_guidance" in data:
         from lib.domain.dialogue_expression import natural_expression_guide
@@ -154,6 +156,15 @@ def question_role_messages(system, data, *, transport="tool", first_turn_policy_
                   "从实际可见对话承接下一行动；首轮不依赖隐藏上文，真实困惑可保留未知对象等待澄清，不补造具体情境。")
     system += ("\n你只扮演发言者，不掌握内部资料或参考答案。简报仅用于情境与语言行为指导。"
                + first_turn + "可以提出请求、表达困惑、协商约束或发问，不假称见过资料、不预写助手答案。")
+    if "scene_index" in data:
+        # Resolve only a local slot. Neither the planner nor its retry text can
+        # supply arbitrary content through the source-blind actor's scene cue.
+        index = data["scene_index"]
+        if (not scene_lexicon or not scene_lexicon["probability"] or data.get("visible_dialogue")
+                or type(index) is not int or not 0 <= index < len(scene_lexicon["entries"])):
+            raise ValueError("private_context_in_question_request")
+        system += ("\n此刻可能的心境或契机：" + scene_lexicon["entries"][index]
+                   + "。顺得上就让它影响关注点或语气，不合适就略过。事实以自己的处境为准。")
     return [{"role": "system", "content": system},
             *dispatch_history(payload, transport=transport),
             {"role": "user", "content": '仅返回 {"message":"下一条用户消息"}。'}]

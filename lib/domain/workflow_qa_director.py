@@ -56,7 +56,7 @@ def validate_qa_director(value: dict | None) -> dict:
         return {"enabled": False}
     allowed = {"enabled", "batch_size", "history_limit", "type_weights", "question_rules", "answer_rules",
                "planning_mode", "human_augmentation", "question_separation", "context_mode", "tools_mode",
-               "learning_goal", "learning_goal_mix", "user_languages", "recitation"}
+               "learning_goal", "learning_goal_mix", "user_languages", "recitation", "scene_lexicon"}
     if not isinstance(value, dict) or set(value) - allowed or type(value.get("enabled", False)) is not bool:
         raise ValueError("invalid_qa_director")
     human = validate_human_augmentation(value.get("human_augmentation"))
@@ -108,6 +108,11 @@ def validate_qa_director(value: dict | None) -> dict:
         result["planning_mode"] = planning_mode
     if "question_separation" in value:
         result["question_separation"] = value["question_separation"]
+    if "scene_lexicon" in value and not human["enabled"]:
+        from lib.contexts.workflows.domain.scene_lexicon import validate_scene_lexicon
+        result["scene_lexicon"] = validate_scene_lexicon(value["scene_lexicon"])
+        if result["scene_lexicon"]["probability"]:
+            result["question_separation"] = True
     if value.get("recitation"):
         result["recitation"] = True
     # These controls apply only to new submitted recipes. Omitted fields must
@@ -185,6 +190,31 @@ def allocate_qa_types(count: int, weights: Mapping[str, int], *, offset: int = 0
         used[chosen] += 1
         cycle.append(chosen)
     return tuple(cycle[(offset + index) % total] for index in range(count))
+
+
+def normalize_simulated_user_plan(task: dict) -> dict:
+    """Map unambiguous speaker notes onto their wire fields before validation.
+
+    Keep the raw checkpoint intact. Conflicts, unknown fields and invalid
+    contents still reach the strict validators and the usual repair path.
+    """
+    from lib.domain.dialogue_expression import EXPRESSION_FIELDS_V2
+    if task.get("qa_type") != "closed_book" or not isinstance(task.get("question_brief"), dict):
+        return task
+    result = dict(task)
+    design = task.get("dialogue_design")
+    if isinstance(design, dict):
+        result["dialogue_design"] = {
+            k: [v] if k in {"context_links", "success_criteria", "turn_guidance"} and isinstance(v, str) else v
+            for k, v in design.items()}
+    brief = task["question_brief"]
+    expression = brief.get("expression_design", {})
+    # register already has its own meaning at the brief level.
+    misplaced = {k: brief[k] for k in EXPRESSION_FIELDS_V2 if k != "register" and k in brief}
+    if misplaced and isinstance(expression, dict) and not (misplaced.keys() & expression.keys()):
+        result["question_brief"] = {k: v for k, v in brief.items() if k not in misplaced}
+        result["question_brief"]["expression_design"] = {**expression, **misplaced}
+    return result
 
 
 def bind_director_selection(decision, index, candidate, materials):

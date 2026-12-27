@@ -34,8 +34,10 @@ def open_dialogue_question_route(recipe, source):
                   and not director_config.get("human_augmentation", {}).get("enabled")
                   and not any(source.get(key) or contract.get(key) for key in private_inputs))
     legacy_separation = director_config.get("question_separation") is True
-    separated = mode == "separated" or (legacy_separation and not pure_scene)
+    scene_actor = pure_scene and bool(director_config.get("scene_lexicon", {}).get("probability"))
+    separated = mode == "separated" or scene_actor or (legacy_separation and not pure_scene)
     reason = ("explicit_separation" if mode == "separated" else
+              "scene_lexicon" if scene_actor else
               "synthetic_scene_without_attached_evidence" if pure_scene else "preserved_source_policy")
     return {"version": version, "mode": mode,
             "route": "source_blind_questioner" if separated else "director_direct",

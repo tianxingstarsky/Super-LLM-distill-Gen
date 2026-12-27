@@ -50,7 +50,7 @@ from lib.presentation.streamlit.workflow_package_review_settings import (
 )
 from lib.presentation.streamlit.workflow_director_settings import (
     director_has_issue, knowledge_edit_enabled, render_director_requirement,
-    render_director_settings, render_director_rules, render_knowledge_edit, TYPE_LABELS,
+    render_director_settings, render_director_rules, render_knowledge_edit, render_scene_lexicon, TYPE_LABELS,
 )
 from lib.presentation.streamlit.knowledge_memory_summary import render_knowledge_memory_summary
 from lib.presentation.streamlit.docling_settings import docling_snapshot, docling_setup_issue, DOCLING_ERRORS
@@ -307,6 +307,7 @@ def _workflow_error(error) -> str:
         "qa_learning_goal_mix_incompatible_parents": "所选父任务使用不同的分支配置，请按父任务分别返工。",
         "invalid_qa_director_learning_goal_weights": "资料阅读需要至少一种有效的线索类型，请调整指导员节点的配比。",
         "invalid_qa_director_user_languages": "请在指导员节点至少选择中文或英文一种用户语言。",
+        "invalid_scene_lexicon": "请检查指导员的情景词库，填写 1 到 128 条不同的提示，每条最多 80 字。",
         "invalid_qa_director_language_offset": "用户语言调度记录无效，请保留任务记录并复制配置后新建任务。",
         "invalid_dialogue_design": "对话设计缺少有效目标或字段，请检查指导员提示词。",
         "invalid_qa_director_skip": "指导员返回了无效的跳过说明，请检查节点提示词。",
@@ -515,6 +516,9 @@ def _stage_configuration(key, recipe, state):
                             "回应与任务推进指令": UntranslatedText(config.get("answer_rules") or "—"),
                             "指导方式": "语言专家自适应" if adaptive else "按线索比例安排"})
             human = config.get("human_augmentation") or {}
+            if lexicon := config.get("scene_lexicon"):
+                details["情景触发概率"] = f"{lexicon['probability'] * 100:g}%"
+                details["首问情景词库"] = [UntranslatedText(entry) for entry in lexicon["entries"]]
             if human.get("enabled"):
                 details["人工设计数"] = len(human.get("seeds", []))
                 details["增强依据"] = "人工问题、参考答案与两者的设计要求"
@@ -2253,6 +2257,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     st.caption("对话指导员 · 新生成问答的必需步骤，模型与提示词在节点内配置。")
                     if document_branch:
                         st.caption("知识应用 · 出题条件只供指导员拟题，训练用户消息不附教师资料或结论。")
+                        render_scene_lexicon(ws, save_field=_save_draft_value)
                         recitation_key = f"workflow-director-recitation:{ws}"
                         st.session_state[recitation_key] = bool(qa_director.get("recitation"))
                         st.toggle("穿插原文背诵题", key=recitation_key, on_change=_save_draft_value,
@@ -2681,13 +2686,15 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             if director_invalid:
                 from lib.domain.workflow_qa_director import validate_qa_director
                 director_tab = "settings"
+                issue = ("人工设计尚未完成，点击填写问题、参考答案和设计要求" if human_enabled else
+                         "指导员配置尚未完成，点击检查指导方式与指令")
                 try:
                     validate_qa_director(qa_director)
                 except (ValueError, TypeError) as error:
                     director_tab = "prompts" if str(error) == "invalid_qa_director_rules" else "settings"
-                _render_setup_issue(ws, "director", ("人工设计尚未完成，点击填写问题、参考答案和设计要求" if human_enabled else
-                                    "指导员配置尚未完成，点击检查指导方式与指令"),
-                                    kind="director", tab=director_tab)
+                    if str(error) == "invalid_scene_lexicon":
+                        issue = _workflow_error(error)
+                _render_setup_issue(ws, "director", issue, kind="director", tab=director_tab)
             if prompts_invalid:
                 if experience_invalid:
                     from lib.domain.agent_experience import experience_scope

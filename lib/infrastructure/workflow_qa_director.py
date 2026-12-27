@@ -324,12 +324,22 @@ class WorkflowQADirector:
                 brief = {**brief, "expression_design": design}
         brief = self._question_brief_boundary(unit, contract, brief, visible_messages)
         self._assess_question_brief(unit, contract, brief, visible_messages, key=key)
+        scene_index = None
+        lexicon = self.recipe["qa_director"].get("scene_lexicon")
+        if not visible_messages and lexicon and lexicon["probability"]:
+            from lib.contexts.workflows.domain.scene_lexicon import scene_index_for_unit
+            seed = (self.recipe.get("document_branch") or {}).get("seed", 0)
+            scene_index = scene_index_for_unit(lexicon, unit, seed=seed)
+            if scene_index is not None:
+                key = [*key, "scene_v1", scene_index, _digest(lexicon["entries"][scene_index])]
         retry_code = None
         for attempt in range(2):
             data = {"question_brief": brief, "question_rules": self.recipe["qa_director"]["question_rules"],
                     **self._natural_expression_guidance()}
             if visible_messages:
                 data["visible_dialogue"] = visible_messages
+            elif scene_index is not None:
+                data["scene_index"] = scene_index
             if retry_code:
                 data["retry_code"] = retry_code
             try:
@@ -361,6 +371,8 @@ class WorkflowQADirector:
                 continue
             if fit["keep"]:
                 self.event("question_dispatched", role="question", qa_type="closed_book",
+                           **({"scene_index": scene_index, "scene_transport": "system"}
+                              if scene_index is not None else {}),
                            visible_turns=len(visible_messages or []) // 2)
                 return {**contract, "question": question, "answer_policy": fit["answer_policy"],
                         "question_brief": brief,
@@ -1062,6 +1074,17 @@ class WorkflowQADirector:
                 data["question_separation"] = choices.pop() if len(choices) == 1 else "per_candidate"
             elif self.separated_questions():
                 data["question_separation"] = True
+            if config.get("scene_lexicon", {}).get("probability"):
+                for candidate in data["candidates"]:
+                    if candidate.get("assigned_type") == "closed_book" and candidate.get("generation_variant"):
+                        # Keep the visit identity, not a forced task type such as troubleshooting.
+                        candidate["generation_variant"] = {
+                            name: value for name, value in candidate["generation_variant"].items()
+                            if name not in {"focus", "instruction"}}
+                if self.recipe.get("document_branch"):
+                    data["requirement"] += (
+                        "\n独立用户只看到 question_brief。把来访者自己知道的处境和想问的具体对象"
+                        "自然融入简报，留给本人决定怎么开口。原文和解读留给回答者。")
             if adaptive:
                 data.update(request_phase="batch_design", planning_mode="adaptive",
                     evidence_modes=(list(learning_goal_types(config["learning_goal"]))
@@ -1229,6 +1252,9 @@ class WorkflowQADirector:
                             continue
                         if adaptive and "dialogue_design" not in task:
                             raise ValueError("qa_director_dialogue_design_required")
+                        if config.get("scene_lexicon", {}).get("probability") and candidate.get("question_separation"):
+                            from lib.domain.workflow_qa_director import normalize_simulated_user_plan
+                            task = normalize_simulated_user_plan(task)
                         task, context_selection = self._director_style_selection(task)
                         if (self.recipe.get("source_line_protocol_version") == 1
                                 and candidate.get("kind") == "document"

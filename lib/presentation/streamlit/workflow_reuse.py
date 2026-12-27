@@ -112,9 +112,11 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
     if not isinstance(recipe, dict) or not isinstance(name, str):
         raise ValueError("invalid_reusable_recipe")
     mode = _source_mode(recipe)
+    branch = recipe.get("document_branch")
+    source_scope = "自定义分支" if branch else mode
     values = {
         f"workflow-name:{workspace}": name,
-        f"workflow-source-mode:{workspace}": mode,
+        f"workflow-source-mode:{workspace}": source_scope,
         f"workflow-creation-mode:{workspace}": "自动生成",
         f"workflow-preset:{workspace}": "自动推荐",
         f"workflow-targets:{workspace}:自动推荐": recipe.get("targets", []),
@@ -126,6 +128,10 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         f"workflow-chunk-chars:{workspace}": recipe.get("chunk_chars", 2000),
         f"workflow-turns:{workspace}": recipe.get("conversation_turns", 3),
     }
+    if branch:
+        values[f"workflow-document-branch:{workspace}"] = branch["id"]
+        values[f"workflow-document-seed:{workspace}"] = branch.get("seed", 0)
+        values[f"workflow-turns:{workspace}:自定义分支"] = recipe.get("conversation_turns", 3)
     reasoning_policy = validate_conversation_reasoning(recipe.get("conversation_reasoning")) or {"mode": "preserve"}
     if mode == "Agent 上下文":
         values[f"workflow-conversation-reasoning:{workspace}"] = reasoning_policy["mode"]
@@ -159,8 +165,8 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
             if editor := goal.get("source_editor"):
                 options.append("+blind-edit" if editor.get("independent_basis") == 1 else "+edit")
             brief = " ".join(["/goal", *options, goal["objective"]])
-        values[f"workflow-open-brief:{workspace}" if mode == "开放需求" else
-               f"workflow-source-brief:{workspace}:{mode}"] = brief
+        values[f"workflow-open-brief:{workspace}" if source_scope == "开放需求" else
+               f"workflow-source-brief:{workspace}:{source_scope}"] = brief
     values[f"workflow-open-facts:{workspace}"] = (recipe.get("open_qa") or {}).get("facts", "")
     style = recipe.get("sft_output_style")
     if style is None:
@@ -286,6 +292,12 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         values[f"workflow-package-review-escalation:{workspace}"] = package_review.get("escalate_failure_percent", 0.0)
     director = validate_qa_director(recipe.get("qa_director"))
     supplied_director = recipe.get("qa_director") or {}
+    lexicon = director.get("scene_lexicon")
+    # Reusing a run without cues must override even a branch's opt-in default.
+    values[f"workflow-director-scene-lexicon:{workspace}"] = bool(lexicon)
+    if lexicon:
+        values[f"workflow-director-scene-probability:{workspace}"] = lexicon["probability"] * 100
+        values[f"workflow-director-scene-entries:{workspace}"] = "\n".join(lexicon["entries"])
     mix = supplied_director.get("learning_goal_mix")
     values[f"workflow-director-goal-mix-version:{workspace}"] = 1 if mix else 0
     if mix:
@@ -384,8 +396,8 @@ def recipe_to_draft(recipe: dict, name: str, workspace: str, source_files: list[
         values[f"workflow-web-research-more:{workspace}"] = "\n".join(extra)
     suffixes = _AGENT_SUFFIXES if mode == "Agent 上下文" else _DOCUMENT_SUFFIXES
     selected, missing = _matching_sources(_file_sources(recipe), source_files, suffixes)
-    if mode != "开放需求":
-        values[f"workflow-sources:{workspace}:{mode}"] = selected
+    if source_scope != "开放需求":
+        values[f"workflow-sources:{workspace}:{source_scope}"] = selected
     return {"values": validate_creation_draft(values), "missing_sources": missing,
             "node_bindings": deepcopy(copied_bindings),
             "evaluation_references_omitted": bool(recipe.get("evaluation_references"))}

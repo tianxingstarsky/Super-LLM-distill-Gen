@@ -10,7 +10,7 @@ from lib.domain.workflow_qa_director import (
 from lib.presentation.streamlit.i18n import translate_label
 from lib.presentation.streamlit.prompt_library_controls import render_prompt_library
 from lib.presentation.streamlit.human_augmentation_controls import human_snapshot
-from lib.contexts.workflows.contracts import requires_dialogue_director
+from lib.contexts.workflows.contracts import DEFAULT_SCENE_ENTRIES, requires_dialogue_director
 from lib.presentation.streamlit.knowledge_memory_summary import (
     knowledge_memory_context_help, knowledge_memory_retention_caption,
     knowledge_memory_tools_help,
@@ -28,6 +28,8 @@ LEARNING_GOAL_LABELS = {
     "document_reading": "仅资料问答",
 }
 USER_LANGUAGE_LABELS = {"zh": "中文", "en": "英文"}
+_DEFAULT_SCENE_TEXT = "\n".join(DEFAULT_SCENE_ENTRIES)
+_DEFAULT_SCENE_PERCENT = 70.0
 _LEGACY_RULE_DEFAULTS = {
     "question": (
         "围绕来源中的知识、技能与应用场景分配问题，问题应明确、自包含且互不重复。"
@@ -69,6 +71,61 @@ def _recitation_available(workspace, targets=None):
             and not _field(workspace, f"workflow-human-enabled:{workspace}", False))
 
 
+def _scene_option(workspace):
+    """Return the explicit choice or this source's default, and None when inapplicable."""
+    source = _field(workspace, f"workflow-source-mode:{workspace}", "文档资料")
+    if (source == "Agent 上下文"
+            or _field(workspace, f"workflow-creation-mode:{workspace}", "自动生成") != "自动生成"
+            or _field(workspace, f"workflow-human-enabled:{workspace}", False)):
+        return None
+    branch = source == "自定义分支"
+    if not branch:
+        goal = _field(workspace, f"workflow-director-learning-goal:{workspace}", "mixed")
+        if goal == "document_reading" or (
+            goal == "mixed" and _field(workspace, f"workflow-director-goal-mix-version:{workspace}", 1) == 1
+            and _field(workspace, f"workflow-director-reading-probability:{workspace}", 20) == 100
+        ):
+            return None
+    # A widget may still hold the previous source's default during a switch.
+    draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
+    return draft.get(f"workflow-director-scene-lexicon:{workspace}",
+                     branch and draft.get(f"workflow-document-branch:{workspace}") == "zhouyi")
+
+
+def _reset_scene_entries(workspace, key, save_field):
+    st.session_state[key] = _DEFAULT_SCENE_TEXT
+    save_field(workspace, key)
+
+
+def render_scene_lexicon(workspace, *, save_field):
+    enabled = _scene_option(workspace)
+    if enabled is None:
+        return
+    en = st.session_state.get("ui_language", "zh") == "en"
+    key = f"workflow-director-scene-lexicon:{workspace}"
+    st.session_state[key] = enabled
+    if not st.toggle("Use scenario cues for the opening question" if en else "首问使用情景词库",
+                     key=key, on_change=save_field, args=(workspace, key)):
+        return
+    key = f"workflow-director-scene-probability:{workspace}"
+    st.session_state[key] = float(_field(workspace, key, _DEFAULT_SCENE_PERCENT))
+    probability = st.slider("Scenario probability" if en else "情景触发概率", min_value=0.0, max_value=100.0,
+                            step=1.0, format="%g%%", key=key, on_change=save_field, args=(workspace, key))
+    if not probability:
+        st.caption("0% disables scenario cues." if en else "0% 时停用情景词库。")
+        return
+    st.caption("Only the independent user simulator gets a cue for a closed-book opening. Follow-ups draw no new cues."
+               if en else "仅在无线索首问时按概率抽取一条情景提示，供独立用户模型参考。追问沿用对话，不重新抽取。")
+    with st.expander("Edit scenario cues" if en else "编辑情景词库"):
+        key = f"workflow-director-scene-entries:{workspace}"
+        st.session_state[key] = _field(workspace, key, _DEFAULT_SCENE_TEXT)
+        st.text_area("One cue per line, up to 128 cues of 80 characters each" if en
+                     else "每行一条情景提示，最多 128 条，每条不超过 80 字",
+                     key=key, height=160, max_chars=12000, on_change=save_field, args=(workspace, key))
+        st.button("Restore default cues" if en else "恢复默认词库", key=f"director-reset-scenes:{workspace}",
+                  on_click=_reset_scene_entries, args=(workspace, key, save_field))
+
+
 def director_snapshot(workspace: str, *, eligible=True, targets=None) -> dict:
     if not eligible or not _field(workspace, f"workflow-director-enabled:{workspace}", True):
         return {"enabled": False}
@@ -98,6 +155,14 @@ def director_snapshot(workspace: str, *, eligible=True, targets=None) -> dict:
     if (_recitation_available(workspace, targets)
             and _field(workspace, f"workflow-director-recitation:{workspace}", False)):
         config["recitation"] = True
+    probability = _field(workspace, f"workflow-director-scene-probability:{workspace}", _DEFAULT_SCENE_PERCENT)
+    if _scene_option(workspace) and probability:
+        text = _field(workspace, f"workflow-director-scene-entries:{workspace}", _DEFAULT_SCENE_TEXT)
+        config["scene_lexicon"] = {
+            "version": 1,
+            "probability": probability / 100,
+            "entries": [line.strip() for line in text.splitlines() if line.strip()],
+        }
     if (config["learning_goal"] == "mixed"
             and _field(workspace, f"workflow-director-goal-mix-version:{workspace}", 1) == 1):
         config["learning_goal_mix"] = {"version": 1, "document_reading_probability":
@@ -231,6 +296,7 @@ def render_director_settings(workspace: str, *, save_field) -> None:
         st.caption("资料解析 → CPT 语料处理 → 对话指导员 → SFT / 多轮对话。指导员只使用清洗合格的资料。")
     language = st.session_state.get("ui_language", "zh")
     learning_goal = _render_learning_goal_controls(workspace, language, save_field)
+    render_scene_lexicon(workspace, save_field=save_field)
     if _recitation_available(workspace):
         key = f"workflow-director-recitation:{workspace}"
         st.session_state[key] = _field(workspace, key, False)

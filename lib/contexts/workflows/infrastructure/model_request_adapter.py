@@ -473,6 +473,7 @@ class CheckpointedModelRequest:
                 first_turn_version = (2 if runtime.recipe.get("authored_role_projection_version", 1) >= 3
                     and prompt_at_least(runtime.recipe, prompt_id, (1, 2, 0)) else 1)
                 request_messages = question_role_messages(system, request_data, transport=transport,
+                    scene_lexicon=runtime.recipe.get("qa_director", {}).get("scene_lexicon"),
                     first_turn_policy_version=first_turn_version,
                     question_brief_protocol_version=runtime.recipe.get("question_brief_protocol_version", 1),
                     **({"dialogue_style_context_version": runtime.recipe["dialogue_style_context_version"]}

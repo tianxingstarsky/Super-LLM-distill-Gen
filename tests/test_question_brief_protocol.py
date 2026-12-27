@@ -230,6 +230,56 @@ def test_new_factory_and_actual_three_hop_route_preserve_source_isolation(tmp_pa
     assert len(row["messages"]) == 4
 
 
+def test_cue_reaches_first_simulated_user_only(tmp_path):
+    from tests.test_separated_dialogue_generation import config, make_run, records
+    cue = "SCENE_ONLY_SENTINEL"
+    lexicon = {"version": 1, "probability": 1, "entries": [cue]}
+    worker, writer, actor, judge = make_run(tmp_path, targets=["multiturn"], conversation_turns=4,
+        qa_director=config(scene_lexicon=lexicon, question_separation=False))
+    state = worker.execute()
+    assert state["status"] == "completed", state.get("error")
+    first, followup = actor.calls
+    assert first[0]["role"] == "system" and cue in first[0]["content"]
+    for other in (first[1:], followup, writer.calls, judge.calls, records(worker.path, "multiturn")):
+        body = json.dumps(other, ensure_ascii=False)
+        assert cue not in body and "scene_index" not in body
+    for invalid in ({"scene_index": True}, {"scene_index": -1}, {"scene_index": 1},
+                    {"scene_index": 0, "visible_dialogue": MESSAGES}, {"scene": "UNTRUSTED"}):
+        with pytest.raises(ValueError, match="private_context_in_question_request"):
+            question_role_messages("", {"question_brief": brief([]), **invalid}, scene_lexicon=lexicon)
+
+
+def test_scene_rotation_is_stable_per_focus_and_retry():
+    from lib.contexts.workflows.domain.scale import generation_variant
+    from lib.contexts.workflows.domain.scene_lexicon import scene_index_for_unit, validate_scene_lexicon
+    config = validate_scene_lexicon({"version": 1, "probability": 1, "entries": ["a", "b", "c"]})
+    focus = {"id": "same"}
+    units = [focus, generation_variant(focus, 35, 35), generation_variant(focus, 70, 35)]
+    draws = [scene_index_for_unit(config, unit, seed=3) for unit in units]
+    assert sorted(draws) == [0, 1, 2]
+    assert draws == [scene_index_for_unit(config, unit, seed=3) for unit in units]
+    assert scene_index_for_unit({**config, "probability": 0}, focus, seed=3) is None
+    for bad in ({"probability": float("nan")}, {"entries": []}, {"entries": ["a\nb"]}):
+        with pytest.raises(ValueError, match="invalid_scene_lexicon"):
+            validate_scene_lexicon({**config, **bad})
+
+
+def test_simulator_notes_are_relocated_without_silently_overwriting_or_dropping_fields():
+    from lib.domain.workflow_qa_director import normalize_simulated_user_plan, validate_dialogue_design
+    original = {"qa_type": "closed_book", "dialogue_design": {
+        "interaction_goal": "Plan the event", "success_criteria": "Identify the next decision"},
+        "question_brief": brief([], register="casual", verbosity="uncertain")}
+    result = normalize_simulated_user_plan(original)
+    assert validate_dialogue_design(result["dialogue_design"])["success_criteria"] == ["Identify the next decision"]
+    assert original["dialogue_design"]["success_criteria"] == "Identify the next decision"
+    assert validate_question_brief(result["question_brief"]) == brief(
+        [], register="casual", expression_design={"verbosity": "uncertain"})
+    for extra in ({"expression_design": {"verbosity": "other"}}, {"source": "secret"}):
+        edited = {**original, "question_brief": {**original["question_brief"], **extra}}
+        with pytest.raises(ValueError, match="invalid_question_brief"):
+            validate_question_brief(normalize_simulated_user_plan(edited)["question_brief"])
+
+
 def test_real_multiturn_retry_receives_only_safe_field_limit_feedback(tmp_path):
     from tests.test_separated_dialogue_generation import DirectorResponder, make_run, records, task_payload
 

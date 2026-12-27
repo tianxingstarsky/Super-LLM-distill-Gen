@@ -432,6 +432,113 @@ st.session_state['fixture-director-snapshot'] = director_snapshot('fixture')
         'version': 1, 'document_reading_probability': .25}
 
 
+def test_scene_lexicon_is_optional_and_survives_draft_and_recipe_copy(tmp_path):
+    from lib.bootstrap.creation_drafts import creation_draft_application
+
+    source = tmp_path / "fixture.txt"
+    source.write_text("Ground the opening question in this source.", encoding="utf-8")
+    code = SCRIPT.replace("    def task_runs(self): return []", """    def create_run(self, **kwargs):
+        st.session_state['fixture-submitted'] = kwargs
+        return '0' * 32
+    def task_runs(self): return []""").replace("'fixture.txt'", repr(str(source)))
+    ui = AppTest.from_string(code).run()
+    ui.pills(key="workflow-targets:fixture:自动推荐").set_value(["sft"]).run()
+    ui.multiselect(key="workflow-sources:fixture:文档资料").set_value([str(source)]).run()
+    _director(ui)
+    toggle = "workflow-director-scene-lexicon:fixture"
+    probability = "workflow-director-scene-probability:fixture"
+    entries = "workflow-director-scene-entries:fixture"
+    assert not ui.toggle(key=toggle).value
+    ui.toggle(key=toggle).set_value(True).run()
+    assert ui.slider(key=probability).value == 70
+    ui.text_area(key=entries).set_value("  ").run()
+    assert ui.button(key="workflow-create:fixture").disabled
+    assert "情景词库" in ui.button(key="workflow-config-fix:fixture:director:director").label
+    ui.slider(key=probability).set_value(0.0).run()
+    assert not ui.button(key="workflow-create:fixture").disabled
+    ui.slider(key=probability).set_value(35.0).run()
+    ui.button(key="director-reset-scenes:fixture").click().run()
+    assert ui.text_area(key=entries).value.strip()
+    ui.text_area(key=entries).set_value("临时改期\n\n向同事解释").run()
+    ui.selectbox(key="workflow-director-learning-goal:fixture").set_value("document_reading").run()
+    assert not any(widget.key == toggle for widget in ui.toggle)
+    ui.selectbox(key="workflow-director-learning-goal:fixture").set_value("mixed").run()
+    drafts = creation_draft_application(tmp_path)
+    drafts.replace(dict(ui.session_state["workflow-form-draft:fixture"]))
+    reopened = AppTest.from_string(code)
+    reopened.session_state["workflow-form-draft:fixture"] = drafts.load()
+    reopened.run()
+    assert not reopened.button(key="workflow-create:fixture").disabled
+    reopened.button(key="workflow-create:fixture").click().run()
+    assert not reopened.exception
+    submitted = reopened.session_state["fixture-submitted"]
+    assert submitted["qa_director"]["question_separation"] is True
+    assert submitted["qa_director"]["scene_lexicon"] == {
+        "version": 1, "probability": .35, "entries": ["临时改期", "向同事解释"]}
+    values = recipe_to_draft({**submitted, "sources": []}, "Copy", "fixture", [])["values"]
+    assert values[toggle] and values[probability] == 35
+    assert values[entries] == "临时改期\n向同事解释"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("director-scene-probability", 0),
+    ("director-learning-goal", "document_reading"),
+    ("director-reading-probability", 100),
+    ("creation-mode", "人工问答增强"),
+    ("source-mode", "Agent 上下文"),
+])
+def test_inactive_scene_options_keep_edits_out_of_the_recipe(monkeypatch, field, value):
+    from types import SimpleNamespace
+    from lib.presentation.streamlit import workflow_director_settings as settings
+
+    draft = {"workflow-director-scene-lexicon:fixture": True,
+             "workflow-director-scene-entries:fixture": "临时改期", f"workflow-{field}:fixture": value}
+    monkeypatch.setattr(settings, "st", SimpleNamespace(session_state={"workflow-form-draft:fixture": draft}))
+    assert "scene_lexicon" not in settings.director_snapshot("fixture")
+    draft.pop(f"workflow-{field}:fixture")
+    draft["workflow-source-mode:fixture"] = "开放需求"
+    assert settings.director_snapshot("fixture")["scene_lexicon"]["entries"] == ["临时改期"]
+
+
+def test_zhouyi_scene_default_respects_explicit_choices_and_copied_legacy_run(tmp_path):
+    from lib.contexts.workflows.domain.scene_lexicon import DEFAULT_ENTRIES
+    from test_workflow_reuse import recipe, source
+
+    document = tmp_path / "fixture.txt"
+    document.write_text("Source for a custom branch.", encoding="utf-8")
+    script = SCRIPT.replace("class Sources:", """class Branches:
+    def list_document_branches(self): return {"zhouyi": {"label": "Study", "description": "Test"}}
+    def list_branches(self): return []
+    def document_embeddings_available(self): return True
+class Sources:
+    branches = Branches()""").replace("WorkflowNodeModelsApplication(Inventory()))",
+        "WorkflowNodeModelsApplication(Inventory()), branch_root='.')").replace("'fixture.txt'", repr(str(document)))
+    ui = AppTest.from_string(script).run()
+    _director(ui)
+    toggle = "workflow-director-scene-lexicon:fixture"
+    assert not ui.toggle(key=toggle).value
+    ui.segmented_control(key="workflow-source-mode:fixture").set_value("自定义分支").run()
+    _director(ui)
+    assert ui.toggle(key=toggle).value
+    assert ui.text_area(key="workflow-director-scene-entries:fixture").value.splitlines() == list(DEFAULT_ENTRIES)
+    ui.toggle(key=toggle).set_value(False).run()
+    ui.button(key="fixture-node:sft").click().run()
+    _director(ui)
+    assert not ui.toggle(key=toggle).value
+
+    legacy = recipe(document_branch={"id": "zhouyi", "seed": 42, "version": 1},
+                    sources=[source(document)], targets=["sft"], qa_director={"enabled": True})
+    values = recipe_to_draft(legacy, "Copy", "fixture", [{"path": str(document)}])["values"]
+    copied = AppTest.from_string(script)
+    copied.session_state["workflow-form-draft:fixture"] = values
+    copied.run()
+    _director(copied)
+    assert not copied.toggle(key=toggle).value
+    assert copied.number_input(key="workflow-document-seed:fixture").value == 42
+    assert copied.number_input(key="workflow-turns:fixture:自定义分支").value == legacy["conversation_turns"]
+    assert copied.multiselect(key="workflow-sources:fixture:自定义分支").value == [str(document)]
+
+
 def test_document_reading_requires_a_visible_source_type_but_knowledge_use_ignores_ratios(tmp_path):
     source = tmp_path / 'source.txt'
     source.write_text('A real source for the training-purpose fixture.', encoding='utf-8')
@@ -454,8 +561,12 @@ def test_document_reading_requires_a_visible_source_type_but_knowledge_use_ignor
 @pytest.mark.parametrize("key,bad", [
     ("workflow-director-context-mode:fixture", "unknown"),
     ("workflow-director-tools-mode:fixture", "execute_arbitrary_tools"),
+    ("workflow-director-scene-lexicon:fixture", 1),
+    ("workflow-director-scene-probability:fixture", 101),
+    ("workflow-director-scene-entries:fixture", ["wrong format"]),
+    ("workflow-director-scene-entries:fixture:nested", "invalid key"),
 ])
-def test_context_draft_fields_only_accept_known_modes(key, bad):
+def test_director_draft_fields_reject_invalid_values(key, bad):
     from lib.domain.creation_draft import validate_creation_draft
     with pytest.raises(ValueError, match="invalid_creation_draft"):
         validate_creation_draft({key: bad})
@@ -471,7 +582,7 @@ def test_invalid_director_outputs_have_actionable_localized_errors():
         "invalid_qa_director_learning_goal_mix", "qa_director_learning_goal_mix_requires_mixed",
         "invalid_qa_learning_goal_routing_input", "invalid_qa_learning_goal_routing_receipt",
         "qa_learning_goal_mix_incompatible_parents",
-        "invalid_qa_director_user_languages", "invalid_qa_director_language_offset",
+        "invalid_qa_director_user_languages", "invalid_qa_director_language_offset", "invalid_scene_lexicon",
         "invalid_qa_director_skip", "dialogue_step_stopped_before_multiturn",
         "qa_history_dialogue_design_invalid",
         "invalid_qa_director_batch_size", "invalid_qa_director_history_limit",
@@ -582,8 +693,10 @@ def test_director_run_configuration_uses_the_actual_roles_and_separate_token_lim
                 'question': {'backend': 'questioner', 'model': 'learner',
                              'context_window_tokens': 64_000, 'max_output_tokens': 8192}}
     recipe = {'version': 20, 'targets': ['sft'], 'node_models': {'director': bindings},
-              'qa_director': {'enabled': True, 'question_separation': True}}
+              'qa_director': {'enabled': True, 'question_separation': True,
+                              'scene_lexicon': {'version': 1, 'probability': .125, 'entries': ['临时改期']}}}
     config = workflow_page._stage_configuration('director', recipe, {})
+    assert config['情景触发概率'] == '12.5%' and config['首问情景词库'] == ['临时改期']
     assert config['对话指导员模型'] == 'director / expert'
     assert config['无线索提问模型'] == 'questioner / learner'
     assert config['指导员单次输出上限'] == '40,000 tokens'
