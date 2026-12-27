@@ -238,17 +238,22 @@ class CheckpointedLeadReviews:
         self.input_size = input_size
         self.reasoning_bank = reasoning_bank
 
-    def rank_author_experience(self, question, editions, kinds, *, limit):
+    def rank_author_experience(self, question, editions, kinds, *, limit, version=1):
         """Pin local ReasoningBank ordering. Never let a later global activation change a retry."""
         from ..domain.reasoning_bank import memory_text
 
         def rank():
             selected = self.reasoning_bank().retrieve("reasoning", question, limit=limit,
                                                       edition_ids=editions, context_types=kinds)
-            return {"status": selected["status"],
-                    "keys": [digest(memory_text(match["entry"])) for match in selected["matches"]]}
+            if version == 1:
+                return {"status": selected["status"],
+                        "keys": [digest(memory_text(match["entry"])) for match in selected["matches"]]}
+            # Upstream WebArena.screening returns 100 times the normalized dot product.
+            return {"status": selected["status"], "embedding": selected["receipt"]["embedding"],
+                    "matches": [{"item_sha256": digest(memory_text(match["entry"])), "cosine": match["score"] / 100}
+                                for match in selected["matches"]]}
 
-        return self.runtime.checkpoint(["author_experience", 1, digest(question), editions, kinds, limit], rank)
+        return self.runtime.checkpoint(["author_experience", version, digest(question), editions, kinds, limit], rank)
 
     def review_discussion(self, request_id, unit_id):
         from .run_discussion import review_discussion

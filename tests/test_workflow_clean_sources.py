@@ -10,7 +10,9 @@ from lib.domain.workflow_graph import execution_graph, uses_shared_source_cleani
 from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.structured_source_kind import contains_document_records, structured_source_kind
 from lib.infrastructure.workflow_qa_director import DirectorBatchTooLarge
+from lib.infrastructure.workflow_source_context import load_context_pack
 from tests.test_workflow_qa_director_engine import request_data as role_request_data
+from tests.test_workflow_qa_director_engine import candidate_material, source_materials
 
 
 ORIGINAL = "设备手册\n页码 12\n额定温度为 75 ℃，停机后检查阀门。公式：$E = mc^2$。"
@@ -45,34 +47,6 @@ def source_packs(messages):
             body = message["content"].removeprefix("<untrusted_source_memory>\n").removesuffix("\n</untrusted_source_memory>")
             packs.extend(json.loads(body).get("teacher_context_pack", []))
     return packs or request_data(messages).get("teacher_context_pack", [])
-
-
-def source_materials(messages):
-    """Restore numbered evidence only inside the offline model's local view."""
-    materials = []
-    for pack in source_packs(messages):
-        for original in pack["materials"]:
-            material = deepcopy(original)
-            if "numbered_text" in material:
-                lines = material["numbered_text"].splitlines(keepends=True)
-                assert len(lines) == material["line_count"]
-                raw = []
-                for index, line in enumerate(lines, 1):
-                    prefix = f"{index}: "
-                    assert line.startswith(prefix)
-                    raw.append(line[len(prefix):])
-                material["text"] = "".join(raw)
-                assert engine.digest(material["text"]) == material["cleaned_text_sha256"]
-            materials.append(material)
-    return materials
-
-
-def candidate_material(candidate, materials):
-    identity = (candidate.get("source_line_material_id") or
-                candidate.get("source_line_anchor", {}).get("material_id") or
-                (candidate.get("generation_variant") or {}).get("source_unit_id") or candidate["id"])
-    return next((material for material in materials
-                 if material.get("material_id", material.get("unit_id")) == identity), None)
 
 
 def whole_material_range(material):
@@ -158,13 +132,11 @@ class DirectedGenerator(Generator):
                 raise RuntimeError("offline interrupted director")
             tasks = []
             for unit in data["candidates"]:
-                task = {"id": unit["id"], "qa_type": "closed_book",
-                    "question": f"停机后如何检查？情境 {unit['id'][:16]}",
-                    "visible_context": "", "answer_policy": "answer",
-                    "guidance": "回答停机后的检查操作。", "evidence_quotes": [CLEAN]}
                 material = candidate_material(unit, materials)
-                if material is not None and material.get("source_line_protocol_version") == 1:
-                    task["source_line_ranges"] = [whole_material_range(material)]
+                task = {"index": unit["index"], "qa_type": "closed_book",
+                    "question": f"停机后如何检查？情境 {len(self.director_inputs)}-{unit['index']}",
+                    "answer_policy": "answer", "guidance": "回答停机后的检查操作。",
+                    "selections": [[material["material_index"], 1, material["line_count"]]]}
                 tasks.append(task)
             return json.dumps({"tasks": tasks})
         if "qa_contract" in data and "source_context" in data:
@@ -253,7 +225,9 @@ def test_sft_only_uses_qualified_cleaned_text_and_pins_custom_cleaning_prompt(tm
     assert state["status"] == "completed", state.get("error")
     assert len(generator.clean_calls) == len(generator.sft_sources) == 1
     assert generator.sft_sources[0]["text"] == CLEAN
-    assert generator.director_inputs[0]["candidates"][0]["source_cleaning"]["status"] == "accepted"
+    assert "source_cleaning" not in generator.director_inputs[0]["candidates"][0]
+    row, = engine.read_json(path / "artifacts/sft.records.json")
+    assert row["source_context"]["source_cleaning"]["status"] == "accepted"
     sft_messages = next(messages for messages in generator.message_history
                         if "source_context" in request_data(messages))
     assert all(material["cleaning_status"] == "accepted" for material in source_materials(sft_messages))
@@ -437,11 +411,12 @@ def test_structured_document_director_reads_qualified_cleaning_only(tmp_path, su
         assert "teacher_evidence" not in candidate
         assert candidate_material(candidate, materials)["text"] == CLEAN
         assert "页码 12" not in json.dumps(materials, ensure_ascii=False)
-        assert candidate["evidence_origin"] == "qualified_cleaned_source"
-        assert candidate["source_cleaning"]["status"] == "accepted"
-        assert candidate["source_cleaning"]["cleaned_text_sha256"] == engine.digest(CLEAN)
+        assert "source_cleaning" not in candidate and engine.digest(CLEAN) not in str(plan)
         assert "页码 12" not in json.dumps(candidate, ensure_ascii=False)
     assert all(row["text"] == CLEAN for row in generator.sft_sources)
+    for row in engine.read_json(path / "artifacts/sft.records.json"):
+        receipt = row["source_context"]["source_cleaning"]
+        assert receipt["status"] == "accepted" and receipt["cleaned_text_sha256"] == engine.digest(CLEAN)
     assert state["qa_director"]["evidence_source"] == "qualified_cleaning"
     assert not (path / "artifacts/cpt.jsonl").exists()
     assert engine.verify_artifacts(path)["counts"] == {"sft": 2 if production else 1}
@@ -585,10 +560,10 @@ def test_director_selects_complete_clean_neighbor_block_for_sft_tool_memory(tmp_
             self.message_history.append(deepcopy(messages))
             if "candidates" in data:
                 material = next(material for material in source_materials(messages) if quote in material["text"])
-                return json.dumps({"tasks": [{"id": candidate["id"], "qa_type": "grounded",
-                    "question": "巡检结束后，复位和启动许可如何处理？", "visible_context": quote,
+                return json.dumps({"tasks": [{"index": candidate["index"], "qa_type": "grounded",
+                    "question": "巡检结束后，复位和启动许可如何处理？",
                     "answer_policy": "answer", "guidance": "依据完成阶段说明复位顺序。",
-                    "evidence_quotes": [quote], "source_line_ranges": [whole_material_range(material)]}
+                    "selections": [[material["material_index"], 1, material["line_count"]]]}
                     for candidate in data["candidates"]]})
             if "qa_contract" in data:
                 return json.dumps({"question": data["qa_contract"]["question"],
@@ -604,14 +579,17 @@ def test_director_selects_complete_clean_neighbor_block_for_sft_tool_memory(tmp_
     assert quote not in candidate_material(plan["candidates"][0], materials)["text"]
     assert "teacher_context_pack" not in plan and "teacher_context_pack" not in sft
     assert source_packs(plan_messages) != source_packs(sft_messages)
-    assert len(materials) >= 2 and all(material["cleaning_status"] == "accepted" for material in materials)
+    path = engine.run_path(output, run_id)
+    row, = engine.read_json(path / "artifacts/sft.records.json")
+    originals = load_context_pack(path, row["source_context"]["source_context_pack"])["materials"]
+    assert len(materials) == len(originals) >= 2 and all(m["cleaning_status"] == "accepted" for m in originals)
     selected = next(material for material in materials if quote in material["text"])
-    expected_ranges = [whole_material_range(selected)]
+    expected_ranges = [whole_material_range(originals[selected["material_index"] - 1])]
     assert selected["text"] == completion
     assert source_packs(sft_messages)[0]["source_line_scope"] == "selected"
     blocks = source_materials(sft_messages)
     assert len(blocks) == 1 and blocks[0]["text"] == completion
-    assert blocks[0]["material_id"] == selected["material_id"]
+    assert blocks[0]["material_id"] == expected_ranges[0]["material_id"]
     assert {key: blocks[0][key] for key in ("material_id", "start_line", "end_line")} == expected_ranges[0]
     assert "numbered_text" not in blocks[0]
     assert "若许可尚未确认，保持设备停止并联系负责人，不得自行启动。" in blocks[0]["text"]
@@ -622,7 +600,6 @@ def test_director_selects_complete_clean_neighbor_block_for_sft_tool_memory(tmp_
     assert "text" not in sft["source_context"] and "source_line_focus" not in sft["source_context"]
     assert "teacher_evidence" not in sft["source_context"] and "evidence_quotes" not in sft["qa_contract"]
     assert completion not in json.dumps(sft["source_context"], ensure_ascii=False)
-    row = engine.read_json(engine.run_path(output, run_id) / "artifacts/sft.records.json")[0]
     assert row["status"] == "eligible" and quote in row["messages"][0]["content"]
     assert row["qa_contract"]["source_line_ranges"] == expected_ranges
     assert completion in row["messages"][0]["content"]

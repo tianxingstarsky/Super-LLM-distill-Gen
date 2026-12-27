@@ -9,7 +9,9 @@ from collections.abc import Mapping
 
 from lib.domain.human_augmentation import validate_human_augmentation
 from lib.domain.dialogue_expression import validate_expression_design
-from lib.domain.source_line_ranges import normalize_source_line_ranges, resolve_source_line_ranges
+from lib.domain.source_line_ranges import (
+    indexed_source_line_ranges, normalize_source_line_ranges, resolve_source_line_ranges,
+)
 
 
 QA_TYPES = ("closed_book", "grounded", "partial", "multi_source", "distractor")
@@ -183,6 +185,40 @@ def allocate_qa_types(count: int, weights: Mapping[str, int], *, offset: int = 0
         used[chosen] += 1
         cycle.append(chosen)
     return tuple(cycle[(offset + index) % total] for index in range(count))
+
+
+def bind_director_selection(decision, index, candidate, materials):
+    """Expand a compact decision before the usual task, visibility and evidence checks."""
+    if type(decision.get("index")) is not int or decision["index"] != index:
+        raise ValueError("qa_director_batch_id_mismatch")
+    if {"id", "visible_context", "evidence_quotes", "source_line_ranges", "source_line_focus"} & decision.keys():
+        raise ValueError("invalid_qa_director_task")
+    task = dict(decision)
+    del task["index"]
+    task["id"] = candidate["id"]
+    if "skip_reason" in task:
+        return task
+    if "selections" not in task:
+        raise ValueError("source_line_ranges_required")
+    ranges = indexed_source_line_ranges(materials, task.pop("selections"))
+    blocks = resolve_source_line_ranges(materials, ranges)
+    # Grounded tasks get the complete selected blocks in validate_director_task.
+    # A partial clue can only reveal explicit subranges of those same blocks.
+    visible = ""
+    if "visible_selections" in task:
+        if task.get("qa_type") != "partial":
+            raise ValueError("invalid_qa_director_task")
+        clues = task.pop("visible_selections")
+        if clues != []:
+            selected = indexed_source_line_ranges(materials, clues)
+            if any(not any(r["material_id"] == c["material_id"]
+                           and r["start_line"] <= c["start_line"] <= c["end_line"] <= r["end_line"]
+                           for r in ranges) for c in selected):
+                raise ValueError("qa_director_visible_context_not_in_source")
+            visible = "\n\n".join(item["text"].rstrip("\r\n")
+                                   for item in resolve_source_line_ranges(materials, selected))
+    return {**task, "source_line_ranges": ranges, "visible_context": visible,
+            "evidence_quotes": [item["text"].strip() for item in blocks]}
 
 
 def validate_director_task(value: dict, *, expected_type: str | None, source_text: str | None = None,

@@ -198,8 +198,11 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
                     **({"prior_attempts": previous} if previous else {}))
             prepared[-1:-1] = basis
         else:
+            guided = (getattr(runtime, "recipe", {}).get("guided_review") or {})
+            content = (json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                       if guided.get("evidence_check") else canonical(payload))
             prepared = [{"role": "system", "content": system + f"\n只调用 {name} 一次提交。"},
-                        {"role": "user", "content": canonical(payload)}]
+                        {"role": "user", "content": content}]
         return _request_submission(runtime, key, role, prepared, tool, retain_incomplete=True,
                                    payload=payload, parse=parse, investigation=investigation)
     # The local server inserts the schema into its own format instruction.

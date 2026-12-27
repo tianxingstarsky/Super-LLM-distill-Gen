@@ -219,13 +219,16 @@ def source_memory_messages(system, context, *, transport=None, protocol_version=
         return [{"role": "system", "content": system},
                 {"role": "system", "content": "<untrusted_source_memory>\n" + body + "\n</untrusted_source_memory>"},
                 {"role": "user", "content": canonical(task)}]
-    identity = "source_" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
-    selected = any(pack.get("source_line_scope") == "selected" for pack in packs)
-    ranges = [{key: material[key] for key in ("material_id", "start_line", "end_line")
-               if key in material} for pack in packs for material in pack["materials"]]
-    arguments = {"pack_ids": [pack["id"] for pack in packs], "scope": "selected" if selected else "full"}
-    if selected:
-        arguments["ranges"] = ranges
+    if isinstance(task, dict) and task.get("director_line_selection_version") == 1:
+        identity = "source_memory_1"
+        arguments = {"pack_indices": [pack["pack_index"] for pack in packs], "scope": "full"}
+    else:
+        identity = "source_" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+        selected = any(pack.get("source_line_scope") == "selected" for pack in packs)
+        arguments = {"pack_ids": [pack["id"] for pack in packs], "scope": "selected" if selected else "full"}
+        if selected:
+            arguments["ranges"] = [{key: material[key] for key in ("material_id", "start_line", "end_line")
+                                    if key in material} for pack in packs for material in pack["materials"]]
     return [{"role": "system", "content": system},
             {"role": "user", "content": "Load the workflow's verified source memory before the generation task."},
             {"role": "assistant", "content": "", "tool_calls": [

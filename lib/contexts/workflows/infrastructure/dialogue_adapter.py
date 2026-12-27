@@ -85,9 +85,10 @@ class CheckpointedDialogueAdapter:
         from lib.bootstrap.node_generation import native_feedback_repairer
         return native_feedback_repairer(self._runtime).execute(key, session, assistant, findings=findings)
 
-    def edit_knowledge_reasoning(self, key, session, messages, tools):
+    def edit_knowledge_reasoning(self, key, session, messages, tools, *, require_tool=False):
         from .native_feedback_adapter import NativeFeedbackAdapter
-        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True, passage=True)
+        return NativeFeedbackAdapter(self._runtime).turn(key, session, messages, tools, strict=True, passage=True,
+                                                       require_tool=require_tool)
 
     def edit_passage(self, key, session, messages, tool):
         return self.author_tool_turn(key, session, messages, tool)

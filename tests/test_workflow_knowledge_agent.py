@@ -292,7 +292,7 @@ def test_normal_workflow_uses_tools_and_reuses_the_agent_between_batches(tmp_pat
                 return tool("history_search", {"query": "检查断电"}, "history-" + str(len(self.tool_requests)))
             value = json.loads(super().chat(messages))
             for task in value["tasks"]:
-                task["question"] += "（请求 " + task["id"][:6] + "）"
+                task["question"] += f"（请求 {len(self.plans)}）"
                 task["expression_design"] = {"register": "日常直接交流", "participant_voice": "当前用户亲自提出请求"}
             return final(value)
 

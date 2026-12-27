@@ -9,10 +9,11 @@ import pytest
 from lib.domain.source_line_ranges import (
     number_source_material, normalize_source_line_ranges, resolve_source_line_ranges,
 )
-from lib.domain.workflow_qa_director import validate_director_task
+from lib.domain.workflow_qa_director import bind_director_selection, validate_director_task
 from lib.domain.workflow_quality import canonical
 from lib.domain.workflow_node_prompts import snapshot_node_prompts
 from lib.infrastructure.model_context_prefix import serialize_context_request, split_context_request
+from lib.infrastructure.source_memory_messages import source_memory_messages
 from lib.infrastructure.workflow_rows import WorkflowRows, write_jsonl
 from lib.infrastructure.workflow_source_context import (
     load_context_pack, prepare_source_context_packs, teacher_context_pack,
@@ -71,6 +72,35 @@ def test_multiple_blocks_resolve_in_requested_order_and_cannot_escape_materials(
         resolve_source_line_ranges(bodies, [range_for("missing", 1, 1)])
     with pytest.raises(ValueError, match="out_of_bounds"):
         resolve_source_line_ranges(bodies, [range_for("one", 1, 3)])
+
+
+def test_compact_selection_uses_real_identifiers_and_exact_blocks_without_revealing_private_lines():
+    bodies = [material(), material("8" * 64, "Section\u00a019.5.5\r\nsingle user-mode\r\n")]
+    candidate = {"id": "a" * 64}
+    decision = {"index": 1, "qa_type": "partial", "question": "Which mode applies?",
+                "answer_policy": "clarify", "guidance": "Check the scope.",
+                "selections": [[2, 1, 2], [1, 3, 4]], "visible_selections": [[2, 1, 1]]}
+    task = bind_director_selection(decision, 1, candidate, bodies)
+    contract = validate_director_task(task, expected_type="partial", expected_id=candidate["id"],
+        source_materials=bodies, source_text="\n\n".join(m["text"] for m in bodies))
+    assert contract["source_line_ranges"] == [range_for("8" * 64, 1, 2), range_for()]
+    assert contract["visible_context"] == "Section\u00a019.5.5"
+    assert contract["evidence_quotes"] == ["Section\u00a019.5.5\r\nsingle user-mode", "Condition: closed valve.\nPressure: 45 kPa."]
+    assert "selections" not in contract and "id" not in decision
+    with pytest.raises(ValueError, match="visible_context_not_in_source"):
+        bind_director_selection({**decision, "visible_selections": [[1, 5, 5]]}, 1, candidate, bodies)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"index": True}, {"index": 2}, {"id": "wrong"}, {"evidence_quotes": ["forged"]},
+    {"visible_context": "forged"}, {"visible_selections": [[1, 1, 1]]},
+    *({"selections": spans} for spans in ([], [[2, 1, 1]], [[0, 1, 1]], [[True, 1, 1]],
+        [[1, "1", 1]], [[1, 1, 0]], [[1, 2, 2]], [[1, 1, 6]], [[1, 1, 3], [1, 3, 5]])),
+])
+def test_compact_selections_never_guess_clip_or_take_model_supplied_source_fields(invalid):
+    task = {"index": 1, "qa_type": "closed_book", "selections": [[1, 1, 1]], **invalid}
+    with pytest.raises(ValueError):
+        bind_director_selection(task, 1, {"id": "candidate"}, [material()])
 
 
 def test_director_boundaries_reconstruct_raw_context_and_verify_quotes_within_selected_blocks():
@@ -151,6 +181,85 @@ def test_full_numbered_director_prefix_is_stable_across_tasks_without_duplicate_
     assert "text" not in json.loads(first)["teacher_context_pack"][0]["materials"][0]
     assert "text" not in json.loads(first)["source_context"]
     assert json.loads(first)["source_context"]["source_line_anchor"] == range_for(start=1, end=5)
+
+
+def test_candidate_indices_follow_batch_order_and_material_indices_follow_each_verified_pack():
+    pack, ref, _ = pack_fixture()
+    other = {**pack, "id": "a", "materials": [material("first"), material("second")]}
+    other["materials"][0]["source_id"] = "different-manual"
+    candidates = [{"id": "chapter", "source_context_pack": ref},
+                  {"id": "second", "source_context_pack": {**ref, "id": "a"}}]
+    data = {"director_line_selection_version": 1, "candidates": candidates}
+    projected = split_context_request("unused", data, pack_loader=lambda _, r: other if r["id"] == "a" else pack)
+    assert [(c["index"], c["pack_index"], c["anchor_material_index"])
+            for c in projected["task_payload"]["candidates"]] == [(1, 2, 1), (2, 1, 2)]
+    assert [[m["material_index"] for m in p["materials"]] for p in projected["teacher_context_pack"]] == [[1, 2], [1]]
+    assert [[m["document_index"] for m in p["materials"]] for p in projected["teacher_context_pack"]] == [[1, 2], [2]]
+    assert "material_index" not in other["materials"][0] and "index" not in candidates[0]
+
+
+@pytest.mark.parametrize("version,transport", [(1, "tool"), (1, "system"), (2, "system")])
+def test_indexed_director_never_sends_storage_receipts_or_raw_duplicates(version, transport):
+    pack, ref, loader = pack_fixture()
+    source = pack["materials"][0]
+    candidate = {"id": "private-task", "source_id": "private-doc", "source_context_pack": ref,
+        "teacher_evidence": source["text"], "source_cleaning": {"cleaned_text_sha256": "private-digest"},
+        "generation_variant": {"source_unit_id": "chapter", "focus": "scope"},
+        "learning_goal": "document_reading", "learning_goal_routing": {"candidate_id": "private-task"}}
+    data = {"director_line_selection_version": 1, "candidates": [candidate],
+        "history": [{"id": "private-task", "run_id": "private-run", "identity": "private-history", "question": "Q"}],
+        "agent_memory": {"immutable_source_windows": ["shared-pack"]},
+        "plan_repair": {"validation": {"candidate_id": "private-task", "issue": "missing"}},
+        "natural_expression_guidance": {"profiles": [{"id": "ordinary"}]},
+        "dialogue_style_context_catalog": {"catalog_sha256": "private-style", "contexts": [{"id": "direct"}]}}
+    before = deepcopy(data)
+    result = split_context_request("unused", data, pack_loader=loader, protocol_version=version)
+    assert result["teacher_context_pack"] == [{"pack_index": 1, "materials": [
+        {"material_index": 1, "line_count": 5, "numbered_text": source["numbered_text"]}]}]
+    messages = source_memory_messages("Rules", result, transport=transport)
+    task = json.loads(messages[-1]["content"])
+    assert task["candidates"] == [{"index": 1, "pack_index": 1, "anchor_material_index": 1,
+        "generation_variant": {"focus": "scope"}, "learning_goal": "document_reading"}]
+    assert task["history"] == [{"question": "Q"}]
+    assert task["plan_repair"]["validation"] == {"issue": "missing"}
+    assert task["natural_expression_guidance"]["profiles"] == [{"id": "ordinary"}]
+    assert task["dialogue_style_context_catalog"]["contexts"] == [{"id": "direct"}]
+    for wire in (canonical(messages), serialize_context_request("unused", data, pack_loader=loader)):
+        assert wire.count("Pressure: 45 kPa.") == 1
+        assert all(value not in wire for value in ("private-", "shared-pack", "chapter", source["cleaned_text_sha256"]))
+    if transport == "tool":
+        call, = messages[-3]["tool_calls"]
+        assert json.loads(call["function"]["arguments"]) == {"pack_indices": [1], "scope": "full"}
+        assert call["id"] == messages[-2]["tool_call_id"]
+    assert data == before
+
+
+@pytest.mark.parametrize("issue", ["skip", "partial", "wrong_material", "overlap", "different_visible", "custom"])
+def test_incompatible_practice_keeps_the_entire_frozen_legacy_protocol(issue):
+    from lib.prompts.workflow_director_selection import freeze_director_selection
+    from lib.prompts.workflow_native_examples import reading_design_practice_v2
+
+    practice = reading_design_practice_v2()
+    response = practice["pairs"][-1][1]
+    task, = response["tasks"]
+    if issue == "skip":
+        response["tasks"] = [{"id": task["id"], "skip_reason": "no_new_grounded_scenario"}]
+    elif issue == "partial":
+        task.update(qa_type="partial", visible_context=task["evidence_quotes"][0])
+    elif issue == "wrong_material":
+        task["source_line_ranges"][0]["material_id"] = "unknown"
+    elif issue == "overlap":
+        task["source_line_ranges"].append({**task["source_line_ranges"][0], "start_line": 2})
+    elif issue == "different_visible":
+        task["visible_context"] = "This context cannot be reproduced from those lines."
+    else:
+        practice["pairs"][-1][0] = '{"custom":true}'
+    key = "workflow.qa_director"
+    recipe = {"qa_director": {"enabled": True}, "source_line_protocol_version": 1, "node_prompts": {},
+        "node_prompt_templates": {"director": {key: render(get(key, "1.15.0"))}}, "reading_design_practice": practice}
+    before = deepcopy(recipe)
+    freeze_director_selection(recipe)
+    assert recipe == before
 
 
 def build_packs(directory, text, *, numbered):

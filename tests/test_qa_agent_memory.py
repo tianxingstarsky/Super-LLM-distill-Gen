@@ -143,7 +143,7 @@ def test_changed_hidden_goal_is_rejected_across_real_workflow_runs_before_answer
             if "candidates" in request_data(messages):
                 value = json.loads(output)
                 for task in value["tasks"]:
-                    task.update(qa_type="closed_book", visible_context="", dialogue_design={"interaction_goal": self.goal})
+                    task.update(qa_type="closed_book", dialogue_design={"interaction_goal": self.goal})
                 return json.dumps(value, ensure_ascii=False)
             return output
     options = config(planning_mode="adaptive")

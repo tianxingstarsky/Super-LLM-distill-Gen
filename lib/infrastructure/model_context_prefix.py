@@ -53,6 +53,51 @@ def selected_context_packs(packs, ranges):
     return [{**content, "id": identity, "prefix_sha256": identity}]
 
 
+def _index_director_packs(packs, payload):
+    """Expose only batch-local addresses. Keep durable references in the checkpoint."""
+    addresses = {}
+    indexed = []
+    sources = dict.fromkeys(m["source_id"] for pack in packs for m in pack["materials"] if m.get("source_id"))
+    documents = {source: i for i, source in enumerate(sources, 1)}
+    for pack_index, pack in enumerate(packs, 1):
+        materials = []
+        for index, material in enumerate(pack["materials"], 1):
+            if "numbered_text" not in material:
+                raise ValueError("invalid_source_line_material")
+            addresses[pack["id"], material["material_id"]] = (pack_index, index)
+            materials.append({"material_index": index, "line_count": material["line_count"],
+                              "numbered_text": material["numbered_text"]})
+            if len(documents) > 1 and material.get("source_id"):
+                materials[-1]["document_index"] = documents[material["source_id"]]
+        indexed.append({"pack_index": pack_index, "materials": materials})
+    candidates = []
+    for index, candidate in enumerate(payload["candidates"], 1):
+        anchor = candidate.get("source_line_anchor", {})
+        location = addresses.get((candidate.get("source_context_pack", {}).get("id"), anchor.get("material_id")))
+        if location is None:
+            raise ValueError("source_line_material_not_found")
+        controls = {name: candidate[name] for name in (
+            "kind", "assigned_type", "learning_goal", "allowed_qa_types", "user_language",
+            "automatic_controls_applied", "question_separation", "visual_source", "scenario",
+            "generation_variant") if name in candidate}
+        candidates.append({"index": index, "pack_index": location[0],
+                           "anchor_material_index": location[1], **controls})
+    payload["candidates"] = candidates
+
+    # History, routing receipts, repair feedback and memory summaries can
+    # reference the same storage keys even after the source packs are projected.
+    def without_receipts(value, *, category=None):
+        if isinstance(value, dict):
+            return {key: without_receipts(child, category=category or key) for key, child in value.items()
+                    if key not in {"identity", "sha256", "immutable_source_windows", "source_name", "operation"}
+                    and not key.endswith(("_id", "_ids", "_sha256"))
+                    and not (key == "id" and category not in {"dialogue_style_context_catalog", "natural_expression_guidance"})}
+        if isinstance(value, list):
+            return [without_receipts(child, category=category) for child in value]
+        return value
+    return indexed, without_receipts(payload)
+
+
 def split_context_request(run_path, data, *, instruction=None, pack_loader=None, protocol_version=1):
     """Separate private teacher results from the dynamic user task payload.
 
@@ -86,10 +131,13 @@ def split_context_request(run_path, data, *, instruction=None, pack_loader=None,
                 collect(child)
     collect(data)
     selected = bool(selections)
+    indexed = data.get("director_line_selection_version") == 1
+    if indexed and selected:
+        raise ValueError("conflicting_source_line_ranges")
     if selected and any(selection != selections[0] for selection in selections[1:]):
         raise ValueError("conflicting_source_line_ranges")
     if not references:
-        if selected:
+        if selected or indexed:
             raise ValueError("source_line_materials_required")
         return {"teacher_context_pack": [], "task_payload": data, **metadata}
     if pack_loader is None:
@@ -138,6 +186,8 @@ def split_context_request(run_path, data, *, instruction=None, pack_loader=None,
     teacher_packs = (selected_context_packs(packs, selections[0]) if selected
                      else [teacher_context_pack(pack) for pack in packs])
     payload = project(data)
+    if indexed:
+        teacher_packs, payload = _index_director_packs(teacher_packs, payload)
     if (type(data.get("claim_review_protocol_version")) is int
             and data["claim_review_protocol_version"] in {1, 2, 3, 4, 6}):
         # These are the literal review target and bound prior response, not

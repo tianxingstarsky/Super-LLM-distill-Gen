@@ -21,7 +21,7 @@ from itertools import groupby, islice
 from filelock import FileLock, Timeout
 
 from lib.domain.workflow_qa_director import (
-    allocate_qa_types, validate_director_task, validate_qa_director,
+    allocate_qa_types, bind_director_selection, validate_director_task, validate_qa_director,
     DIRECTOR_SKIP_REASONS, validate_director_skip, validate_dialogue_step,
     validate_question_brief, learning_goal_types, scheduled_user_language, ANSWER_POLICIES,
     QuestionBriefValidationError, validate_question_brief_protocol_version,
@@ -1049,6 +1049,10 @@ class WorkflowQADirector:
                     for label, store in (("current_run", local_history), ("published", published_history))}
             if self.recipe.get("source_line_protocol_version") == 1:
                 data["source_line_protocol_version"] = 1
+                if self.recipe.get("director_line_selection_version") == 1 and all(
+                        c["kind"] == "document" and c.get("source_context_pack")
+                        for c in data["candidates"]):
+                    data["director_line_selection_version"] = 1
             if self.recipe.get("open_dialogue_routing_version") is not None:
                 for candidate in data["candidates"]:
                     source = guided_by_id[candidate["id"]]
@@ -1206,6 +1210,11 @@ class WorkflowQADirector:
                                                   allow_skip=adaptive,
                                                   reading_evidence=self.recipe["production_lead"]["goal"].get("reading_evidence") == 1)
                                  for i, (task, candidate) in enumerate(zip(tasks, inputs["candidates"]), 1)]
+                    elif inputs.get("director_line_selection_version") == 1:
+                        # Compact batches are positional. Never guess a candidate
+                        # from an excerpt or a nearly matching identifier.
+                        tasks = [bind_director_selection(task, i, candidate, self._director_evidence_materials(candidate))
+                                 for i, (task, candidate) in enumerate(zip(tasks, inputs["candidates"]), 1)]
                     # A malformed (unhashable) id is output invalidity too.
                     if any(not isinstance(task.get("id"), str) for task in tasks):
                         raise ValueError("qa_director_batch_id_mismatch")
@@ -1298,6 +1307,13 @@ class WorkflowQADirector:
                     if brief_version == 2 and isinstance(error, (QuestionBriefValidationError, _QuestionDispatchValidationError)):
                         repair_feedback["validation_code"] = str(error)
                         repair_feedback["validation"] = deepcopy(error.feedback)
+                    compact = inputs.get("director_line_selection_version") == 1
+                    if compact:
+                        repair_feedback["instruction"] = (
+                            "按候选顺序逐项返回同一批index。有效任务的selections须为非空数组，"
+                            "每项为[本候选包内的material_index,起行,止行]，均为从1起的整数，不越界、不重复、不重叠。"
+                            "程序提取原文并绑定编号。只写问题和设计字段，不输出原文、引文或长编号。"
+                            "balanced保持assigned_type，adaptive有效任务须含dialogue_design，也可明确skip_reason。")
                     if str(error) == "invalid_dialogue_design" and _typed_director_repair(self.recipe):
                         repair_feedback["instruction"] += _DIALOGUE_DESIGN_REPAIR
                     if str(error) == "invalid_dialogue_context_types" and self._dialogue_style_context_options():
@@ -1322,20 +1338,24 @@ class WorkflowQADirector:
                                 "source_available": bool(source_text.strip()),
                                 "source_kind": candidate.get("kind", "brief"),
                             }
-                            repair_feedback["instruction"] += (
-                                "evidence_quotes是必填的非空字符串数组，不能省略、填null或空数组。"
-                                "有源文本时至少摘录一条该候选中的逐字片段；不能改写、翻译或引用外部知识，"
-                                "multi_source至少两条不同片段。closed_book仅visible_context为空，私有evidence_quotes仍须提供。"
-                                "kind=brief时可摘录明确目标、限制或场景条件作为任务依据，不表示这些内容已被事实认证。"
-                                "不要补造事实来满足引用；adaptive下确实没有可用依据时才使用skip_reason。")
-                    if self.recipe.get("source_line_protocol_version") == 1:
+                            if not compact:
+                                repair_feedback["instruction"] += (
+                                    "evidence_quotes是必填的非空字符串数组，不能省略、填null或空数组。"
+                                    "有源文本时至少摘录一条该候选中的逐字片段；不能改写、翻译或引用外部知识，"
+                                    "multi_source至少两条不同片段。closed_book仅visible_context为空，私有evidence_quotes仍须提供。"
+                                    "kind=brief时可摘录明确目标、限制或场景条件作为任务依据，不表示这些内容已被事实认证。"
+                                    "不要补造事实来满足引用；adaptive下确实没有可用依据时才使用skip_reason。")
+                    if not compact and self.recipe.get("source_line_protocol_version") == 1:
                         repair_feedback["instruction"] += (
                             "编号资料的 source_line_ranges 只能引用该包 material_id 和实际1-based行号；"
                             "范围包含完整事实及条件，不把辅助行号写入问题、答案或逐字引用。")
                     if any(self.separated_questions(unit) for unit in guided):
                         repair_feedback["instruction"] += (
                             "closed_book须提供question_brief宽泛主题与交往目标，不含原文、摘要、参考问答或标识。")
-                    if any(name in config for name in ("learning_goal", "user_languages")):
+                    if compact and any(name in config for name in ("learning_goal", "user_languages")):
+                        repair_feedback["instruction"] += (
+                            "按候选的用途和语言设计。知识应用只能closed_book，阅读任务必须给读者可见选区。")
+                    elif any(name in config for name in ("learning_goal", "user_languages")):
                         repair_feedback["instruction"] += (
                             "逐候选遵守assigned_type、learning_goal和user_language；knowledge_application只能closed_book且visible_context为空，"
                             "可直接应用私有教师知识回答，不把无线索等同于证据不足；document_reading保留用户可见原文且不能closed_book。"

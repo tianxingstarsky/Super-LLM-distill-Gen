@@ -17,11 +17,13 @@
 
 ### 把同批评审经验交给下一题作者
 
-新建任务时启用指导员、原生联合回答和自动评审，保留推理经验开关。SFT 使用默认的首稿评审进化，多轮使用带 `guided_rounds` 的指导式评审。普通任务与配额生产都支持，无需 `/goal`。新配方会保存 `production_lead.author_experience.version=1`。
+新建任务时启用指导员、原生联合回答和自动评审，保留推理经验开关。SFT 使用默认的首稿评审进化，多轮使用带 `guided_rounds` 的指导式评审。普通任务与配额生产都支持，无需 `/goal`。新配方保存 `production_lead.author_experience.version=2`，旧配方恢复时沿用原策略。
 
-评审可以在原有调用里提交可迁移的方法。只有已归档、通过收据校验的条目才能进入同一学习目标下的后续作者请求。单并发时逐题评审，多并发时同组并行，下一组再使用建议。只命中 `common` 和本轮实际选中的对话风格。每类保留最近八条，已索引的匹配条目超过两条时用本地 ReasoningBank 排序。未建索引时仍按明确的风格标签选择。每次最多两条，共计不超过 4096 字节，空间不足时跳过整条。
+评审可以在原有调用里提交可迁移的方法。只有已归档、通过收据校验的条目才能进入同一学习目标下的后续作者请求。单并发时逐题评审，多并发时同组并行，下一组再使用建议。只考虑 `common` 和本轮实际选中的对话风格，每类保留最近八条。
 
-建议仅进入回答模型的私有系统消息。训练对话和全局采用版本保持不变，经验版本保留供审计的完整原对话。在 `events.jsonl` 查看 `author_experience_applied`，用 `native_generation.author_experience` 中的版本、评审和条目摘要追溯来源。多轮记录逐轮查看 `turn_reviews`。这份收据可核对作者实际收到的上下文，不能证明回答质量提高。覆盖用例见 `tests/test_author_experience.py`。
+作者用本轮用户问题查询本地 ReasoningBank，阅读题会剥离带标记的资料正文。即使仅有一条候选，也要通过向量检索。新配方在 `production_lead.author_experience.min_cosine` 固定余弦相似度下限，小样本试验暂定为 0.35。未索引、检索不可用或分数过低时跳过，不按时间顺序补足。每次最多两条，共计不超过 4096 字节，空间不足时跳过整条。
+
+建议仅进入回答模型的私有系统消息。训练对话和全局采用版本保持不变，经验版本保留供审计的完整原对话。在 `events.jsonl` 查看 `author_experience_applied` 或 `author_experience_skipped`，核对查询摘要、向量模型、分数和跳过原因。用 `native_generation.author_experience` 中的版本、评审和条目摘要追溯已采用的建议。多轮记录逐轮查看 `turn_reviews`。这份收据可核对作者实际收到的上下文，不能证明回答质量提高。覆盖用例见 `tests/test_author_experience.py`。
 
 ### 同稿评审分歧
 

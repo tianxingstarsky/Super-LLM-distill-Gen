@@ -18,7 +18,8 @@ from .reading_commands import editor_access, editor_action_allowed, reading_prot
 from .reading_restore import restore_reading_draft, undo_editor_revision
 from .revision_issues import linked_quote_confirmation, linked_selections, unchecked_reading_issues
 from lib.prompts.workflow_guided_review import (
-    GRADED_ADMISSION_V1, GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1, GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1,
+    AUTHOR_PASSAGES_V1, EVIDENCE_CHECK_V1, GRADED_ADMISSION_V1, GUIDED_AUTHOR_V1, GUIDED_DRAFT_V1, GUIDED_PRACTICE_V1,
+    GUIDED_REVIEW_V1, GUIDED_SUBMIT_V1, REVISION_CHECK_V1, TURN_GROUNDING_V1,
 )
 from .candidate_content import candidate_digest as digest
 from .review_evolution import (
@@ -60,6 +61,10 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
     if recipe["review_repair"].get("paired_answers"):
         if builtin:
             snapshot["admission"] = {"version": 1, "instruction": GRADED_ADMISSION_V1}
+            snapshot["evidence_check"] = {"version": 1, "instruction": EVIDENCE_CHECK_V1,
+                                          "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
+            if recipe.get("answer_retrieval_version") == 2:
+                snapshot["evidence_check"]["author_passages"] = {"version": 1, "instruction": AUTHOR_PASSAGES_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
                         draft=AUTHOR_V2, author=REVISION_V2)
         if examples and builtin and practice_sets is not None:

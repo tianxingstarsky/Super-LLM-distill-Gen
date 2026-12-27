@@ -1,4 +1,34 @@
 """Project the lead's own questions onto the latest draft, without deciding their merit."""
+from difflib import SequenceMatcher
+
+
+def revision_focus(previous, current):
+    """Align turns and channels separately. Keep the prior rationale and all grades private."""
+    ranges = []
+    remaining = 600  # Quote short omissions in full, never truncate an old condition into a new claim.
+    for old, new in zip(previous, current, strict=True):
+        for field in ("answer", "reasoning"):
+            original = list(old[field].values())
+            before = [s.strip() for s in original]
+            after = [s.strip() for s in new[field].values()]
+            if before == after:
+                continue
+            refs = list(new[field])
+            for op, left, right, start, stop in SequenceMatcher(None, before, after).get_opcodes():
+                if op == "equal":
+                    continue
+                if op == "delete":
+                    # A lost condition has no current ID. Point at the surviving text on either side.
+                    gap = {"near_deletion": refs[max(0, start - 1):stop + 1]}
+                    if field == "answer" and remaining:
+                        removed = "".join(original[left:right]).strip()
+                        if 0 < len(removed) <= remaining:
+                            gap["deleted_answer"] = removed
+                            remaining -= len(removed)
+                    ranges.append(gap)
+                else:
+                    ranges.append({"changed": [refs[start], refs[stop - 1]]})
+    return ranges
 
 
 def _locations(draft):

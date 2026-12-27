@@ -198,36 +198,70 @@ def test_open_revision_switches_practice_only_for_the_earlier_author(tmp_path):
     assert questions(frozen) == ordinary
 
 
-def test_reading_batch_teaches_valid_line_lists_without_polluting_followups(tmp_path):
+@pytest.mark.parametrize("version", [2, 3])
+def test_reading_batch_teaches_valid_line_lists_without_polluting_followups(tmp_path, monkeypatch, version):
     import json
     from lib.bootstrap.workflow_requests import workflow_request_adapter
     from lib.contexts.workflows.domain.model_request import NodeModelRequest
     from lib.contexts.workflows.domain.generation import learner_prompt
     from lib.domain.source_line_ranges import number_source_material
-    from lib.domain.workflow_qa_director import validate_director_task
+    from lib.domain.workflow_qa_director import bind_director_selection, validate_director_task
+    from lib.infrastructure.workflow_source_context import _pack_payload
 
+    if version == 2:
+        monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     source = tmp_path / "notice.txt"
-    source.write_text("接听时间为早八点到晚六点。", encoding="utf-8")
+    text = "接听时间为早八点到晚六点。"
+    source.write_text(text, encoding="utf-8")
+    pack = _pack_payload([number_source_material({"id": "notice", "text": text,
+        "cleaning_status": "accepted", "cleaned_text_sha256": engine.digest(text)})])
     rid = engine.create_run(tmp_path, sources=[source], targets=["sft"], native_answer_examples=True,
                             qa_director={"enabled": True, "learning_goal": "document_reading"})
     runtime = engine.Workflow(tmp_path, rid, tmp_path)
+    practice = runtime.recipe["reading_design_practice"]
+    assert practice["version"] == version
+    assert runtime.recipe.get("director_line_selection_version") == (1 if version == 3 else None)
     adapter = workflow_request_adapter(runtime, vars(engine))
     def prompts(phase):
+        data = {"request_phase": phase, "source_line_protocol_version": 1, "learning_goal": "document_reading"}
+        if phase == "batch_design":
+            data["candidates"] = [{"id": "notice", "source_context_pack": {**pack, "source_line_protocol_version": 1}}]
+            if version == 3:
+                data["director_line_selection_version"] = 1
         return adapter.messages(None, NodeModelRequest([], "generation", "workflow.qa_director",
-            {"request_phase": phase, "source_line_protocol_version": 1, "learning_goal": "document_reading"},
-            prompt_stage="director"))
+            data, prompt_stage="director"))
     messages = prompts("batch_design")
-    assert "practice-a" not in str(prompts("next_turn")) and "practice-a" not in messages[-1]["content"]
-    pairs = [(q, a) for q, a in zip(messages, messages[1:]) if a["role"] == "assistant"]
-    assert len(pairs) >= 2
+    unrelated = str((prompts("next_turn"), messages[-1]))
+    assert practice["opening"] not in unrelated and practice["closing"] not in unrelated
+    pairs = [(q, a) for q, a in zip(messages, messages[1:]) if a["role"] == "assistant" and a["content"]]
+    assert len(pairs) == len(practice["pairs"]) >= 2
     for question, answer in pairs:
-        case, = json.loads(question["content"])["candidates"]
+        example = json.loads(question["content"])
+        case, = example["candidates"]
         task, = json.loads(answer["content"])["tasks"]
-        text = "\n".join(case["lines"])
+        if version == 3:
+            pack, = example["teacher_context_pack"]
+            material, = pack["materials"]
+            assert case == {"index": 1, "pack_index": pack["pack_index"], "anchor_material_index": 1}
+            assert material["material_index"] == pack["pack_index"] == 1
+            lines = material["numbered_text"].splitlines()
+            text = "\n".join(line.split(": ", 1)[1] for line in lines)
+            case = {"id": "private-candidate", "material_id": "private-material"}
+            body = number_source_material({"id": case["material_id"], "text": text})
+            assert material["numbered_text"] == body["numbered_text"]
+            assert material["line_count"] == body["line_count"]
+            task = bind_director_selection(task, 1, case, [body])
+            assert task["evidence_quotes"] == [text]
+        else:
+            text = "\n".join(case["lines"])
+            body = number_source_material({"id": case["material_id"], "text": text})
         validated = validate_director_task(task, expected_id=case["id"], expected_type="grounded",
-            source_text=text, source_materials=[number_source_material({"id": case["material_id"], "text": text})])
+            source_text=text, source_materials=[body])
+        assert validated["source_line_focus"] == [{"material_id": case["material_id"],
+            "start_line": 1, "end_line": body["line_count"], "text": text}]
         assert validated["visible_context"] == text
         assert learner_prompt(validated).count(text) == 1
+        assert task["question"] not in unrelated and text.splitlines()[0] not in unrelated
 
 
 @pytest.mark.parametrize("stage", ["sft", "multiturn"])

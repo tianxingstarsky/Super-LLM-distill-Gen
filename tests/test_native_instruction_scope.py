@@ -15,6 +15,90 @@ def recorded_response():
     return json.loads((Path(__file__).parent / "fixtures/reasoning_agent/native_instruction_scope.json").read_text(encoding="utf8"))
 
 
+def test_reference_positions_and_second_independent_finding_preserve_the_draft():
+    from lib.contexts.workflows.application.repair_native_surface import repair_native_surface
+    from lib.contexts.workflows.domain.native_text_checks import NativeTextChecks
+
+    prompt = [{"role": "user", "content": "What is 3 × 4?"}]
+    reasoning = "Three groups. Required verbosity is 2. Each has four. Private rules request brevity. That makes twelve."
+    answer = "12"
+    edits = {2: "Check the number of groups.", 4: "Multiply rather than add."}
+    seen = []
+
+    class Port:
+        def edit_knowledge_reasoning(self, key, recorded, request, tools, *, require_tool):
+            tool = tools[0]["function"]
+            number, = tool["parameters"]["properties"]["edits"]["items"]["properties"]["number"]["enum"]
+            seen.append(number)
+            if number == 4:
+                assert edits[2] in request[-2]["reasoning_content"]
+            return {"author_continuation": {}, "assistant": {"role": "assistant", "tool_calls": [
+                {"function": {"name": tool["name"], "arguments": json.dumps(
+                    {"edits": [{"number": number, "replacement": edits[number]}]})}}]}}
+
+    def check(text, _):
+        matches = native_instruction_scope_evidence(text, prompt)
+        first = None
+        if not matches and "Private rules" in text:
+            first = {"issue": "internal", "field": "reasoning", "quote": "Private rules request brevity"}
+        return NativeTextChecks(first, matches, matches, {"observable_passed": True, "defects": []})
+
+    result, visible, receipt = repair_native_surface(
+        Port(), {"stage": "sft", "messages": prompt}, "cart", "sft", reasoning, answer, check(reasoning, answer),
+        check, prompt=prompt, contract={}, public_positions=())
+    assert seen == [2, 4] and visible == answer
+    assert result == f"Three groups. {edits[2]} Each has four. {edits[4]} That makes twelve."
+    assert receipt["original"]["reasoning_content"] == reasoning
+    assert receipt["followup"]["after_sha256"] == receipt["after_sha256"]
+
+
+@pytest.mark.parametrize("number,replacement,accepted", [
+    (2, "费用只取决于本次登记的件数。", True),
+    (2, "根据给定材料可以得出。", False),
+    (1, "改写了未被标记的计算。", False),
+])
+def test_auto_repair_keeps_unflagged_reasoning_and_requires_review(number, replacement, accepted):
+    from lib.model_response_details import ModelJSONResult
+
+    reasoning = '3 件，每件 4 元。\n我要注意：不要说"根据给定材料"。\n3 × 4 = 12。'
+    messages = [{"role": "user", "content": "三件货，每件四元，一共多少钱？"}]
+    sample = {"id": "cart", "source_id": "invoice", "messages": messages}
+    recipe = {"node_generation": {"sft": {"enabled": True, "answer_mode": "native_joint"}},
+              "native_sft_review_evolution_version": 1, "guided_review": {"version": 2},
+              "native_surface_repair_version": 1}
+    session = {"stage": "sft", "messages": messages}
+
+    class Port:
+        def request(self, *args, **kwargs):
+            return ModelJSONResult({"reasoning": reasoning, "answer": "共 12 元。"}, {"author_session": session})
+
+        def edit_knowledge_reasoning(self, key, recorded, request, tools, *, require_tool):
+            assert require_tool and recorded == session and request[:-2] == messages
+            assert request[-2]["reasoning_content"] == reasoning
+            tool = tools[0]["function"]
+            assert tool["parameters"]["properties"]["edits"]["items"]["properties"]["number"]["enum"] == [2]
+            return {"author_continuation": {}, "assistant": {"role": "assistant", "tool_calls": [
+                {"function": {"name": tool["name"], "arguments": json.dumps(
+                    {"edits": [{"number": number, "replacement": replacement}]})}}]}}
+
+        def reject(self, sample, reason):
+            return {"status": "quarantined", "reason": reason}
+
+    current, = GenerateNativeCot(Port(), recipe, stage="sft").execute(sample, {}, draft=True)
+    edit = current["native_generation"]["surface_repair"]
+    assert current["answer"] == "共 12 元。"
+    if accepted:
+        assert edit["original"]["reasoning_content"] == reasoning
+        assert current["reasoning"] == [reasoning.replace(reasoning.splitlines()[1], replacement)]
+        assert current["status"] == "eligible" and current["cot_review_policy"]["semantic_status"] == "deferred"
+    else:
+        assert current["reasoning"] == [reasoning] and edit["status"] == "unresolved"
+        assert current["status"] == "quarantined"
+    del recipe["native_surface_repair_version"]
+    old, = GenerateNativeCot(Port(), recipe, stage="sft").execute(sample, {}, draft=True)
+    assert old["status"] == "quarantined" and "surface_repair" not in old["native_generation"]
+
+
 def test_visible_inventory_report_is_a_task_fact_and_keeps_the_native_trace():
     question = "仓库发货前盘点，系统里有 168 个杯子，实物里有 7 个破损，其余完好。完好的有几个？"
     reasoning = "We need to track carefully.\n\nSystem says 168 cups. Physical: 7 broken, rest intact → 168 - 7 = 161 intact."

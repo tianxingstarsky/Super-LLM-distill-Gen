@@ -84,3 +84,21 @@ def test_plain_input_fallback_is_bounded_and_never_bypasses_cleaning(tmp_path):
         assert hit["text"] == text[hit["start"]:hit["end"]]
     runtime.recipe["source_cleaning"] = True
     assert answer_retrieval.retrieve_answer_evidence(runtime, unit, "calibration") == []
+
+
+def test_complete_only_the_unfinished_sentence_without_crossing_focus_or_displacing_hits():
+    from lib.contexts.workflows.domain.passage_ranking import complete_passage_ends, PASSAGE_CHARS
+
+    text = "The gain is 2.4% on retrieval; the effect on QA is marginal. Do not include this."
+    materials = [{"unit_id": "page", "text": text}]
+    hit = {"source_id": "0", "start": 0, "length": 13}
+    expanded, = complete_passage_ends(materials, [hit], {})
+    assert text[:expanded["length"]] == text.split(" Do not")[0]
+    second = {"source_id": "0", "start": 30, "length": 20}
+    assert list(complete_passage_ends(materials, [hit, second], {}))[0] == hit
+    full = [hit, {"source_id": "1", "start": 0, "length": 3 * PASSAGE_CHARS - 13}]
+    assert list(complete_passage_ends([*materials, {"text": "a" * (3 * PASSAGE_CHARS)}], full, {})) == full
+    unit = {"text": "的限制。\n", "qa_contract": {"source_line_ranges": [
+        {"material_id": "page", "start_line": 2, "end_line": 2}]}}
+    materials[0]["text"] = "这是有条件的实验结果和测量\n的限制。\n"
+    assert list(complete_passage_ends(materials, [hit], unit)) == [hit]

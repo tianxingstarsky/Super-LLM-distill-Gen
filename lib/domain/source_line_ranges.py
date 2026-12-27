@@ -72,6 +72,30 @@ def normalize_source_line_ranges(ranges):
     return normalized
 
 
+def indexed_source_line_ranges(materials, selections):
+    """Translate one-based [material, first, last] triples within one verified pack."""
+    if not isinstance(materials, list) or not materials:
+        raise ValueError("source_line_materials_required")
+    if not isinstance(selections, list) or not 1 <= len(selections) <= MAX_SOURCE_LINE_RANGES:
+        raise ValueError("invalid_source_line_ranges")
+    ranges = []
+    for span in selections:
+        if not isinstance(span, list) or len(span) != 3 or any(type(n) is not int for n in span):
+            raise ValueError("invalid_source_line_ranges")
+        index, start, end = span
+        if not 1 <= index <= len(materials):
+            raise ValueError("source_line_material_not_found")
+        material = materials[index - 1]
+        if not isinstance(material, dict) or "material_id" not in material:
+            raise ValueError("invalid_source_line_material")
+        identity = material["material_id"]
+        if any(r["material_id"] == identity and start <= r["end_line"] and end >= r["start_line"]
+               for r in ranges):
+            raise ValueError("invalid_source_line_ranges")
+        ranges.append({"material_id": identity, "start_line": start, "end_line": end})
+    return normalize_source_line_ranges(ranges)
+
+
 def resolve_source_line_ranges(materials, ranges):
     """Resolve inclusive addresses to exact original lines; never trust a rewrite.
 

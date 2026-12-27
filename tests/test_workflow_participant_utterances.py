@@ -111,7 +111,10 @@ class ObservedExpert(Expert):
         return super().chat(messages, **kwargs)
 
 
-def test_grounded_planning_and_next_turn_share_protocol_and_existing_review_call(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_grounded_planning_and_next_turn_share_protocol_and_existing_review_call(tmp_path, monkeypatch, legacy):
+    if legacy:
+        monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     output, run_id, path, expert, worker, reviewer, _ = make_run(tmp_path, monkeypatch, ObservedExpert())
     recipe = engine.read_json(path / "recipe.json")
     # The registry records the latest version. This recipe has no style-context opt-in.
@@ -121,7 +124,11 @@ def test_grounded_planning_and_next_turn_share_protocol_and_existing_review_call
     assert recipe["dialogue_constraint_provenance_version"] == 1
     before = deepcopy(recipe["node_prompt_templates"])
     frozen = before["director"]["workflow.qa_director"]
-    assert frozen == render(get("workflow.qa_director", "1.15.0"))
+    if legacy:
+        assert frozen == render(get("workflow.qa_director", "1.15.0"))
+    else:
+        assert recipe["director_line_selection_version"] == 1 and "selections" in frozen
+        assert frozen.count(PARTICIPANT_UTTERANCE_GUIDANCE) == 1
     state = engine.Workflow(output, run_id, tmp_path, jev=reviewer).execute()
     assert state["status"] == "completed", state.get("error")
     phases = [request_data(messages).get("request_phase") for messages in expert.calls]

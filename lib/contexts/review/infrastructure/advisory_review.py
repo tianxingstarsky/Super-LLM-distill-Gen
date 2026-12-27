@@ -7,7 +7,7 @@ from lib.contexts.models.contracts import (
     ModelRequestError, ModelStreamError,
 )
 from lib.domain.learner_context import learner_contract, learner_messages
-from lib.contexts.workflows.contracts import routed_reading_excerpt
+from lib.contexts.workflows.contracts import review_answer_passages, routed_reading_excerpt
 from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
 from lib.infrastructure.workflow_stream_journal import review_stream_unit
@@ -23,8 +23,8 @@ def _safe_error(error, fallback):
     return code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", code) else fallback
 
 
-def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(), teacher_receipt=None,
-                review_unit_id=None):
+def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(), previous_messages=None,
+                teacher_receipt=None, review_unit_id=None):
     """Read an unchanged candidate once and checkpoint even an unavailable review.
 
     Original provider output remains in the ordinary request checkpoint. The
@@ -225,6 +225,19 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
+    if guided and not goal and not row.get("images") and (check := guided.get("evidence_check")):
+        examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
+        if (delivery and check.get("continuity") and target == "multiturn"
+                and sum(message["role"] == "user" for message in row["messages"]) > 1):
+            examples["system"] += "\n" + check["continuity"]
+        if passages := review_answer_passages(runtime.recipe, target, row, evidence):
+            payload["author_passages"] = passages
+            examples["system"] += "\n" + check["author_passages"]["instruction"]
+        if previous_messages and not delivery:
+            from ..domain.revision_issues import revision_focus
+            if focus := revision_focus(review_document(previous_messages), payload["candidate"]["turns"]):
+                payload["revision_focus"] = focus
+                examples["system"] += "\n" + check["revision"]
     if protocol:
         if not investigation or editor.get("commands") != 1:
             return {"status": "invalid", "error": "reading_editor_tools_required"}

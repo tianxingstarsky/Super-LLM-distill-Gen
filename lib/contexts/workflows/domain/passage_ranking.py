@@ -10,6 +10,7 @@ MAX_PASSAGES = 3
 PASSAGE_CHARS = 1400
 MIN_COSINE = 0.42
 BACKOFF_COSINE = 0.35
+_SENTENCE_END = re.compile(r"[。！？]|[.!?](?=\s|$)|\n\s*\n")
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,32 @@ def passage_contributions(material, match):
             and match["start"] + match["length"] >= details["vector_end"]
         )
     return {**details, "channels": channels}
+
+
+def complete_passage_ends(materials, chosen, unit):
+    """Spend spare space on the unfinished sentence, within the same clean source.
+
+    Do this after ranking: an earlier hit cannot displace another hit. Reapply
+    the focus exclusion so a continuation cannot cross a selected line.
+    """
+    spare = MAX_PASSAGES * PASSAGE_CHARS - sum(hit["length"] for hit in chosen)
+    for hit in chosen:
+        text = materials[int(hit["source_id"])]["text"]
+        start = hit["start"]
+        stop = start + hit["length"]
+        if spare > 0 and stop < len(text) and not text[start:stop].rstrip().endswith(tuple("。！？.!?")):
+            limit = min(stop + spare, stop + PASSAGE_CHARS, len(text))
+            boundary = _SENTENCE_END.search(text, stop, limit + 1)
+            if boundary and boundary.end() <= limit:
+                end = boundary.end()
+                overlaps = any(other["source_id"] == hit["source_id"]
+                               and other["start"] < end and stop < other["start"] + other["length"]
+                               for other in chosen)
+                expanded = {**hit, "length": end - start}
+                if not overlaps and next(outside_focus(materials, [expanded], unit), None) == expanded:
+                    spare -= end - stop
+                    hit = expanded
+        yield hit
 
 
 def outside_focus(materials, matches, unit):

@@ -78,12 +78,19 @@ def source_materials(messages):
                     assert line.startswith(f"{index}: ")
                     raw.append(line[len(f"{index}: "):])
                 material["text"] = "".join(raw)
-                assert hashlib.sha256(canonical(material["text"]).encode()).hexdigest() == material["cleaned_text_sha256"]
+                if "pack_index" in pack:
+                    assert set(original) - {"document_index"} == {"material_index", "numbered_text", "line_count"}
+                    material["pack_index"] = pack["pack_index"]
+                else:
+                    assert hashlib.sha256(canonical(material["text"]).encode()).hexdigest() == material["cleaned_text_sha256"]
             materials.append(material)
     return materials
 
 
 def candidate_material(candidate, materials):
+    if "pack_index" in candidate:
+        return next(material for material in materials if material["pack_index"] == candidate["pack_index"]
+                    and material["material_index"] == candidate["anchor_material_index"])
     identity = (candidate.get("source_line_material_id") or
                 candidate.get("source_line_anchor", {}).get("material_id") or
                 (candidate.get("generation_variant") or {}).get("source_unit_id") or candidate["id"])
@@ -92,6 +99,8 @@ def candidate_material(candidate, materials):
 
 def literal_range(material, quote):
     line = next(index for index, text in enumerate(material["text"].splitlines(keepends=True), 1) if quote in text)
+    if "material_index" in material:
+        return [material["material_index"], line, line]
     return {"material_id": material["material_id"], "start_line": line, "end_line": line}
 
 
@@ -155,14 +164,23 @@ class Writer:
                     visible += "\n设备电压必须是999伏。"
                     quotes.append("设备电压必须是999伏。")
                 number = 0 if self.duplicate else data["offset"] + index
-                task = {"id": candidate["id"], "qa_type": qa_type,
+                task = {"qa_type": qa_type,
                     "question": f"设备检查任务{number}：操作前应先做什么？",
-                    "visible_context": visible, "answer_policy": self.policy,
-                    "guidance": "依据断电前提回答，忽略盆栽信息。", "evidence_quotes": quotes}
-                if material is not None and material.get("source_line_protocol_version") == 1:
+                    "answer_policy": self.policy, "guidance": "依据断电前提回答，忽略盆栽信息。"}
+                indexed = data.get("director_line_selection_version") == 1
+                if indexed:
+                    task["index"] = candidate["index"]
+                    if self.invented_context:
+                        task["evidence_quotes"] = quotes
+                else:
+                    task.update(id=candidate["id"], visible_context=visible, evidence_quotes=quotes)
+                if indexed or material is not None and material.get("source_line_protocol_version") == 1:
                     selected_quotes = ([quote, "结束后记录检查结果。"] if qa_type == "multi_source" else
                                        [quote, "办公室盆栽每周浇水一次。"] if qa_type == "distractor" else [quote])
-                    task["source_line_ranges"] = [literal_range(material, chosen) for chosen in selected_quotes]
+                    ranges = [literal_range(material, chosen) for chosen in selected_quotes]
+                    task["selections" if indexed else "source_line_ranges"] = ranges
+                    if indexed and qa_type == "partial" and visible:
+                        task["visible_selections"] = ranges
                 tasks.append(task)
             return json.dumps({"tasks": tasks}, ensure_ascii=False)
         if "qa_contract" in data and "source_context" in data and "turn" not in data and "messages" not in data:
@@ -252,6 +270,40 @@ def execute(tmp_path, *, writer=None, reviewer=None, options=None, **kwargs):
     return state, path, output, run_id, writer, reviewer
 
 
+@pytest.mark.parametrize("qa_type,goal", [("grounded", "document_reading"), ("closed_book", "knowledge_application")])
+def test_numbered_plans_need_no_copied_identifiers_or_quotes(tmp_path, qa_type, goal):
+    class Selector(Writer):
+        def chat(self, messages, **kwargs):
+            data = request_data(messages)
+            if "candidates" not in data:
+                return super().chat(messages, **kwargs)
+            candidate, = data["candidates"]
+            material, = source_materials(messages)
+            assert candidate["index"] == candidate["pack_index"] == 1
+            assert candidate["anchor_material_index"] == material["material_index"] == 1
+            assert "selections" in messages[0]["content"] and "示例资料id" not in messages[0]["content"]
+            if goal == "document_reading":
+                practice = [json.loads(m["content"]) for m in messages if m["role"] == "assistant" and m["content"]]
+                assert practice and all("selections" in p["tasks"][0] and "evidence_quotes" not in p["tasks"][0]
+                                        for p in practice)
+            assert not {"id", "source_id", "source_context_pack", "source_line_anchor"} & candidate.keys()
+            assert not {"material_id", "unit_id", "cleaned_text_sha256"} & material.keys()
+            return json.dumps({"tasks": [{"index": 1, "qa_type": qa_type, "question": "检查设备前先做什么？",
+                "answer_policy": "answer", "guidance": "强调先后顺序。", "selections": [[1, 1, 1]]}]})
+
+    state, path, _, _, writer, _ = execute(tmp_path, writer=Selector(), native_answer_examples=True,
+                                            options=config(qa_type, learning_goal=goal))
+    assert state["status"] == "completed", state.get("error")
+    row, = engine.read_json(path / "artifacts/sft.records.json")
+    contract = row["qa_contract"]
+    from lib.infrastructure.workflow_source_context import load_context_pack
+    original, = load_context_pack(path, row["source_context"]["source_context_pack"])["materials"]
+    assert contract["source_line_ranges"] == [{"material_id": original["material_id"], "start_line": 1, "end_line": 1}]
+    assert contract["evidence_quotes"] == ["检查设备前必须先断电。"]
+    assert contract["visible_context"] == ("" if qa_type == "closed_book" else "检查设备前必须先断电。")
+    assert contract["question"] == "检查设备前先做什么？"
+
+
 def test_closed_book_exports_only_question_while_teacher_and_reviewer_get_evidence(tmp_path):
     state, path, output, _, writer, reviewer = execute(tmp_path)
     assert state["status"] == "completed", state.get("error")
@@ -308,13 +360,37 @@ def test_partial_strategy_is_assigned_and_checked_not_unconditionally_refused(tm
     assert ("先断电" in row["messages"][-1]["content"]) == (policy in {"answer", "conditional"})
 
 
-def test_invalid_or_invented_contract_fails_before_any_generation(tmp_path):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_invalid_or_invented_contract_fails_before_any_generation(tmp_path, monkeypatch, legacy):
+    if legacy:
+        monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     writer = Writer(invented_context=True)
     state, path, _, _, writer, _ = execute(tmp_path, options=config("grounded"), writer=writer)
     assert state["status"] == "failed"
-    assert state["error"] == "qa_director_evidence_not_in_source"
+    assert state["error"] == ("qa_director_evidence_not_in_source" if legacy else "invalid_qa_director_task")
     assert len(writer.calls) == 1
     assert not (path / "artifacts/sft.jsonl").exists()
+
+
+def test_indexed_director_rejects_a_complete_old_response_even_with_correct_storage_ids(tmp_path):
+    output, rid, path = make_run(tmp_path, options=config("grounded"))
+    writer = Writer()
+    runtime = engine.Workflow(output, rid, tmp_path, generator=writer, jev=Reviewer())
+    assert runtime.recipe["director_line_selection_version"] == 1
+
+    def legacy_reply(key, role, prompt, data, **options):
+        assert prompt == "workflow.qa_director"
+        candidate, = data["candidates"]
+        material, = runtime._director_evidence_materials(candidate)
+        quote = material["text"].splitlines()[0]
+        return {"tasks": [{"id": candidate["id"], "qa_type": "grounded", "question": "检查前先做什么？",
+            "answer_policy": "answer", "guidance": "说明顺序。", "visible_context": quote,
+            "evidence_quotes": [quote], "source_line_ranges": [literal_range(material, quote)]}]}
+
+    runtime.ask = legacy_reply
+    state = runtime.execute()
+    assert state["status"] == "failed" and state["error"] == "qa_director_batch_id_mismatch"
+    assert not writer.calls and not (path / "artifacts/sft.jsonl").exists()
 
 
 def test_next_batch_gets_accepted_feedback_bounded_history_and_fixed_rules(tmp_path):
@@ -370,7 +446,7 @@ def test_one_director_batch_plans_three_contracts_before_three_sft_workers(tmp_p
     workers = [request for request in requests if "qa_contract" in request and "source_context" in request]
     assert len(plans) == 1
     assert len(plans[0]["candidates"]) == 3
-    assert len({candidate["id"] for candidate in plans[0]["candidates"]}) == 3
+    assert [candidate["index"] for candidate in plans[0]["candidates"]] == [1, 2, 3]
     assert len(workers) == 3
     assert requests[0] is plans[0]
     questions = {request["qa_contract"]["question"] for request in workers}
@@ -552,7 +628,10 @@ def test_director_reserves_output_and_rule_bytes_before_sending_large_chinese_ba
     # clean chunk even with 60KB of user rules. The remaining batch must still
     # be split by the actual wire preflight rather than clipping evidence.
     context_limit = 150_000
-    run_id = engine.create_run(output, sources=[source], targets=["sft"], sample_count=20,
+    # Batch-local addresses are much smaller than the historical receipt per
+    # candidate. Exercise the largest batch to keep the split necessary.
+    batch_size = 50
+    run_id = engine.create_run(output, sources=[source], targets=["sft"], sample_count=batch_size,
         node_models={"director": {"generation": {"backend": "openai", "model": "gpt-4o-mini",
             "context_window_tokens": context_limit, "max_output_tokens": 32768}},
             # This probe targets director batch splitting. The downstream
@@ -560,19 +639,19 @@ def test_director_reserves_output_and_rule_bytes_before_sending_large_chinese_ba
             # default 131072 capacity cannot fit the expanded frozen template.
             "sft": {"generation": {"backend": "openai", "model": "gpt-4o-mini",
             "context_window_tokens": context_limit, "max_output_tokens": 32768}}},
-        qa_director=config(batch_size=20, question_rules="问题规则。" * 2000, answer_rules="回答规则。" * 2000))
+        qa_director=config(batch_size=batch_size, question_rules="问题规则。" * 2000, answer_rules="回答规则。" * 2000))
     writer = Writer(fail_batch=0)
     state = engine.Workflow(output, run_id, tmp_path, generator=writer, jev=Reviewer()).execute()
     assert state["status"] == "failed"  # simulated provider stop after request preflight
     assert len(writer.calls) == 1
     data = request_data(writer.calls[0])
-    assert 0 < len(data["candidates"]) < 20  # split the batch, never clip its accepted evidence
+    assert 0 < len(data["candidates"]) < batch_size  # split the batch, never clip its accepted evidence
     messages = writer.calls[0]
     input_bytes = sum(len(message.get("content", "").encode("utf-8")) for message in messages)
     input_bytes += sum(len(json.dumps(message["tool_calls"], ensure_ascii=False).encode("utf-8"))
                        for message in messages if message.get("tool_calls")) + 1024
     assert input_bytes + 32768 <= context_limit
-    assert all(candidate["source_context_pack"] for candidate in data["candidates"])
+    assert all(candidate["pack_index"] >= 1 for candidate in data["candidates"])
     # The whole numbered bundle is separate system memory; dynamic anchors
     # point to its real materials without copying their bodies into user.
     materials = source_materials(messages)

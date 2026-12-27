@@ -133,6 +133,26 @@ def test_advisory_release_binds_candidate_configuration_and_unchanged_failed_obs
     assert row["review_observation"]["verdict"]["keep"] is False
 
 
+@pytest.mark.parametrize("reason", [
+    "duplicate_qa_contract", "duplicate_qa_contract_in_batch", "duplicate_knowledge_agent_task"])
+def test_duplicate_without_a_draft_stays_quarantined_before_advisory_review(reason):
+    from lib.contexts.review.application.review_candidate import ReviewCandidate
+    from lib.contexts.workflows.contracts import training_record
+
+    row = {"id": "duplicate", "status": "quarantined", "reason": reason,
+           "qa_contract": {"question": "How do I start?"}, "duplicate_of": "previous"}
+    recipe = {"review_advisory_policy_version": 1, "review_repair": {"mode": "auto", "max_rounds": 0}}
+    port = SimpleNamespace(payload=training_record, evidence=lambda _: pytest.fail("No draft to review"))
+    reviewer = ReviewCandidate(port, recipe)
+    reviewed, = reviewer.execute({"target": "sft", "record": row})
+    assert reviewed["status"] == "quarantined" and reviewed["reason"] == reason
+    assert reviewed["duplicate_of"] == "previous" and "messages" not in reviewed
+    receipt = reviewed["review_repair"]
+    assert receipt["status"] == "rejected" and receipt["assessment"] == "not_performed_terminal_generation"
+    assert receipt["candidate_sha256"] is None and "review_observation" not in reviewed
+    assert reviewer.execute({"target": "sft", "record": reviewed}) == [reviewed]
+
+
 @pytest.mark.parametrize("complete", [False, True])
 @pytest.mark.parametrize("passing", [False, True])
 def test_new_multiturn_local_rejection_survives_advisory_and_incomplete_drafts_spend_nothing(complete, passing):

@@ -1,5 +1,6 @@
 """Short-lived author trials derived from this run's completed review receipts."""
 
+from .authored_task_contract import learner_request_text
 from .dialogue_style_context import context_message_provenance
 from .experience_evolution import digest
 from .native_cot import NATIVE_CONTEXT_CONTRACT
@@ -83,6 +84,10 @@ class AuthorExperience:
         question = history[user].get("content")
         if not isinstance(question, str) or not question.strip():
             return
+        if self.policy["version"] == 2:
+            question = learner_request_text(question)
+            if not question:
+                return
         route = (task.get(NATIVE_CONTEXT_CONTRACT) or {}).get("learning_goal") or self.policy["learning_goal"]
         notes = context_message_provenance(history[user + 1 :], recipe)
         kinds = [*(notes[-1]["context_types"] if notes else ()), "common"]
@@ -101,7 +106,28 @@ class AuthorExperience:
         limit = (
             min(available, self.policy["max_bytes"]) if available is not None else self.policy["max_bytes"]
         )
-        for key in dict.fromkeys([*ranking["keys"], *items]):
+        version = self.policy["version"]
+        receipt = {
+            "version": version,
+            "scope": "run_author_trial",
+            "learning_goal": candidates["learning_goal"],
+            "context_types": candidates["context_types"],
+            "query_sha256": digest(candidates["question"]),
+            "ranking": ranking["status"],
+            "globally_adopted": False,
+        }
+        if version == 1:
+            # Preserve the original request bytes when resuming a sealed v1 recipe.
+            keys = dict.fromkeys([*ranking["keys"], *items])
+        else:
+            threshold = self.policy["min_cosine"]
+            matches = [
+                match for match in ranking.get("matches", ())
+                if items.get(match["item_sha256"], {}).get("indexed")
+            ]
+            receipt.update(embedding=ranking.get("embedding"), min_cosine=threshold, matches=matches)
+            keys = {match["item_sha256"]: match["cosine"] for match in matches if match["cosine"] >= threshold}
+        for key in keys:
             if key not in items:
                 continue
             item = items[key]
@@ -109,20 +135,19 @@ class AuthorExperience:
             if len(text.encode("utf-8")) > limit:
                 continue
             selected.append(item["text"])
-            applied.append(item["source"])
+            applied.append(item["source"] if version == 1 else {**item["source"], "cosine": keys[key]})
             if len(selected) == self.policy["limit"]:
                 break
         if selected:
             guidance = "\n\n".join([self.policy["instruction"], *selected])
             return guidance, {
-                "version": 1,
+                **receipt,
                 "status": "applied",
-                "scope": "run_author_trial",
-                "learning_goal": candidates["learning_goal"],
-                "context_types": candidates["context_types"],
-                "query_sha256": digest(candidates["question"]),
-                "ranking": ranking["status"],
                 "system_guidance_sha256": digest(guidance),
                 "applied": applied,
-                "globally_adopted": False,
             }
+        if version == 2:
+            reason = ranking["status"]
+            if reason == "retrieved":
+                reason = "capacity" if keys else "below_threshold" if matches else "no_matching_items"
+            return None, {**receipt, "status": "skipped", "reason": reason, "applied": []}

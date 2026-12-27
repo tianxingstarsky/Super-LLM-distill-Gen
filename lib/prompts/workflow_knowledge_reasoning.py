@@ -64,3 +64,17 @@ KNOWLEDGE_ATTRIBUTION_PATCH = replace(KNOWLEDGE_REASONING_SELF_EDIT,
         "无需编辑则提交 unchanged。不要输出替代推理或答案。\n"
     ),
     notes="Bounded source-attribution edits with visible literal anchors, including on history-filtering chat templates.")
+
+
+NATIVE_SURFACE_REPAIR_V1 = (
+    "接着处理刚才的稿子。把写作旁白改成对应的推导目的或核对要点，只使用原稿已有的信息。"
+    "保留事实、条件、不确定性和推导，不另作判断。用户实际给出的引文和对技术本身的讨论照常保留。"
+    "下面是原稿的只读摘录，flagged 是发现的一处，editable 是可改的句子。"
+    "只用 repair_draft_surface 提交需改句子的编号和完整替换句，保留标点。其余原样保留。\n"
+)
+
+NATIVE_SURFACE_FOLLOWUP_V1 = (
+    "上一次局部改动后，这里的说法仍然有歧义。若是在举例，直接描述例子里希望系统完成的动作，"
+    "把示例指令和当前对话区分开。若是判断依据，说明成立条件。用户提供的逐字引文和技术含义要保留。"
+    "只对仍有问题的句子提交 repair_draft_surface。不能安全修改则提交空列表。\n"
+)

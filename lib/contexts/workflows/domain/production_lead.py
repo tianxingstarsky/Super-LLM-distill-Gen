@@ -23,7 +23,8 @@ def freeze_production_lead(recipe):
         if (director.get("enabled") and reasoning.get("enabled")
                 and (recipe.get("native_sft_review_evolution_version") == 1
                      or recipe.get("guided_review") and native_generation_enabled(recipe, "multiturn"))):
-            policy["author_experience"] = {"version": 1, "instruction": AUTHOR_EXPERIENCE_V1,
+            policy["author_experience"] = {"version": 2, "instruction": AUTHOR_EXPERIENCE_V1,
+                "min_cosine": 0.35,
                 "learning_goal": director.get("learning_goal"), "history": 8, "limit": 2, "max_bytes": 4096}
         return policy
 

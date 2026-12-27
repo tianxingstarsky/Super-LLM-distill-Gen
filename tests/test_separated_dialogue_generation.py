@@ -7,6 +7,7 @@ import pytest
 from lib.infrastructure import training_workflow as engine
 from lib.model_request_reliability import ModelRequestError
 from source_memory_fixtures import memory_protocol_versions
+from tests.test_workflow_qa_director_engine import candidate_material
 
 
 SOURCE = "检查设备前必须先断电。\n结束后记录检查结果。\n办公室盆栽每周浇水一次。"
@@ -59,6 +60,8 @@ def materials(messages):
     for pack in payload.get("teacher_context_pack", []):
         for original in pack["materials"]:
             material = deepcopy(original)
+            if "pack_index" in pack:
+                material["pack_index"] = pack["pack_index"]
             if "numbered_text" in material:
                 lines = material["numbered_text"].splitlines(keepends=True)
                 material["text"] = "".join(line.split(": ", 1)[1] for line in lines)
@@ -140,16 +143,21 @@ class DirectorResponder:
             tasks = []
             source_materials = materials(messages)
             for candidate in data["candidates"]:
-                identity = candidate.get("source_line_material_id") or candidate["source_line_anchor"]["material_id"]
-                material = next(item for item in source_materials if item.get("material_id") == identity)
+                material = candidate_material(candidate, source_materials)
                 assert material["text"] == self.source_text
-                task = {"id": candidate["id"], "qa_type": self.qa_type,
+                task = {"qa_type": self.qa_type,
                         "question": "内部设计占位：不可作为真实无线索用户问题。" if self.qa_type == "closed_book"
                             else DIRECTOR_QUESTION,
-                        "visible_context": "" if self.qa_type == "closed_book" else self.source_quote,
                         "answer_policy": "answer", "guidance": "协助完成实际操作卡目标。",
-                        "evidence_quotes": [self.source_quote], "dialogue_design": design(),
-                        "source_line_ranges": [{"material_id": identity, "start_line": 1, "end_line": 2}]}
+                        "dialogue_design": design()}
+                if "index" in candidate:
+                    task.update(index=candidate["index"], selections=[[material["material_index"], 1, 2]])
+                    if self.qa_type == "partial":
+                        task["visible_selections"] = [[material["material_index"], 1, 1]]
+                else:
+                    task.update(id=candidate["id"], evidence_quotes=[self.source_quote],
+                        visible_context="" if self.qa_type == "closed_book" else self.source_quote,
+                        source_line_ranges=[{"material_id": material["material_id"], "start_line": 1, "end_line": 2}])
                 if self.qa_type == "closed_book":
                     task["question_brief"] = deepcopy(self.initial_brief) if self.initial_brief is not None else brief()
                 tasks.append(task)

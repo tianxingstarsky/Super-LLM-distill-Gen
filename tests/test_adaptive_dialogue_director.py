@@ -61,15 +61,21 @@ class Expert:
             tasks = []
             for candidate in data["candidates"]:
                 assert candidate["assigned_type"] is None
+                address = {"index": candidate["index"]} if "index" in candidate else {"id": candidate["id"]}
                 if self.skip:
-                    tasks.append({"id": candidate["id"], "skip_reason": self.skip,
+                    tasks.append({**address, "skip_reason": self.skip,
                                   "guidance": "已无新的资料支持，不改写凑数。"})
                 else:
-                    task = {"id": candidate["id"], "qa_type": "grounded",
-                        "question": FIRST_MESSAGE, "visible_context": SOURCE, "answer_policy": "answer",
-                        "guidance": "协作完成操作卡，不强行改成问答。", "evidence_quotes": [SOURCE],
+                    task = {**address, "qa_type": "grounded",
+                        "question": FIRST_MESSAGE, "answer_policy": "answer",
+                        "guidance": "协作完成操作卡，不强行改成问答。",
                         "dialogue_design": design()}
                     material = candidate_material(candidate, source_materials(messages))
+                    if "index" in candidate:
+                        assert material["text"] == SOURCE
+                        task["selections"] = [[material["material_index"], 1, material["line_count"]]]
+                    else:
+                        task.update(visible_context=SOURCE, evidence_quotes=[SOURCE])
                     if material is not None and material.get("source_line_protocol_version") == 1:
                         assert material["text"] == SOURCE
                         task["source_line_ranges"] = [{"material_id": material["material_id"],

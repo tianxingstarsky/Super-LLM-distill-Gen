@@ -13,6 +13,7 @@ from ..domain.goal_conversation import coaching_messages
 from ..domain.draft_calculations import calculator_context
 from ..domain.production_lead import LeadProgress, arithmetic_leads, can_review_early
 from ..domain.production_goal import supports_goal_plan
+from ..domain.reasoning_bank import MAX_RETRIEVAL
 
 
 class LeadProduction:
@@ -177,12 +178,25 @@ class LeadProduction:
         available = self.port.history_capacity(client, "generation", messages, [], stage=stage)
         if available is not None:
             available -= 2  # Separating newlines in the private system instruction.
-        ranking = {"status": "dialogue_context", "keys": []}
         question = candidates["question"]
         indexed = [item["source"]["edition_id"] for item in candidates["items"].values() if item["indexed"]]
-        if len(indexed) > memory.policy["limit"] and len(question) <= 32000 and "\x00" not in question:
-            ranking = self.port.rank_author_experience(question, indexed, candidates["context_types"],
-                                                        limit=memory.policy["limit"])
+        valid = len(question) <= 32000 and "\x00" not in question
+        if memory.policy["version"] == 1:
+            ranking = {"status": "dialogue_context", "keys": []}
+            if len(indexed) > memory.policy["limit"] and valid:
+                ranking = self.port.rank_author_experience(question, indexed, candidates["context_types"],
+                                                            limit=memory.policy["limit"])
+        elif not indexed:
+            ranking = {"status": "not_indexed"}
+        elif not valid:
+            ranking = {"status": "invalid_query"}
+        elif available is not None and available <= len(memory.policy["instruction"].encode("utf-8")):
+            ranking = {"status": "capacity"}
+        else:
+            # The injection limit applies after scoring and the byte budget, even for one candidate.
+            ranking = self.port.rank_author_experience(
+                question, sorted(set(indexed)), candidates["context_types"],
+                limit=min(len(indexed), MAX_RETRIEVAL), version=2)
         return memory.select(candidates, ranking, available=available)
 
     def author_groups(self, stage, batch):

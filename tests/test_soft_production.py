@@ -9,7 +9,7 @@ from lib.domain.workflow_production import validate_production, production_batch
 from lib.domain.workflow_qa_director import validate_qa_director
 from lib.infrastructure import training_workflow as engine
 from lib.io_utils import atomic_json
-from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production, model_request_data
+from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -213,10 +213,12 @@ def test_partial_soft_export_keeps_final_dedup_shortfall_in_state_and_report(tmp
 
 class ExhaustedDirector(Generator):
     def chat(self, messages, **kwargs):
-        data = model_request_data(messages)
+        # A skip needs only the current task addresses, never the stored pack.
+        data = json.loads(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
         if "candidates" in data:
             self.calls.append(data)
-            return json.dumps({"tasks": [{"id": candidate["id"], "skip_reason": "no_new_grounded_scenario",
+            key = "index" if data.get("director_line_selection_version") == 1 else "id"
+            return json.dumps({"tasks": [{key: candidate[key], "skip_reason": "no_new_grounded_scenario",
                 "guidance": "现有资料不再支持新的有效互动。"} for candidate in data["candidates"]]})
         return super().chat(messages, **kwargs)
 

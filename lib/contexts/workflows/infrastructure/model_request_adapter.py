@@ -166,6 +166,8 @@ class CheckpointedModelRequest:
         text, receipt = selection
         if receipts is not None:
             receipts["author_experience"] = receipt
+        if not text:
+            return messages
         return [{**messages[0], "content": messages[0]["content"] + "\n\n" + text}, *messages[1:]]
 
     def _workflow_messages(self, client, request):
@@ -236,10 +238,15 @@ class CheckpointedModelRequest:
         if (request.prompt_id == "workflow.review_score" and instruction
                 and (runtime.recipe.get("guided_review") or {}).get("version") == 2
                 and data.get("assessment") in {"guided_review", "answer_delivery"}):
+            import json
             from lib.domain.workflow_quality import canonical
             guided = runtime.recipe["guided_review"]
             practice = guided.get("delivery_practice")
             prefix = [{"role": "system", "content": instruction}]
+            # Preserve reading order (A1.2 before A1.10) for both independent readers.
+            content = (json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                       if guided.get("evidence_check") else canonical(data))
+            current = {"role": "user", "content": content}
             if data.get("submission_contract") == "goal_review_v1":
                 from lib.contexts.review.contracts import goal_example
                 for question, submission in guided["pairs"]:
@@ -247,7 +254,6 @@ class CheckpointedModelRequest:
                     prefix.extend([{"role": "user", "content": question},
                                    {"role": "assistant", "content": canonical(example)}])
                 if goal.get("conversation") and (lead := getattr(runtime, "production_lead", None)):
-                    current = {"role": "user", "content": canonical(data)}
                     prefix.extend(lead.review_dialogue(client, request.role, [*prefix, current]))
             elif data.get("joint_delivery_version") in (1, 2):
                 from lib.contexts.review.contracts import joint_examples
@@ -261,7 +267,7 @@ class CheckpointedModelRequest:
                     prefix.extend([{"role": "user", "content": question},
                                    {"role": "assistant", "content": canonical(submission)}])
                 prefix.append({"role": "system", "content": practice["closing"]})
-            return [*prefix, {"role": "user", "content": canonical(data)}]
+            return [*prefix, current]
         if request.prompt_id in {"workflow.sft_answer", "workflow.sft_directed", "workflow.multiturn_assistant"}:
             from ..domain.dialogue_context import project_answer_context
             source = data.get("source_context")
@@ -651,12 +657,15 @@ class CheckpointedModelRequest:
                         retries=native_request_attempts or 1, **streaming)
                     value = {"answer": visible, "reasoning": response_details.get("reasoning_content", "")}
                     if receipt := receipts.get("author_experience"):
-                        response_details["author_experience"] = {**receipt, "request_sha256": digest(outgoing)}
-                        runtime.event("author_experience_applied", checkpoint=digest(["call", key]),
-                                      **response_details["author_experience"])
+                        receipt = {**receipt, "request_sha256": digest(outgoing)}
+                        if receipt["status"] == "applied":
+                            response_details["author_experience"] = receipt
+                        runtime.event("author_experience_" + receipt["status"],
+                                      checkpoint=digest(["call", key]), **receipt)
                     if (prompt_id == "workflow.cot_native_joint"
                             and runtime.recipe.get("native_author_session_version") == 1
                             and (runtime.recipe.get("knowledge_edit_version") == 1
+                                 or runtime.recipe.get("native_surface_repair_version") == 1
                                  or (runtime.recipe.get("production_lead") or {}).get("goal", {}).get("preservation")
                                  or all(message.get("role") != "assistant" or "reasoning_content" in message
                                         for message in request_messages))):

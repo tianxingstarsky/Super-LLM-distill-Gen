@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from test_guided_review import grade
 from test_separated_dialogue_generation import config, design, materials, task_payload
+from tests.test_workflow_qa_director_engine import candidate_material
 
 from lib.bootstrap.google_reasoning_bank import google_reasoning_bank_application
 from lib.contexts.workflows.domain.author_experience import AuthorExperience
@@ -25,11 +26,7 @@ def mock_llm_server():
 @pytest.fixture(autouse=True)
 def personal_library(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-    def unavailable(*args):
-        raise ReasoningBankUnavailable("reasoning_bank_local_embedding_unavailable")
-
-    monkeypatch.setattr(FastEmbedReasoningEmbedder, "embed", unavailable)
+    monkeypatch.setattr(FastEmbedReasoningEmbedder, "embed", lambda self, texts: [[1, 0] for _ in texts])
 
 
 METHOD = "列步骤前先区分必须满足的前提和可选的准备。"
@@ -58,23 +55,18 @@ class Workshop:
             self.plans.append(deepcopy(messages))
             tasks = []
             for candidate in body["candidates"]:
-                identity = (
-                    candidate.get("source_line_material_id") or candidate["source_line_anchor"]["material_id"]
-                )
-                material = next(m for m in materials(messages) if m["material_id"] == identity)
+                material = candidate_material(candidate, materials(messages))
                 index = SOURCES.index(material["text"])
                 tasks.append(
                     {
-                        "id": candidate["id"],
+                        "index": candidate["index"],
                         "qa_type": "closed_book",
                         "question": QUESTIONS[index],
-                        "visible_context": "",
                         "answer_policy": "answer",
                         "guidance": "交代必要条件。",
-                        "evidence_quotes": [SOURCES[index].splitlines()[0]],
                         "dialogue_design": design(),
                         **({"dialogue_contexts": ["direct"]} if self.dialogue else {}),
-                        "source_line_ranges": [{"material_id": identity, "start_line": 1, "end_line": 2}],
+                        "selections": [[material["material_index"], 1, 2]],
                     }
                 )
             return json.dumps({"tasks": tasks}, ensure_ascii=False)
@@ -206,8 +198,12 @@ def test_review_method_reaches_next_author_only(tmp_path, guided, production):
     assert METHOD not in str(second["messages"]) and METHOD not in str(writer.drafts[1][1:])
     assert all(t not in str(writer.drafts[1]) for t in (DIRECT, ITERATIVE, "首题评语", QUESTIONS[0]))
     receipt = second["native_generation"]["author_experience"]
+    assert receipt["version"] == 2 and receipt["ranking"] == "retrieved"
+    assert receipt["query_sha256"] == engine.digest(QUESTIONS[1])
     archived = first["reviewed_first_draft"]
     (source,) = receipt["applied"]
+    assert source["cosine"] == 1.0
+    assert receipt["matches"] == [{"item_sha256": source["item_sha256"], "cosine": 1.0}]
     assert source["edition_id"] == archived["memory_receipt"]["edition_id"]
     assert source["observation_sha256"] == engine.digest(archived["observation"])
     assert receipt["request_sha256"] == engine.digest(writer.drafts[1])
@@ -243,6 +239,9 @@ def test_multiturn_uses_only_the_current_turn_style_and_keeps_the_full_episode(t
     assert [
         turn["native_generation"]["author_experience"]["context_types"] for turn in second["turn_reviews"]
     ] == [["direct", "common"], ["iterative", "common"]]
+    assert [
+        turn["native_generation"]["author_experience"]["query_sha256"] for turn in second["turn_reviews"]
+    ] == [engine.digest(QUESTIONS[1]), engine.digest("换个更简短的说法。")]
     edition_id = first["reviewed_first_draft"]["memory_receipt"]["edition_id"]
     edition = google_reasoning_bank_application().repository.get_version(edition_id)
     assert edition["episodes"][0]["conversation"]["messages"] == first["messages"]
@@ -260,7 +259,8 @@ def test_disabled_scope_does_not_apply_new_proposals(tmp_path):
     assert METHOD not in str(writer.drafts)
 
 
-def test_google_ranks_only_matching_archived_items_when_they_exceed_the_limit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("count", [2, 3])
+def test_google_ranks_every_pool_without_filling_unused_slots(tmp_path, monkeypatch, count):
     from lib.bootstrap import google_reasoning_bank
     from lib.bootstrap.reasoning_bank import reasoning_bank_application
 
@@ -268,7 +268,7 @@ def test_google_ranks_only_matching_archived_items_when_they_exceed_the_limit(tm
         identity = "author-ranking-protocol-fixture"
 
         def embed(self, texts):
-            return [[1, 0] if METHOD in text else [0, 1] if DIRECT in text else [-1, 0] for text in texts]
+            return [[1, 0] if METHOD in text else [1, 4] if DIRECT in text else [-1, 0] for text in texts]
 
         def embed_query(self, query, instruction):
             assert query == QUESTIONS[1]
@@ -278,14 +278,58 @@ def test_google_ranks_only_matching_archived_items_when_they_exceed_the_limit(tm
     bank.bank = reasoning_bank_application(embedder=Vectors())
     monkeypatch.setattr(google_reasoning_bank, "google_reasoning_bank_application", lambda: bank)
     writer = Workshop()
-    writer.methods = [("common", method) for method in (METHOD, DIRECT, ITERATIVE)]
+    writer.methods = [("common", method) for method in (METHOD, DIRECT, ITERATIVE)[:count]]
     runtime = engine.Workflow(tmp_path / "out", create(tmp_path, guided=True), tmp_path, generator=writer)
     state = runtime.execute()
     assert state["status"] == "completed", state.get("error")
     second = writer.drafts[1][0]["content"]
-    assert second.index(METHOD) < second.index(DIRECT) and ITERATIVE not in second
+    assert METHOD in second and DIRECT not in second and ITERATIVE not in second
     (event,) = [e for e in state["events"] if e["kind"] == "author_experience_applied"]
-    assert event["ranking"] == "retrieved" and len(event["applied"]) == 2
+    assert event["ranking"] == "retrieved" and len(event["applied"]) == 1
+    assert event["embedding"] == Vectors.identity and len(event["matches"]) == count
+    assert event["matches"][1]["cosine"] < event["min_cosine"] <= event["matches"][0]["cosine"]
+
+
+@pytest.mark.parametrize("reason", ["below_threshold", "not_indexed", "unavailable"])
+def test_no_vector_match_never_falls_back_to_the_only_method(tmp_path, monkeypatch, reason):
+    def unavailable(*args):
+        raise ReasoningBankUnavailable("reasoning_bank_local_embedding_unavailable")
+
+    if reason == "not_indexed":
+        monkeypatch.setattr(FastEmbedReasoningEmbedder, "embed", unavailable)
+    elif reason == "unavailable":
+        monkeypatch.setattr(FastEmbedReasoningEmbedder, "embed_query", unavailable)
+    else:
+        monkeypatch.setattr(FastEmbedReasoningEmbedder, "embed_query", lambda *args: [0, 1])
+    writer = Workshop()
+    runtime = engine.Workflow(tmp_path / "out", create(tmp_path, guided=True), tmp_path, generator=writer)
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    assert METHOD not in str(writer.drafts)
+    _, second = engine.read_json(runtime.path / "artifacts" / "sft.records.json")
+    assert "author_experience" not in second["native_generation"]
+    (event,) = [e for e in state["events"] if e["kind"].startswith("author_experience_")]
+    assert event["kind"] == "author_experience_skipped" and event["reason"] == reason
+    assert not event["applied"] and event["request_sha256"] == engine.digest(writer.drafts[1])
+    assert METHOD not in str(event) and QUESTIONS[1] not in str(event)
+
+
+def test_retrieval_excludes_the_article_and_v1_replays_its_original_request():
+    policy = dict(version=2, min_cosine=0.35, learning_goal="document_reading", max_bytes=4096,
+                  instruction="试用", limit=2)
+    memory = AuthorExperience(policy)
+    key = engine.digest(METHOD)
+    memory.recent[("document_reading", "common")] = {
+        key: {"text": METHOD, "indexed": False, "source": {"item_sha256": key}}
+    }
+    prompt = "资料：\n" + "原文" * 20000 + "\n\n用户消息：\n" + QUESTIONS[1]
+    task = {"prompt": [{"role": "user", "content": prompt}]}
+    assert memory.candidates({}, task)["question"] == QUESTIONS[1]
+    memory.policy = {**policy, "version": 1}
+    candidates = memory.candidates({}, task)
+    assert candidates["question"] == prompt
+    text, receipt = memory.select(candidates, {"status": "dialogue_context", "keys": []}, available=None)
+    assert text == "试用\n\n" + METHOD and receipt["version"] == 1 and "matches" not in receipt
 
 
 def test_failed_ordinary_planning_never_calls_review_without_a_draft(tmp_path):

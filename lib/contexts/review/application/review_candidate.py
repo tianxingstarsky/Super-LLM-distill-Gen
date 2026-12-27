@@ -49,11 +49,13 @@ class ReviewCandidate:
             and self.recipe["multiturn_failure_audit_version"] == 1
             and original.get("reason") == "multiturn_contract_output_invalid" and missing_dialogue)
         no_draft = missing_dialogue and ((self.recipe.get("production_lead") or {}).get("goal")
-            or (config["mode"] == "auto" and original.get("reason") == "qa_director_plan_invalid_after_repair"))
+            or (config["mode"] == "auto" and original.get("reason") in {
+                "qa_director_plan_invalid_after_repair", "duplicate_qa_contract",
+                "duplicate_qa_contract_in_batch", "duplicate_knowledge_agent_task"}))
         if (original.get("status") == "quarantined"
                 and ((target == "multiturn" and (historical_terminal or contract_output_terminal))
                      or (target in {"sft", "multiturn"} and no_draft))):
-            # A failed plan has no assistant message to assess or edit.
+            # Failed plans and duplicate tasks have no assistant message to assess or edit.
             # Preserve the actual cause and any partial-turn diagnostics;
             # missing input is not an API/parse failure or a quality verdict.
             # failed_generation is diagnostic text, never a replacement for

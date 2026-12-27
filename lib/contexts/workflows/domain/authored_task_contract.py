@@ -37,7 +37,8 @@ def answer_language_instruction(contract):
             'This constrains answer delivery, not the retained reasoning or the evidence. Do not announce this rule.')
 
 
-def _request_text(text):
+def learner_request_text(text):
+    """Keep the learner's request separate from an attached reading passage."""
     return _VISIBLE_ARTICLE_BLOCK.sub('', text).strip()
 
 
@@ -45,12 +46,12 @@ def compile_task_contract(task):
     messages = task.get('learner_messages', task.get('prompt', []))
     users = [m['content'] for m in messages if isinstance(m, dict) and m.get('role') == 'user'
              and isinstance(m.get('content'), str)]
-    current = _request_text(users[-1]) if users else ''
+    current = learner_request_text(users[-1]) if users else ''
     # Only explicit, recognizable language directives override the current turn.
     # Quotes/code are not directives. Unclear language remains undetermined.
     directives = []
     for user in users:
-        plain = re.sub(r'```[\s\S]*?```|"[^"\n]*"|“[^”\n]*”', '', _request_text(user))
+        plain = re.sub(r'```[\s\S]*?```|"[^"\n]*"|“[^”\n]*”', '', learner_request_text(user))
         directives.extend(_LANGUAGE.finditer(plain))
     language = None
     if directives:
@@ -70,7 +71,7 @@ def compile_task_contract(task):
     # request to broaden scope revokes it. Never treat article contents as rules.
     scope = False
     for user in users:
-        request = _request_text(user)
+        request = learner_request_text(user)
         if _EXPAND.search(request):
             scope = False
         elif _SCOPED.search(request):

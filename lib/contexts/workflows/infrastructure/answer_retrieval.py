@@ -14,6 +14,7 @@ from lib.infrastructure.workflow_source_context import _terms, load_context_pack
 from ..domain.passage_ranking import (
     MAX_CHUNKS,
     MAX_PASSAGES,
+    complete_passage_ends,
     outside_focus,
     passage_contributions,
     ranked_passages,
@@ -240,6 +241,7 @@ def retrieve_answer_evidence(runtime, unit: dict, question: str) -> list[dict]:
     matches = ranked_passages(materials, lexical, quotes)
     if detailed:
         matches = outside_focus(materials, matches, unit)
+    chosen = []
     for match in matches:
         material = materials[int(match["source_id"])]
         start = match["start"]
@@ -252,6 +254,16 @@ def retrieve_answer_evidence(runtime, unit: dict, question: str) -> list[dict]:
         ):
             continue
         seen.add(text)
+        chosen.append(match)
+        if len(chosen) == MAX_PASSAGES:
+            break
+    if detailed and runtime.recipe.get("answer_sentence_context") == 1:
+        chosen = complete_passage_ends(materials, chosen, unit)
+    for match in chosen:
+        material = materials[int(match["source_id"])]
+        start = match["start"]
+        end = start + match["length"]
+        text = material["text"][start:end]
         hit = {k: material[k] for k in ("source_location", "unit_id", "snapshot_sha256") if k in material}
         hit.update(
             source_id=unit["source_id"], start=start, end=end, text_sha256=sha256(text.encode()).hexdigest()
@@ -260,6 +272,4 @@ def retrieve_answer_evidence(runtime, unit: dict, question: str) -> list[dict]:
             hit["retrieval"] = passage_contributions(material, match)
         _LOG.debug("Answer evidence %s", hit)
         hits.append({**hit, "text": text})
-        if len(hits) >= MAX_PASSAGES:
-            break
     return hits

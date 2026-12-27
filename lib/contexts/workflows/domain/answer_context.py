@@ -1,10 +1,14 @@
 """Private document context for a single knowledge answer."""
 
+import json
 import re
 from dataclasses import dataclass
+from hashlib import sha256
 
+from .authored_task_contract import compile_task_contract
 from .dialogue import dialogue_digest
-from .generation import learner_prompt
+from .passage_ranking import MAX_PASSAGES
+from .planned_sft_reanswer import authenticated_teacher_text
 from .qa_learning_goal_routing import effective_learning_goal
 
 _REFERENCE = re.compile(
@@ -56,6 +60,7 @@ def answer_query(recipe, stage, sample, request, contract):
         return None
     if version == 1:
         return AnswerQuery(users[-1])
+    from .generation import learner_prompt
     # The standard visible-material wrapper can be much longer than MiniLM's
     # window. Unwrap only an exact learner message, never a changed live turn.
     if (
@@ -87,3 +92,80 @@ def with_answer_passages(focus, hits, version):
         # Frozen requests used paragraph-level deduplication.
         blocks = [block for block in focus.split("\n\n") if not any(block in hit["text"] for hit in hits)]
     return "\n\n".join([*blocks, *(hit["text"] for hit in hits)])
+
+
+def _verified_answer_hits(recipe, stage, unit, receipt, prompt, reply, contract, evidence):
+    native = receipt.get("native_generation") or {}
+    hits = native.get("answer_retrieval")
+    if (not isinstance(hits, list) or not 0 < len(hits) <= MAX_PASSAGES
+            or native.get("content_sha256") != dialogue_digest([reply.get("reasoning_content"), reply["content"]])):
+        return []
+    try:
+        focus = authenticated_teacher_text(receipt, evidence, recipe=recipe)
+    except ValueError:
+        return []
+    query = answer_query(recipe, stage, unit, {"prompt": prompt, "source": {"text": focus}}, contract)
+    if query is None:
+        return []
+    for hit in hits:
+        if (not isinstance(hit, dict) or hit.get("source_id") != unit["source_id"]
+                or not isinstance(text := hit.get("text"), str) or not text.strip()
+                or hit.get("text_sha256") != sha256(text.encode()).hexdigest()
+                or type(hit.get("start")) is not int or hit["start"] < 0
+                or hit.get("end") != hit["start"] + len(text)):
+            return []
+    supplied = with_answer_passages(focus, hits, 2)
+    if native.get("answer_lookup") != query.receipt(focus, supplied, len(hits)):
+        return []
+    # Dialogue audits may retain only a session digest. Where the actual request
+    # survives, a mismatch must override even a self-consistent lookup receipt.
+    if "author_session" in native:
+        messages = (native.get("author_session") or {}).get("messages") or []
+        block = "\n<knowledge>\n" + json.dumps({"text": supplied}, ensure_ascii=False) + "\n</knowledge>"
+        if not messages or messages[0].get("role") != "system" or block not in messages[0].get("content", ""):
+            return []
+    return [hit["text"] for hit in hits if hit["text"].strip() not in focus]
+
+
+def review_answer_passages(recipe, target, row, evidence):
+    """Replay the author's receipt, never a fresh search. Keep each quotation scoped to its turns."""
+    check = (recipe.get("guided_review") or {}).get("evidence_check") or {}
+    assignment = row.get("qa_contract") or {}
+    unit = row.get("source_context") or {}
+    if (check.get("author_passages", {}).get("version") != 1 or recipe.get("answer_retrieval_version") != 2
+            or target not in {"sft", "multiturn"} or not evidence or row.get("images")
+            or (recipe.get("production_lead") or {}).get("goal")
+            or evidence.get("source_kind") == "learner_visible_excerpt"
+            or not row.get("source_id") or unit.get("source_id") != row["source_id"]
+            or effective_learning_goal(recipe, assignment) != "knowledge_application"
+            or assignment.get("learning_goal") == "document_reading"):
+        return []
+    messages = row["messages"]
+    indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and not m.get("tool_calls")]
+    sources = row.get("turn_reviews") or ()
+    if target == "multiturn" and len(sources) != len(indices):
+        return []
+    passages = {}
+    for turn, index in enumerate(indices, 1):
+        if target == "sft" and index != len(messages) - 1:
+            continue
+        prompt = messages[:index]
+        contract = compile_task_contract({"prompt": prompt})
+        # One request contains the entire conversation. A restricted turn
+        # must not acquire another turn's private material through the review.
+        if contract["source_scope"] == "learner_excerpt_only":
+            return []
+        if target == "multiturn":
+            source = sources[turn - 1]
+            if source.get("turn") != turn or source.get("end_message_index") != index:
+                continue
+        else:
+            source = row
+        if (source.get("provided_source_context") or {}).get("scope") in {"learner_excerpt_only", "learner_dialogue_only"}:
+            return []
+        for text in _verified_answer_hits(recipe, target, {**unit, "qa_contract": assignment}, source, prompt,
+                                          messages[index], contract, evidence):
+            entry = passages.setdefault(text.strip(), {"turns": [], "text": text})
+            if turn not in entry["turns"]:
+                entry["turns"].append(turn)
+    return list(passages.values())

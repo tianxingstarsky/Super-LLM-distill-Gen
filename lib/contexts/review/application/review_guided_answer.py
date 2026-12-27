@@ -1,7 +1,7 @@
 """Bounded, evidence-led guidance. Only an inspected, complete draft can leave this branch."""
 from copy import deepcopy
 
-from lib.contexts.workflows.contracts import routed_reading_excerpt
+from lib.contexts.workflows.contracts import review_answer_passages, routed_reading_excerpt
 from lib.domain.learner_context import learner_messages
 from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
@@ -13,6 +13,27 @@ from ..domain.guided_review import (
     draft_was_revised, joint_delivery, resolved_author_objection, review_score, same_assignment, unchanged_task,
 )
 from ..domain.reading_commands import editor_access, editor_action_allowed, reading_protocol
+
+
+def _before_surface_repair(target, row):
+    """Reconstruct one comparison copy from verified edits, including any reused SFT opening."""
+    messages = row["messages"]
+    previous = messages.copy()
+    multi = target == "multiturn"
+    sources = row.get("turn_reviews", ()) if multi else (row,)
+    for source in sources:
+        repair = (source.get("native_generation") or {}).get("surface_repair") or {}
+        if repair.get("status") != "edited":
+            continue
+        index = source.get("end_message_index") if multi else len(messages) - 1
+        original = repair.get("original")
+        if (type(index) is int and 0 <= index < len(messages) and messages[index].get("role") == "assistant"
+                and not messages[index].get("tool_calls") and repair.get("after_sha256") == digest(messages[index])
+                and isinstance(original, dict) and original.get("role") == "assistant" and not original.get("tool_calls")
+                and isinstance(original.get("content"), str) and isinstance(original.get("reasoning_content"), str)
+                and repair.get("before_sha256") == digest(original)):
+            previous[index] = original
+    return previous if previous != messages else None
 
 
 class ReviewGuidedAnswer:
@@ -74,11 +95,17 @@ class ReviewGuidedAnswer:
         for step in range(last_check + 1):
             seen.add(digest(payload))
             visual = bool(self.recipe.get("visual_review") and current.get("images"))
-            carry = history and (editor or visual or goal.get("conversation", {}).get("version") == 2)
+            context = {}
+            if history and (editor or visual or goal.get("conversation", {}).get("version") == 2):
+                context["prior_attempts"] = history
+            elif not goal and not visual and self.recipe["guided_review"].get("evidence_check"):
+                # Compare the drafts without carrying forward an earlier grade, critique or hint.
+                previous = history[-1]["payload"]["messages"] if history else _before_surface_repair(target, current)
+                if previous:
+                    context["previous_messages"] = previous
             observed = self.port.review_once(target, current, evidence, "guided_review_v1",
                 review_unit_id=review_unit_id,
-                **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}),
-                **({"prior_attempts": history} if carry else {}))
+                **({"teacher_receipt": teacher_receipt} if not history and teacher_receipt else {}), **context)
             reassign = bool(history and history[-1].get("scope_return"))
             passed = passes(observed, self.config, payload) and (
                 not reassign or resolved_author_objection(history[-1], observed, payload))
@@ -155,6 +182,12 @@ class ReviewGuidedAnswer:
                 available = allowed
                 if visual and (read := observed.get("independent_image_read")):
                     available = {"teacher_evidence": "\n".join([read["observations"], read["limits"]])}
+                elif (anchor := feedback["focus"]["anchor"]) and anchor not in ((allowed or {}).get("teacher_evidence") or ""):
+                    # A later lookup cannot authorize feedback to the author of an earlier answer.
+                    for item in review_answer_passages(self.recipe, target, current, allowed):
+                        if feedback["focus"]["turn"] in item["turns"] and anchor in item["text"]:
+                            available = {"teacher_evidence": item["text"]}
+                            break
                 hint = next_hint(target, current, feedback, available,
                                  numbered=reading.get("numbered_direct_edit") == 1,
                                  facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")

@@ -59,6 +59,7 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
         return
     text_key = f"workflow-agent-experience-text:{workspace}:{scope}"
     enabled_key = f"workflow-agent-experience-enabled:{workspace}:{scope}"
+    parent_key = f"workflow-agent-experience-parent:{workspace}:{scope}"
     default = default_experience_text(scope)
     st.session_state[text_key] = _field(workspace, text_key, default)
     st.session_state[enabled_key] = _field(workspace, enabled_key, True)
@@ -75,7 +76,7 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
         render_prompt_library(prompt_library, workspace, f"experience:{scope}",
                               fields={"text": text_key, "enabled": enabled_key},
                               defaults={"text": default, "enabled": True}, save_field=save_field,
-                              restore_extras={f"workflow-agent-experience-parent:{workspace}:{scope}": None},
+                              restore_extras={parent_key: None},
                               label="我的经验模板", save_label="保存经验")
         # Listing editions verifies every stored file. Keep that work out of
         # unrelated form edits. The review role only renders an explanatory note.
@@ -85,6 +86,9 @@ def render_experience(workspace, prompt_id, *, save_field, prompt_library):
             render_experience_evolution(workspace, scope, prompt_id,
                 text_key=text_key, enabled_key=enabled_key, save_field=save_field)
         else:
+            # A template reset can detach the parent while the editor is hidden.
+            if parent_key in st.session_state:
+                st.session_state[prefix + "parent"] = st.session_state[parent_key]
             # Retain unfinished edits when Streamlit unmounts the hidden fields.
             # An active file uploader above has to stay mounted to retain bytes.
             for field in ("instruction", "text", "version", "other", "google-outcome"):

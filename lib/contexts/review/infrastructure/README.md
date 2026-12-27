@@ -1,5 +1,9 @@
 # 审核持久化
 
+普通文本的内置双通道评审在新配方中冻结 `guided_review.evidence_check`。主审核对数字或引文实际支持的结论。返稿与上一版按轮次、推理、正文分别对齐，`revision_focus` 提供本稿新增或改写的编号范围和删文位置。正文删段只引用完整短段，每稿合计最多 600 字。首稿已经局部修复时，逐轮核对修复前后的摘要。多轮用 `end_message_index` 定位，包括从 SFT 沿用的首轮。旧评分、评语和修订建议不进入复审。独立交付检查只看正式答复及其对话和依据，不接收改动对照。离线回归见 `tests/test_guided_revision_focus.py`。
+
+新配方若有 `guided_review.evidence_check.author_passages.version=1`，普通知识应用题的两次评审可查作者当轮实收的补充原文。程序按本轮问题、答复、来源及选段还原 `answer_lookup` 回执，核对各片段和合并文本的摘要。有完整作者会话时还要核对实际发送的知识块。相同片段只发送一次，`author_passages[].turns` 限定可作依据的轮次。任一轮限定可见选段时，整段评审均不附加这些原文。评审不重新检索，也不向训练消息添加资料。离线回归见 `tests/test_review_answer_passages.py`。
+
 主审和交付检查复用各自的提交结构。已支持工具的回合继续使用原生工具。纯 JSON 评审遇到支持 `json_schema` 的本机 Strata 时直接传递此次候选的字段定义与引用范围，避免把同一结构重复放进提示词。服务端的格式能力不代替审核域的完整性与证据校验。
 
 逐稿主审和独立交付检查走纯 JSON 时，程序先在本地处理说明文字中漏转义的成对引号和顶层 `additionalProperties: false` 回显。可见回复为空、JSON 无法解码或字段结构不合规时，最多按原合同补交一次。每次请求的 `structured_response_attempts` 固定为 1。已提交的有效判断不得更改，引用失效、明确拒绝和流中断不触发格式补交。原文及补交记录见 `response_details.review_format_recovery`。恢复后仍需通过原有评分、证据和交付校验。离线回归见 `tests/test_review_json.py`。

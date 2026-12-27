@@ -10,8 +10,8 @@ from lib.infrastructure import training_workflow as engine
 from lib.infrastructure.workflow_production import _quality_assessment_valid
 from lib.io_utils import atomic_json
 from lib.model_request_reliability import ModelRequestError
-from tests.test_soft_production import assert_final_report_agrees, enable_adaptive_director
-from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production, model_request_data, verdict
+from tests.test_soft_production import ExhaustedDirector, assert_final_report_agrees, enable_adaptive_director
+from tests.test_workflow_production import Generator, Reviewer, TEXT, create, create_legacy_production, verdict
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -236,16 +236,6 @@ def test_unprocessed_source_limit_is_not_reported_as_quality_exhaustion(tmp_path
     assert state["production"]["stop_reason"] == "source_limit_reached"
 
 
-class ExhaustedDirector(Generator):
-    def chat(self, messages, **kwargs):
-        data = model_request_data(messages)
-        if "candidates" in data:
-            self.calls.append(data)
-            return json.dumps({"tasks": [{"id": row["id"], "skip_reason": "no_new_grounded_scenario",
-                "guidance": "无新的有效情境。"} for row in data["candidates"]]})
-        return super().chat(messages, **kwargs)
-
-
 def test_director_saturation_requires_two_valid_rounds_and_no_answer_calls(tmp_path):
     output, run_id, path = evaluated_run(tmp_path, round_size=2, min_acceptance_rate=0)
     enable_adaptive_director(path)
@@ -268,8 +258,16 @@ def test_director_can_revisit_one_document_then_stop_on_evaluated_saturation(tmp
     assert state["production"]["stop_reason"] == "director_saturation"
     calls = [call for call in generator.calls if "candidates" in call]
     assert len(calls) == 2
-    assert calls[0]["candidates"][0]["id"] != calls[1]["candidates"][0]["id"]
-    assert calls[0]["candidates"][0]["source_context_pack"] == calls[1]["candidates"][0]["source_context_pack"]
+    # Batch addresses restart at 1. The two persisted inputs must still be
+    # distinct candidates bound to the same authenticated document pack.
+    for call in calls:
+        candidate, = call["candidates"]
+        assert candidate["index"] == candidate["pack_index"] == 1
+        assert "id" not in candidate and "source_context_pack" not in candidate
+    first, second = [json.loads(p.read_text(encoding="utf-8"))
+                     for p in sorted((path / "production").glob("round-*/generated.jsonl"))]
+    assert first["id"] != second["id"]
+    assert first["source_context_pack"] == second["source_context_pack"]
     assert_final_report_agrees(path, state)
 
 

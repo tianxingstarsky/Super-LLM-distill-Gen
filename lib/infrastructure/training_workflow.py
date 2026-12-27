@@ -694,7 +694,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"source_cleaning": True, "source_context_pack_version": 1,
                   "source_line_protocol_version": 1, "source_context_capacity_version": 2,
                   "source_context_scope_version": 1, "document_index_version": 1,
-                  **({"answer_retrieval_version": 2} if not repair_inputs and {"sft", "multiturn"}.intersection(targets)
+                  **({"answer_retrieval_version": 2, "answer_sentence_context": 1}
+                     if not repair_inputs and {"sft", "multiturn"}.intersection(targets)
                      and qa_director.get("enabled") else {})} if source_cleaning else {}),
               "source_memory_protocol_version": 2,
               "provider_reasoning_capture_version": 1,
@@ -913,6 +914,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
             from lib.contexts.review.contracts import freeze_guided_review
             recipe["guided_review"] = freeze_guided_review(
                 recipe, examples=native_answer_examples, practice_sets=tuning or None)
+            if (native_generation and review_repair["mode"] == "auto"
+                    and review_repair["guided_rounds"] > 0 and not recorded_conversations):
+                recipe["native_surface_repair_version"] = 1
             if admission := recipe["guided_review"].get("admission"):
                 recipe["review_repair"]["admission_version"] = admission["version"]
                 if reading_composition:
@@ -979,6 +983,8 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     freeze_run_options(recipe, objective=objective, goal_coaching=goal_coaching, tuning=tuning,
                        teacher_python=teacher_python, source_editor=source_editor,
                        reading_composition=reading_composition, reading_author_trial=reading_author_trial)
+    from lib.prompts.workflow_director_selection import freeze_director_selection
+    freeze_director_selection(recipe)
     if objective and goal_coaching is None and reading_author_trial is None:
         from lib.bootstrap.lead_learning import freeze_lead_learning
         freeze_lead_learning(recipe, path.parent.parent)

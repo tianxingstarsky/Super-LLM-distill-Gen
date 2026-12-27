@@ -300,6 +300,16 @@ class GenerateNativeCot:
                 else:
                     issues.append(edit["reason"])
         checks = inspect(reasoning, answer)
+        surface_repair = None
+        if (self.recipe.get("native_surface_repair_version") == 1 and draft
+                and self.stage in {"sft", "multiturn"} and not previous and authored_edit is None
+                and not issues and not edit and not source_edit and (checks.surface or checks.leakage)):
+            from .repair_native_surface import repair_native_surface
+            reasoning, answer, surface_repair = repair_native_surface(
+                self.port, details.get("author_session"), sample["id"], self.stage, reasoning, answer, checks, inspect,
+                prompt=prompt, contract=qa_contract, public_positions=public_note_positions)
+            if surface_repair and surface_repair["status"] == "edited":
+                checks = inspect(reasoning, answer)
         surface = checks.surface
         if surface and (source_edit is None or surface not in issues):
             issues.append(surface)
@@ -390,6 +400,12 @@ class GenerateNativeCot:
             row["native_generation"]["knowledge_edit"] = edit
             if edit["status"] == "edited":
                 row["reasoning_origin"] = "knowledge_local_edit"
+        if surface_repair:
+            row["native_generation"]["surface_repair"] = surface_repair
+            if (surface_repair["status"] == "edited"
+                    and surface_repair["original"]["reasoning_content"] != reasoning):
+                row["reasoning_origin"] = "author_passage_edit"
+                row["native_generation"]["raw_reasoning_preserved"] = False
         if routed_reading:
             row["provided_source_context"] = {"version": 1, "kind": "context_provided",
                 "scope": "learner_excerpt_only", "text_sha256": digest(excerpt), "text_chars": len(excerpt),

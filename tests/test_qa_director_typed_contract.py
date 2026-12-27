@@ -130,6 +130,8 @@ class EvidenceRepairExpert(Expert):
 @pytest.mark.parametrize("issue", ["missing", "empty", "not_verbatim"])
 @pytest.mark.parametrize("historical", [False, True])
 def test_evidence_repair_names_actual_defect_and_preserves_pre_113_requests(tmp_path, monkeypatch, issue, historical):
+    # Both saved prompt versions require the original literal-quote response.
+    monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     expert = EvidenceRepairExpert(issue, historical=historical)
     output, rid, path, expert, worker, reviewer, _ = make_run(tmp_path, monkeypatch, expert)
     if historical:
@@ -156,6 +158,7 @@ def test_evidence_repair_names_actual_defect_and_preserves_pre_113_requests(tmp_
 
 
 def test_evidence_feedback_never_accepts_repeated_outside_quotes(tmp_path, monkeypatch):
+    monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     expert = EvidenceRepairExpert("not_verbatim", always_invalid=True)
     output, rid, path, expert, worker, reviewer, _ = make_run(tmp_path, monkeypatch, expert)
     state = engine.Workflow(output, rid, tmp_path, jev=reviewer).execute()
@@ -168,6 +171,8 @@ def test_evidence_feedback_never_accepts_repeated_outside_quotes(tmp_path, monke
 
 @pytest.mark.parametrize("historical", [False, True])
 def test_repair_pinpoints_new_type_error_without_private_text_or_old_request_drift(tmp_path, monkeypatch, historical):
+    if historical:
+        monkeypatch.setattr("lib.prompts.workflow_director_selection.freeze_director_selection", lambda recipe: None)
     expert = RepairExpert()
     output, run_id, path, expert, worker, reviewer, _ = make_run(tmp_path, monkeypatch, expert)
     if historical:
