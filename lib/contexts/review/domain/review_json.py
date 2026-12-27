@@ -88,6 +88,19 @@ def flat_guided_scores(submission):
     return {**result, **scores}
 
 
+def bind_rejected_turn(submission, turns):
+    """Recover a missing address only when a verbatim rejection identifies one turn."""
+    if (not isinstance(submission, dict) or submission.get("keep") is not False
+            or "turn" in submission or not isinstance(submission.get("defect"), str)):
+        return submission
+    quote = submission["defect"]
+    if not quote.strip():
+        return submission
+    matches = [i for i, turn in enumerate(turns, 1)
+               if any(quote in "".join(turn.get(k, {}).values()) for k in ("answer", "reasoning"))]
+    return {**submission, "turn": matches[0]} if len(matches) == 1 else submission
+
+
 def resubmission_conflict(schema, original, previous_text, replacement):
     """An incomplete response can veto a changed vote, never supply evidence."""
     partial = original is None

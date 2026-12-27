@@ -14,7 +14,9 @@ from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
 from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
-from ..domain.review_json import decode_review_json, flat_guided_scores, joint_review_body, resubmission_conflict
+from ..domain.review_json import (
+    bind_rejected_turn, decode_review_json, flat_guided_scores, joint_review_body, resubmission_conflict,
+)
 from ..domain.preference_comparison import comparison_submission_schema
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
@@ -60,19 +62,33 @@ def request_preference_review(runtime, key, role, payload):
 
 def request_answer_delivery(runtime, key, role, payload, practice):
     """Fresh reviewer context, without the rationale or a previous grade."""
-    from ..domain.answer_delivery import delivery_document, delivery_schema, inspect_delivery
+    from ..domain.answer_delivery import answer_sections, delivery_document, delivery_schema, inspect_delivery
     candidate = payload["candidate"]
     document = delivery_document(candidate)
     payload = {**payload, "candidate": document}
     examples = practice.get("practice")
     indexed = practice.get("version") == "answer-delivery/3"
     visual = practice.get("visual", False)
+    paper = "independent_basis" in payload
     if examples:
         examples = {**examples, "closing": examples["closing"] + "\n只调用 submit_answer_delivery 一次提交。"}
+    schema = delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual, document=paper)
+    if paper:
+        # The software assigns complete passages. The reader chooses which
+        # claim in each passage is most vulnerable, not which passages to see.
+        assigned = []
+        for turn in document["turns"]:
+            sections = answer_sections(turn["answer"])
+            assigned.append({**turn, "answer": sections})
+        payload["candidate"] = {**document, "turns": assigned}
+        count = sum(len(t["answer"]) for t in assigned)
+        schema["properties"]["checks"]["description"] = (
+            f"Review all {count} assigned passages. Cite the weakest sentence of each by its own A reference.")
     return _guided_check(runtime, key, role, payload, practice["system"], practice=examples,
         name="submit_answer_delivery", description="Check the visible response to each user turn.",
-        schema=delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual),
-        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed, visual=visual))
+        schema=schema,
+        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed, visual=visual, document=paper,
+                                           recheck_refs=payload.get("recheck_answer_refs", ())))
 
 
 def establish_reading_basis(runtime, role, payload, practice, investigation):
@@ -208,7 +224,7 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
     # The local server inserts the schema into its own format instruction.
     # Never put that schema in the prompt twice or mix it with tool choices.
     if getattr(client, "strata_json_schema", False) is True:
-        if name == "submit_answer_delivery" and "independent_image_read" in payload:
+        if name == "submit_answer_delivery" and ("independent_image_read" in payload or "independent_basis" in payload):
             # Additional claims in one turn cannot replace a missing turn.
             # The parser also verifies the actual coverage and references.
             schema["properties"]["checks"]["minItems"] = len(payload["candidate"]["turns"])
@@ -341,6 +357,10 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
                     votes = flat_guided_scores(original)
                     validate_against = schema
                     kind = "nested_scores" if votes is not original else None
+                    if not payload.get("independent_image_read") and not payload.get("reading_review_version"):
+                        located = bind_rejected_turn(votes, payload["candidate"]["turns"])
+                        if located is not votes:
+                            votes, kind = located, "turn_from_defect"
                     if (payload.get("joint_delivery_version") in (1, 2) and isinstance(votes, dict)
                             and "answer_check" not in votes):
                         # A complete primary assessment can be retained. The

@@ -62,6 +62,21 @@ def test_review_repairs_only_prose_quotes_and_exact_top_level_schema_echo(setup_
     assert observed["raw_response"]["checks"] == raw["checks"]
 
 
+def test_missing_rejection_turn_uses_a_unique_draft_quote_without_resubmission(setup_guided):
+    from lib.contexts.review.domain.review_json import bind_rejected_turn
+
+    setup_guided[0].recipe["review_repair"]["guided_rounds"] = 0
+    raw = grade(False)
+    del raw["turn"]
+    row, _ = _review(setup_guided, json.dumps(raw))
+    observed = row["review_observation"]
+    assert row["status"] == "quarantined" and observed["raw_response"] == grade(False)
+    assert observed["response_details"]["original_submission"] == raw
+    turn = {"answer": {"A1.1": raw["defect"]}}
+    assert bind_rejected_turn(raw, [turn, turn]) is raw
+    assert bind_rejected_turn(raw, [{"user": {"U1.1": raw["defect"]}}]) is raw
+
+
 def test_complete_nested_scores_need_no_resubmission_and_cannot_override_a_vote(setup_guided):
     from lib.contexts.review.domain.review_json import flat_guided_scores
 

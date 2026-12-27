@@ -382,10 +382,17 @@ def test_lead_replays_its_own_paired_calls_across_revision_resume_and_coaching()
 class Workshop(DirectorResponder):
     def __init__(self):
         super().__init__()
-        self.reviews, self.drafts = [], []
+        self.reviews, self.drafts, self.readings = [], [], []
 
     def chat(self, messages, **options):
         body = task_payload(messages) or {}
+        if body.get("assessment") == "document_basis":
+            assert set(body) <= {"assessment", "questions", "source_evidence", "passages"}
+            assert all(set(q) == {"turn", "user"} for q in body["questions"])
+            self.readings.append(body)
+            return json.dumps({"readings": [
+                {"turn": q["turn"], "evidence": self.source_quote, "alternatives": ""}
+                for q in body["questions"]]})
         if body.get("assessment") == "single_pass_preference":
             from test_contrastive_preference import grade as quality
             self.reviews.append(body)
@@ -405,8 +412,10 @@ class Workshop(DirectorResponder):
             turns = body["candidate"]["turns"]
             if body["assessment"] == "answer_delivery":
                 assert "production_context" not in body
+                evidence = (dict(basis=self.source_quote, depends_on=0, finding="supported")
+                            if body.get("independent_basis") else {})
                 return json.dumps(dict(checks=[dict(turn=t["turn"], ok=True, quote=f'A{t["turn"]}.1',
-                    test="操作卡包含断电顺序。") for t in turns], anchor="", retain="", guidance=""))
+                    test="操作卡包含断电顺序。", **evidence) for t in turns], anchor="", retain="", guidance=""))
             if len(self.reviews) == 1:
                 return json.dumps(grade(False, anchor=self.source_quote, defect="8 * 7 = 54",
                     task_notes=["核对乘积，并保留操作卡的断电顺序。"]))
@@ -460,6 +469,7 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path, prod
     assert state["status"] == "needs_attention"
     opening, = records(run.path)
     assert opening["reason"] == ("guided_review_review_invalid" if production else "guided_review_delivery_invalid")
+    assert len(writer.readings) == (0 if production else 1)
     assert not records(run.path, "multiturn")
     if production:
         post_discussion(run.path, request_id="after", speaker="supervisor", text="保留核对依据。",
@@ -489,6 +499,7 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path, prod
     assert result["status"] == "completed", result.get("error")
     dialogue, = records(child.path, "multiturn")
     assert dialogue["status"] == "eligible"
+    assert [len(packet["questions"]) for packet in writer.readings] == [1, 2]
     if production:
         assert read_discussion(run.path) == parent_discussion
         assert [m["status"] for m in read_discussion(child.path) if m["speaker"] == "supervisor"] == (
@@ -1350,6 +1361,7 @@ def test_director_handles_defect_before_other_author_and_replays_only_committed_
     paused = runtime.execute()
     assert paused["status"] == "cancelled", paused.get("error")
     assert len(writer.reviews) == (5 if production else 3)
+    assert len(writer.readings) == (2 if production else 1)
     assert writer.reviews[0]["production_context"]["arithmetic"] == [
         {"equation": "8 * 7 = 54", "turn": 1, "values": ["56", "54"]}]
     assert not writer.reviews[1]["production_context"]["arithmetic"]
@@ -1358,6 +1370,7 @@ def test_director_handles_defect_before_other_author_and_replays_only_committed_
     state = resumed.execute(resume_run=True)
     assert state["status"] == "completed", state.get("error")
     assert len(writer.reviews) == 5 and len(writer.drafts) == 4
+    assert [len(packet["questions"]) for packet in writer.readings] == [1, 2]
     assert writer.reviews[3]["production_context"]["targets"]["sft"]["repaired_and_approved"] == 1
     check = resumed.recipe["production_lead"]["checks"]["arithmetic"]
     assert check in writer.drafts[2][0]["content"] and "8 * 7 = 54" not in str(writer.drafts[2:])
@@ -1434,6 +1447,7 @@ def test_native_and_preference_projections_do_not_buy_more_reviews(tmp_path):
     assert state["status"] == "completed", state.get("error")
     assert [body["assessment"] for body in writer.reviews] == [
         "guided_review", "guided_review", "answer_delivery", "single_pass_preference"]
+    assert len(writer.readings) == 1
     assert len(writer.drafts) == 2
     assert engine.verify_artifacts(runtime.path)["counts"] == {t: 1 for t in targets}
     for target in ("sft", "cot"):
@@ -1486,7 +1500,7 @@ def test_sealed_revision_tie_rechecks_only_the_original_pair(tmp_path, monkeypat
     assert pair["preference_negative_source"]["version"] == 3
 
     def generation_counts():
-        return len(writer.drafts), len(writer.calls), len(user.calls), len(jev.calls)
+        return len(writer.drafts), len(writer.calls), len(user.calls), len(jev.calls), len(writer.readings)
 
     before = len(writer.reviews)
     counts = generation_counts()

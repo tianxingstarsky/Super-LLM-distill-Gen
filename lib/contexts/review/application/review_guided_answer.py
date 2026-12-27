@@ -118,8 +118,9 @@ class ReviewGuidedAnswer:
             if paired and passed and (action != "release" or visual):
                 delivery = joint_delivery(observed, payload)
                 if delivery is None:
+                    revisit = visual or any(a.get("delivery", {}).get("independent_basis") for a in history[:-1])
                     delivery = self.port.review_once(target, current, evidence, "answer_delivery_v1",
-                        **({"prior_attempts": history[:-1]} if visual and step else {}))
+                        **({"prior_attempts": history[:-1]} if revisit and step else {}))
                 entry["delivery"] = delivery
                 passed = delivery.get("status") == "observed" and delivery.get("passed") is True
                 if not passed and delivery.get("status") == "observed":

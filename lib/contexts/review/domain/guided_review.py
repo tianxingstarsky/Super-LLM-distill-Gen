@@ -7,12 +7,14 @@ import re
 from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
+from lib.prompts.document_review import DOCUMENT_DELIVERY, INDEPENDENT_READING
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
 from lib.contexts.workflows.contracts import apply_linked_passages, apply_selected_passage
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
-from .answer_delivery import index_delivery_checks, inspect_delivery, review_document
+from .answer_delivery import delivery_recheck_refs, index_delivery_checks, inspect_delivery, review_document
+from .document_basis import valid_basis
 from .goal_review import expand_goal_decision, goal_schema
 from .reading_commands import editor_access, editor_action_allowed, reading_protocol
 from .reading_restore import restore_reading_draft, undo_editor_revision
@@ -63,6 +65,9 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
             snapshot["admission"] = {"version": 1, "instruction": GRADED_ADMISSION_V1}
             snapshot["evidence_check"] = {"version": 1, "instruction": EVIDENCE_CHECK_V1,
                                           "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
+            if (recipe.get("qa_director") or {}).get("enabled"):
+                snapshot["evidence_check"]["document_basis"] = {
+                    "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY}
             if recipe.get("answer_retrieval_version") == 2:
                 snapshot["evidence_check"]["author_passages"] = {"version": 1, "instruction": AUTHOR_PASSAGES_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
@@ -553,11 +558,15 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
         hint["lead_replacement"] = corrections[0]["replacement"]
         if numbered and (span := _numbered_edit(messages, observation)):
             hint["selected_span"] = span
-    if index != positions[-1]:
-        # Free-form feedback may quote later turns. Only forward authenticated
-        # excerpts available to this author at the time of the original answer.
+    if disputed := focus.get("disputed"):
+        if not all(part and part in response["content"] for part in disputed):
+            return None
+        hint["reconsider"] = disputed
+    elif index != positions[-1]:
         hint["reconsider"] = focus["defect"]
-    else:
+    # Free-form feedback may quote later turns. Only the final answer's
+    # author can see it. Earlier turns receive authenticated excerpts only.
+    if index == positions[-1]:
         hint["guidance"] = list(observation["task_notes"])
     return hint
 
@@ -823,9 +832,18 @@ def guided_release_valid(row, payload, config):
                 if image_read and delivery.get("independent_image_read") != image_read:
                     return False
                 visible = formal_answer_record(attempt["payload"])
-                checked = inspect_delivery(delivery["raw_response"], visible,
-                    visual="independent_image_read" in delivery)
                 checkpoint = delivery["checkpoint"]
+                version = checkpoint.get("document_basis_version")
+                document = type(version) is int and version == 1
+                if ("document_basis_version" in checkpoint or "document_basis_sha256" in checkpoint
+                        or "independent_basis" in delivery):
+                    if (not document or "independent_image_read" in delivery
+                            or not valid_basis(delivery.get("independent_basis"), len(answer_positions(visible["messages"])))
+                            or checkpoint["document_basis_sha256"] != digest(delivery["independent_basis"])):
+                        return False
+                checked = inspect_delivery(delivery["raw_response"], visible,
+                    visual="independent_image_read" in delivery, document=document, retain_by_id=document,
+                    recheck_refs=delivery_recheck_refs(history[:i], visible["messages"]) if document and i else ())
                 if (delivery["status"] != "observed" or any(delivery[k] != v for k, v in checked.items())
                         or checkpoint["response_sha256"] != checked["response_sha256"]
                         or checkpoint["candidate_sha256"] != checked["candidate_sha256"]

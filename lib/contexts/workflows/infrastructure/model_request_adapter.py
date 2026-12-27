@@ -171,6 +171,12 @@ class CheckpointedModelRequest:
         return [{**messages[0], "content": messages[0]["content"] + "\n\n" + text}, *messages[1:]]
 
     def _workflow_messages(self, client, request):
+        if (request.prompt_id == "workflow.review_reference" and isinstance(request.data, dict)
+                and request.data.get("assessment") == "document_basis"):
+            # Bypass the scorer, conversation examples and live agent instructions.
+            from lib.domain.workflow_quality import canonical
+            return [{"role": "system", "content": request.instruction},
+                    {"role": "user", "content": canonical(request.data)}]
         if request.prompt_id == "workflow.visual_readback":
             from lib.domain.workflow_quality import canonical
             note = "请依次观察所附原图。"
@@ -247,6 +253,9 @@ class CheckpointedModelRequest:
             content = (json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                        if guided.get("evidence_check") else canonical(data))
             current = {"role": "user", "content": content}
+            if data.get("assessment") == "answer_delivery" and "independent_basis" in data:
+                # The legacy examples teach one binary decision per turn.
+                return [*prefix, current]
             if data.get("submission_contract") == "goal_review_v1":
                 from lib.contexts.review.contracts import goal_example
                 for question, submission in guided["pairs"]:

@@ -4,6 +4,39 @@
 
 [放大查看调度图](agent-scheduling.svg) · [各角色提示词与维护入口](agent-features.md) · [多轮问答工作流](../../lib/contexts/workflows/README.md)
 
+## 普通文档问答怎样从原文走到入库
+
+下图对应启用指导员、原生联合回答和内置双重自动核查的新建文本任务。每条问答都保留自己的来源、轮次与审查记录。单轮与多轮共用这套判断。显式指定 `/goal` 的任务走下一节的自主调度。
+
+```mermaid
+flowchart TD
+    source["原文与可复用索引"] --> select["指导员选片段与行号"]
+    select --> bind["程序回取对应原文，绑定任务约定与来源"]
+    bind --> question["生成用户发言"]
+    question --> scope{"本题允许使用什么证据？"}
+    scope -->|阅读| excerpt["用户实际可见的节选"]
+    scope -->|知识应用| retrieve["选段与本轮检索到的相关原文"]
+    source --> retrieve
+    excerpt --> author["作者生成推理与答案"]
+    retrieve --> author
+    question --> memory["按当前问题向量检索经验"]
+    memory -->|命中时私下提供方法| author
+    author -->|还有追问| question
+    author -->|对话完成| lead["主审看完整稿，返修后对照变化"]
+    lead -->|通过| read["独立读者先看问题和获准的原文，再核查正式回答"]
+    lead -->|定位错误| fix["返修最早有错的一轮，保留其他轮次"]
+    read -->|定位错误| fix
+    fix --> lead
+    fix -->|无法定位或返修已用尽| hold["隔离，保留分歧与断点"]
+    read -->|审查不完整| hold
+    read -->|通过| accept["验明终稿与收据，按等级入库"]
+    accept -->|经验证的非 B 级经验| memory
+```
+
+**两个检索用途不同。** 原文检索回答事实问题，经验检索提供解决方法。作者看过的经验不能替代原文。读者先独立判断，首次请求看不到作者答案、推理或评分。复核时只复用问题、证据和盲读协议都未变的记录。核查意见不写入训练对话。
+
+**定位一条错稿。** 从 `guided_review.attempts` 找到最早出现问题的版本，对照作者的 `answer_lookup`、盲读的 `independent_basis` 和交付核查的 `checks`，可以区分取错证据、作者推断错误、评审漏检和收据不完整。详见[文档交付与返修](../../lib/contexts/review/README.md)和[经验检索](../../lib/contexts/workflows/README.md)。
+
 ## 用 /goal 发起长期目标
 
 在工作流的补充生成要求中，用 `/goal ` 或 `goal/ ` 开头，后面写希望得到的成果。也可从命令行使用。输入文件替换为自己的业务资料。

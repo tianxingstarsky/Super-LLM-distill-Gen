@@ -12,7 +12,8 @@ from lib.domain.workflow_quality import verdict
 from lib.infrastructure.workflow_store import digest
 from lib.infrastructure.workflow_stream_journal import review_stream_unit
 from ..domain.control_text_suggestions import build_control_text_review_context
-from ..domain.answer_delivery import review_document
+from ..domain.answer_delivery import delivery_recheck_refs, review_document
+from ..domain.document_basis import document_questions
 from ..domain.reading_commands import editor_access, reading_protocol
 from .control_text_suggestions import request_with_control_suggestions
 from .review_evolution_request import uses_review_tools
@@ -225,6 +226,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             payload["candidate"]["tools"] = candidate["tools"]
         if evidence and evidence.get("teacher_evidence"):
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
+    blind_packet = None
     if guided and not goal and not row.get("images") and (check := guided.get("evidence_check")):
         examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
         if (delivery and check.get("continuity") and target == "multiturn"
@@ -233,6 +235,15 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         if passages := review_answer_passages(runtime.recipe, target, row, evidence):
             payload["author_passages"] = passages
             examples["system"] += "\n" + check["author_passages"]["instruction"]
+        policy = check.get("document_basis") or {}
+        if delivery and policy.get("version") == 1:
+            blind_packet = document_questions(row, candidate["messages"], evidence, passages)
+            if blind_packet:
+                examples = {"system": policy["delivery"], "version": guided["delivery_version"],
+                            "document_basis": policy}
+                if prior_attempts and (refs := delivery_recheck_refs(prior_attempts, candidate["messages"])):
+                    payload["recheck_answer_refs"] = refs
+                    examples["system"] += "\nrecheck_answer_refs 中的原句也要分别核实。只看本稿依据，结论可以改变。"
         if previous_messages and not delivery:
             from ..domain.revision_issues import revision_focus
             if focus := revision_focus(review_document(previous_messages), payload["candidate"]["turns"]):
@@ -263,8 +274,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             # The text-only examples use a different submission contract.
             examples.pop("practice", None)
         if guided and prior_attempts:
-            from ..domain.answer_delivery import visual_recheck_refs
-            if refs := visual_recheck_refs(prior_attempts, row["messages"]):
+            if refs := delivery_recheck_refs(prior_attempts, row["messages"]):
                 payload["recheck_answer_refs"] = refs
             payload["recheck_from_turn"] = min(attempt["hint"]["turn"] for attempt in prior_attempts)
         # The OCR-derived pack remains authenticated on disk. Its estimates
@@ -291,6 +301,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
+    if blind_packet:
+        identity["blind_packet"] = digest(blind_packet)
     if "independent_image_read" in payload:
         identity["visual_review"] = visual
     if investigation:
@@ -337,6 +349,13 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     def failure_details(error, retain):
         saved = getattr(error, "response_details", None) or {}
         details = deepcopy(saved) if retain or "review_format_recovery" in saved else {}
+        if blind_packet and isinstance(error, ModelJSONError):
+            # A well-formed vote with a missing passage or an inconsistent link
+            # must remain distinguishable from a transport or JSON decode error.
+            if isinstance(error.__cause__, ValueError):
+                details["document_review_issue"] = _safe_error(error.__cause__, "invalid_document_review")
+                if hasattr(error, "submission"):
+                    details["original_submission"] = deepcopy(error.submission)
         if investigation and investigation.history:
             details["reading_basis_history"] = deepcopy(investigation.history)
             if investigation.logic_receipt:
@@ -348,6 +367,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         details = {}
         request_hash = slot
         key = ["single_pass_advisory_review", target, request_hash]
+        basis = None
         try:
             if investigation and not prior_attempts:
                 from .review_evolution_request import establish_reading_basis
@@ -358,7 +378,19 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 key = ["single_pass_advisory_review", target, request_hash]
             if delivery:
                 from .review_evolution_request import request_answer_delivery
-                parsed, raw, details = request_answer_delivery(runtime, key, role, payload, examples)
+                delivery_payload = payload
+                if blind_packet:
+                    from .document_basis import independent_document_read
+                    basis = independent_document_read(runtime, role, blind_packet, examples["document_basis"])
+                    # All sources precede the answer. Neither a draft nor a verdict is a source.
+                    delivery_payload = {"assessment": "answer_delivery", "target": target,
+                                        **{k: v for k, v in blind_packet.items() if k != "assessment"},
+                                        "independent_basis": basis["readings"], "candidate": candidate}
+                    if "recheck_answer_refs" in payload:
+                        delivery_payload["recheck_answer_refs"] = payload["recheck_answer_refs"]
+                    request_hash = digest([slot, basis])
+                    key = ["single_pass_advisory_review", target, request_hash]
+                parsed, raw, details = request_answer_delivery(runtime, key, role, delivery_payload, examples)
             elif guided:
                 from .review_evolution_request import request_guided_review
                 parsed, raw, details = request_guided_review(runtime, key, role, payload, examples,
@@ -423,10 +455,12 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                         "response_details": details}
         if guided:
             checkpoint["candidate_sha256"] = digest(candidate)
+            if basis:
+                checkpoint.update(document_basis_version=1, document_basis_sha256=digest(basis))
             if payload.get("joint_delivery_version") in (1, 2):
                 checkpoint["joint_delivery_version"] = payload["joint_delivery_version"]
             return {"status": "observed", "checkpoint": checkpoint, "raw_response": raw,
-                    **parsed, "response_details": details}
+                    **({"independent_basis": basis} if basis else {}), **parsed, "response_details": details}
         if pair:
             # The application validates the full comparison against the original
             # responses. Keep even unusable JSON without a second model request.
@@ -458,7 +492,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 "reply_to": [m["id"] for m in discussion["messages"] if m["pending"]]}
         return observation
 
-    result = runtime.checkpoint(observation_key, observe_with_discussion if supervised else observe)
+    result = runtime.checkpoint(observation_key, observe_with_discussion if supervised or blind_packet else observe)
     if verify_repair and result.get("status") == "received":
         from .revision_quotes import locate_missing_quotes
         result = locate_missing_quotes(runtime, observation_key, role, row, payload, result)

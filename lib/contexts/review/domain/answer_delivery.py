@@ -89,21 +89,45 @@ def delivery_document(record, *, reasoning=False):
     return {"turns": turns, **({"tools": record["tools"]} if record.get("tools") else {})}
 
 
-_VISUAL_FINDINGS = ("supported", "reasonable_estimate", "conditional", "wrong_reading",
-                    "unsupported_claim", "inherited_error", "other_error")
+def answer_sections(answer):
+    """Assign every nonempty answer fragment once, keeping a heading with the following prose."""
+    sections, block = [], {}
+    for ref, text in answer.items():
+        if text.strip():
+            block[ref] = text
+        if not block or not re.search(r"\n[ \t\r]*\n", text):
+            continue
+        prose = "".join(block.values()).strip()
+        if (prose.startswith("#") and "\n" not in prose) or prose.endswith(("：", ":")):
+            continue
+        sections.append(block)
+        block = {}
+    if block:
+        sections.append(block)
+    return sections
 
 
-def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False, turn_from_quote=False):
+_ACCEPTABLE_FINDINGS = ("supported", "reasonable_estimate", "conditional")
+_VISUAL_FINDINGS = (*_ACCEPTABLE_FINDINGS, "wrong_reading", "unsupported_claim", "inherited_error", "other_error")
+_DOCUMENT_FINDINGS = (*_ACCEPTABLE_FINDINGS, "unsupported_claim", "unsupported_causality", "inherited_error", "other_error")
+
+
+def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False, turn_from_quote=False,
+                    document=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
-    if visual:
+    if visual or document:
         # Identify the vulnerable assertion and its provenance before judging it.
+        basis = ("State the user or source evidence for this claim, its limits and any missing premise."
+                 if document else "Point, tick, unit or other visual support. State what is missing.")
         check = {key: check[key] for key in ("turn", "quote")} | {
-            "basis": {"type": "string", "description": "Point, tick, unit or other visual support. State what is missing."},
+            "basis": {"type": "string", "description": basis},
             "depends_on": {"type": "integer", "minimum": 0,
-                           "description": "Turn providing the premise, or 0 if independent. Inherited errors must name an earlier turn."},
+                           "description": ("Premise turn or 0 if independent. For an inherited error within one "
+                                           "turn cite the earlier faulty A reference in basis." if document else
+                                           "Turn providing the premise, or 0 if independent. Inherited errors must name an earlier turn.")},
             "test": check["test"],
-            "finding": {"type": "string", "enum": list(_VISUAL_FINDINGS)},
+            "finding": {"type": "string", "enum": list(_DOCUMENT_FINDINGS if document else _VISUAL_FINDINGS)},
             "ok": check["ok"]}
         if turn_from_quote:
             del check["turn"]
@@ -117,10 +141,12 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=Fal
     fields = {"checks": {"type": "array", "items": {"type": "object", "properties": check,
               "required": list(check), "additionalProperties": False}},
               "anchor": {"type": "string"}, "retain": {"type": "string"}, "guidance": {"type": "string"}}
-    if visual and turns:
+    if (visual or document) and turns:
         fields["checks"]["description"] = (
             f"Cover every turn from 1 to {len(turns)}, even after an error. "
             "For follow-ups, check whether the reply carries forward the same assumption.")
+        if document:
+            fields["checks"]["description"] += " Check distinct consequential claims separately within a turn."
     if retain_by_id:
         fields["retain"]["description"] = "One other correct answer reference in the failed turn, or empty."
         if "enum" in check["quote"]:
@@ -181,19 +207,21 @@ def _source_excerpt(excerpt, answer, rejected):
     return original[left:right]
 
 
-def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False, visual=False):
+def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False, visual=False, document=False,
+                     recheck_refs=()):
     """Reject incomplete or misattributed decisions. Only send back an evidenced defect."""
-    schema = delivery_schema(reasoning=reasoning, visual=visual)
+    schema = delivery_schema(reasoning=reasoning, visual=visual, document=document)
+    per_claim = visual or document
     answers = review_document(record["messages"])
     if (not answers or not isinstance(raw, dict) or set(raw) != set(schema["required"])
-            or not isinstance(raw["checks"], list) or (not visual and len(raw["checks"]) != len(answers))
+            or not isinstance(raw["checks"], list) or (not per_claim and len(raw["checks"]) != len(answers))
             or any(not isinstance(raw[k], str) or "\x00" in raw[k] for k in ("anchor", "retain", "guidance"))):
         raise ValueError("invalid_delivery_submission")
     fields = set(schema["properties"]["checks"]["items"]["required"])
     failed = None
-    covered, decisions = set(), {}
+    covered, decisions, local_links = set(), {}, []
     for index, check in enumerate(raw["checks"], 1):
-        n = check.get("turn") if visual and isinstance(check, dict) else index
+        n = check.get("turn") if per_claim and isinstance(check, dict) else index
         if type(n) is not int or not 1 <= n <= len(answers):
             raise ValueError("invalid_delivery_check")
         answer = answers[n - 1]
@@ -202,21 +230,40 @@ def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False, visual
                 or check["turn"] != n or type(check["ok"]) is not bool
                 or any(text_issue(check[k]) for k in fields - {"turn", "ok", "depends_on"})
                 or not _located(check["quote"], answer["answer"])
+                or document and check["quote"] not in answer["answer"]
                 or reasoning and not _located(check["inference"], answer["reasoning"])):
             raise ValueError("invalid_delivery_check")
-        if visual:
+        if per_claim:
+            error = "inconsistent_document_delivery_check" if document else "inconsistent_visual_delivery_check"
             link, finding = check["depends_on"], check["finding"]
-            if (type(link) is not int or not 0 <= link <= n or finding not in _VISUAL_FINDINGS
-                    or finding == "inherited_error" and not 0 < link < n
-                    or check["ok"] != (finding in {"supported", "reasonable_estimate", "conditional"})):
-                raise ValueError("inconsistent_visual_delivery_check")
+            if (type(link) is not int or not 0 <= link <= n
+                    or finding not in (_DOCUMENT_FINDINGS if document else _VISUAL_FINDINGS)
+                    or finding == "inherited_error" and not (0 < link < n or document and link == n)
+                    or check["ok"] != (finding in _ACCEPTABLE_FINDINGS)):
+                raise ValueError(error)
+            if finding == "inherited_error" and link == n:
+                local_links.append((answer["answer"], check))
             for ref in _references(check["quote"]):
                 if decisions.setdefault(ref, check["ok"]) != check["ok"]:
-                    raise ValueError("inconsistent_visual_delivery_check")
+                    raise ValueError(error)
         if not check["ok"] and (failed is None or n < failed["turn"]):
             failed = check
     if len(covered) != len(answers):
         raise ValueError("invalid_delivery_submission")
+    if document and not failed and set(recheck_refs).difference(decisions):
+        raise ValueError("unexamined_document_reference")
+    # A later sentence may rely on an earlier error within the same turn.
+    # Compare source order, not the order in which the reader reported it.
+    for text, check in local_links:
+        refs = set(re.findall(r"(?<![A-Za-z0-9])A[0-9]+\.[0-9]+(?![A-Za-z0-9])", check["basis"]))
+        order = list(text)
+        earlier = order[:order.index(check["quote"])]
+        if not any(ref in refs and decisions.get(ref) is False for ref in earlier):
+            raise ValueError("inconsistent_document_delivery_check")
+    if document and not failed and any(
+            decisions.keys().isdisjoint(section)
+            for answer in answers for section in answer_sections(answer["answer"])):
+        raise ValueError("unexamined_document_section")
     if failed is None and any(raw[k] for k in ("anchor", "retain", "guidance")):
         raise ValueError("contradictory_delivery_approval")
     if failed and retain_by_id and raw["retain"]:
@@ -228,7 +275,7 @@ def inspect_delivery(raw, record, *, reasoning=False, retain_by_id=False, visual
             "raw_response": raw, "response_sha256": candidate_digest(raw)}
 
 
-def visual_recheck_refs(attempts, messages):
+def delivery_recheck_refs(attempts, messages):
     """Point at still-present claims, never copy an old grade or a superseded reading."""
     current = review_document(messages)
     due = set()
@@ -246,7 +293,10 @@ def visual_recheck_refs(attempts, messages):
     return sorted(due)
 
 
-def _user_anchor(anchor, turns):
+visual_recheck_refs = delivery_recheck_refs  # Public name used by earlier image review clients.
+
+
+def _user_anchor(anchor, turns, *, allow_excerpt=False):
     """Recover a contiguous user excerpt only when every cited span matches."""
     if not anchor.startswith("U") or any(anchor in "".join(t["user"].values()) for t in turns):
         return anchor
@@ -267,7 +317,11 @@ def _user_anchor(anchor, turns):
             return anchor
         quote = part[len(key):].strip()
         if quote and quote not in (f'“{source.strip()}”', f'"{source.strip()}"'):
-            return anchor
+            if not allow_excerpt:
+                return anchor
+            quoted = re.fullmatch(r'[:：]?\s*(?:"(.+)"|“(.+)”)', quote, re.DOTALL)
+            if not quoted or not (excerpt := quoted[1] or quoted[2]).strip() or excerpt not in source:
+                return anchor
         fragments.append(source)
     return "".join(fragments).strip()
 
@@ -278,13 +332,18 @@ def delivery_feedback(submission, record, *, retain_by_id=False):
     failed = min((c for c in raw["checks"] if not c["ok"]), key=lambda check: check["turn"])
     turns = review_document(record["messages"])[:failed["turn"]]
     answer = turns[-1]["answer"]
-    anchor = _user_anchor(raw["anchor"], turns) if retain_by_id else raw["anchor"]
+    anchor = _user_anchor(raw["anchor"], turns, allow_excerpt=bool(submission.get("independent_basis"))) if retain_by_id else raw["anchor"]
     rejected = _references(failed["quote"])
     retained = (answer[raw["retain"]] if retain_by_id and raw["retain"] else
                 _source_excerpt(raw["retain"], answer, rejected))
+    focus = {"turn": failed["turn"], "anchor": anchor, "defect": answer[rejected[0]], "retain": retained}
+    if submission.get("independent_basis"):
+        # Only transmit the author's own words from this turn. A later user
+        # correction or an alternative proposed by the reader is not evidence.
+        refs = {c["quote"] for c in raw["checks"] if not c["ok"] and c["turn"] == failed["turn"]}
+        focus["disputed"] = [text for ref, text in answer.items() if ref in refs]
     return {"verdict": {"keep": False}, "task_notes": [raw["guidance"]] if raw["guidance"].strip() else [],
-            "focus": {"turn": failed["turn"], "anchor": anchor,
-                      "defect": answer[rejected[0]], "retain": retained}}
+            "focus": focus}
 
 def delivery_quote_options(turns, submission):
     """A rejected answer cannot also be its own preservation instruction."""

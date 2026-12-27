@@ -51,6 +51,13 @@ class Workshop:
 
     def chat(self, messages, **options):
         body = task_payload(messages) or {}
+        if body.get("assessment") == "document_basis":
+            assert METHOD not in str(messages)
+            evidence = SOURCES[1] if QUESTIONS[1] in str(body) else SOURCES[0]
+            return json.dumps({"readings": [
+                {"turn": q["turn"], "evidence": evidence, "alternatives": ""}
+                for q in body["questions"]
+            ]}, ensure_ascii=False)
         if "candidates" in body:
             self.plans.append(deepcopy(messages))
             tasks = []
@@ -89,10 +96,13 @@ class Workshop:
     def tool_turn(self, messages, tools, **options):
         name = tools[0]["function"]["name"]
         if name == "submit_answer_delivery":
-            turns = task_payload(messages)["candidate"]["turns"]
+            body = task_payload(messages)
+            turns = body["candidate"]["turns"]
+            evidence = (dict(basis="材料规定了操作前提。", depends_on=0, finding="supported")
+                        if body.get("independent_basis") else {})
             delivery = dict(
                 checks=[
-                    dict(turn=t["turn"], ok=True, quote=f"A{t['turn']}.1", test="交付内容包含条件。")
+                    dict(turn=t["turn"], ok=True, quote=f"A{t['turn']}.1", test="交付内容包含条件。", **evidence)
                     for t in turns
                 ],
                 anchor="",
@@ -150,7 +160,7 @@ class Workshop:
         }
 
 
-def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False):
+def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False, rounds=0):
     sources = [tmp_path / ("source-%d.txt" % index) for index in range(len(SOURCES))]
     for path, text in zip(sources, SOURCES):
         path.write_text(text, encoding="utf8")
@@ -166,7 +176,7 @@ def create(tmp_path, *, guided, production=False, enabled=True, dialogue=False):
         agent_experience={"reasoning": {"enabled": enabled}},
         production={"goals": {"sft": 2}, "round_size": 1} if production else None,
         package_review={"enabled": False},
-        review_repair={"mode": "auto", "guided_rounds" if guided else "max_rounds": 0},
+        review_repair={"mode": "auto", "guided_rounds" if guided else "max_rounds": rounds},
     )
 
 
@@ -221,6 +231,74 @@ def test_review_method_reaches_next_author_only(tmp_path, guided, production):
     changed["observation"]["memory_proposal"]["memory_items"][0] += "changed"
     memory.observe("sft", tampered)
     assert not memory.recent
+
+
+@pytest.mark.parametrize("outcome,rounds", [
+    ("unrepaired", 0), ("vetoed", 1), ("superseded", 2), ("overruled", 1), ("fixed", 1),
+])
+def test_method_requires_a_delivered_draft_or_correction(tmp_path, outcome, rounds):
+    class CorrectingWorkshop(Workshop):
+        def chat(self, messages, **options):
+            previous = len(self.drafts)
+            answer = super().chat(messages, **options)
+            if len(self.drafts) > previous and QUESTIONS[0] in str(messages):
+                if previous == 0:
+                    return "先检查再断电。"
+                if previous == 1 and outcome == "superseded":
+                    return "完成检查后才需断电。"
+            return answer
+
+        def tool_turn(self, messages, tools, **options):
+            result = super().tool_turn(messages, tools, **options)
+            call = result["tool_calls"][0]["function"]
+            raw = json.loads(call["arguments"])
+            if QUESTIONS[0] not in str(messages):
+                return result
+            if (call["name"] == "submit_guided_review" and outcome != "overruled"
+                    and (len(self.reviews) == 1 or outcome == "superseded" and len(self.reviews) == 2)):
+                turn = task_payload(messages)["candidate"]["turns"][0]
+                note = "核对先决条件。" if len(self.reviews) == 1 else "请核实断电的先后顺序。"
+                raw = grade(False, anchor=QUESTIONS[0], defect=turn["answer"]["A1.1"], task_notes=[note],
+                            memory_items=raw["memory_items"], memory_status=raw["memory_status"])
+            elif (call["name"] == "submit_answer_delivery"
+                  and (outcome == "vetoed" or outcome == "overruled" and len(self.reviews) == 1)):
+                check = raw["checks"][0]
+                check["ok"] = False
+                if "finding" in check:
+                    check["finding"] = "other_error"
+                raw.update(anchor=QUESTIONS[0], guidance="请核对检查步骤。")
+            call["arguments"] = json.dumps(raw)
+            return result
+
+    writer = CorrectingWorkshop()
+    runtime = engine.Workflow(tmp_path / "out", create(tmp_path, guided=True, rounds=rounds), tmp_path, generator=writer)
+    state = runtime.execute()
+    assert state["status"] == "completed", state.get("error")
+    first, second = engine.read_json(runtime.path / "artifacts" / "sft.records.json")
+    history = first["guided_review"]["attempts"]
+    assert first["guided_review"]["stop"] == ("round_limit" if outcome in ("unrepaired", "vetoed") else "accepted")
+    if outcome == "vetoed":
+        assert history[-1]["delivery"]["passed"] is False
+    assert ("author_experience" in second["native_generation"]) == (outcome == "fixed")
+    assert (METHOD in str(writer.drafts[-1])) == (outcome == "fixed")
+    policy = dict(runtime.recipe["production_lead"]["author_experience"])
+    assert policy.pop("verified_review") == runtime.recipe["review_repair"]
+    if outcome == "overruled":
+        assert history[0]["observation"]["verdict"]["keep"] and not history[0]["delivery"]["passed"]
+        assert history[0]["observation"]["memory_proposal"]["status"] == "proposed"
+        assert "memory" not in history[0]
+        return
+    assert first["reviewed_first_draft"]["memory_receipt"]["status"] == "proposed"
+    legacy = AuthorExperience(policy)
+    legacy.observe("sft", first)
+    assert legacy.recent
+    if outcome == "fixed":
+        changed = deepcopy(first)
+        changed["guided_review"]["attempts"][-1]["delivery"]["passed"] = False
+        changed["review_repair"]["guided_sha256"] = engine.digest(changed["guided_review"])
+        memory = AuthorExperience(runtime.recipe["production_lead"]["author_experience"])
+        memory.observe("sft", changed)
+        assert not memory.recent
 
 
 def test_multiturn_uses_only_the_current_turn_style_and_keeps_the_full_episode(tmp_path):

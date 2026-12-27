@@ -7,22 +7,46 @@ from .native_cot import NATIVE_CONTEXT_CONTRACT
 from .reasoning_bank import memory_context_assignments, validate_proposed_memory_items
 
 
-def _reviewed_proposals(target, row):
+def _delivered_attempts(row, history, config):
+    """Keep the final verdict and only those corrections that survived in their original context."""
+    from lib.contexts.review.contracts import guided_release_valid
+
+    final = history[-1]
+    if (row.get("review_repair", {}).get("grade") == "B" or not config.get("paired_answers")
+            or not guided_release_valid(row, final.get("payload"), config)):
+        return
+    messages = final["payload"]["messages"]
+    for attempt, revision in zip(history, history[1:]):
+        # The full reviewer may have approved a draft vetoed by the answer reader.
+        if attempt["observation"]["verdict"]["keep"] or not attempt.get("revision"):
+            continue
+        index = attempt["hint"]["index"]
+        before = attempt["payload"]["messages"]
+        after = revision["payload"]["messages"]
+        if before[index] != after[index] and after[:index + 1] == messages[:index + 1]:
+            yield attempt
+    yield final
+
+
+def _reviewed_proposals(target, row, review_config):
     """Use the exact version archived by the reviewer. Ignore projected formats."""
     if target not in {"sft", "multiturn"}:
         return
     audit = row.get("guided_review")
     if audit:
-        attempts = [a for a in audit["attempts"] if (a.get("memory") or {}).get("status") == "proposed"]
-        if not attempts:
+        attempts = audit["attempts"]
+        if not any((a.get("memory") or {}).get("status") == "proposed" for a in attempts):
             return
-        if audit.get("target") != target or (row.get("review_repair") or {}).get("guided_sha256") != digest(
-            audit
-        ):
+        if audit.get("target") != target:
+            return
+        if review_config:
+            attempts = _delivered_attempts(row, attempts, review_config)
+        elif (row.get("review_repair") or {}).get("guided_sha256") != digest(audit):
             return
         for attempt in attempts:
-            yield attempt["observation"], attempt["memory"]
-    elif target == "sft" and (archive := row.get("reviewed_first_draft")):
+            if (attempt.get("memory") or {}).get("status") == "proposed":
+                yield attempt["observation"], attempt["memory"]
+    elif not review_config and target == "sft" and (archive := row.get("reviewed_first_draft")):
         receipt = archive.get("memory_receipt") or {}
         if receipt.get("status") == "proposed" and (row.get("native_sft_review_evolution") or {}).get(
             "archive_sha256"
@@ -39,7 +63,8 @@ class AuthorExperience:
 
     def observe(self, target, row):
         route = (row.get("qa_contract") or {}).get("learning_goal") or self.policy["learning_goal"]
-        for observed, receipt in _reviewed_proposals(target, row):
+        review_config = None if row.get("images") else self.policy.get("verified_review")
+        for observed, receipt in _reviewed_proposals(target, row, review_config):
             proposal = observed.get("memory_proposal") or {}
             if (
                 observed.get("status") != "observed"
