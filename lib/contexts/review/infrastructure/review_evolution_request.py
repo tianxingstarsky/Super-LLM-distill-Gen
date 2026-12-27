@@ -75,8 +75,9 @@ def request_answer_delivery(runtime, key, role, payload, practice):
     if examples:
         examples = {**examples, "closing": examples["closing"] + "\n只调用 submit_answer_delivery 一次提交。"}
     finding_only = paper and practice["document_basis"].get("decision") == "finding"
+    slots = finding_only and practice["document_basis"].get("section_slots") == 1
     schema = delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual, document=paper,
-                             finding_only=finding_only)
+                             finding_only=finding_only, section_slots=slots)
     if paper:
         # The software assigns complete passages. The reader chooses which
         # claim in each passage is most vulnerable, not which passages to see.
@@ -89,7 +90,9 @@ def request_answer_delivery(runtime, key, role, payload, practice):
         schema["properties"]["checks"]["description"] = (
             f"Review all {count} assigned passages. Cite the weakest sentence of each by its own A reference.")
     def parse(raw):
-        return inspect_delivery(document_decisions(raw) if finding_only else raw, candidate,
+        if finding_only:
+            raw = document_decisions(raw, assigned_turns=document["turns"] if slots else None)
+        return inspect_delivery(raw, candidate,
                                 retain_by_id=indexed, visual=visual, document=paper,
                                 recheck_refs=payload.get("recheck_answer_refs", ()))
 
@@ -235,7 +238,8 @@ def _guided_check(runtime, key, role, payload, system, *, name, description, sch
     # The local server inserts the schema into its own format instruction.
     # Never put that schema in the prompt twice or mix it with tool choices.
     if getattr(client, "strata_json_schema", False) is True:
-        if name == "submit_answer_delivery" and ("independent_image_read" in payload or "independent_basis" in payload):
+        if (name == "submit_answer_delivery" and ("independent_image_read" in payload or "independent_basis" in payload)
+                and schema["properties"]["checks"]["type"] == "array"):
             # Additional claims in one turn cannot replace a missing turn.
             # The parser also verifies the actual coverage and references.
             schema["properties"]["checks"]["minItems"] = len(payload["candidate"]["turns"])
@@ -299,7 +303,9 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
     question = _review_question(runtime, payload)
     schema = response_schema or review_schema
     guided = schema is not None and payload.get("assessment") in {"guided_review", "answer_delivery"}
-    reminder = ("只补交完整 JSON 对象。按原结构返回，checks 必须是数组，正文中的双引号要转义。"
+    section_checks = guided and schema["properties"].get("checks", {}).get("type") == "object"
+    layout = "按原段首编号提交 checks 对象，每段是核查数组" if section_checks else "checks 必须是数组"
+    reminder = (f"只补交完整 JSON 对象。按原结构返回，{layout}，正文中的双引号要转义。"
                 "保留原有结论、评分、引用和核查内容，不得因格式问题改变判断或补造依据。")
 
     def submit(call_key, exchange):
@@ -333,7 +339,7 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
             raw = {k: v for k, v in raw.items() if k != "additionalProperties"}
         # Some text-only providers unwrap a singleton array. Preserve the
         # wire value and let inspect_delivery validate the unmodified check.
-        if (isinstance(raw, dict) and payload.get("assessment") == "answer_delivery"
+        if (not section_checks and isinstance(raw, dict) and payload.get("assessment") == "answer_delivery"
                 and len(payload["candidate"]["turns"]) == 1
                 and isinstance(raw.get("checks"), dict)):
             details = {"original_submission": dict(raw), **details}

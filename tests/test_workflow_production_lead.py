@@ -412,10 +412,13 @@ class Workshop(DirectorResponder):
             turns = body["candidate"]["turns"]
             if body["assessment"] == "answer_delivery":
                 assert "production_context" not in body
-                evidence = (dict(basis=self.source_quote, depends_on=0, finding="supported")
-                            if body.get("independent_basis") else {"ok": True})
+                if body.get("independent_basis"):
+                    checks = {next(iter(s)): [dict(quote=next(iter(s)), basis=self.source_quote, depends_on=0,
+                                                   finding="supported", test="操作卡包含断电顺序。")]
+                              for t in turns for s in t["answer"]}
+                    return json.dumps(dict(checks=checks, anchor="", retain="", guidance=""))
                 return json.dumps(dict(checks=[dict(turn=t["turn"], quote=f'A{t["turn"]}.1',
-                    test="操作卡包含断电顺序。", **evidence) for t in turns], anchor="", retain="", guidance=""))
+                    test="操作卡包含断电顺序。", ok=True) for t in turns], anchor="", retain="", guidance=""))
             if len(self.reviews) == 1:
                 return json.dumps(grade(False, anchor=self.source_quote, defect="8 * 7 = 54",
                     task_notes=["核对乘积，并保留操作卡的断电顺序。"]))

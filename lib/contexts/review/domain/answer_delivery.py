@@ -112,11 +112,31 @@ _VISUAL_FINDINGS = (*_ACCEPTABLE_FINDINGS, "wrong_reading", "unsupported_claim",
 _DOCUMENT_FINDINGS = (*_ACCEPTABLE_FINDINGS, "unsupported_claim", "unsupported_causality", "inherited_error", "other_error")
 
 
-def document_decisions(raw):
+def _document_sections(turns):
+    return {next(iter(section)): section for turn in turns for section in answer_sections(turn["answer"])}
+
+
+def document_decisions(raw, *, assigned_turns=None):
     """Project a single categorical decision to the existing review receipt.
 
     Preserve any explicit vote so a conflict in an older response still fails.
     """
+    if assigned_turns is not None:
+        sections = _document_sections(assigned_turns)
+        received = raw.get("checks") if isinstance(raw, dict) else None
+        if not isinstance(received, dict) or received.keys() != sections.keys():
+            raise ValueError("unexamined_document_section")
+        collected = []
+        for first, allowed in sections.items():
+            submitted = received[first]
+            if not isinstance(submitted, list) or not submitted:
+                raise ValueError("unexamined_document_section")
+            for check in submitted:
+                if (not isinstance(check, dict) or "ok" in check or not isinstance(check.get("quote"), str)
+                        or check["quote"] not in allowed):
+                    raise ValueError("invalid_delivery_check")
+                collected.append(check)
+        raw = index_delivery_checks({**raw, "checks": collected}, assigned_turns)
     if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list):
         return raw
     checks = []
@@ -128,7 +148,7 @@ def document_decisions(raw):
 
 
 def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False, turn_from_quote=False,
-                    document=False, finding_only=False):
+                    document=False, finding_only=False, section_slots=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
     if visual or document:
@@ -144,9 +164,9 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=Fal
             "test": check["test"],
             "finding": {"type": "string", "enum": list(_DOCUMENT_FINDINGS if document else _VISUAL_FINDINGS)},
             "ok": check["ok"]}
-        if turn_from_quote:
+        if turn_from_quote or section_slots:
             del check["turn"]
-        if document and finding_only:
+        if document and (finding_only or section_slots):
             del check["ok"]
     if reasoning:
         check["inference"] = {"type": "string"}
@@ -168,6 +188,16 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=Fal
         fields["retain"]["description"] = "One other correct answer reference in the failed turn, or empty."
         if "enum" in check["quote"]:
             fields["retain"]["enum"] = ["", *check["quote"]["enum"]]
+    if section_slots:
+        # Each paragraph owns its choice of claim(s). A global minimum length
+        # would still allow repeated checks of the same paragraph.
+        slots = {}
+        item = fields["checks"]["items"]
+        for first, refs in _document_sections(turns).items():
+            scoped = {**check, "quote": {"type": "string", "enum": list(refs)}}
+            slots[first] = {"type": "array", "minItems": 1, "items": {**item, "properties": scoped}}
+        fields["checks"] = {"type": "object", "properties": slots, "required": list(slots),
+                            "additionalProperties": False}
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 

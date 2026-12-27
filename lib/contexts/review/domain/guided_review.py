@@ -69,7 +69,8 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
                                           "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
             if (recipe.get("qa_director") or {}).get("enabled"):
                 snapshot["evidence_check"]["document_basis"] = {
-                    "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY, "decision": "finding"}
+                    "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY,
+                    "decision": "finding", "section_slots": 1}
             if recipe.get("answer_retrieval_version") == 2:
                 snapshot["evidence_check"]["author_passages"] = {"version": 1, "instruction": AUTHOR_PASSAGES_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
@@ -845,7 +846,9 @@ def guided_release_valid(row, payload, config):
                         return False
                     if "document_submission" in delivery.get("response_details", {}):
                         wire = delivery["response_details"]["document_submission"]
-                        if document_decisions(wire) != delivery["raw_response"]:
+                        assigned = (review_document(visible["messages"])
+                                    if isinstance(wire, dict) and isinstance(wire.get("checks"), dict) else None)
+                        if document_decisions(wire, assigned_turns=assigned) != delivery["raw_response"]:
                             return False
                 checked = inspect_delivery(delivery["raw_response"], visible,
                     visual="independent_image_read" in delivery, document=document, retain_by_id=document,

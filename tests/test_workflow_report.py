@@ -120,6 +120,21 @@ def test_paired_export_report_and_rework_identity_keep_the_sealed_original(tmp_p
     assert json.loads((run/'artifacts'/'sft.records.json').read_text(encoding='utf-8')) == [before]
 
 
+def test_ungraded_quarantine_shows_delivery_veto_and_revision_issue_without_private_work(tmp_path):
+    attempt = {"observation": {"status": "observed", "verdict": {"reason": "主审未发现问题"}},
+               "delivery": {"passed": False, "raw_response": {"checks": [
+                   {"quote": "A2.3", "ok": False, "basis": "PRIVATE_SOURCE"}]}},
+               "failed_revision": {"status": "quarantined", "reason": "training_surface_hidden_source_reference",
+                                   "messages": [{"role": "assistant", "content": "REJECTED_TEXT"}]}}
+    row = cot(status="quarantined", guided_review={"version": 2, "stop": "incomplete_or_changed_task",
+                                                   "attempts": [attempt]})
+    app, *_ = fixture_run(tmp_path, [row])
+    document = app.html(RID, "cot")
+    assert "主审未发现问题" in document and "交付核查 · 未通过" in document and "A2.3" in document
+    assert "修订稿在复审前被隔离" in document and "training_surface_hidden_source_reference" in document
+    assert "PRIVATE_SOURCE" not in document and "REJECTED_TEXT" not in document
+
+
 def test_published_grade_b_explains_the_caveat_without_marking_a_full_pass(tmp_path):
     decision = {"status": "observed", "verdict": {"reason": "旁支换算有误，不影响结论。"},
                 "checks": [{"inference": "R1.2", "test": "结论独立成立。"}]}

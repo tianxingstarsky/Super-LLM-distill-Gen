@@ -126,6 +126,23 @@ def resubmission_conflict(schema, original, previous_text, replacement):
             other = replacement.get(name)
             if not isinstance(other, dict) or resubmission_conflict(field, value, "", other):
                 return name
+        elif name == "checks" and isinstance(value, dict) and field.get("type") == "object":
+            # A repaired envelope can fill missing sections but cannot move a
+            # negative finding to a different claim or change its judgement.
+            slots = replacement.get(name)
+            if not isinstance(slots, dict):
+                return name
+            for ref, checks in value.items():
+                if ref not in field["properties"] or not isinstance(checks, list):
+                    continue
+                revised = slots.get(ref)
+                if not isinstance(revised, list):
+                    return name
+                for index, check in enumerate(checks):
+                    if isinstance(check, dict) and "finding" in check:
+                        if (index >= len(revised) or not isinstance(revised[index], dict)
+                                or any(revised[index].get(k) != check[k] for k in ("quote", "finding") if k in check)):
+                            return name
         elif name == "checks" and isinstance(value, list):
             # A missing test or quote must not let a failed delivery turn pass.
             for index, check in enumerate(value):

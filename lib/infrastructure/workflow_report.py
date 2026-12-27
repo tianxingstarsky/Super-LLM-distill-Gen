@@ -33,7 +33,7 @@ from lib.infrastructure.workflow_report_jobs import REPORT_JOBS, ReportPreparati
 from lib.io_utils import atomic_json
 from lib.presentation.file_sizes import format_file_size
 
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 MAX_RECORD_CHARS = 20_000_000
 
 
@@ -219,7 +219,10 @@ def _preparation_page(run, target, offset, limit, preparation, manifest=None):
 def _record_page(run, target, manifest, source_identity, offset, limit):
     signature = _index_signature(target, manifest)
     key = ("index", str(run.resolve()), target, signature, source_identity)
-    prepare = lambda: _prepare_record_index(run, target, manifest, source_identity, signature)
+
+    def prepare():
+        return _prepare_record_index(run, target, manifest, source_identity, signature)
+
     job = REPORT_JOBS.request(key, prepare, phase="indexing")
     if job["status"] != "ready":
         return _preparation_page(run, target, offset, limit, job, manifest)
@@ -577,11 +580,14 @@ def _guided_review_notice(audit, language):
         "review_invalid": ("Invalid review response", "评审返回无效"),
         "review_unavailable": ("Review unavailable", "评审不可用"),
         "incomplete_or_changed_task": ("Incomplete revision or changed task", "新稿不完整或任务发生变化"),
+        "delivery_invalid": ("Delivery check incomplete", "交付核查未完成"),
         "round_limit": ("Revision limit reached", "达到引导上限"),
         "repeated_body": ("Repeated draft", "稿件重复"),
         "repeated_guidance": ("Repeated guidance", "引导重复"),
     }
     title = labels.get(stop, (stop, stop))[0 if en else 1]
+    if stop == "incomplete_or_changed_task" and audit["iterations"][-1].get("revision_issue"):
+        title = "Revision held before review" if en else "修订稿在复审前被隔离"
     if audit.get("grade") == "B":
         title = "Grade B · Local reasoning error" if en else "B 级 · 推理局部有误"
     entries = []
@@ -589,11 +595,21 @@ def _guided_review_notice(audit, language):
         header = f"Draft {index}" if en else f"第 {index} 稿"
         if entry["turn"]:
             header += f' · Revise turn {entry["turn"]}' if en else f' · 引导第 {entry["turn"]} 轮'
-        rows = ['<b>' + _escape(header) + '</b>', _prose(entry["reason"] or entry["status"])]
+        rows = ['<b>' + _escape(header) + '</b>', '<small>' + ("Primary review" if en else "主审") + '</small>',
+                _prose(entry["reason"] or entry["status"])]
         for check in entry["checks"]:
             refs = " → ".join(dict.fromkeys(check[field] for field in (
                 "request", "premise", "inference", "claim") if field in check))
             rows.append("<small>" + _escape(refs) + "</small>" + _prose(check["test"]))
+        if entry.get("delivery"):
+            state = {"passed": ("Passed", "通过"), "rejected": ("Rejected", "未通过"),
+                     "incomplete": ("Incomplete", "未完成")}[entry["delivery"]][0 if en else 1]
+            detail = entry.get("delivery_issue") or " · ".join(entry.get("disputed", []))
+            rows.append("<b>" + ("Delivery check" if en else "交付核查") + " · " + state + "</b>")
+            if detail:
+                rows.append(_prose(detail))
+        if issue := entry.get("revision_issue"):
+            rows.append("<b>" + ("Revision held" if en else "修订稿隔离原因") + "</b>" + _prose(issue))
         entries.append('<div class="turn">' + ''.join(rows) + '</div>')
     help_text = ("U · user  /  R · reasoning  /  A · answer" if en else "U 用户条件　R 推理　A 答案")
     return ('<details class="check"><summary>' + _escape(title) + ' · ' + str(len(entries))

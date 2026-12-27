@@ -9,6 +9,29 @@ def content_digest(value) -> str:
     return sha256(canonical(value).encode("utf-8")).hexdigest()
 
 
+def _review_iteration(attempt):
+    """Keep a delivery veto or rejected edit distinct from the primary review."""
+    observed = attempt.get("observation") or {}
+    item = {"status": observed.get("status", "unknown"), "turn": (attempt.get("hint") or {}).get("turn"),
+            "reason": (observed.get("verdict") or {}).get("reason") or observed.get("error"),
+            "checks": deepcopy(observed.get("checks") or [])}
+    delivery = attempt.get("delivery") or {}
+    if delivery:
+        passed = delivery.get("passed")
+        item["delivery"] = "passed" if passed is True else "rejected" if passed is False else "incomplete"
+        if issue := (delivery.get("response_details") or {}).get("document_review_issue") or delivery.get("error"):
+            item["delivery_issue"] = issue
+        if passed is False:
+            # Only cite the public answer IDs. Do not copy the reader's private evidence.
+            item["disputed"] = [c["quote"] for c in (delivery.get("raw_response") or {}).get("checks", [])
+                                if c.get("ok") is False and isinstance(c.get("quote"), str)]
+    revision = attempt.get("revision") or {}
+    failed = attempt.get("failed_revision") or revision.get("failed_revision") or {}
+    if failed.get("status") == "quarantined":
+        item["revision_issue"] = failed.get("reason") or revision.get("issue") or "quarantined"
+    return item
+
+
 def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
                   position: int) -> dict:
     """Project one record without old drafts, teacher text, or receipt histories.
@@ -77,15 +100,10 @@ def report_sample(target: str, row: dict, body: dict | None, *, released: bool,
     record = {key: deepcopy(row[key]) for key in ("id", "status", "reason", "source_id", "source_name") if key in row}
     audit = row.get("guided_review")
     grade = repair.get("grade") if isinstance(repair, dict) else None
-    if isinstance(audit, dict) and (audit.get("version") == 1 or
-            (audit.get("version") == 2 and grade in ("S", "A", "B") and audit.get("attempts"))):
-        # No teacher memory, rejected drafts or internal prompts in a report page.
-        iterations = []
-        for attempt in audit["attempts"]:
-            observed = attempt["observation"]
-            iterations.append({"status": observed["status"], "turn": (attempt.get("hint") or {}).get("turn"),
-                "reason": (observed.get("verdict") or {}).get("reason") or observed.get("error"),
-                "checks": deepcopy(observed.get("checks", []))})
+    if isinstance(audit, dict) and audit.get("attempts") and (audit.get("version") == 1 or
+            (audit.get("version") == 2 and (grade in ("S", "A", "B") or
+             (row.get("status") == "quarantined" and audit.get("stop") not in (None, "accepted"))))):
+        iterations = [_review_iteration(a) for a in audit["attempts"]]
         provenance["guided_review"] = {"stop": audit["stop"], "iterations": iterations}
         if grade:
             provenance["guided_review"]["grade"] = grade

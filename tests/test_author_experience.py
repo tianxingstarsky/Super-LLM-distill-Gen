@@ -98,13 +98,15 @@ class Workshop:
         if name == "submit_answer_delivery":
             body = task_payload(messages)
             turns = body["candidate"]["turns"]
-            evidence = (dict(basis="材料规定了操作前提。", depends_on=0, finding="supported")
-                        if body.get("independent_basis") else {})
+            if body.get("independent_basis"):
+                checks = {next(iter(s)): [dict(quote=next(iter(s)), basis="材料规定了操作前提。", depends_on=0,
+                                               finding="supported", test="交付内容包含条件。")]
+                          for t in turns for s in t["answer"]}
+            else:
+                checks = [dict(turn=t["turn"], ok=True, quote=f"A{t['turn']}.1", test="交付内容包含条件。")
+                          for t in turns]
             delivery = dict(
-                checks=[
-                    dict(turn=t["turn"], ok=True, quote=f"A{t['turn']}.1", test="交付内容包含条件。", **evidence)
-                    for t in turns
-                ],
+                checks=checks,
                 anchor="",
                 retain="",
                 guidance="",
@@ -262,10 +264,10 @@ def test_method_requires_a_delivered_draft_or_correction(tmp_path, outcome, roun
                             memory_items=raw["memory_items"], memory_status=raw["memory_status"])
             elif (call["name"] == "submit_answer_delivery"
                   and (outcome == "vetoed" or outcome == "overruled" and len(self.reviews) == 1)):
-                check = raw["checks"][0]
-                check["ok"] = False
-                if "finding" in check:
-                    check["finding"] = "other_error"
+                if isinstance(raw["checks"], dict):
+                    raw["checks"]["A1.1"][0]["finding"] = "other_error"
+                else:
+                    raw["checks"][0]["ok"] = False
                 raw.update(anchor=QUESTIONS[0], guidance="请核对检查步骤。")
             call["arguments"] = json.dumps(raw)
             return result

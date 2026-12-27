@@ -41,7 +41,9 @@ flowchart TD
 
 新文档协议由读者给出一次 `finding`。程序把这一结论映射成原收据所需的 `ok`，原始提交保存在 `response_details.document_submission`，导出时再次核对。旧响应中两个判断有冲突时仍保留隔离。主审明确否决并引用了只在一轮中出现的原句时，程序可以据此补齐遗漏的轮次编号。
 
-排查时按 `guided_review.attempts` 对照每版原稿、`observation`、`delivery.independent_basis` 与 `delivery.raw_response.checks`。某次盲读有没有复用可看 `document_basis` 事件的 `cached`。不要用主审的分数代替最终交付结果。
+新建任务使用 `section_slots: 1`。程序以段首 A 编号分配核查位置，读者在每段内选取一句或多句。返回时按原稿顺序核对每个位置和引用归属，从引用定位轮次，从判断类别生成兼容字段。不同段落的核查不能互相抵消。旧配方仍使用原来的数组格式。
+
+排查时按 `guided_review.attempts` 对照每版原稿、`observation`、`delivery.independent_basis` 与 `delivery.raw_response.checks`。某次盲读有没有复用可看 `document_basis` 事件的 `cached`。不要用主审的分数代替最终交付结果。工作流报告也展示无等级的隔离记录，分列主审意见、交付核查结果和修订稿隔离原因。报告索引升级后从原记录重建，已有训练文件和评审收据保持不变。
 
 ### 图文问答评审
 

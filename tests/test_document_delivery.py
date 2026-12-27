@@ -13,6 +13,7 @@ from lib.contexts.review.domain.answer_delivery import (
 from lib.contexts.review.domain.guided_review import next_hint
 from lib.contexts.review.domain.candidate_content import candidate_digest as digest
 from lib.contexts.review.domain.document_basis import document_questions, valid_readings
+from lib.contexts.review.domain.review_json import resubmission_conflict
 from lib.contexts.review.infrastructure.document_basis import independent_document_read
 import test_guided_review as guided
 
@@ -114,6 +115,22 @@ def test_document_approval_covers_each_section_and_returns_all_disputed_words_in
     first = dict(turn=1, quote="A1.2", basis="销量增加", depends_on=0, test="有记录", finding="supported", ok=True)
     last = dict(first, turn=2, quote="A2.1")
     raw = dict(checks=[first, last], anchor="", retain="", guidance="")
+    turns = review_document(record["messages"])
+    slots = delivery_schema(turns=turns, document=True, section_slots=True)["properties"]["checks"]
+    assert slots["required"] == ["A1.1", "A1.3", "A2.1"]
+    fields = slots["properties"]["A1.1"]["items"]["properties"]
+    assert fields["quote"]["enum"] == ["A1.1", "A1.2"] and not {"turn", "ok"} & fields.keys()
+    entry = {k: v for k, v in first.items() if k not in {"ok", "turn"}}
+    sent = {"A2.1": [dict(entry, quote="A2.1")], "A1.1": [entry]}
+    with pytest.raises(ValueError, match="unexamined_document_section"):
+        document_decisions(dict(raw, checks=sent), assigned_turns=turns)
+    with pytest.raises(ValueError, match="invalid_delivery_check"):
+        document_decisions(dict(raw, checks={**sent, "A1.3": [entry]}), assigned_turns=turns)
+    sent["A1.3"] = [dict(entry, quote="A1.3")]
+    normalized = document_decisions(dict(raw, checks=sent), assigned_turns=turns)
+    assert normalized["checks"] == [first, dict(first, quote="A1.3"), last]
+    partial = {"checks": {"A1.1": [dict(entry, finding="unsupported_claim")]}}
+    assert resubmission_conflict({"properties": {"checks": slots}}, partial, "", {"checks": sent}) == "checks"
     with pytest.raises(ValueError, match="unexamined_document_section"):
         inspect_delivery(raw, record, document=True)
     with pytest.raises(ValueError, match="invalid_delivery_check"):
