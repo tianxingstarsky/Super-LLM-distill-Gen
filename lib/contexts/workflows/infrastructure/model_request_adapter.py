@@ -153,7 +153,22 @@ class CheckpointedModelRequest:
             return text
         return render(runtime.historical_prompt(prompt_id))
 
-    def messages(self, client, request):
+    def messages(self, client, request, *, receipts=None):
+        messages = self._workflow_messages(client, request)
+        lead = getattr(self.runtime, "production_lead", None)
+        if (not lead or not lead.policy.get("author_experience") or request.role != "generation"
+                or request.prompt_id != "workflow.cot_native_joint" or request.reasoning_prefix
+                or not messages or messages[0]["role"] != "system"):
+            return messages
+        selection = lead.author_experience(self.runtime.stage, request.data, client, messages)
+        if not selection:
+            return messages
+        text, receipt = selection
+        if receipts is not None:
+            receipts["author_experience"] = receipt
+        return [{**messages[0], "content": messages[0]["content"] + "\n\n" + text}, *messages[1:]]
+
+    def _workflow_messages(self, client, request):
         if request.prompt_id == "workflow.visual_readback":
             from lib.domain.workflow_quality import canonical
             note = "请依次观察所附原图。"
@@ -572,7 +587,8 @@ class CheckpointedModelRequest:
                                           ("position", "active", "queued", "cooldown_seconds") if name in event})
                         journal(event)
                     streaming["on_stream"] = received
-                request_messages = self.messages(client, request)
+                receipts = {}
+                request_messages = self.messages(client, request, receipts=receipts)
                 if request.review_exchange:
                     request_messages = [*request_messages, *request.review_exchange]
                 from .visual_requests import visual_messages
@@ -634,6 +650,10 @@ class CheckpointedModelRequest:
                         allow_reasoning_fallback=False, response_details=response_details,
                         retries=native_request_attempts or 1, **streaming)
                     value = {"answer": visible, "reasoning": response_details.get("reasoning_content", "")}
+                    if receipt := receipts.get("author_experience"):
+                        response_details["author_experience"] = {**receipt, "request_sha256": digest(outgoing)}
+                        runtime.event("author_experience_applied", checkpoint=digest(["call", key]),
+                                      **response_details["author_experience"])
                     if (prompt_id == "workflow.cot_native_joint"
                             and runtime.recipe.get("native_author_session_version") == 1
                             and (runtime.recipe.get("knowledge_edit_version") == 1

@@ -2,8 +2,29 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic
 from typing import Protocol
+
+
+class BranchWorkbench(Protocol):
+    """Read the designer catalogue and operate standalone projection jobs."""
+
+    def list_document_branches(self) -> dict[str, dict[str, str]]: ...
+
+    def document_embeddings_available(self) -> bool: ...
+
+    def list_branches(self) -> list[dict]: ...
+
+    def list_branch_jobs(self, root: Path) -> list[dict]: ...
+
+    def branch_details(self, root: Path, job_id: str) -> dict: ...
+
+    def launch_branch(
+        self, *, root: Path, source: bytes, branch: str, seed: int, options: dict, endpoint: str, model: str
+    ) -> str: ...
+
+    def resume_branch(self, root: Path, job_id: str) -> str: ...
 
 
 class BranchChat(Protocol):

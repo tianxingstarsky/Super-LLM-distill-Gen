@@ -7,16 +7,19 @@ from __future__ import annotations
 from typing import Any
 
 from lib.contexts.workflows.api import WorkflowRunApplication, WorkflowRunPort
+from lib.contexts.workflows.application.custom_branches import BranchWorkbench
 from lib.contexts.datasets.api import DatasetApplication
 from lib.contexts.review.api import AgentReviewApplication
 
 
 class WorkflowApplication(WorkflowRunApplication):
-    def __init__(self, driver: WorkflowRunPort, *, datasets=None, review=None, reports=None):
+    def __init__(self, driver: WorkflowRunPort, *, datasets=None, review=None, reports=None,
+                 branches: BranchWorkbench | None = None):
         super().__init__(driver)
         self.datasets = datasets if datasets is not None else DatasetApplication(driver)
         self.review = review if review is not None else AgentReviewApplication(driver)
         self.reports = reports
+        self.branches = branches
 
     def artifact_preview(self, run_id: str, target: str, limit: int = 3, offset: int = 0) -> list[dict]:
         return self.datasets.artifact_preview(run_id, target, limit, offset)

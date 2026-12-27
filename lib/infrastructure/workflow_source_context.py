@@ -318,10 +318,13 @@ def prepare_source_context_packs(workflow, rows):
     pending = directory / "index.pending.sqlite3"
     pending.unlink(missing_ok=True)
     capacity = context_capacity(workflow.recipe)
+    neighbors = workflow.recipe.get("director_focus_neighbors")
     numbered = workflow.recipe.get("source_line_protocol_version") == SOURCE_LINE_PROTOCOL_VERSION
     corpus_scope = workflow.recipe.get("source_context_scope_version") == 1
     has_images = False
     source_hash = hashlib.sha256()
+    if neighbors is not None:
+        source_hash.update(canonical({"director_focus_neighbors": neighbors}).encode())
     source_hash.update(canonical({"version": VERSION, "capacity": capacity,
                                  **({"source_context_scope_version": 1} if corpus_scope else {}),
                                  **({"source_line_protocol_version": SOURCE_LINE_PROTOCOL_VERSION} if numbered else {})}).encode())
@@ -338,6 +341,9 @@ def prepare_source_context_packs(workflow, rows):
             from lib.contexts.workflows.infrastructure.document_index import DocumentIndexes
             indexes = DocumentIndexes(workflow, database, _terms)
             source_hash.update(b"document-index-v1")
+            if workflow.recipe.get("require_document_embeddings") is True:
+                # Reuse shared document vectors, but never a lexical-only run manifest.
+                source_hash.update(b"require-document-embeddings-v1")
         else:
             database.execute("CREATE VIRTUAL TABLE search USING fts5(terms)")
         for sequence, unit in enumerate(rows):
@@ -398,13 +404,14 @@ def prepare_source_context_packs(workflow, rows):
             selected = {row[0]: row for row in base}
             used = sum(row[4] for row in base)
             source = base[0][2]
+            neighbor_limit = MAX_MATERIALS if neighbors is None else neighbors
             # Complete nearby paragraphs precede retrieval from other documents.
             # Indexed scans avoid sorting the whole document for every window.
             # Both candidate streams and the material buffer remain bounded.
             before = database.execute("SELECT * FROM units WHERE source=? AND seq<? ORDER BY seq DESC LIMIT ?",
-                                      (source, base[0][0], MAX_MATERIALS))
+                                      (source, base[0][0], neighbor_limit))
             after = database.execute("SELECT * FROM units WHERE source=? AND seq>? ORDER BY seq LIMIT ?",
-                                     (source, base[-1][0], MAX_MATERIALS))
+                                     (source, base[-1][0], neighbor_limit))
             candidates = heapq.merge(before, after, key=lambda row:
                 (base[0][0] - row[0] if row[0] < base[0][0] else row[0] - base[-1][0], row[0]))
             for row in candidates:
@@ -413,7 +420,7 @@ def prepare_source_context_packs(workflow, rows):
                 if used + row[4] <= material_bytes:
                     selected[row[0]] = row
                     used += row[4]
-            if (not source.startswith("image/") and used < min(4096, material_bytes * 0.6)
+            if (neighbors is None and not source.startswith("image/") and used < min(4096, material_bytes * 0.6)
                     and (indexes is None or len(indexes.sources) > 1)):
                 query = " OR ".join(_terms("\n".join(json.loads(row[3])["text"] for row in base), limit=16))
                 if query:
@@ -437,8 +444,15 @@ def prepare_source_context_packs(workflow, rows):
             pack_count += 1
 
         total_size, total_count = database.execute("SELECT COALESCE(SUM(size),0),COUNT(*) FROM units").fetchone()
-        shared_corpus = corpus_scope and not has_images and 0 < total_count <= MAX_MATERIALS and total_size <= material_bytes
-        if shared_corpus:
+        shared_corpus = (neighbors is None and corpus_scope and not has_images
+                         and 0 < total_count <= MAX_MATERIALS and total_size <= material_bytes)
+        if neighbors is not None:
+            # Local reading windows are independent of the full answer index.
+            # The director selects line ranges inside intact, adjacent passages.
+            for row in database.execute("SELECT * FROM units ORDER BY source,seq"):
+                workflow.check_cancel()
+                persist_window([row])
+        elif shared_corpus:
             # The selected input group is small enough to retain every accepted
             # fact. Fixed source order and original within-document order make
             # all its anchors share one prefix, including unrelated chapters
@@ -471,6 +485,7 @@ def prepare_source_context_packs(workflow, rows):
                 persist_window(block)
         database.commit()
         manifest = {"version": VERSION, "source_sha256": signature, "capacity_bytes": capacity,
+                    **({"director_focus_neighbors": neighbors} if neighbors is not None else {}),
                     "pack_count": pack_count, "document_units": total_count,
                     **({"index_reuse": reuse} if reuse else {}),
                     **({"source_context_scope_version": 1,

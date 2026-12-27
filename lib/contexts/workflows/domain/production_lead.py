@@ -2,8 +2,9 @@
 from copy import deepcopy
 
 from lib.prompts.workflow_production_lead import (
-    VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION, DISCUSSION_V1,
+    VERSION, REVIEW, AUTHOR_CHECKS, REVIEW_QUESTION, REVIEW_COMPLETION, DISCUSSION_V1, AUTHOR_EXPERIENCE_V1,
 )
+from .author_experience import AuthorExperience
 from .tutor_assessment import statement_checks
 from .native_generation import native_generation_enabled
 from .targets import PREFERENCE_TARGETS
@@ -17,6 +18,13 @@ def freeze_production_lead(recipe):
                   "review_question": REVIEW_QUESTION, "complete_fields": REVIEW_COMPLETION}
         if {"sft", "multiturn"}.intersection(recipe["targets"]):
             policy["discussion"] = {"version": 1, "instruction": DISCUSSION_V1}
+        director = recipe.get("qa_director") or {}
+        reasoning = (recipe.get("agent_experience") or {}).get("scopes", {}).get("reasoning", {})
+        if (director.get("enabled") and reasoning.get("enabled")
+                and (recipe.get("native_sft_review_evolution_version") == 1
+                     or recipe.get("guided_review") and native_generation_enabled(recipe, "multiturn"))):
+            policy["author_experience"] = {"version": 1, "instruction": AUTHOR_EXPERIENCE_V1,
+                "learning_goal": director.get("learning_goal"), "history": 8, "limit": 2, "max_bytes": 4096}
         return policy
 
 
@@ -164,7 +172,7 @@ class LeadProgress:
     """Small enough to reconstruct from the same ordered, authenticated row stream on resume."""
 
     def __init__(self, version=VERSION, *, objective=None, goals=None, conversation=None, source_learning=False,
-                 reading_attention_version=None):
+                 reading_attention_version=None, author_experience=None):
         self.version = version
         self.targets = {}
         self.trial = None
@@ -173,6 +181,7 @@ class LeadProgress:
         self.goals = dict(goals or {})
         self.actions = {}
         self.recent = []
+        self.author_experience = AuthorExperience(author_experience) if author_experience else None
         self._track_reading_attention = reading_attention_version == 2
         self._pending_reading_attention = None
         self.source_progress = {} if source_learning else None
@@ -249,8 +258,8 @@ class LeadProgress:
             if action:
                 path.append(action)
                 self.actions[action] = self.actions.get(action, 0) + 1
-        # Keep transferable signals. Never promote a raw model note, task
-        # content or an unverified proposed rule into the next system prompt.
+        # Keep the lead's progress summary distinct from the author's private
+        # experience. No prior task text or reviewer note enters this summary.
         episode = {"target": target, "path": path, "stop": audit["stop"], "eligible": eligible}
         if counts is not None:
             episode["learning_goal"] = route
@@ -283,6 +292,8 @@ class LeadProgress:
         return _repair_signal(row)
 
     def observe(self, target, row):
+        if self.author_experience:
+            self.author_experience.observe(target, row)
         # Package files are grouped by format, not by production order. Do
         # not resurrect an already consumed trial when replaying earlier rows.
         observation = row.get("review_observation") or (row.get("reviewed_first_draft") or {}).get("observation") or {}

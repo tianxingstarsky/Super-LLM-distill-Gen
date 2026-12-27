@@ -81,6 +81,7 @@ class LeadProduction:
     def _new_progress(self):
         goal = self.policy.get("goal") or {}
         return LeadProgress(self.policy["version"],
+            author_experience=self.policy.get("author_experience"),
             objective=goal.get("objective") if goal.get("version") == 2 else None,
             conversation=goal.get("conversation"),
             reading_attention_version=(goal.get("reading_composition") or {}).get("attention_version"),
@@ -165,10 +166,37 @@ class LeadProduction:
         check = self.policy["checks"][trial["check"]] if trial else None
         return "\n".join(filter(None, (note, check))) or None
 
+    def author_experience(self, stage, task, client, messages):
+        memory = self.progress.author_experience
+        if (not memory or stage not in {"sft", "multiturn"} or task.get("guided_instruction")
+                or task.get("previous_candidate") or task.get("revision_feedback")):
+            return
+        candidates = memory.candidates(self.recipe, task)
+        if not candidates:
+            return
+        available = self.port.history_capacity(client, "generation", messages, [], stage=stage)
+        if available is not None:
+            available -= 2  # Separating newlines in the private system instruction.
+        ranking = {"status": "dialogue_context", "keys": []}
+        question = candidates["question"]
+        indexed = [item["source"]["edition_id"] for item in candidates["items"].values() if item["indexed"]]
+        if len(indexed) > memory.policy["limit"] and len(question) <= 32000 and "\x00" not in question:
+            ranking = self.port.rank_author_experience(question, indexed, candidates["context_types"],
+                                                        limit=memory.policy["limit"])
+        return memory.select(candidates, ranking, available=available)
+
     def author_groups(self, stage, batch):
         """Review a route before its next edit, keeping independent assignments together in input order."""
         self._prepare_teaching(stage, batch)
         editor = self.policy.get("goal", {}).get("source_editor", {})
+        if (self.progress.author_experience and not editor and
+                can_review_early(self.recipe, stage, self.active)):
+            # Keep the configured workers busy. A subsequent wave can learn only
+            # after the prior authors and their reviews have completed in order.
+            width = self.recipe.get("concurrency", 1)
+            for start in range(0, len(batch), width):
+                yield range(start, min(start + width, len(batch)))
+            return
         if (stage != "sft" or editor.get("ordered_feedback") != 1
                 or not can_review_early(self.recipe, stage, self.active)):
             yield range(len(batch))

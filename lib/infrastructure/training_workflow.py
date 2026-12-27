@@ -211,7 +211,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
                knowledge_edit=False, open_qa_facts=None, goal_coaching=None, reading_author_trial=None,
-               adaptive_sft=False):
+               adaptive_sft=False, document_branch=None):
     if type(adaptive_sft) is not bool or adaptive_sft and repair_inputs:
         raise ValueError("invalid_adaptive_sft")
     if type(knowledge_edit) is not bool:
@@ -459,6 +459,13 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         raise ValueError("invalid_sft_output_style")
     preferences = preference_snapshot(settings_root or Path(__file__).resolve().parents[2])
     files = [Path(p).resolve(strict=True) for p in sources]
+    if document_branch is not None:
+        from lib.bootstrap.document_branches import resolve_document_branch
+        from lib.contexts.workflows.application.document_branches import validate_document_route
+        from lib.contexts.workflows.infrastructure.document_scenarios import validate_branch_source
+        validate_document_route(targets, qa_director, node_generation, review_repair, repair_inputs)
+        branch, document_branch = resolve_document_branch(document_branch)
+        validate_branch_source(branch, document_branch, files)
     if not repair_inputs and not arithmetic_only and cpt_processing["mode"] == "model" and cpt_processing["review_mode"] == "vision":
         from lib.infrastructure.document_vision import require_vision_model
         binding = node_models.get("cpt", {}).get("jev")
@@ -666,6 +673,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               "max_units": max_units, "chunk_chars": chunk_chars, "tasks": tasks,
               "conversation_turns": conversation_turns, "math_generator_version": 2,
               **({"adaptive_sft_version": 1} if adaptive_sft else {}),
+              **({"document_branch": document_branch, "require_document_embeddings": True,
+                  "director_focus_neighbors": 1}
+                 if document_branch else {}),
               **({"cpt_review_policy_version": 1} if "cpt" in targets and not repair_inputs else {}),
               **({"arithmetic_seed_protocol_version": 1, "arithmetic_registry_version": 1}
                  if "gsm8k" in targets and not repair_inputs else {}),
@@ -675,7 +685,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"source_cleaning": True, "source_context_pack_version": 1,
                   "source_line_protocol_version": 1, "source_context_capacity_version": 2,
                   "source_context_scope_version": 1, "document_index_version": 1,
-                  **({"answer_retrieval_version": 1} if not repair_inputs and "sft" in targets
+                  **({"answer_retrieval_version": 2} if not repair_inputs and {"sft", "multiturn"}.intersection(targets)
                      and qa_director.get("enabled") else {})} if source_cleaning else {}),
               "source_memory_protocol_version": 2,
               "provider_reasoning_capture_version": 1,

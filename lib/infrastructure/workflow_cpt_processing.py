@@ -100,7 +100,13 @@ class WorkflowCPTProcessing:
                                predicate=lambda row: row.get("status") in {"ready", "eligible"},
                                transform=ready)
         from lib.infrastructure.workflow_source_context import prepare_source_context_packs
-        return prepare_source_context_packs(self, cleaned)
+        indexed = prepare_source_context_packs(self, cleaned)
+        if self.recipe.get("document_branch"):
+            from lib.bootstrap.document_branches import resolve_document_branch
+            from lib.contexts.workflows.infrastructure.document_scenarios import prepare_question_sources
+            definition, selection = resolve_document_branch(self.recipe["document_branch"])
+            self.question_scenario, indexed = prepare_question_sources(self, definition, selection, indexed)
+        return indexed
 
     def shared_cpt_collection(self):
         """Reuse cleaned evidence for CPT; do not send it to the cleaner twice."""

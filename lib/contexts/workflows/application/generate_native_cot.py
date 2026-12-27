@@ -3,6 +3,7 @@ from copy import deepcopy
 from functools import lru_cache, partial
 
 from .generation_ports import NativeAnswerPort
+from ..domain.answer_context import answer_query, with_answer_passages
 from ..domain.dialogue import without_source_reasoning, dialogue_digest as digest
 from ..domain.generation import qa_metadata
 from ..domain.native_answer_examples import draft_examples
@@ -24,27 +25,24 @@ class GenerateNativeCot:
     def __init__(self, port: NativeAnswerPort, recipe: dict, *, stage: str = "cot"):
         self.port, self.recipe, self.stage = port, recipe, stage
 
-    def _answer_context(self, sample, request, contract):
-        """Look up the actual user turn, never the author's proposed conclusion."""
-        from ..domain.qa_learning_goal_routing import effective_learning_goal
-        assignment = sample.get("qa_contract") or {}
-        source = request.get("source") or {}
-        if (self.recipe.get("answer_retrieval_version") != 1 or self.stage not in {"sft", "multiturn"}
-                or sample.get("kind") != "document" or sample.get("human_provided")
-                or contract.get("source_scope") == "learner_excerpt_only" or not source.get("text")
-                or not assignment.get("source_line_ranges") or assignment.get("visual_images")
-                or effective_learning_goal(self.recipe, assignment) != "knowledge_application"):
+    def _answer_context(self, sample, request, contract, *, audit=None):
+        """Augment only this author request. Keep the signed source and the dialogue intact."""
+        query = answer_query(self.recipe, self.stage, sample, request, contract)
+        if query is None:
             return request, []
-        question = next((m["content"] for m in reversed(request["prompt"]) if m.get("role") == "user"), "")
+        version = self.recipe["answer_retrieval_version"]
+        source = request["source"]
         focus = source["text"]
-        hits = [hit for hit in self.port.answer_evidence({**sample, "text": focus}, question)
+        lookup = {**sample, "text": focus}
+        if query.history_turns:
+            lookup["current_user_chars"] = query.current_user_chars
+        hits = [hit for hit in self.port.answer_evidence(lookup, query.text)
                 if hit["text"] not in focus]
+        text = with_answer_passages(focus, hits, version)
+        if version == 2 and audit is not None:
+            audit.update(query.receipt(focus, text, len(hits)))
         if not hits:
             return request, []
-        # Keep the signed focus and learner messages unchanged. The actual
-        # request digest includes every additional passage used by the author.
-        blocks = [block for block in focus.split("\n\n") if not any(block in hit["text"] for hit in hits)]
-        text = "\n\n".join([*blocks, *(hit["text"] for hit in hits)])
         return {**request, "source": {**source, "text": text}}, hits
 
     def execute(self, sample, style, *, instruction="", draft=False, guided_instruction=None, authored_edit=None,
@@ -162,6 +160,7 @@ class GenerateNativeCot:
         goal = (self.recipe.get("production_lead") or {}).get("goal") or {}
         composition = None
         related = []
+        answer_lookup = {}
         if authored_edit is not None:
             # Re-run the ordinary scope, leakage and delivery checks over the
             # assembled proposal. A patch receipt is never a release decision.
@@ -198,7 +197,7 @@ class GenerateNativeCot:
                     self.port, sample["id"], request, guidance, excerpt, goal["reading_composition"],
                     question=qa_contract.get("question"))
             else:
-                request, related = self._answer_context(sample, request, contract)
+                request, related = self._answer_context(sample, request, contract, audit=answer_lookup)
                 response = self.port.request([sample["id"], self.stage + "_native_joint_v1", digest(request)],
                     "generation", "workflow.cot_native_joint", request, instruction=guidance,
                     capture_response_details=True, allow_reasoning_fallback=False, native_request_attempts=1)
@@ -342,11 +341,13 @@ class GenerateNativeCot:
             "task_delivery": delivery, "cot_review_policy": plan,
             "native_generation": {"version": 1, "channels": ["reasoning_content", "content"],
                 **({"answer_retrieval": related} if related else {}),
+                **({"answer_lookup": answer_lookup} if answer_lookup else {}),
                 "content_sha256": digest([reasoning, answer]), "raw_reasoning_preserved": True,
                 "previous_candidate": deepcopy(previous), "issues": issues, "leakage_evidence": leakage,
                 **({"answer_examples": {"version": examples["version"], "profile": examples["profile"],
                     "sha256": digest(examples)}} if examples else {}),
                 **({"dialogue_style_contexts": context_provenance} if context_provenance else {}),
+                **({"author_experience": details["author_experience"]} if details.get("author_experience") else {}),
                 **({"author_session": deepcopy(details["author_session"])} if details.get("author_session") else {}),
                 **({("review_guidance" if feedback_receipt.get("feedback_request_origin") ==
                        "system_review_guidance" else "tool_feedback"): deepcopy(feedback_receipt),

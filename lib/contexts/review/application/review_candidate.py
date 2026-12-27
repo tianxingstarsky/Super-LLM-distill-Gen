@@ -48,7 +48,8 @@ class ReviewCandidate:
         contract_output_terminal = (type(self.recipe.get("multiturn_failure_audit_version")) is int
             and self.recipe["multiturn_failure_audit_version"] == 1
             and original.get("reason") == "multiturn_contract_output_invalid" and missing_dialogue)
-        no_draft = missing_dialogue and (self.recipe.get("production_lead") or {}).get("goal")
+        no_draft = missing_dialogue and ((self.recipe.get("production_lead") or {}).get("goal")
+            or (config["mode"] == "auto" and original.get("reason") == "qa_director_plan_invalid_after_repair"))
         if (original.get("status") == "quarantined"
                 and ((target == "multiturn" and (historical_terminal or contract_output_terminal))
                      or (target in {"sft", "multiturn"} and no_draft))):

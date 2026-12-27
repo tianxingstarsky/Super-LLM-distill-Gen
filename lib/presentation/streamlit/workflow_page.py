@@ -17,7 +17,7 @@ from lib.application.workflow_service import WorkflowApplication
 from lib.application.creation_draft_service import CreationDraftApplication
 from lib.domain.creation_draft import CreationDraftConflict
 from lib.domain.workflow_production import delivery_goals
-from lib.domain.workflow_graph import execution_graph, sft_uses_cot_output, uses_shared_source_cleaning
+from lib.domain.workflow_graph import execution_graph, uses_shared_source_cleaning
 from lib.presentation.streamlit.i18n import UntranslatedText, translate, translate_label
 from lib.presentation.streamlit.shared import page_header, section_heading
 from lib.presentation.streamlit.workflow_run_styles import workflow_run_styles
@@ -48,7 +48,7 @@ from lib.presentation.streamlit.workflow_package_review_settings import (
     package_review_snapshot, render_package_review_toggle, render_package_review_settings,
 )
 from lib.presentation.streamlit.workflow_director_settings import (
-    director_snapshot, director_has_issue, render_director_requirement,
+    director_has_issue, render_director_requirement,
     render_director_settings, render_director_rules, TYPE_LABELS,
 )
 from lib.presentation.streamlit.knowledge_memory_summary import render_knowledge_memory_summary
@@ -189,6 +189,8 @@ def _save_sft_output_style(workspace: str) -> None:
 
 
 def _workflow_error(error) -> str:
+    if str(error).startswith(("zhouyi_invalid_heading:", "zhouyi_inconsistent_heading:", "zhouyi_inconsistent_lines:")):
+        return f"《周易》第 {str(error).split(':')[-1]} 卦的标题、上下卦或爻位与底本格式不符，请核对原文。"
     if str(error) in {"KeyError", "TypeError", "AttributeError", "AssertionError"}:
         return "工作流内部处理出错，已保留断点。请查看所选节点的运行日志，修复后重试。"
     if str(error) in REASONING_ERRORS:
@@ -204,6 +206,14 @@ def _workflow_error(error) -> str:
     if str(error).startswith("latex_") and str(error) not in {"latex_external_dependencies", "latex_unsupported_syntax"}:
         return "LaTeX 结构不完整，请检查文档环境、公式、表格和括号。"
     return {
+        "zhouyi_incomplete_chapters": "请选择含六十四卦及五篇附文的完整《周易》底本。",
+        "zhouyi_duplicate_hexagram": "底本包含重复的卦名或卦象，请核对六十四卦。",
+        "document_branch_requires_reviewed_knowledge_sft": "此分支需要一份 TXT 或 Markdown 底本和自动评审的原生知识问答 SFT。",
+        "document_branch_requires_text_source": "此分支每次使用一份 UTF-8 编码的 TXT 或 Markdown 底本。",
+        "unknown_document_branch": "当前分支不可用，请检查插件或改选其他分支。",
+        "invalid_document_branch": "请检查分支名称和随机种子。",
+        "document_branch_version_unavailable": "当前安装的分支版本与任务不一致，请恢复原版本。",
+        "document_embeddings_unavailable": "此分支需要本地向量模型。请安装 requirements-reasoning-bank.txt 中的依赖并缓存多语种 MiniLM，确认 SHUJIAN_DOCUMENT_EMBEDDINGS 未关闭后重启工作台。",
         "arithmetic_registry_missing": "本机算术查重登记库缺失，已停止新增题目。请保留任务记录，恢复同一数据目录的登记库备份后重试。",
         "arithmetic_registry_integrity_error": "本机算术查重登记库校验失败，已停止新增题目。请保留现有文件，从备份恢复登记库后重试；不要删除登记库重新生成。",
         "arithmetic_registry_invalid_path": "算术查重登记库路径是链接，无法使用。请恢复本机数据目录中的实际登记库文件后重试。",
@@ -658,6 +668,11 @@ def _input_statistics_html(state):
     summary = state.get("input_summary") or {}
     stats = [(label, summary.get(key, 0)) for label, key in (
         ("解析单元", "units"), ("可处理", "ready"), ("输入隔离", "quarantined"), ("超出上限", "deferred"))]
+    if "question_anchors" in summary:
+        stats.extend([
+            ("出题位置", summary["question_anchors"]),
+            ("可检索片段", summary.get("ready_after_cleaning", 0)),
+        ])
     cleaned = (summary.get("source_cleaning") or {}).get("library_hits", 0)
     if cleaned:
         stats.append(("复用清洗片段", cleaned))
@@ -1284,7 +1299,8 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
                 if human_application is not None and not active and st.button("打开人工评分与修正",
                         key=f"workflow-human-review:{run_id}", type="primary", width="stretch"):
                     _open_human_correction(human_application, run_id)
-    if state.get("input_summary"):
+    summary = state.get("input_summary") or {}
+    if summary:
         with st.container(key=f"workflow-run-input-statistics:{run_id}"):
             st.html(_input_statistics_html(state))
     tabs = st.tabs(["产物与质量", "节点日志", "全部事件", "来源与配方"])
@@ -1713,13 +1729,16 @@ def _cache_source_uploads(cache, workspace, source_mode):
     st.session_state.pop(error_key, None)
     if not uploads:
         return
+    single_source = source_mode == "自定义分支"
+    if single_source:
+        uploads = [uploads]
     try:
         rows = cache.store((upload.name, upload.getvalue()) for upload in uploads)
     except (ValueError, OSError, Timeout) as error:
         st.session_state[error_key] = str(error)
         return
     sources_key = f"workflow-sources:{workspace}:{source_mode}"
-    selected = st.session_state.get(sources_key, [])
+    selected = [] if single_source else st.session_state.get(sources_key, [])
     paths = list(dict.fromkeys(row["path"] for row in rows))
     _select_batch_sources(workspace, sources_key, dict.fromkeys([*selected, *paths]))
     # Streamlit otherwise sends all previous uploads again on the next drop,
@@ -1829,20 +1848,31 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         default=None, key=source_key, on_change=_change_source_mode, args=(ws, source_key),
         help="按来源选择合适的输入；文档或 Agent 记录还可以附加生成要求。",
     ) or "文档资料"
+    source_scope = source_mode
+    document_branch = None
+    embeddings_ready = True
     if source_mode == "自定义分支":
+        from lib.contexts.workflows.application.document_branches import knowledge_sft_options
         from lib.presentation.streamlit.workflow_branches import render_branches
-        render_branches(application, ws, branch_root)
-        return
+        selection = render_branches(application, ws, branch_root, save_field=_save_draft_value)
+        if selection is None:
+            return
+        document_branch, embeddings_ready = selection
+        if not embeddings_ready:
+            st.warning(_workflow_error("document_embeddings_unavailable"))
+        # Keep the branch's selection separate from the ordinary document draft.
+        source_mode = "文档资料"
     recorded_conversations = False
     conversation_import_unavailable = False
     # Keep the actual source selection before its processing graph. Populate
     # this slot after parser settings are known without duplicating inputs.
     source_slot = st.container(key="workbench-source-entry")
-    source_extensions = ({".pdf", ".docx", ".txt", ".md", ".tex", ".latex", ".png", ".jpg", ".jpeg", ".webp"} if source_mode == "文档资料"
+    source_extensions = ({".txt", ".md"} if document_branch else
+                         {".pdf", ".docx", ".txt", ".md", ".tex", ".latex", ".png", ".jpg", ".jpeg", ".webp"} if source_mode == "文档资料"
                          else {".json", ".jsonl"} if source_mode == "Agent 上下文" else set())
     files = application.source_files(ws, suffixes=frozenset(source_extensions), limit=5000) if source_extensions else []
     file_labels = {row["path"]: row["label"] for row in files}
-    sources_key = f"workflow-sources:{ws}:{source_mode}"
+    sources_key = f"workflow-sources:{ws}:{source_scope}"
     saved_sources = st.session_state.get(sources_key, st.session_state.get(f"workflow-form-draft:{ws}", {}).get(sources_key, []))
     unavailable_sources = 0
     # The bounded inventory must not silently erase valid selections from a
@@ -1865,11 +1895,15 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                      if set(defaults) <= set(allowed) or key == st.session_state[preset_key]]
         preset_labels = {value: _preset_label(value, ws) for value in workflows}
         with target_preset:
-            preset = st.selectbox("工作流", workflows, key=preset_key,
-                format_func=preset_labels.__getitem__,
-                on_change=_change_workflow, args=(ws, preset_key),
-                help="按来源选择工作流，可增减入库格式。切换回来会恢复该流程上次选择的格式。")
-        target_key = f"workflow-targets:{ws}:{preset}"
+            if document_branch:
+                preset = "自动推荐"
+                st.selectbox("工作流", ["知识应用 · 多轮 SFT"], disabled=True, key=f"document-preset:{ws}")
+            else:
+                preset = st.selectbox("工作流", workflows, key=preset_key,
+                    format_func=preset_labels.__getitem__,
+                    on_change=_change_workflow, args=(ws, preset_key),
+                    help="按来源选择工作流，可增减入库格式。切换回来会恢复该流程上次选择的格式。")
+        target_key = f"workflow-targets:{ws}:{source_scope if document_branch else preset}"
         target_defaults = [target for target in PRESETS[preset] if target in TARGETS]
         _restore_selection(ws, target_key, target_defaults, TARGETS)
         if "multiturn" in st.session_state[target_key]:
@@ -1878,8 +1912,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             _save_draft_value(ws, target_key)
         target_options = [target for target in TARGETS if target != "multiturn"
                           and (target in allowed and target != "cot" or target in st.session_state[target_key])]
+        if document_branch:
+            target_options = ["sft"]
+            st.session_state[target_key] = target_options
         targets = st.pills(
-            "入库格式", target_options, default=None,
+            "入库格式", target_options, default=None, disabled=bool(document_branch),
             format_func=lambda target: translate_label(TARGET_LABELS.get(target, target.upper()), "en" if en else "zh"),
             key=target_key, selection_mode="multi", wrap=True,
             on_change=_save_draft_value, args=(ws, target_key),
@@ -1940,8 +1977,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             en = st.session_state.get("ui_language", "zh") == "en"
             with turn_control:
                 conversation_turns = _draft_number(
-                    "每段最多轮数", 1, 10, 3, key=f"workflow-turns:{ws}",
-                    help=("One turn is one user message and its reply. Set 1 for single-turn only. "
+                    "每段最多轮数", 2 if document_branch else 1, 10, 3,
+                    key=f"workflow-turns:{ws}:自定义分支" if document_branch else f"workflow-turns:{ws}",
+                    help=("对话从实际回答出发逐轮追问，每段对话计一条样本。" if document_branch else
+                          "One turn is one user message and its reply. Set 1 for single-turn only. "
                           "With a higher limit, follow-ups depend on the actual reply. Each dialogue counts once."
                           if en else "一次用户发言和一次回答算一轮。设为 1 只生成单轮。上限更高时，用户根据实际回答决定是否追问，整段对话只计一次。"))
         if "gsm8k" in targets and not arithmetic_only:
@@ -1965,10 +2004,23 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                        if selected_preferences(targets) else None)
         review_targets = targets if source_mode != "Agent 上下文" else ()
         review_repair = review_repair_snapshot(ws, review_targets)
+        draft_generation = generation_snapshot(ws, ["sft"])
+        if document_branch:
+            # Show the same graph and model roles as create_run without replacing
+            # the user's normal document-generation, review or director settings.
+            if document_branch["id"] == "zhouyi":
+                qa_director["user_languages"] = ["zh"]
+            if st.session_state.get(f"workflow-director-recitation:{ws}",
+                                    previous_draft.get(f"workflow-director-recitation:{ws}", False)):
+                qa_director["recitation"] = True
+            branch_options = knowledge_sft_options(
+                node_generation=draft_generation, qa_director=qa_director, review_repair=review_repair)
+            qa_director = branch_options["qa_director"]
+            draft_generation = branch_options["node_generation"]
+            review_repair = branch_options["review_repair"]
         package_review = (package_review_snapshot(ws) if not cpt_only and review_repair["mode"] == "auto"
                           else {"enabled": False, "node": "jev"})
         source_cleaning = uses_shared_source_cleaning(targets, source_mode=source_mode)
-        draft_generation = generation_snapshot(ws, ["sft"])
         native_generation_version = int(any(config.get("answer_mode") == "native_joint" for config in draft_generation.values()))
         native_cot_conflict = "cot" in targets and draft_generation.get("sft", {}).get("answer_mode") == "native_joint"
         draft_recipe_version = 42 if native_generation_version else 20 if qa_director.get("question_separation") is True else 19
@@ -2012,9 +2064,9 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     agent_only_optimization = agent_trajectory_optimization and set(targets) == {"agent"}
     agent_capabilities = application.agent_replay_capabilities() if "agent" in targets and not agent_trajectory_optimization else {}
     document_parser = {"mode": "native"}
-    if not arithmetic_only and source_mode == "文档资料" and document_parser_mode(ws) == "docling":
+    if not document_branch and not arithmetic_only and source_mode == "文档资料" and document_parser_mode(ws) == "docling":
         document_parser = docling_snapshot(ws)
-    if not arithmetic_only and source_mode == "文档资料" and document_parser_mode(ws) in {"model", "vision"}:
+    if not document_branch and not arithmetic_only and source_mode == "文档资料" and document_parser_mode(ws) in {"model", "vision"}:
         parser_mode = document_parser_mode(ws)
         document_parser = {"mode": parser_mode}
         parser_role = "vision" if parser_mode == "vision" else "generation"
@@ -2022,10 +2074,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         if saved_binding:
             document_parser["binding"] = saved_binding
     conversation_reasoning = (conversation_reasoning_snapshot(ws) if source_mode == "Agent 上下文" else None)
-    cpt_processing = (cpt_processing_snapshot(ws) if "cpt" in graph_nodes and source_mode != "开放需求"
+    cpt_processing = (cpt_processing_snapshot(ws) if "cpt" in graph_nodes and source_mode != "开放需求" and not document_branch
                       else {"mode": "native"} if "cpt" in graph_nodes else None)
     if targets:
-        node_generation = generation_snapshot(ws, graph_nodes)
+        node_generation = draft_generation if document_branch else generation_snapshot(ws, graph_nodes)
         selection_key = f"workflow-setup-node:{ws}"
         selected_node = st.session_state.get(selection_key, "sft" if "sft" in graph_nodes else "ingest")
         if selected_node not in graph_nodes:
@@ -2146,9 +2198,12 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                                       qa_director=qa_director, agent_trajectory_optimization=agent_trajectory_optimization))
             node_tabs = _setup_node_tabs(ws, selected_node, has_prompts=has_prompts)
             with node_tabs["settings"]:
-                render_generation_mode(selected_node, ws, save_field=_save_draft_value)
+                if document_branch and selected_node == "sft":
+                    st.caption("原生推理和答案同次生成，后续追问根据每轮实际回答调整。")
+                else:
+                    render_generation_mode(selected_node, ws, save_field=_save_draft_value)
                 if (selected_node in {"sft", "multiturn"} and selected_node in review_targets
-                        and generation_mode(ws, selected_node) == "native_joint" and "guided_rounds" in review_repair):
+                        and node_generation[selected_node].get("answer_mode") == "native_joint" and "guided_rounds" in review_repair):
                     st.caption("Approved answers also export in two files. Both share the same reply. Only one includes reasoning."
                                if st.session_state.get("ui_language") == "en" else
                                "通过复核后另存两份训练文件。两份正式回答完全相同，直答版只去掉推理。")
@@ -2169,8 +2224,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     review_role = "jev" if package_review.get("enabled") else "generation"
                     reviewer = bindings.get("review", {}).get(review_role) or {}
                     visual_reviewer = reviewer.get("model") if document_parser.get("mode") == "vision" else None
-                    review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
-                        targets=review_targets, visual_reviewer=visual_reviewer or "")
+                    if document_branch:
+                        st.caption(f"自动评审 · 最多引导修订 {review_repair['guided_rounds']} 次，逐稿复核。")
+                    else:
+                        review_repair = render_review_repair_settings(ws, package_review, save_field=_save_draft_value,
+                            targets=review_targets, visual_reviewer=visual_reviewer or "")
                     if "rlaif" in targets:
                         st.caption("RLAIF 的 AI 评分、评语与评价维度在这里生成，并随结果保存。")
                     if review_repair["mode"] == "auto":
@@ -2178,17 +2236,28 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         package_review = package_review_snapshot(ws)
                 if selected_node == "director":
                     st.caption("对话指导员 · 新生成问答的必需步骤，模型与提示词在节点内配置。")
-                    render_director_settings(ws, save_field=_save_draft_value)
+                    if document_branch:
+                        st.caption("知识应用 · 出题条件只供指导员拟题，训练用户消息不附教师资料或结论。")
+                        recitation_key = f"workflow-director-recitation:{ws}"
+                        st.session_state[recitation_key] = bool(qa_director.get("recitation"))
+                        st.toggle("穿插原文背诵题", key=recitation_key, on_change=_save_draft_value,
+                                  args=(ws, recitation_key), help="额外背诵题逐字照录答案，不占普通 SFT 数量。")
+                    else:
+                        render_director_settings(ws, save_field=_save_draft_value)
                 if selected_node == "ingest" and source_mode == "Agent 上下文":
                     conversation_reasoning = render_conversation_reasoning(ws, save_field=_save_draft_value,
                         agent_trajectory_optimization=agent_trajectory_optimization and set(targets) == {"agent"})
-                if selected_node == "ingest" and source_mode == "文档资料":
+                if selected_node == "ingest" and document_branch:
+                    st.caption("按 UTF-8 读取一份完整 TXT 或 Markdown 底本，保留原文位置并检索全文。")
+                elif selected_node == "ingest" and source_mode == "文档资料":
                     document_parser = render_document_parser(ws, bindings, endpoints,
                         backend_application=backend_application)
                     model_source_mode = "多模态文档" if document_parser.get("mode") == "vision" or document_parser.get("assistance") else "模型辅助文档" if document_parser.get("mode") == "model" else source_mode
                 elif selected_node == "ingest" and source_mode == "知识库检索" and knowledge_application is not None:
                     from lib.presentation.streamlit.knowledge_page import render_knowledge_settings
                     render_knowledge_settings(knowledge_application, ws)
+                elif selected_node == "cpt" and document_branch:
+                    st.caption("本地检查原文结构、隐私和重复内容，保留底本用于全文索引和引文核验。")
                 elif selected_node == "cpt":
                     cpt_processing = render_cpt_settings(ws, source_mode, bindings, endpoints,
                         save_field=_save_draft_value, backend_application=backend_application,
@@ -2198,7 +2267,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                        backend_application=backend_application, node_generation=node_generation, package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair)
                 if selected_node == "jev":
                     render_package_review_settings(ws, save_field=_save_draft_value)
-                if selected_node == "ingest" and source_mode != "知识库检索":
+                if selected_node == "ingest" and source_mode != "知识库检索" and not document_branch:
                     st.caption("输入解析保留来源位置；开放需求按每批最多 50 个任务规划。")
                 elif selected_node == "package":
                     st.caption("检查结构、去重并导出训练文件、报告与清单。")
@@ -2212,7 +2281,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 if not (agent_only_optimization and selected_node == "review"):
                     render_node_prompts(selected_node, model_source_mode, ws,
                                         adaptive_followups=adaptive_sft and conversation_turns > 1,
-                                        save_field=_save_draft_value, node_generation=generation_snapshot(ws, graph_nodes), package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,
+                                        save_field=_save_draft_value, node_generation=node_generation if document_branch else generation_snapshot(ws, graph_nodes), package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,
                                         qa_director=qa_director, prompt_library=prompt_library,
                                         agent_trajectory_optimization=agent_trajectory_optimization)
             if "control_text" in node_tabs:
@@ -2243,7 +2312,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     source_previews = st.container(key="workbench-source-previews")
     # Source previews and common run controls stay in normal document flow.
     # Only the node-local form follows the selected graph node.
-    node_generation = generation_snapshot(ws, graph_nodes) if targets else {}
+    if not document_branch:
+        node_generation = generation_snapshot(ws, graph_nodes) if targets else {}
     generation_invalid = generation_issues(node_generation)
     node_control_text_configs = {}
     control_text_invalid = []
@@ -2351,10 +2421,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(brief_key, ""))))
                 else:
                     files_column, brief_column = st.columns([1.5, 1], gap="large")
-                upload_options = ({"on_change": _cache_source_uploads, "args": (input_cache, ws, source_mode)}
+                upload_options = ({"on_change": _cache_source_uploads, "args": (input_cache, ws, source_scope)}
                                   if input_cache is not None else {})
                 upload_types = sorted(e[1:] for e in source_extensions)
-                upload_label = ("导入文档或图片" if source_mode == "文档资料"
+                upload_label = ("上传完整底本（TXT 或 Markdown）" if document_branch else
+                                "导入文档或图片" if source_mode == "文档资料"
                                 else "导入 JSON / JSONL 上下文记录")
                 with files_column:
                     use_dsh = False
@@ -2384,15 +2455,18 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         uploaded = []
                     else:
                         uploaded = st.file_uploader(upload_label, type=upload_types,
-                                                accept_multiple_files=True, max_upload_size=50,
-                                                help="选择文件或拖入此处。单文件最多 50 MiB，本次来源合计最多 200 MiB。",
-                                                key=_uploader_key(ws, source_mode), **upload_options)
+                                                accept_multiple_files=not document_branch, max_upload_size=50,
+                                                help="上传一份 UTF-8 文本，最多 50 MiB。" if document_branch else
+                                                     "选择文件或拖入此处。单文件最多 50 MiB，本次来源合计最多 200 MiB。",
+                                                key=_uploader_key(ws, source_scope), **upload_options)
+                        if document_branch:
+                            uploaded = [uploaded] if uploaded else []
                         if source_mode == "Agent 上下文":
                             st.caption("也可导入 NeMo 的 problem / generation 结果及 OpenThoughts 的带推理对话 JSON / JSONL；只拆分明确的推理标记。缺失推理在输入节点选择处理方式。")
                 if input_cache is not None:
                     # The callback already persisted and selected these uploads.
                     uploaded = []
-                sources_key = f"workflow-sources:{ws}:{source_mode}"
+                sources_key = f"workflow-sources:{ws}:{source_scope}"
                 if len(files) >= 5000:
                     st.caption("仅列出前 5,000 份来源，已选资料会保留；更多文件可从资料库搜索后添加。")
                 if unavailable_sources:
@@ -2402,13 +2476,14 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     with files_column:
                         selected = st.multiselect("本次使用的资料", list(file_labels),
                                                   format_func=lambda path: file_labels[path],
+                                                  max_selections=1 if document_branch else None,
                                                   key=sources_key, on_change=_save_draft_value, args=(ws, sources_key),
                                                   placeholder="选择本次资料")
                         language = st.session_state.get("ui_language", "zh")
                         if len(selected) > 1:
                             st.caption(UntranslatedText(f"{len(selected):,} sources selected for this run"
                                        if language == "en" else f"本次已选 {len(selected):,} 份资料"))
-                            latest = st.session_state.get(f"latest-upload:{ws}:{source_mode}", [])
+                            latest = st.session_state.get(f"latest-upload:{ws}:{source_scope}", [])
                             if not use_dsh and latest and set(latest) < set(selected):
                                 st.button(f"Use only the {len(latest)} latest uploads" if language == "en"
                                           else f"仅使用刚上传的 {len(latest)} 份资料",
@@ -2416,7 +2491,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                           on_click=_select_batch_sources, args=(ws, sources_key, latest))
                 else:
                     selected = []
-                upload_error = None if use_dsh else st.session_state.get(f"workflow-upload-error:{ws}:{source_mode}")
+                upload_error = None if use_dsh else st.session_state.get(f"workflow-upload-error:{ws}:{source_scope}")
                 if conversation_import_unavailable:
                     st.error("导入确认记录未能恢复，请重新导入并确认。当前资料选择仍保留。")
                 if upload_error:
@@ -2424,8 +2499,10 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 with brief_column:
                     brief = _draft_brief("补充生成要求（可选）", height=120,
                                          placeholder="例如：重点覆盖故障诊断、证据引用与清晰的分步回答。",
-                                         key=f"workflow-source-brief:{ws}:{source_mode}")
-                    if source_mode == "Agent 上下文":
+                                         key=f"workflow-source-brief:{ws}:{source_scope}")
+                    if document_branch:
+                        st.caption("请上传或选择一份完整底本。可补充对话情境和语言风格要求，进度与结果在任务管理中查看。")
+                    elif source_mode == "Agent 上下文":
                         st.caption("导入完整对话；工具轨迹需要真实观测。是否补充缺失推理，请在输入节点设置。")
                         if use_dsh:
                             st.caption("DSH 会话预览确认后加入资料，关闭或重启后仍可使用。")
@@ -2478,6 +2555,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                 if arithmetic_only:
                     maximum = MAX_PRODUCTION_GOAL if production else MAX_CANDIDATES
                     chunk_chars = 2000
+                elif document_branch:
+                    maximum = MAX_PRODUCTION_GOAL if production else MAX_CANDIDATES
+                    if not preview_in_input:
+                        chunk_chars = _draft_number("文档分块目标字符数", 200, 20000, 2000,
+                                                    key=f"workflow-chunk-chars:{ws}")
                 else:
                     with st.expander("输入范围（可选）" if preview_in_input else "输入范围与文档分块（可选）"):
                         range_col, chunk_col = (st.columns(2, gap="small") if source_mode == "文档资料" and not preview_in_input
@@ -2533,7 +2615,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             if visual and set(targets).intersection({"orpo", "rlaif", "cot"}):
                 st.warning("带原图的对话支持 SFT 和 DPO。ORPO、RLAIF 与独立 CoT 不能保留原图。")
         with submit_slot, st.container(border=True, key="workbench-submit"):
-            source_limit_exceeded = len(selected) + len(uploaded or []) > 200
+            source_limit_exceeded = len(selected) + len(uploaded or []) > (1 if document_branch else 200)
             source_unavailable = False
             try:
                 source_bytes = sum(Path(path).stat().st_size for path in selected)
@@ -2545,6 +2627,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
             if source_limit_exceeded or source_size_exceeded or source_unavailable:
                 language = st.session_state.get("ui_language", "zh")
                 source_copy = ("来源文件已失联，请重新选择或上传。" if source_unavailable else
+                               "此分支每次只使用一份完整底本，请移除多余文件。" if document_branch else
                                "本次来源总计超过 200 MiB，请减少选择或拆分文档。" if source_size_exceeded else
                                "一次最多使用 200 份来源，请减少本次选择。")
                 st.html('<a class="df-source-issue" href="#workflow-source-entry">' +
@@ -2622,7 +2705,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                        st.session_state.get("ui_language", "zh"))
                              if "sft" in targets else "")
             language = st.session_state.get("ui_language", "zh")
-            summary_source = "模板算术题" if arithmetic_only else source_mode
+            summary_source = "模板算术题" if arithmetic_only else source_scope
             if production:
                 goal_text = ", ".join(f"{target.upper()} {count:,}" for target, count in production["goals"].items())
                 source_targets = [target.upper() for target in targets if target not in production["goals"]]
@@ -2699,13 +2782,13 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                       or ("rlaif" in targets and review_repair.get("mode") == "human")
                                       or bool(invalid_targets) or source_limit_exceeded or source_size_exceeded
                                       or source_unavailable or conversation_import_unavailable or not targets or bool(model_issues)
-                                      or agent_unavailable or web_unavailable
+                                      or agent_unavailable or web_unavailable or not embeddings_ready
                                       or bool(generation_invalid) or bool(control_text_invalid) or trim_invalid or prompts_invalid or director_invalid
                                       or parser_unavailable or cpt_vision_blocked
                                       or (not arithmetic_only
                                           and not (source_mode == "Agent 上下文" and
                                               st.session_state.get(f"workflow-conversation-format:{ws}") == "DSH 会话库")
-                                          and bool(st.session_state.get(f"workflow-upload-error:{ws}:{source_mode}"))),
+                                          and bool(st.session_state.get(f"workflow-upload-error:{ws}:{source_scope}"))),
                                       key=f"workflow-create:{ws}", width="stretch")
                 if draft_application is not None:
                     if st.button("保存为独立草稿", key=f"workflow-save-draft:{ws}", width="stretch", disabled=not name,
@@ -2745,6 +2828,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     human_options = {"initial_draft": human_snapshot(ws),
                                      "max_revision_depth": int(st.session_state.get(f"human-revision-limit:{ws}", 3))} if human_enabled else {}
                     run_id = create(**human_options, sources=sources, brief=brief, name=name, targets=targets,
+                                        **({"document_branch": document_branch} if document_branch else {}),
                                         **({"open_qa_facts": open_qa_facts} if open_qa_facts else {}),
                                         node_models=model_application.snapshot(graph_nodes, model_source_mode, bindings,
                                                                                node_generation=node_generation, package_review=package_review, cpt_processing=cpt_processing, review_repair=review_repair,

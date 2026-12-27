@@ -2,7 +2,11 @@
 
 ### 提问与作答的资料范围
 
-新建文档任务的原生单轮和多轮知识问答按当前用户发言检索同一文档。选段仍用于提问。`answer_retrieval.py` 优先使用冻结的原文附件或已清洗材料的全文索引，通过 FTS5 和 BM25 排序，最多补充三段。命中内容与位置记在 `native_generation.answer_retrieval` 中，不写进训练对话。指定节选的阅读任务保留原有边界；知识库只使用该任务已冻结的范围。未命中就沿用原有证据，不另发检索模型请求。
+原生单轮和多轮知识问答通过 `answer_retrieval.py` 查找当前文档的相关原文。冻结附件独立检索，JSON 和 JSONL 合集只查当前记录。命中正文从已校验的附件或本轮资料包按字符区间读取，最多补充三段。缺少命中时保留选段。指定节选的阅读任务不扩展范围。
+
+`document_index.py` 负责按清洗文本与编码器版本复用索引。`document_embeddings.py` 从本机 ReasoningBank 缓存离线读取多语言 MiniLM，按最多 120 个词元的重叠窗口计算归一化向量。`document_search.py` 用 SQLite FTS5、BM25 和向量余弦检索。普通任务没有可用编码器时仍能按词检索。启用 `require_document_embeddings` 的任务缺少兼容模型或索引时会明确失败。
+
+版本 2 的 `native_generation.answer_retrieval` 记录每段原文、来源与左闭右开区间。查看 `retrieval.channels` 可区分逐字命中、词法和向量贡献。`vector_start`、`vector_end` 与 `cosine` 对应参与排序的短段，`contains_vector_span` 标明最终补充的窗口是否包含该短段。引文、字符重排或去除已选行都可能使两组范围不同。验证见 `tests/test_document_index.py`。
 
 `recitation.py` 在最终打包前汇总可定位的选段，`recitation_question.py` 只对背诵提问关闭思考，沿用指导员的提问模型或其生成模型。程序从原文复制答案。可在 `sft.records.json` 的 `recitation` 中查来源单元、左闭右开字符区间与答案摘要，在质量报告 `targets.sft.recitation` 查看入库数。程序核对原文字面一致性，问题与范围是否语义一致仍需抽查。
 

@@ -3,19 +3,18 @@
 A document index addresses ordered clean chunks by ordinal. The workflow keeps
 the mapping to its own unit IDs and signed packs, never another run's metadata.
 """
+
 from __future__ import annotations
 
-from collections import Counter
+import json
+import sqlite3
 from contextlib import closing
 from functools import lru_cache
 from hashlib import sha256
-import json
-import math
-import re
-import sqlite3
 
-from lib.infrastructure.source_library import SourceLibrary, _hash_file, _unlinked, _sha
+from lib.infrastructure.source_library import SourceLibrary, _hash_file, _sha, _unlinked
 from lib.io_utils import atomic_json
+
 from . import document_embeddings
 
 _INDEX_VERSION = b"document-fts5-v1\0"
@@ -48,8 +47,11 @@ def _read_only(path):
 
 
 def _chunks(db, source):
-    return db.execute("SELECT m.item, u.material FROM retrieval_map m "
-                      "JOIN units u ON u.seq=m.seq WHERE m.source=? ORDER BY m.item", (source,))
+    return db.execute(
+        "SELECT m.item, u.material FROM retrieval_map m "
+        "JOIN units u ON u.seq=m.seq WHERE m.source=? ORDER BY m.item",
+        (source,),
+    )
 
 
 def _write_index(path, db, source, embedder, terms, check_cancel):
@@ -70,16 +72,21 @@ def _write_index(path, db, source, embedder, terms, check_cancel):
                     return
                 check_cancel()
                 vectors = embedder.embed([piece for _, _, _, piece in batch])
-                target.executemany("INSERT INTO spans VALUES(?,?,?,?)",
-                    ((item, start, end, vector.astype("<f4", copy=False).tobytes())
-                     for (item, start, end, _), vector in zip(batch, vectors, strict=True)))
+                target.executemany(
+                    "INSERT INTO spans VALUES(?,?,?,?)",
+                    (
+                        (item, start, end, vector.astype("<f4", copy=False).tobytes())
+                        for (item, start, end, _), vector in zip(batch, vectors, strict=True)
+                    ),
+                )
                 batch.clear()
 
             for item, encoded in _chunks(db, source):
                 check_cancel()
                 text = json.loads(encoded)["text"]
-                target.execute("INSERT INTO search(rowid,terms) VALUES(?,?)",
-                               (item, " ".join(terms(text, limit=4096))))
+                target.execute(
+                    "INSERT INTO search(rowid,terms) VALUES(?,?)", (item, " ".join(terms(text, limit=4096)))
+                )
                 if embedder is not None:
                     for start, end in document_embeddings.passages(text):
                         batch.append((item, start, end, text[start:end]))
@@ -133,16 +140,21 @@ class DocumentIndexes:
     def prepare(self):
         recipe = self.workflow.recipe
         director = recipe.get("qa_director") or {}
-        reading_only = (director.get("learning_goal") == "document_reading"
-                        and not director.get("learning_goal_mix"))
-        dense = self.sources and recipe.get("answer_retrieval_version") == 1 and not reading_only
-        embedder = document_embeddings.get_embedder() if dense else None
+        reading_only = director.get("learning_goal") == "document_reading" and not director.get(
+            "learning_goal_mix"
+        )
+        required = recipe.get("require_document_embeddings") is True
+        dense = self.sources and (
+            required or (recipe.get("answer_retrieval_version") in (1, 2) and not reading_only)
+        )
+        embedder = document_embeddings.resolve_encoder(required=required) if dense else None
         model = embedder.identity if embedder is not None else ""
         summary = dict(hits=0, misses=0, units_reused=0, embedding_model=model)
         for source, (digest, count) in self.sources.items():
             key = sha256(digest.digest() + model.encode()).hexdigest()
-            checksum, hit = _ensure_index(self.library, key, self.db, source, embedder,
-                                          self.terms, self.workflow.check_cancel)
+            checksum, hit = _ensure_index(
+                self.library, key, self.db, source, embedder, self.terms, self.workflow.check_cancel
+            )
             self.db.execute("INSERT INTO retrieval_sources VALUES(?,?,?,?)", (source, key, checksum, model))
             summary["hits" if hit else "misses"] += 1
             if hit:
@@ -159,84 +171,33 @@ class DocumentIndexes:
             path, _ = _paths(self.library, key)
             with closing(sqlite3.connect(_read_only(path), uri=True)) as index:
                 terms = index.execute("SELECT rowid,terms FROM search ORDER BY rowid")
-                self.db.executemany("INSERT INTO search(rowid,terms) "
+                self.db.executemany(
+                    "INSERT INTO search(rowid,terms) "
                     "SELECT seq,? FROM retrieval_map WHERE source=? AND item=?",
-                    ((value, source, item) for item, value in terms))
+                    ((value, source, item) for item, value in terms),
+                )
         self.combined = True
 
 
-def _context_matches(db, source, candidates, query):
-    """Rerank dense candidates by local overlap when a paraphrase has no exact bigrams.
+def lookup(
+    db,
+    run,
+    source,
+    record,
+    question,
+    expression,
+    expanded_query=None,
+    quotes=(),
+    *,
+    detailed=False,
+    required=False,
+):
+    """Keep the original three-column lookup API for frozen document indexes."""
+    from .document_search import search_document
 
-    Rare characters carry more information. Count a character once per passage
-    so repeated formulae cannot outvote a shorter, more specific match.
-    """
-    chars = set(re.findall(r"[\u3400-\u9fff]", query))
-    if not chars or len(candidates) < 2:
-        return
-    markers = ",".join("?" for _ in candidates)
-    texts = dict(db.execute(f"""
-        SELECT m.item,json_extract(u.material,'$.text') FROM retrieval_map m
-        JOIN units u ON u.seq=m.seq WHERE m.source=? AND m.item IN ({markers})
-    """, (source, *candidates)))
-    counts = Counter(c for text in texts.values() for c in chars.intersection(text))
-    idf = {c: math.log((1 + len(texts)) / (1 + count)) for c, count in counts.items()}
-    total = math.fsum(idf.values())
-    if not total:
-        return
-    best = {}
-    for item, start, end in db.execute(f"SELECT item,start,end FROM doc.spans WHERE item IN ({markers})",
-                                      tuple(candidates)):
-        overlap = chars.intersection(texts[item][start:end])
-        if len(overlap) < 2:
-            continue
-        score = math.fsum(idf[c] for c in overlap) / total
-        if score and (item not in best or score > best[item][0]):
-            best[item] = (score, start, end)
-    for item, (overlap, start, end) in best.items():
-        candidates[item] = (candidates[item][0] + overlap, -item, -start, end)
-
-
-def _semantic_hits(db, question, model, source, record, fallback_query):
-    """Exact cosine on short spans, bounded memory even for long books."""
-    import numpy as np
-
-    encoder = document_embeddings.get_embedder()
-    if encoder is None or encoder.identity != model:
-        return []
-    query = encoder.query(question)
-    # In a collection the individual record, not the whole JSONL, is the source.
-    if record is None:
-        candidates = db.execute("SELECT item,start,end,vector FROM doc.spans")
-    else:
-        candidates = db.execute("""
-            SELECT s.item,s.start,s.end,s.vector FROM retrieval_map m
-            JOIN units u ON u.seq=m.seq JOIN doc.spans s ON s.item=m.item
-            WHERE m.source=? AND json_extract(u.material,'$.source_location.record')=?
-        """, (source, record))
-    best = {}
-    while batch := candidates.fetchmany(1024):
-        matrix = np.frombuffer(b"".join(row[3] for row in batch), dtype="<f4").reshape(len(batch), -1)
-        scores = np.einsum("ij,j->i", matrix, query)
-        # A near neighbour always exists, even for an unrelated question.
-        # Admit only positive evidence, never fill the list to a quota.
-        for i in np.flatnonzero(scores >= 0.42):
-            item, start, end, _ = batch[i]
-            candidate = (float(scores[i]), -item, -start, end)
-            if item not in best or candidate > best[item]:
-                best[item] = candidate
-        # Keep distinct source chunks. Adjacent overlapping passages from a
-        # single chunk must not consume the shortlist.
-        if len(best) > 32:
-            best = dict(sorted(best.items(), key=lambda pair: pair[1], reverse=True)[:32])
-    if fallback_query:
-        _context_matches(db, source, best, fallback_query)
-    return [(-item, -start, end) for _, item, start, end in sorted(best.values(), reverse=True)[:8]]
-
-
-def lookup(db, run, source, record, question, expression, expanded_query=None, quotes=()):
-    """Return ranked chunk addresses. All quoted bytes come from the run's verified packs."""
     info = db.execute("SELECT key,checksum,model FROM retrieval_sources WHERE source=?", (source,)).fetchone()
+    if required and (not info or not info[2]):
+        raise ValueError("document_embedding_index_unavailable")
     if not info:
         return []
     key, checksum, model = info
@@ -245,47 +206,19 @@ def lookup(db, run, source, record, question, expression, expanded_query=None, q
     if not _verified(path, checksum):
         # A user can clear the shared library without invalidating a completed run.
         # Never repopulate it from unauthenticated run metadata.
+        if required:
+            raise ValueError("document_embedding_index_unavailable")
         return None
     db.execute("ATTACH DATABASE ? AS doc", (_read_only(path),))
-    lexical = []
-    literal = []
-    if expression:
-        matches = db.execute("""
-            SELECT m.item, CASE WHEN ? THEN json_extract(u.material,'$.text') END FROM doc.search
-            CROSS JOIN retrieval_map m ON m.item=search.rowid
-            JOIN units u ON u.seq=m.seq
-            WHERE search MATCH ? AND m.source=?
-              AND (? IS NULL OR json_extract(u.material,'$.source_location.record')=?)
-            ORDER BY bm25(search), m.item LIMIT 8
-        """, (bool(quotes), expression, source, record, record))
-        for item, text in matches:
-            lexical.append(item)
-            if text and any(quote in text for quote in quotes):
-                literal.append(item)
-    # A literal quotation already located in this source needs no query embedding.
-    semantic = []
-    if literal:
-        lexical = literal
-    elif model:
-        fallback = None if lexical else (expanded_query or question)
-        semantic = _semantic_hits(db, question, model, source, record, fallback)
-    spans = {}
-    ranks = {}
-    for rank, item in enumerate(lexical, 1):
-        ranks[item] = 1 / (60 + rank)
-    for item, start, end in semantic:
-        if item not in spans:
-            spans[item] = (start, end)
-            ranks[item] = ranks.get(item, 0) + 1 / (60 + len(spans))
-    rows = []
-    # Reserve the strongest BM25 result before reciprocal rank fusion. Dense
-    # neighbours can otherwise crowd out a precise quotation or technical name.
-    first = lexical[0] if lexical else None
-    for item in sorted(ranks, key=lambda i: (i == first, ranks[i]), reverse=True)[:8]:
-        unit_id, ref = db.execute("""
-            SELECT u.unit_id, a.reference FROM retrieval_map m
-            JOIN units u ON u.seq=m.seq JOIN assignments a ON a.unit_id=u.unit_id
-            WHERE m.source=? AND m.item=?
-        """, (source, item)).fetchone()
-        rows.append((unit_id, ref, spans.get(item)))
-    return rows
+    return search_document(
+        db,
+        source,
+        record,
+        question,
+        expression,
+        expanded_query,
+        quotes,
+        model,
+        detailed=detailed,
+        required=required,
+    )

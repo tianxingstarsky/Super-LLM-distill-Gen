@@ -1,18 +1,18 @@
 """Optional local passage encoder using the model already installed for ReasoningBank."""
+
 from __future__ import annotations
 
-from functools import lru_cache
-from importlib.metadata import version
 import logging
 import os
-from pathlib import Path
 import re
+from functools import lru_cache
+from importlib.metadata import version
+from pathlib import Path
 from threading import Lock, RLock
 
 import numpy as np
 
 from .reasoning_bank import DEFAULT_EMBEDDING_MODEL
-
 
 _LOAD_LOCK = Lock()
 _BATCH_SIZE = 16
@@ -24,21 +24,23 @@ _WORD_BREAK = re.compile(r"[\s。！？；，、]")
 
 class _DocumentEmbedder:
     def __init__(self, model, revision):
-        self.identity = (f"fastembed:{version('fastembed')}:{DEFAULT_EMBEDDING_MODEL}@{revision}"
-                         f":mean-l2:sentence-v1:{_WINDOW}:{_OVERLAP}")
+        self.identity = (
+            f"fastembed:{version('fastembed')}:{DEFAULT_EMBEDDING_MODEL}@{revision}"
+            f":mean-l2:sentence-v1:{_WINDOW}:{_OVERLAP}"
+        )
         self._model = model
         self._lock = RLock()
 
     def embed(self, texts: list[str]) -> np.ndarray:
         vectors = np.empty((len(texts), self._model.embedding_size), dtype=np.float32)
         for index in range(0, len(texts), _BATCH_SIZE):
-            batch = texts[index:index + _BATCH_SIZE]
+            batch = texts[index : index + _BATCH_SIZE]
             with self._lock:
                 block = np.stack(list(self._model.embed(batch, batch_size=_BATCH_SIZE)))
             norms = np.linalg.norm(block, axis=1, keepdims=True)
             if not np.isfinite(norms).all() or np.any(norms == 0):
                 raise ValueError("invalid_document_embedding")
-            vectors[index:index + len(batch)] = block / norms
+            vectors[index : index + len(batch)] = block / norms
         return vectors
 
     @lru_cache(maxsize=64)
@@ -69,8 +71,12 @@ def _load(cache):
             return None
         snapshot = Path(file).parent
         model = TextEmbedding(
-            model_name=DEFAULT_EMBEDDING_MODEL, cache_dir=str(cache), specific_model_path=str(snapshot),
-            local_files_only=True, threads=2, providers=["CPUExecutionProvider"],
+            model_name=DEFAULT_EMBEDDING_MODEL,
+            cache_dir=str(cache),
+            specific_model_path=str(snapshot),
+            local_files_only=True,
+            threads=2,
+            providers=["CPUExecutionProvider"],
         )
         return _DocumentEmbedder(model, snapshot.name)
     except ImportError:
@@ -91,6 +97,16 @@ def get_embedder() -> _DocumentEmbedder | None:
         return _load(cache)
 
 
+def resolve_encoder(*, required=False, identity=None):
+    """Never mix snapshots or claim a lexical search satisfies a dense-only run."""
+    encoder = get_embedder()
+    if identity is not None and encoder is not None and encoder.identity != identity:
+        encoder = None
+    if required and encoder is None:
+        raise ValueError("document_embeddings_unavailable")
+    return encoder
+
+
 def passages(text: str):
     """Yield overlapping half-open Python character offsets into the untouched source."""
     encoder = get_embedder()
@@ -100,7 +116,7 @@ def passages(text: str):
     while start < len(text):
         # Bound work on unbroken text. Re-tokenize at each start because a token
         # at the beginning of a string can differ from one inside a sentence.
-        block = text[start:start + 1024]
+        block = text[start : start + 1024]
         offsets = encoder.offsets(block)
         if len(offsets) <= _WINDOW and start + len(block) == len(text):
             yield start, len(text)
@@ -119,6 +135,8 @@ def passages(text: str):
         if len(visible) >= 2 * _OVERLAP:
             # Avoid starting inside a word when the tokenizer breaks it into subwords.
             tolerance = _OVERLAP // 2
-            breaks = _WORD_BREAK.finditer(block, visible[-_OVERLAP - tolerance], visible[-_OVERLAP + tolerance])
+            breaks = _WORD_BREAK.finditer(
+                block, visible[-_OVERLAP - tolerance], visible[-_OVERLAP + tolerance]
+            )
             jump = min((m.end() for m in breaks), key=lambda i: abs(i - jump), default=jump)
         start += jump or end

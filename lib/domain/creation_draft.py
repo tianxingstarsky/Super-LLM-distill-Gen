@@ -23,6 +23,7 @@ class CreationDraftConflict(ValueError):
 
 NUMBER_FIELDS = {
     'workflow-conversation-reasoning-version': (1, 3),
+    'workflow-document-seed': (0, 2**31 - 1),
     'workflow-generation-review-percent': (1, 100),
     'workflow-cot-checklist-version': (1, 7),
     'workflow-sft-checklist-version': (7, 7),
@@ -49,6 +50,7 @@ DECIMAL_FIELDS = {'workflow-package-review-percent': (MIN_PACKAGE_REVIEW_PERCENT
                   'workflow-production-budget': (0, 1_000_000_000)}
 TEXT_FIELDS = {'workflow-name': 100, 'workflow-open-brief': 20000, 'workflow-math-theme': 20000,
                'workflow-open-facts': 20000,
+               'workflow-document-branch': 64,
                'workflow-docling-artifacts': 4096, 'workflow-docling-ocr-models': 4096,
                'workflow-docling-languages': 120, 'workflow-docling-runtime': 4096,
                'workflow-docling-inline-runtime': 4096,

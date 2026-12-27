@@ -62,7 +62,8 @@ class FilesystemProductionAdapter:
             from collections import Counter
             input_statuses = Counter(unit["status"] for unit in units)
             ready_count = input_statuses["ready"]
-            sources = units.ready(ready_count, runtime.recipe["max_units"])
+            from ..application.document_branches import source_processing_limit
+            sources = units.ready(ready_count, source_processing_limit(runtime.recipe, ready_count))
             runtime.state["input_summary"] = {"units": len(units), "ready": ready_count,
                 "quarantined": input_statuses["quarantined"], "skipped": input_statuses["skipped"],
                 "deferred": max(0, ready_count - len(sources)),

@@ -1018,6 +1018,9 @@ class WorkflowQADirector:
                     "requirement": self.recipe.get("brief", ""),
                     "targets": list(stages), **self._natural_expression_guidance(),
                     **self._dialogue_style_context_guidance()}
+            if self.recipe.get("document_branch"):
+                attempted = self.state.get("production", {}).get("attempted", 0)
+                self.question_scenario.enrich(data, attempted + offset)
             if self.recipe.get("qa_batch_phase_version") == 1:
                 data.update(request_phase="batch_design", planning_mode=config.get("planning_mode", "balanced"),
                     history_role="completed_independent_examples_for_coverage_and_deduplication",

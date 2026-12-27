@@ -5,6 +5,10 @@
 阵列传入 `overview=True` 读取稿件中的有序问答和评审。默认模式仍按时间展示工作过程。
 `production_lead.py` 负责绑定本轮适用留言与评审回复。消息不会作为新一轮样本用户输入。
 
+### 知识问答的作者上下文
+
+`GenerateNativeCot` 每轮通过 `answer_evidence` 端口按用户问题检索。版本 2 只在本次作者请求中把补充原文接到选段之后。`provided_source_context` 仍绑定原先的选段，`native_generation.answer_lookup` 记录检索词摘要、使用的历史轮数、命中数及作者实际收到的资料摘要。多轮回执按轮保存在 `turn_reviews`，训练对话不追加资料或检索元数据。
+
 ### 按片段定稿
 
 分级评审可给单处修订附上替换正文。已有作者会话、可定位的原句和保留范围通过核对后，`OptimizeNativeSft` 复用局部替换写入草案，收据标明 `editor=lead`。回到同一评审对话核对整稿后才能决定是否入库。多处联动或未给替换文字时仍交给作者。回放用 `tests/test_reading_restore.py` 验证。

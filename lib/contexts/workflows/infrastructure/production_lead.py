@@ -11,6 +11,7 @@ from ..domain.reading_calibration import author_edit_example
 from ..domain.reading_draft import draft_edit_tool
 from ..domain.native_answer_examples import use_corrected_dialogues, use_source_practice
 from lib.infrastructure.workflow_store import digest
+from lib.prompts.workflow_production_lead import REVIEW_AUTHOR_EXPERIENCE_V1
 from lib.prompts.workflow_goal_author import (
     PYTHON_CHECK_V2, READING_ANSWER_RULES_V1, READING_ATTENTION_V3, READING_COMPOSITION_V10, READING_EVIDENCE_FEEDBACK_V4,
     READING_QUOTE_RETRY_V1, READING_RESUBMIT_V6, READING_TOOL_TEXT_V2, READING_WORKSHOP_OPENING_V1, READING_WORKSHOP_V2,
@@ -203,6 +204,13 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
         use_corrected_dialogues(recipe, policy["goal"])
         recipe["review_repair"]["goal_review"] = 1
     if policy:
+        guided = recipe.get("guided_review")
+        if policy.get("author_experience") and guided and not guided.get("custom"):
+            # Only the complete draft reviewer can propose author experience.
+            if objective:
+                policy["goal"]["review"] += "\n" + REVIEW_AUTHOR_EXPERIENCE_V1
+            else:
+                guided["system"] += "\n" + REVIEW_AUTHOR_EXPERIENCE_V1
         recipe["production_lead"] = policy
     sampling = workflow_sampling()
     if sampling:
@@ -225,9 +233,22 @@ def workflow_sampling():
 
 
 class CheckpointedLeadReviews:
-    def __init__(self, runtime, input_size):
+    def __init__(self, runtime, input_size, *, reasoning_bank=None):
         self.runtime = runtime
         self.input_size = input_size
+        self.reasoning_bank = reasoning_bank
+
+    def rank_author_experience(self, question, editions, kinds, *, limit):
+        """Pin local ReasoningBank ordering. Never let a later global activation change a retry."""
+        from ..domain.reasoning_bank import memory_text
+
+        def rank():
+            selected = self.reasoning_bank().retrieve("reasoning", question, limit=limit,
+                                                      edition_ids=editions, context_types=kinds)
+            return {"status": selected["status"],
+                    "keys": [digest(memory_text(match["entry"])) for match in selected["matches"]]}
+
+        return self.runtime.checkpoint(["author_experience", 1, digest(question), editions, kinds, limit], rank)
 
     def review_discussion(self, request_id, unit_id):
         from .run_discussion import review_discussion
@@ -299,12 +320,16 @@ class CheckpointedLeadReviews:
             model_stage="review", strict=True, capture_details=True, checkpoint_incomplete=True,
             request_options=options, **({"require_tool": True} if required else {}))
 
-    def history_capacity(self, client, role, prepared, tools):
+    def history_capacity(self, client, role, prepared, tools, *, stage="review"):
         window = getattr(client, "context_window_tokens", None)
         if not isinstance(window, int):
             return None
-        binding = self.runtime.recipe.get("node_models", {}).get("review", {}).get(role, {})
-        output = binding.get("max_output_tokens") or 32768
+        binding = self.runtime.recipe.get("node_models", {}).get(stage, {}).get(role, {})
+        # The lead's tool calls reserve a completion. A normal author chat
+        # with no output cap follows the provider's existing context check.
+        from lib.model_protocols import ANTHROPIC_DEFAULT_MAX_TOKENS
+        fallback = ANTHROPIC_DEFAULT_MAX_TOKENS if getattr(client, "api_format", None) == "anthropic" else 0
+        output = binding.get("max_output_tokens") or (32768 if stage == "review" else fallback)
         return window - output - self.input_size(prepared, tools)
 
     def review(self, stage, rows, progress, workers):

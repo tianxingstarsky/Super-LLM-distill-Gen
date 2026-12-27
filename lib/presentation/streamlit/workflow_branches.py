@@ -1,10 +1,9 @@
-"""Launch registered workflow branches and follow one persisted job at a time."""
+"""Choose a standard SFT question designer or run a standalone projection."""
 
 from pathlib import Path
 
 import streamlit as st
 
-from lib.bootstrap import workflow_branches as branches
 from lib.presentation.file_sizes import format_file_size
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
 from lib.presentation.streamlit.shared import format_task_time
@@ -40,11 +39,8 @@ def _error(error):
         st.text(UntranslatedText(reason))
 
 
-def _setup(application, workspace, root, catalog, prefix):
-    branch = st.selectbox(
-        "自定义分支", list(catalog), format_func=lambda key: catalog[key]["label"], key=prefix + ":branch"
-    )
-    definition = catalog[branch]
+def _setup(application, workspace, root, definition, prefix):
+    branch = definition["id"]
     st.caption(definition["description"])
     files = application.source_files(workspace, suffixes=frozenset({".txt", ".md"}), limit=5000)
     labels = {f["path"]: f["label"] for f in files}
@@ -76,6 +72,8 @@ def _setup(application, workspace, root, catalog, prefix):
         )
     options = {}
     for name, default in definition["options"].items():
+        if branch == "zhouyi" and name in {"study", "cases"}:
+            continue
         key = f"{prefix}:{branch}:{name}"
         label = definition["option_labels"].get(name, name)
         if isinstance(default, bool):
@@ -99,7 +97,7 @@ def _setup(application, workspace, root, catalog, prefix):
     ):
         try:
             data = source.read_bytes() if existing else source.getvalue()
-            st.session_state[prefix + ":focus"] = branches.launch_branch(
+            st.session_state[prefix + ":focus"] = application.branches.launch_branch(
                 root=root,
                 source=data,
                 branch=branch,
@@ -112,7 +110,7 @@ def _setup(application, workspace, root, catalog, prefix):
             _error(error)
 
 
-def _render_job(root, job_id, prefix, *, watching=False):
+def _render_job(branches, root, job_id, prefix, *, watching=False):
     try:
         job = branches.branch_details(root, job_id)
     except (OSError, ValueError) as error:
@@ -169,15 +167,52 @@ def _render_job(root, job_id, prefix, *, watching=False):
 _watch_job = st.fragment(run_every=1.5)(_render_job)
 
 
-def render_branches(application, workspace: str, root: Path):
+def render_branches(application, workspace: str, root: Path, *, save_field) -> tuple[dict, bool] | None:
+    """Return the document selection and encoder readiness, or handle a standalone job."""
     prefix = f"workflow-branch:{workspace}"
+    branches = application.branches
+    designers = branches.list_document_branches()
     catalog = {entry["id"]: entry for entry in branches.list_branches()}
+    labels = {f"document:{key}": f"{spec['label']} · 标准 SFT" for key, spec in designers.items()}
+    labels.update({key: definition["label"] for key, definition in catalog.items()})
+    if not labels:
+        st.info("尚未注册工作流分支。")
+        return None
+    draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
+    branch_key = f"workflow-document-branch:{workspace}"
+    selector_key = prefix + ":branch"
+    if st.session_state.get(selector_key) not in labels:
+        saved = f"document:{draft.get(branch_key, '')}"
+        st.session_state[selector_key] = saved if saved in labels else next(iter(labels))
+    selector, settings = st.columns([3, 1], gap="medium", vertical_alignment="bottom")
+    branch = selector.selectbox("自定义分支", list(labels), format_func=labels.__getitem__, key=selector_key)
+    if branch.startswith("document:"):
+        key = branch.removeprefix("document:")
+        st.session_state[branch_key] = key
+        save_field(workspace, branch_key)
+        seed_key = f"workflow-document-seed:{workspace}"
+        if seed_key not in st.session_state:
+            st.session_state[seed_key] = draft.get(seed_key, 0)
+        seed = settings.number_input(
+            "随机种子",
+            min_value=0,
+            max_value=2**31 - 1,
+            value=None,
+            step=1,
+            key=seed_key,
+            on_change=save_field,
+            args=(workspace, seed_key),
+            help="同一底本和种子可复现抽取条件。模型生成的对话可能不同。",
+        )
+        save_field(workspace, seed_key)
+        st.caption(designers[key]["description"])
+        st.caption("原生多轮 SFT · 知识应用 · 全文与向量检索 · 自动评审与复核 · 节点经验")
+        st.caption("底本按本地规则检查，保留原文字形。输入节点可预览资料，节点提示词中可调整经验。")
+        return {"id": key, "seed": int(seed)}, branches.document_embeddings_available()
+
     setup, monitor = st.columns([1, 1.4], gap="medium")
     with setup, st.container(border=True):
-        if catalog:
-            _setup(application, workspace, root, catalog, prefix)
-        else:
-            st.info("尚未注册工作流分支。")
+        _setup(application, workspace, root, catalog[branch], prefix)
     with monitor, st.container(border=True):
         jobs = {job["id"]: job for job in branches.list_branch_jobs(root)}
         focus = st.session_state.pop(prefix + ":focus", None)
@@ -195,11 +230,11 @@ def render_branches(application, workspace: str, root: Path):
 
         def job_label(job_id):
             branch = jobs[job_id]["branch"]
-            label = catalog.get(branch, {}).get("label", branch)
+            label = "周易" if branch == "zhouyi" else catalog.get(branch, {}).get("label", branch)
             return f"{label} · {job_id}"
 
         selected = st.selectbox("最近任务", list(jobs), format_func=job_label, key=key)
         if jobs[selected]["status"] in _ACTIVE:
-            _watch_job(root, selected, prefix, watching=True)
+            _watch_job(branches, root, selected, prefix, watching=True)
         else:
-            _render_job(root, selected, prefix)
+            _render_job(branches, root, selected, prefix)

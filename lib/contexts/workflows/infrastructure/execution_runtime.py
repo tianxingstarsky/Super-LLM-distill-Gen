@@ -192,17 +192,19 @@ class CheckpointedBatchRuntime:
                          for i in range(runtime.recipe["tasks"])), runtime.check_cancel)
         input_statuses = Counter(record["status"] for record in input_records)
         ready_count = input_statuses["ready"]
-        ready_records = (input_records.ready(ready_count, runtime.recipe["max_units"]) if isinstance(input_records, WorkflowRows)
+        from ..application.document_branches import source_processing_limit
+        processing_limit = source_processing_limit(runtime.recipe, ready_count)
+        ready_records = (input_records.ready(ready_count, processing_limit) if isinstance(input_records, WorkflowRows)
                     else [record for record in input_records if record["status"] == "ready"])
         requested = runtime.recipe.get("sample_count") or runtime.recipe["tasks"]
         planning_deferred = (max(0, requested - runtime.recipe["max_units"])
                              if not runtime.recipe["sources"] and not runtime.arithmetic_only() else 0)
         runtime.state["input_summary"] = {"units": len(input_records), "ready": ready_count,
             "quarantined": input_statuses["quarantined"], "skipped": input_statuses["skipped"],
-            "deferred": max(max(0, ready_count - runtime.recipe["max_units"]), planning_deferred),
+            "deferred": max(max(0, ready_count - processing_limit), planning_deferred),
             "targets": list(runtime.recipe["targets"])}
         write_json_array(runtime.path / "input_records.json", input_records)
-        selected_sources = ready_records if isinstance(ready_records, WorkflowRows) else ready_records[:runtime.recipe["max_units"]]
+        selected_sources = ready_records if isinstance(ready_records, WorkflowRows) else ready_records[:processing_limit]
         generation_sources = runtime.prepare_clean_sources(selected_sources)
         generation_candidates = (prepare_generation_rows(runtime.path / "stage-results" / "generation-inputs.jsonl",
                                              generation_sources, runtime.recipe.get("sample_count"), runtime.check_cancel,

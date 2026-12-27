@@ -25,6 +25,12 @@ class WorkflowRunApplication:
         self._driver = driver
 
     def create_run(self, **recipe: Any) -> str:
+        if recipe.get("document_branch") is not None:
+            from .document_branches import knowledge_sft_options
+            recipe.update(knowledge_sft_options(
+                node_generation=recipe.get("node_generation"), qa_director=recipe.get("qa_director"),
+                review_repair=recipe.get("review_repair")))
+            recipe.setdefault("conversation_turns", 3)
         fields = {key: recipe[key] for key in (
             "targets", "max_units", "chunk_chars", "tasks", "sample_count", "concurrency",
             "batch_size", "node_models", "conversation_turns", "brief",

@@ -2,6 +2,7 @@
 
 import logging
 import re
+from dataclasses import replace
 from functools import lru_cache
 from importlib.metadata import entry_points
 from threading import Event, Thread
@@ -27,20 +28,34 @@ _LOG = logging.getLogger(__name__)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def list_document_branches():
+    from .document_branches import document_branches
+
+    return {
+        key: {"label": branch.label, "description": branch.description}
+        for key, branch in document_branches().items()
+    }
+
+
+def document_embeddings_available() -> bool:
+    """Check the same local encoder used by the document index, without encoding text."""
+    from lib.contexts.workflows.infrastructure.document_embeddings import get_embedder
+
+    return get_embedder() is not None
+
+
 @lru_cache(maxsize=1)
 def _registry():
     entries = {
         "zhouyi": WorkflowBranch(
-            "周易 · 研读与模拟占例",
-            "以完整《周易》底本生成多轮研读和生活情境对话。占例人物与时间地点为虚构背景。",
+            "周易 · 原文研读",
+            "按完整底本生成全文背诵、经象对读、爻变和卦象比较。旧版占例可从右侧历史任务继续。",
             generate,
-            options={"study": True, "model_questions": False, "cases": 128},
+            options={"study": True, "model_questions": False, "cases": 0},
             option_labels={
-                "study": "收录全文背诵、经象对读、爻变和卦象比较",
                 "model_questions": "用本地模型拟写背诵追问，答案照录原文",
-                "cases": "模拟占例数",
             },
-            option_ranges={"cases": (0, 128)},
+            option_ranges={"cases": (0, 0)},
         )
     }
     # Only installed Python distributions can provide executable code.
@@ -80,8 +95,18 @@ def _definition(key):
     return _registry()[key]
 
 
+def _saved_definition(key):
+    """Only archived version 1 recipes may replay their original consultation count."""
+    definition = _definition(key)
+    if key == "zhouyi":
+        return replace(
+            definition, options={**definition.options, "cases": 128}, option_ranges={"cases": (0, 128)}
+        )
+    return definition
+
+
 def _execute(job, started):
-    run_job(job, started, _definition, write_branch_dataset)
+    run_job(job, started, _saved_definition, write_branch_dataset)
 
 
 def _start(job):
@@ -93,6 +118,8 @@ def _start(job):
 
 def launch_branch(*, root, source: bytes, branch: str, seed: int, options: dict, endpoint: str, model: str):
     spec = _definition(branch)
+    if branch == "zhouyi" and not spec.parameters(options)["study"]:
+        raise ValueError("branch_invalid_options")
     job = create_job(
         root=root,
         source=source,

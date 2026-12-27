@@ -13,8 +13,11 @@ from lib.contexts.workflows.infrastructure.driver import FilesystemWorkflowRunDr
 
 
 def workflow_application(root: Path, output: Path) -> WorkflowApplication:
-    """Build run access plus injected dataset, Agent-review and report services."""
+    """Bind the workbench to the run, branch, dataset, review and reporting ports."""
+    from . import workflow_branches
+
     return WorkflowApplication(FilesystemWorkflowRunDriver(root, output),
+                               branches=workflow_branches,
                                datasets=dataset_application(root, output),
                                review=agent_review_application(root, output),
                                reports=workflow_report_application(root, output))
