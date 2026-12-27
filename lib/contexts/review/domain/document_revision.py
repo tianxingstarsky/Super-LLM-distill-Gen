@@ -1,8 +1,10 @@
 """A corrected text answer can be exported without attributing its predecessor's review to it."""
 
+import re
+
 from lib.contexts.datasets.contracts import without_control_text_metadata
 
-from .candidate_content import candidate_digest as digest
+from .candidate_content import _evidence_quote_spans, candidate_digest as digest
 from .answer_delivery import answer_sections, review_document
 from .guided_review import (
     answer_positions, document_correction_requested, document_edits, guided_release_valid, next_hint,
@@ -29,6 +31,42 @@ def assigned_sections(messages, observed):
     return {} if notes else grouped
 
 
+def _expand_evidence_quote(anchor, evidence):
+    """Restore an omitted span only inside the author's verified material."""
+    text = (evidence or {}).get("teacher_evidence") or ""
+    if not text or anchor in text:
+        return None
+    pieces = [s.strip() for s in re.split(r"…+|\.{3,}", anchor)]
+    if len(pieces) < 2 or not all(any(c.isalnum() for c in s) for s in pieces):
+        return None
+    # Each piece must belong to a real block, never to a synthetic block join.
+    spans = _evidence_quote_spans(evidence, pieces)
+    if not spans:
+        return None
+    start, end = text.find(pieces[0]), 0
+    for piece in pieces:
+        offset = text.find(piece)
+        if offset < 0 or offset < end or text.find(piece, offset + 1) >= 0:
+            return None
+        end = offset + len(piece)
+    if "source_block_index" in spans[0]:
+        first, last = spans[0]["source_block_index"], spans[-1]["source_block_index"]
+        if "\n\n".join(evidence["teacher_evidence_blocks"]).strip() != text.strip():
+            return None
+        if first != last:
+            # Disjoint selections must still come from the same numbered
+            # material, in its original order. A document id alone is weaker.
+            ranges = evidence.get("source_line_ranges", [])[first:last + 1]
+            if (len(ranges) != last - first + 1 or not ranges[0].get("material_id")
+                    or any(r["material_id"] != ranges[0]["material_id"] for r in ranges)
+                    or any(a["end_line"] >= b["start_line"] for a, b in zip(ranges, ranges[1:]))):
+                return None
+            sources = evidence.get("teacher_evidence_source_ids")
+            if sources and len(set(sources[first:last + 1])) != 1:
+                return None
+    return text[start:end]
+
+
 def section_assignments(target, row, observed, evidence):
     """A single review can request edits from more than one author session."""
     if not document_correction_requested(observed):
@@ -37,7 +75,13 @@ def section_assignments(target, row, observed, evidence):
     sections = assigned_sections(messages, observed)
     if focus["turn"] not in sections:
         return []
+    # Bind only the evidence, never infer or expand the defective answer.
+    # Keep the signed review untouched, including its original elision.
     primary = next_hint(target, row, observed, evidence)
+    if not primary and (anchor := _expand_evidence_quote(focus["anchor"], evidence)):
+        focus = {**focus, "anchor": anchor}
+        observed = {**observed, "focus": focus}
+        primary = next_hint(target, row, observed, evidence)
     if not primary and focus["retain"]:
         # A paraphrase cannot grant edit authority. Keep it as advice; only the
         # explicitly assigned answer ranges can be edited in this mode.

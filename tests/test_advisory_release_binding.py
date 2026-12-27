@@ -153,6 +153,35 @@ def test_duplicate_without_a_draft_stays_quarantined_before_advisory_review(reas
     assert reviewer.execute({"target": "sft", "record": reviewed}) == [reviewed]
 
 
+@pytest.mark.parametrize("target", ["multiturn", "sft"])
+def test_request_failure_without_a_draft_is_terminal_and_does_not_interrupt_advisory_batch(target):
+    from lib.contexts.review.application.review_candidate import ReviewCandidate
+    from lib.contexts.workflows.contracts import training_record
+    from test_pipeline_use_cases import grade
+
+    failure = {"id": "failed", "source_id": "book", "status": "quarantined",
+        "reason": "invalid_model_result", "request_error": "invalid_model_result", "request_attempts": 1}
+    good = {"id": "ready", "status": "eligible", "messages": [
+        {"role": "user", "content": "What comes next?"},
+        {"role": "assistant", "content": "Check the recorded value."}]}
+    before = deepcopy(failure)
+    calls = []
+    port = SimpleNamespace(payload=training_record, evidence=lambda _: None,
+        review_once=lambda _, row, *args: calls.append(row["id"]) or {"status": "observed", "verdict": grade(True)},
+        record_advisory_observation=lambda *_: None)
+    reviewer = ReviewCandidate(port, {"review_advisory_policy_version": 1, "multiturn_advisory_review_version": 1,
+        "review_repair": {"mode": "auto", "max_rounds": 0}})
+    blocked, released = [reviewer.execute({"target": target, "record": row})[0] for row in (failure, good)]
+    assert failure == before and all(blocked[k] == v for k, v in before.items())
+    receipt = blocked["review_repair"]
+    assert receipt["terminal"] is True and receipt["status"] == "rejected" and receipt["attempts"] == 0
+    assert receipt["assessment"] == "not_performed_terminal_generation" and receipt["candidate_sha256"] is None
+    assert receipt["original_reason"] == receipt["reason"] == "invalid_model_result"
+    assert "messages" not in blocked and "review_observation" not in blocked
+    assert reviewer.execute({"target": target, "record": blocked}) == [blocked]
+    assert calls == ["ready"] and released["status"] == "eligible"
+
+
 @pytest.mark.parametrize("complete", [False, True])
 @pytest.mark.parametrize("passing", [False, True])
 def test_new_multiturn_local_rejection_survives_advisory_and_incomplete_drafts_spend_nothing(complete, passing):

@@ -120,7 +120,7 @@ else:
 
 在自动工作流的对话指导员里选训练用途。知识问答用清洗后的原文支持回答，训练问题不附私有材料。资料问答保留可见节选。新配方冻结 `reading_excerpt_policy_version=1` 后，回答、追问、同题优化及审查只依据节选和对话，缺少必要节选时不回退到全文。旧配方按原冻结版本复用。
 
-“启用多轮示范”给作者和审查员各自的示范，不把练习写进训练集。知识问答可另开局部修正。原作者只修改可定位的来源旁白，保留原生推理和派生稿的对应关系。评审意见、导出放行与经验采用分别记录，整段对话只审一次，未评的新稿不记作已通过。验证见 `tests/test_native_dialogue_style_contexts.py`、`tests/test_knowledge_reasoning_editor.py` 和 `tests/test_review_evolution_transport.py`。
+“启用多轮示范”给作者和审查员各自的示范，不把练习写进训练集。新建原生知识问答默认开启局部修剪，可在指导员配置中关闭。原作者只修改可定位的来源旁白，保留原生推理和派生稿的对应关系。评审意见、导出放行与经验采用分别记录，整段对话只审一次，未评的新稿不记作已通过。验证见 `tests/test_native_dialogue_style_contexts.py`、`tests/test_knowledge_reasoning_editor.py` 和 `tests/test_review_evolution_transport.py`。
 
 ## 本机师生对话与自动审查
 

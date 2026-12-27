@@ -104,6 +104,38 @@ def test_local_edit_cannot_change_conditions_or_trigger_for_legitimate_subject()
     assert receipt["reason"] == "knowledge_edit_claim_changed"
 
 
+@pytest.mark.parametrize("aside", ['注意不要说"根据材料"。直接讲易学知识。', '不要说"根据材料"之类。直接讲。'])
+def test_author_can_distinguish_repeated_retrieval_cues_without_touching_classic_or_answer(aside):
+    from types import SimpleNamespace
+
+    prompt = [{"role": "user", "content": "乾卦两爻怎么理解？"}]
+    quote = "《周易》原文记载：「亢龍，有悔。」"
+    text = '关键材料：\n材料中提到《乾》。' + quote + '\n' + aside + '\n材料中提到《文言》。'
+    answer = "《文言》有「貴而无位，高而无民」。"
+    native = dict(content_sha256=dialogue_digest([text, answer]), author_session=dict(stage="sft", messages=prompt))
+    row = dict(id="reading", question=prompt, reasoning=[text], answer=answer, native_generation=native,
+               qa_contract={"qa_type": "closed_book"})
+    calls = []
+
+    def submit(key, session, messages, tools, *, require_tool):
+        assert require_tool and session == native["author_session"]
+        assert messages[:-2] == prompt and messages[-2]["content"] == answer
+        anchors = json.loads(messages[-1]["content"].splitlines()[-1])
+        assert [a["target"] for a in anchors] == ["关键材料：\n", "材料中提到", aside, "材料中提到"]
+        calls.append(key)
+        return dict(assistant=submission("edited", [a["patch"] for a in anchors]), author_continuation={})
+
+    editor = EditKnowledgeReasoning(SimpleNamespace(edit_knowledge_reasoning=submit))
+    options = dict(stage="sft", learning_goal="knowledge_application", version=2)
+    assert not editor.execute({**row, "qa_contract": {"visible_context": text}}, **options)
+    for real_text in (quote, "如果在材料里写道“甲为乙”，结论才有依据。", "在材料里只有少量水分。"):
+        assert not editor.execute({**row, "reasoning": [real_text]}, **options)
+    receipt = editor.execute(row, **options)
+    assert receipt["status"] == "edited" and len(calls) == 1
+    assert receipt["derived_reasoning"] == "《乾》。" + quote + "\n\n《文言》。"
+    assert row["reasoning"] == [text] and row["answer"] == answer
+
+
 def test_teacher_edits_recheck_closed_book_attribution_without_another_model_call():
     from types import SimpleNamespace
     from lib.contexts.workflows.application.generate_native_cot import GenerateNativeCot

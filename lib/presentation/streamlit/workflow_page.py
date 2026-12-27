@@ -49,8 +49,8 @@ from lib.presentation.streamlit.workflow_package_review_settings import (
     package_review_snapshot, render_package_review_toggle, render_package_review_settings,
 )
 from lib.presentation.streamlit.workflow_director_settings import (
-    director_has_issue, render_director_requirement,
-    render_director_settings, render_director_rules, TYPE_LABELS,
+    director_has_issue, knowledge_edit_enabled, render_director_requirement,
+    render_director_settings, render_director_rules, render_knowledge_edit, TYPE_LABELS,
 )
 from lib.presentation.streamlit.knowledge_memory_summary import render_knowledge_memory_summary
 from lib.presentation.streamlit.docling_settings import docling_snapshot, docling_setup_issue, DOCLING_ERRORS
@@ -2257,6 +2257,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                         st.session_state[recitation_key] = bool(qa_director.get("recitation"))
                         st.toggle("穿插原文背诵题", key=recitation_key, on_change=_save_draft_value,
                                   args=(ws, recitation_key), help="额外背诵题逐字照录答案，不占普通 SFT 数量。")
+                        render_knowledge_edit(ws, save_field=_save_draft_value)
                     else:
                         render_director_settings(ws, save_field=_save_draft_value)
                 if selected_node == "ingest" and source_mode == "Agent 上下文":
@@ -2864,10 +2865,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                                         node_generation=node_generation,
                                         node_control_text_configs=node_control_text_configs or None,
                                         qa_director=qa_director,
-                                        knowledge_edit=bool(st.session_state.get(
-                                            f"workflow-knowledge-edit:{ws}",
-                                            st.session_state.get(f"workflow-form-draft:{ws}", {}).get(
-                                                f"workflow-knowledge-edit:{ws}", False))),
+                                        knowledge_edit=knowledge_edit_enabled(ws),
                                         native_answer_examples=bool(st.session_state.get(
                                             f"workflow-native-answer-examples:{ws}",
                                             st.session_state.get(f"workflow-form-draft:{ws}", {}).get(

@@ -218,7 +218,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                reuse_initial_native_response=False, reanswer_sft=False, dialogue_style_contexts=False,
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
-               knowledge_edit=False, open_qa_facts=None, goal_coaching=None, reading_author_trial=None,
+               knowledge_edit=True, open_qa_facts=None, goal_coaching=None, reading_author_trial=None,
                adaptive_sft=False, document_branch=None):
     if type(adaptive_sft) is not bool or adaptive_sft and repair_inputs:
         raise ValueError("invalid_adaptive_sft")
@@ -868,6 +868,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if (knowledge_edit and native_generation and not repair_inputs and not recorded_conversations
             and qa_director.get("enabled") and qa_director.get("learning_goal") != "document_reading"):
         recipe["knowledge_edit_version"] = 1
+        recipe["knowledge_attribution_version"] = 2
     # Select the delivery contract before freezing its author examples.
     if review_repair is not None:
         if guided_quality and native_generation and set(targets).intersection({"sft", "multiturn"}):

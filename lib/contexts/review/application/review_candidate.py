@@ -48,27 +48,29 @@ class ReviewCandidate:
         contract_output_terminal = (type(self.recipe.get("multiturn_failure_audit_version")) is int
             and self.recipe["multiturn_failure_audit_version"] == 1
             and original.get("reason") == "multiturn_contract_output_invalid" and missing_dialogue)
-        no_draft = missing_dialogue and ((self.recipe.get("production_lead") or {}).get("goal")
+        advisory_generation = (self.recipe.get("review_advisory_policy_version") == 1
+            and config["mode"] == "auto" and not item.get("revision_context") and not item.get("checkpoint_context"))
+        no_draft = missing_dialogue and (advisory_generation or (self.recipe.get("production_lead") or {}).get("goal")
             or (config["mode"] == "auto" and original.get("reason") in {
                 "qa_director_plan_invalid_after_repair", "duplicate_qa_contract",
                 "duplicate_qa_contract_in_batch", "duplicate_knowledge_agent_task"}))
         if (original.get("status") == "quarantined"
                 and ((target == "multiturn" and (historical_terminal or contract_output_terminal))
                      or (target in {"sft", "multiturn"} and no_draft))):
-            # Failed plans and duplicate tasks have no assistant message to assess or edit.
-            # Preserve the actual cause and any partial-turn diagnostics;
-            # missing input is not an API/parse failure or a quality verdict.
-            # failed_generation is diagnostic text, never a replacement for
-            # the absent main messages or an implicit training candidate.
+            # A failed request can leave only diagnostics, with no per-turn
+            # validation marker. Never review a partial prefix or failed_generation
+            # in place of the absent draft, or convert a failure into an approval.
             row = deepcopy(original)
+            reason = original.get("reason") or "generation_draft_missing"
             try:
-                candidate_hash = digest(self._port.payload(target, row))
+                candidate_hash = digest(self._port.payload(target, row)) if row.get("messages") is not None else None
             except (KeyError, TypeError, ValueError):
                 candidate_hash = None
+            row["reason"] = reason
             row["review_repair"] = {"mode": config["mode"], "status": "rejected", "score": None,
                 "attempts": 0, "history": [], "node": "review", "terminal": True,
-                "assessment": "not_performed_terminal_generation", "reason": original["reason"],
-                "original_reason": original["reason"], "candidate_sha256": candidate_hash,
+                "assessment": "not_performed_terminal_generation", "reason": reason,
+                "original_reason": reason, "candidate_sha256": candidate_hash,
                 "config_sha256": digest(config)}
             row["_review_target"] = target
             return [row]

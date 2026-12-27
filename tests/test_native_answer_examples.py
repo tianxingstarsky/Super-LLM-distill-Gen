@@ -288,7 +288,7 @@ def test_knowledge_author_removes_only_private_aside_and_resumes_projection(tmp_
     from lib.contexts.workflows.contracts import training_record
     from test_knowledge_reasoning_editor import submission
 
-    rid = create(tmp_path, "sft", native_answer_examples=True, knowledge_edit=True,
+    rid = create(tmp_path, "sft", native_answer_examples=True,
         qa_director={"enabled": True, "learning_goal": "knowledge_application"},
         review_repair={"mode": "auto", "max_rounds": 0})
     aside = 'I shouldn\'t mention "规则文档" as visible material. Just use the rules directly.'
@@ -320,6 +320,8 @@ def test_knowledge_author_removes_only_private_aside_and_resumes_projection(tmp_
         runtime.stage = "sft"
         row, = runtime.sft(unit)
         assert row["status"] == "eligible" and row["reasoning_origin"] == "knowledge_local_edit"
+        assert row["native_generation"]["raw_reasoning_preserved"] is False
+        assert row["native_generation"]["knowledge_edit"]["version"] == 2
         assert row["native_generation"]["knowledge_edit"]["original_reasoning"] == original
         assistant = training_record("sft", row)["messages"][-1]
         assert assistant["content"] == "两周后的周三。"

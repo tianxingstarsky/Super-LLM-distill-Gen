@@ -215,7 +215,9 @@ lesson = source_goal_coaching(recipe, trial, reviewer_excerpt, author_note=autho
 
 `OptimizeRecordedAgent.execute` 可接收与末轮绑定的 `visual_advice`。画面缺陷进入待处理状态。新版作者只按结构化工具参数应用修改，独立旁白和原始回答分开归档。流程建议不能替代真实执行。
 
-`EditKnowledgeReasoning` 处理已启用局部编辑的原生知识问答。仅在当前轮存在可定位的来源旁白时，原回答者才会收到一次编辑请求。资料阅读、用户可见原文和无需修改的内容不产生此次调用。收据区分已局部编辑和待复核，保留原推理，程序对派生文本另行执行原有校验。正文错误仍由正常评审和返工处理。回归见 `tests/test_knowledge_reasoning_editor.py`。
+`EditKnowledgeReasoning` 处理已启用局部编辑的原生知识问答。仅在当前轮存在可定位的来源旁白时，原回答者才会收到一次编辑请求。资料阅读、用户可见原文和无需修改的内容不产生此次调用。新任务默认启用，可用 `knowledge_edit=False` 关闭。`knowledge_attribution_version=2` 按完整措辞提醒定位，重复短语用只读邻文区分。工具提交后程序核对每处改动，禁止更改定位范围之外的文字。旧配方继续使用原协议。
+
+在 `native_generation.knowledge_edit` 查看原始推理和补丁。后续内容返修若产生新稿，先前收据位于 `prior_knowledge_edit`。多轮查看每一轮的 `turn_reviews`。局部编辑成功不代表内容通过评审。回归见 `tests/test_knowledge_reasoning_editor.py`。
 
 ``tutor_learning.py`` 将验收意见绑定到已回放的终稿，按条目选择下一批要试用的候选。``teacher_election.py`` 只把所选经验送给教师，首稿和返稿各看适用的示范。``generate_native_cot.py`` 的示范只用于新首稿请求，审查、后续提问和训练投影仍读取真实对话。
 

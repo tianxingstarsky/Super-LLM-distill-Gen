@@ -1497,7 +1497,11 @@ class WorkflowQADirector:
                 return [], False
             if sft_openings is not None and (adaptive or unit.get("kind") == "document") and unit.get("qa_contract"):
                 opening = sft_openings[index - offset]
-                item_key.extend(["sft_opening_v1", _digest(opening)])
+                # The old adaptive route rejected revised IDs before asking
+                # for a follow-up. Bypass only those failed continuation keys.
+                revised = (adaptive and len(opening) == 1 and opening[0].get("id") != unit["id"]
+                           and opening[0].get("semantic_status") == "revised_unreviewed")
+                item_key.extend(["sft_revised_opening_v2" if revised else "sft_opening_v1", _digest(opening)])
             has_checkpoint = getattr(self, "checkpoint_has", None)
             cached = (has_checkpoint(item_key, stage=stage) if callable(has_checkpoint) else
                       (self.path / "checkpoints" / stage / f"{_digest(item_key)}.json").exists())

@@ -153,6 +153,10 @@ def test_one_document_review_separates_revised_from_assessed(tmp_path, target, c
     if not multi:
         messages, audit = adaptive_opening(corrected, [corrected], runtime.recipe)
         assert messages == corrected["messages"] and audit["repair_attempts"] == 1
+        original_unit = corrected["reviewed_first_draft"]["record"]
+        assert adaptive_opening(original_unit, [corrected], runtime.recipe)[0] == corrected["messages"]
+        with pytest.raises(ValueError, match="opening_mismatch"):
+            adaptive_opening(dict(original_unit, id="other-unit"), [corrected], runtime.recipe)
         with pytest.raises(ValueError, match="opening_mismatch"):
             adaptive_opening(corrected, [altered], runtime.recipe)
         with pytest.raises(ValueError, match="opening_mismatch"):
@@ -170,6 +174,37 @@ def test_substring_in_the_only_sentence_needs_a_turn_edit():
     message["content"] += "可以复算。"
     assert can_edit_document_fragment(message, "四分之一")
     assert not can_edit_document_fragment(message, "四分之一。可以")
+
+
+def test_elided_evidence_only_restores_verified_ordered_quotes_for_assigned_sections():
+    from lib.contexts.review.domain.document_revision import section_assignments
+
+    blocks = ["实验条件。甲组停电。", "乙组断网，本地设备供电正常，仍可读取。"]
+    evidence = dict(teacher_evidence="\n\n".join(blocks), teacher_evidence_blocks=blocks,
+                    teacher_evidence_source_ids=["study", "study"], source_line_scope="selected",
+                    source_line_ranges=[dict(material_id="page", start_line=i, end_line=i) for i in (2, 5)])
+    row = dict(messages=[dict(role="user", content="两组都不能读取吗？"),
+                         dict(role="assistant", content="甲组停电。\n\n乙组也停电。", reasoning_content="对照供电条件。")])
+    raw = grade(True, turn=1, anchor="甲组停电。……乙组断网...仍可读取。", defect="乙组也停电。",
+                retain="保留第一组……不要动。", task_notes=["核实断网和停电的区别。"])
+    observed = {**parse_guided_submission(raw), "checkpoint": {"document_review": "single"}, "raw_response": raw,
+                "response_details": {"margin_policy": "edits_only", "document_margins": {
+                    "A1.1": "", "A1.2": "乙组未停电。"}}}
+    original = deepcopy(observed)
+    job, = section_assignments("sft", row, observed, evidence)
+    assert job["anchor"] == "甲组停电。\n\n" + blocks[1]
+    assert job["sections"] == [{"refs": ["A1.2"], "note": "乙组未停电。"}]
+    assert job["preserve"] == "" and observed == original
+    assert next_hint("sft", row, observed, evidence) is None
+
+    for quote in ("乙组断网……甲组停电。", "甲组停电。……乙组停电。", "甲组停电。……"):
+        altered = dict(observed, focus=dict(observed["focus"], anchor=quote))
+        assert not section_assignments("sft", row, altered, evidence)
+    duplicate = [blocks[0] + "甲组停电。", blocks[1]]
+    for source in (dict(evidence, teacher_evidence_source_ids=["study", "other"]),
+                   dict(evidence, source_line_ranges=evidence["source_line_ranges"][::-1]),
+                   dict(evidence, teacher_evidence_blocks=duplicate, teacher_evidence="\n\n".join(duplicate))):
+        assert not section_assignments("sft", row, observed, source)
 
 
 def test_two_turn_errata_replay_only_the_reviewers_marked_sections():

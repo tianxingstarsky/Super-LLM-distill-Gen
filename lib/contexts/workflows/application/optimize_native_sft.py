@@ -313,6 +313,7 @@ def _edit_details(author, session):
     return {"author_session": session, "api_format": author.get("reasoning_api_format"),
             "checkpoint": author.get("reasoning_call"), "generation_control": author.get("generation_control"),
             "answer_examples": native.get("answer_examples"), "source_edit": native.get("source_edit"),
+            "prior_knowledge_edit": native.get("knowledge_edit") or native.get("prior_knowledge_edit"),
             "reading_composition": native.get("reading_composition"),
             "reasoning_origin": author.get("reasoning_origin")}
 

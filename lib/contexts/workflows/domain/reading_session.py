@@ -79,12 +79,17 @@ def adaptive_opening(unit, rows, recipe):
         return reviewed_opening(unit, rows, recipe["review_repair"])
     # This is a continuation of the same task. The complete exchange will
     # receive its own review, without claiming approval of an ungraded edit.
+    matches_unit = row.get("id") == unit["id"]
     if row.get("semantic_status") == "revised_unreviewed":
         if ((row.get("guided_review") or {}).get("target") != "sft"
                 or not guided_publication_valid(row, training_record("sft", row), recipe["review_repair"])):
             raise ValueError("sft_followup_opening_mismatch")
+        # A document patch gets its own candidate ID. Link it back to the
+        # director's unit through both the parent and the authenticated draft.
+        first = row["reviewed_first_draft"]["record"]
+        matches_unit = matches_unit or row.get("parent_id") == first.get("id") == unit["id"]
     messages = row.get("messages", [])
-    if (row.get("id") != unit["id"] or row.get("source_id") != unit["source_id"]
+    if (not matches_unit or row.get("source_id") != unit["source_id"]
             or row.get("qa_contract") != unit["qa_contract"]
             or [m["role"] for m in messages if m["role"] != "system"] != ["user", "assistant"]
             or messages[-1]["role"] != "assistant" or not messages[-1].get("content", "").strip()):

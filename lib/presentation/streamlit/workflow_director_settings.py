@@ -203,6 +203,29 @@ def render_director_requirement(workspace: str, targets, *, save_field, explain=
 render_director_toggle = render_director_requirement
 
 
+def knowledge_edit_enabled(workspace: str) -> bool:
+    # A transient widget can still hold the old default. Only the draft records
+    # an explicit choice or the setting copied from a previous run.
+    draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})
+    return draft.get(f"workflow-knowledge-edit:{workspace}", True)
+
+
+def render_knowledge_edit(workspace: str, *, save_field) -> None:
+    language = st.session_state.get("ui_language", "zh")
+    key = f"workflow-knowledge-edit:{workspace}"
+    st.session_state[key] = knowledge_edit_enabled(workspace)
+    st.toggle(
+        "Edit private context in reasoning" if language == "en" else "局部修剪知识推理中的后台旁白",
+        key=key, on_change=save_field, args=(workspace, key),
+        help=("For native knowledge answers only. When needed, the original model edits references to "
+              "internal instructions or unseen retrieval context. Direct quotations, questions and answers "
+              "stay intact. The original reasoning is archived. This may add a model call."
+              if language == "en" else
+              "仅用于原生知识问答。发现推理复述后台指令或依赖用户看不到的检索内容时，由原回答模型局部修剪，"
+              "保留正常引文、问题和答案。原始推理留档，触发修剪时会增加模型调用。"),
+    )
+
+
 def render_director_settings(workspace: str, *, save_field) -> None:
     if st.session_state.get(f"workflow-node-scope:{workspace}", {}).get("source_cleaning"):
         st.caption("资料解析 → CPT 语料处理 → 对话指导员 → SFT / 多轮对话。指导员只使用清洗合格的资料。")
@@ -231,14 +254,7 @@ def render_director_settings(workspace: str, *, save_field) -> None:
         st.caption("Dialogue examples track changing conditions. Only the contrast writer sees negative examples."
                    if language == "en" else "多轮示范演示追问和条件变更。偏好负例示范只给对照回答作者。")
     if learning_goal != "document_reading":
-        edit_key = f"workflow-knowledge-edit:{workspace}"
-        st.session_state[edit_key] = _field(workspace, edit_key, False)
-        st.toggle("Edit source references in reasoning" if language == "en" else "局部修正知识推理中的来源旁白",
-            key=edit_key, on_change=save_field, args=(workspace, edit_key),
-            help=("Native SFT and dialogue only. A flagged turn may use one tool call by its author. "
-                  "The original is archived. The question and answer stay fixed."
-                  if language == "en" else "仅限原生 SFT 和多轮的知识问答。命中问题时由原作者调用一次工具修改局部文字。"
-                  "原始推理保留在记录中，问题和答案不变。未能安全修改的样本留待处理。"))
+        render_knowledge_edit(workspace, save_field=save_field)
     context_key = f"workflow-dialogue-style-contexts:{workspace}"
     st.session_state[context_key] = _field(workspace, context_key, True)
     st.toggle("Load context by dialogue style" if language == "en" else "按对话风格调用上下文",

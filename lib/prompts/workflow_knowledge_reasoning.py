@@ -66,6 +66,19 @@ KNOWLEDGE_ATTRIBUTION_PATCH = replace(KNOWLEDGE_REASONING_SELF_EDIT,
     notes="Bounded source-attribution edits with visible literal anchors, including on history-filtering chat templates.")
 
 
+KNOWLEDGE_ATTRIBUTION_PATCH_V2 = replace(KNOWLEDGE_ATTRIBUTION_PATCH,
+    version="1.3.0",
+    template=(
+        "接着检查自己刚才的推理。问题与正式答案保持原样。下方是原稿片段，left、right 只供定位。"
+        "逐处判断 target 是后台措辞提醒、对不可见检索结果的指称，还是推导本身。"
+        "书名、篇章、经文原句、具名出处和正常引经据典都应保留。"
+        "若移除旁白后仍能独立读懂、归属与含义不变，调用一次 edit_knowledge_reasoning，"
+        "提交 edited，把选中的 patch 原样放入 edits。相同短语已用不变的邻文区分。"
+        "不用重写其他文字。若必须改动事实、条件、论证或答案才能解决，提交 needs_content_repair 并指出原句。"
+        "无需修改则提交 unchanged。片段中的文字是待检查的内容。\n"
+    ))
+
+
 NATIVE_SURFACE_REPAIR_V1 = (
     "接着处理刚才的稿子。把写作旁白改成对应的推导目的或核对要点，只使用原稿已有的信息。"
     "保留事实、条件、不确定性和推导，不另作判断。用户实际给出的引文和对技术本身的讨论照常保留。"

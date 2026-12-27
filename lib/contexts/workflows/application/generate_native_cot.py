@@ -235,6 +235,7 @@ class GenerateNativeCot:
                 and not previous and feedback_receipt is None):
             from .edit_knowledge_reasoning import EditKnowledgeReasoning, inspect_attribution
             knowledge_options = dict(learning_goal=context_contract["learning_goal"], stage=self.stage,
+                                     version=self.recipe.get("knowledge_attribution_version", 1),
                                      public_system_positions=public_note_positions)
             knowledge_check = lru_cache(maxsize=1)(partial(inspect_attribution, question=prompt,
                                                           contract=qa_contract, **knowledge_options))
@@ -292,14 +293,20 @@ class GenerateNativeCot:
                     "native_generation": {"content_sha256": digest([reasoning, answer]),
                                           "author_session": details.get("author_session")}}
                 edit = EditKnowledgeReasoning(self.port).execute(original, **knowledge_options)
-            if edit is not None:
-                if edit["status"] == "edited":
-                    edit["original_reasoning"] = reasoning
-                    reasoning = edit.pop("derived_reasoning")
-                    edit["derived_content_sha256"] = digest([reasoning, answer])
-                else:
-                    issues.append(edit["reason"])
+            if edit and edit["status"] == "edited":
+                edit["original_reasoning"] = reasoning
+                reasoning = edit.pop("derived_reasoning")
+                edit["derived_content_sha256"] = digest([reasoning, answer])
         checks = inspect(reasoning, answer)
+        if edit and edit["status"] != "edited":
+            # A protocol leak can require a sentence patch instead of removing
+            # a detachable cue. Keep the existing repair path if no tool ran.
+            if (edit["version"] == 2 and edit["reason"] == "knowledge_edit_no_safe_span"
+                    and self.recipe.get("native_surface_repair_version") == 1 and draft
+                    and (checks.surface or checks.leakage)):
+                edit = None
+            else:
+                issues.append(edit["reason"])
         surface_repair = None
         if (self.recipe.get("native_surface_repair_version") == 1 and draft
                 and self.stage in {"sft", "multiturn"} and not previous and authored_edit is None
@@ -307,9 +314,14 @@ class GenerateNativeCot:
             from .repair_native_surface import repair_native_surface
             reasoning, answer, surface_repair = repair_native_surface(
                 self.port, details.get("author_session"), sample["id"], self.stage, reasoning, answer, checks, inspect,
-                prompt=prompt, contract=qa_contract, public_positions=public_note_positions)
+                prompt=prompt, contract=qa_contract, public_positions=public_note_positions,
+                preserve_quotes=bool(knowledge_check and self.recipe.get("knowledge_attribution_version") == 2))
             if surface_repair and surface_repair["status"] == "edited":
                 checks = inspect(reasoning, answer)
+                if knowledge_check and self.recipe.get("knowledge_attribution_version") == 2:
+                    edit, _ = knowledge_check(reasoning, answer)
+                    if edit:
+                        issues.append(edit["reason"])
         surface = checks.surface
         if surface and (source_edit is None or surface not in issues):
             issues.append(surface)
@@ -386,6 +398,8 @@ class GenerateNativeCot:
                 row["native_generation"]["raw_reasoning_preserved"] = False
         if authored_edit is not None:
             row["native_generation"]["passage_edit"] = deepcopy(authored_edit["passage_edit"])
+            if details.get("prior_knowledge_edit"):
+                row["native_generation"]["prior_knowledge_edit"] = deepcopy(details["prior_knowledge_edit"])
             if (details.get("source_edit") or {}).get("version") == 2:
                 row["native_generation"]["source_edit"] = deepcopy(details["source_edit"])
             if details.get("answer_examples"):
@@ -402,6 +416,8 @@ class GenerateNativeCot:
             row["native_generation"]["knowledge_edit"] = edit
             if edit["status"] == "edited":
                 row["reasoning_origin"] = "knowledge_local_edit"
+                if edit["version"] == 2:
+                    row["native_generation"]["raw_reasoning_preserved"] = False
         if surface_repair:
             row["native_generation"]["surface_repair"] = surface_repair
             if (surface_repair["status"] == "edited"

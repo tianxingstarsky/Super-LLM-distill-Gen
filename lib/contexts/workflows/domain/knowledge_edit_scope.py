@@ -32,6 +32,53 @@ _PRIVATE_ASIDE = re.compile(
     r"(?=\n|$)", re.I | re.M,
 )
 
+# Match a complete instruction about the wording of a private attribution.
+# The phrase inside its quotes is not an independent, removable frame.
+_WORDING_ASIDE = re.compile(
+    r"(?:^|(?<=[。！？；\n]))[ \t]*(?:(?:我要|我得)?注意[，：: ]*)?(?:我)?(?:不要|别|不能|不应当?|避免)"
+    r"(?:在(?:回答|答复|答案)中)?(?:说|提及|提到|用|使用|写|出现)"
+    r"[ \t]*[\"“‘「'](?:根据|依据|据|参考|从)?(?:给定的?|所给的?|提供的?)?"
+    r"(?:材料|资料|检索结果|文档|上下文)(?:中|里|显示|指出|可知)?[\"”’」']"
+    r"(?:(?:之类(?:的)?|这(?:类|样的|种))(?:话|说法|字眼|措辞|表述)?)?[。！]"
+    r"(?:直接(?:讲|说|回答|作答)(?:[\u4e00-\u9fff]{0,4}知识)?[。！])?"
+)
+_RETRIEVAL_FRAME = re.compile(
+    r"(?m)^(?:关键|检索到的|补充)(?:材料|资料|片段)[：:][ \t]*(?:\r?\n|$)"
+    r"|(?:在|(?<![\w》」”]))(?:检索(?:到|返回)的|给定的|所给的|上述)?"
+    r"(?:资料|材料|检索结果|检索片段)(?:中|里)(?!的|心|面|加入|添加|含有)"
+    r"(?:(?:明确)?(?:写到|写道|提到|指出|显示|记载|写明|说明|给出|说)|"
+    r"(?=[，,：:「“\"《]|只(?:写|提|有[^，。！？\n]{0,6}[字句行段章篇])|"
+    r"[\u4e00-\u9fff]{1,6}(?:出现|确实|写到|提到|记载|引作|指出)))"
+    r"[ \t，,：:]*"
+)
+_QUOTED = re.compile(r'「[^」\n]*」|“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|《[^》\n]*》|『[^』\n]*』')
+
+
+def _conditional(prefix):
+    return re.search(r"若|假如|如果|例如|比如|\bif\b", re.split(r"[。！？\n]", prefix)[-1], re.I)
+
+
+def preserves_quoted_text(before, after):
+    """A wider sentence-level correction may not alter quoted evidence."""
+    return _QUOTED.findall(before) == _QUOTED.findall(after)
+
+
+def _private_frames(text, users):
+    """Keep cited words and named works immutable, even if they contain cues."""
+    protected = [m.span() for m in _QUOTED.finditer(text)]
+    asides = [m.span() for m in _WORDING_ASIDE.finditer(text)
+              if m[0] not in users and not any(a <= m.start() < b for a, b in protected)]
+    spans = list(asides)
+    for match in _RETRIEVAL_FRAME.finditer(text):
+        if match[0].strip() in users or any(a < match.end() and b > match.start()
+                                          for a, b in protected + asides):
+            continue
+        prefix = text[:match.start()].rstrip()
+        if prefix.endswith(("》", "」", "”")) or _conditional(prefix):
+            continue
+        spans.append(match.span())
+    return spans, protected
+
 
 def _fabricated_delivery(answer, users):
     """A fixed answer cannot be patched via a reasoning-only tool."""
@@ -43,7 +90,7 @@ def _fabricated_delivery(answer, users):
         answer, re.I))
 
 
-def knowledge_edit_scope(reasoning, question, contract, public_system_positions=(), *, answer=""):
+def knowledge_edit_scope(reasoning, question, contract, public_system_positions=(), *, answer="", version=1):
     """Return an issue and the exact editable spans. All cited facts stay fixed."""
     users = "\n".join(m["content"] for m in question if m.get("role") == "user"
                       and isinstance(m.get("content"), str))
@@ -58,13 +105,16 @@ def knowledge_edit_scope(reasoning, question, contract, public_system_positions=
         issue = next((item["issue"] for item in native_instruction_scope_evidence(
             reasoning, question, public_system_positions=public_system_positions)
             if item["disposition"] == "block"), None)
-    spans = []
+    spans, protected = _private_frames(reasoning, users) if version == 2 else ([], [])
     visible = users.casefold()
     for match in _FRAME.finditer(reasoning):
         phrase = match[0]
         if phrase.casefold() in visible:
             continue
         preceding = reasoning[:match.start()].rstrip()
+        if version == 2 and (preceding.endswith(("》", "」", "”"))
+                or any(a < match.end() and b > match.start() for a, b in protected + spans)):
+            continue
         if preceding and preceding[-1].isalnum() and not phrase.startswith(("根据", "按照", "依据")):
             # A named attribution such as "Python 文档显示" must not lose its subject.
             continue
@@ -76,8 +126,7 @@ def knowledge_edit_scope(reasoning, question, contract, public_system_positions=
             continue
         if not issue and re.search(r"系统提示|后台指令|开发者提示|system prompt", phrase, re.I):
             continue
-        if re.search(r"若|假如|如果|例如|比如|\bif\b",
-                     re.split(r"[。！？\n]", preceding)[-1], re.I):
+        if _conditional(preceding):
             continue
         spans.append((match.start(), match.end() + len(re.match(r"[ \t，,：:]*", reasoning[match.end():])[0])))
     spans.extend(match.span() for match in _PRIVATE_ASIDE.finditer(reasoning)

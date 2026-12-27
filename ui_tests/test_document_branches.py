@@ -14,7 +14,8 @@ from tests.test_zhouyi_source import _book
 from ui_tests.test_workflow_ui import ROOT, canvas, component_key, setup_workspace
 
 
-def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit", [True, False])
+def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch, edit):
     workspace, name, source = setup_workspace(tmp_path, monkeypatch)
     source.write_bytes(_book().encode("utf-8"))
     commands = []
@@ -69,6 +70,12 @@ def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch)
     assert not app.exception
     nodes = {node["id"] for node in canvas(app, f"setup-canvas:{name}")["nodes"]}
     assert {"ingest", "director", "sft", "review", "package"} <= nodes
+    if not edit:
+        app.session_state[component_key(app, f"setup-canvas:{name}")] = {"node": "director", "serial": "edit"}
+        app.run()
+        editor = app.toggle(key=f"workflow-knowledge-edit:{name}")
+        assert editor.value
+        editor.set_value(False).run()
     app.session_state[component_key(app, f"setup-canvas:{name}")] = {"node": "review", "serial": "tools"}
     app.run()
     tools = app.checkbox(key=f"workflow-review-repair-document-tools:{name}")
@@ -92,6 +99,7 @@ def test_consultations_launch_from_the_standard_workbench(tmp_path, monkeypatch)
     assert recipe["adaptive_sft_version"] == 1 and recipe["conversation_turns"] == 5
     assert recipe["sample_count"] == 500 and recipe["max_units"] > 1
     assert recipe["qa_director"]["learning_goal"] == "knowledge_application"
+    assert (recipe.get("knowledge_edit_version") == 1) is edit
     assert recipe["node_generation"]["sft"]["answer_mode"] == "native_joint"
     assert recipe["require_document_embeddings"] is True and recipe["review_repair"]["mode"] == "auto"
     assert recipe["review_repair"]["document_review"] == "single"

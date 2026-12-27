@@ -6,7 +6,7 @@ import re
 
 from ..domain.authored_submission import strict_tool_schema
 from ..domain.dialogue import dialogue_digest as digest
-from ..domain.knowledge_edit_scope import knowledge_edit_scope
+from ..domain.knowledge_edit_scope import knowledge_edit_scope, preserves_quoted_text
 from ..domain.knowledge_reasoning_editor import read_edit_tool, replace_local_passages
 from ..domain.native_text_checks import learner_view
 from lib.domain.workflow_quality import text_issue
@@ -57,7 +57,7 @@ def _targets(original, checks, session, prompt, contract, public_positions, fiel
 
 
 def repair_native_surface(port, session, sample_id, stage, reasoning, answer, checks, inspect, *,
-                          prompt, contract, public_positions, followup=False):
+                          prompt, contract, public_positions, followup=False, preserve_quotes=False):
     """A patch is provisional. Failed or incomplete repairs leave the raw draft quarantined."""
     finding = checks.surface_finding or next(iter(checks.leakage), None)
     if not finding or not finding.get("quote"):
@@ -97,6 +97,8 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
             return reasoning, answer, {**receipt, "reason": "no_safe_edit"}
         changes = [{"old_text": targets[e["number"]], "new_text": e["replacement"]} for e in edits]
         value, receipt["patch"] = replace_local_passages(original[field], changes)
+        if preserve_quotes and not preserves_quoted_text(original[field], value):
+            return reasoning, answer, {**receipt, "reason": "knowledge_edit_quotation_changed"}
     except ValueError as error:
         if (not str(error).startswith(("knowledge_reasoning_editor_", "native_feedback_"))
                 and str(error) not in {"model_context_window_exceeded", "max_output_tokens_exceeds_context_window",
@@ -117,7 +119,8 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
                 and value != original[field] and (len(remaining) < len(targets) or newly_visible)):
             result_r, result_a, second = repair_native_surface(
                 port, session, sample_id, stage, new_reasoning, new_answer, after, inspect,
-                prompt=prompt, contract=contract, public_positions=public_positions, followup=True)
+                prompt=prompt, contract=contract, public_positions=public_positions, followup=True,
+                preserve_quotes=preserve_quotes)
             receipt["followup"] = second
             if second and second["status"] == "edited":
                 return result_r, result_a, {**receipt, "status": "edited", "original": original,
