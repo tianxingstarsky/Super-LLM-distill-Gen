@@ -15,7 +15,7 @@ from ..domain.candidate_content import candidate_digest
 from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
 from ..domain.review_json import (
-    bind_rejected_turn, decode_review_json, flat_guided_scores, joint_review_body, resubmission_conflict,
+    bind_rejected_turn, decode_review_receipt, flat_guided_scores, joint_review_body, resubmission_conflict,
 )
 from ..domain.preference_comparison import comparison_submission_schema
 
@@ -133,8 +133,15 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     direct_edit = linked and practice.get("direct_edit") == 1
     draft_changes = payload.get("draft_changes", {})
     system = "\n".join(filter(None, [practice["system"], practice["custom"]]))
+    margins = None
 
     def parse(raw):
+        if margins:
+            notes = raw.get("margins") if isinstance(raw, dict) else None
+            if (not isinstance(notes, dict) or notes.keys() != margins["properties"].keys()
+                    or any(not isinstance(note, str) for note in notes.values())):
+                raise ValueError("incomplete_document_margins")
+            raw = {k: v for k, v in raw.items() if k != "margins"}
         if goal and not tracking and isinstance(raw, dict) and "watch" in raw:
             raise ValueError("invalid_goal_decision")
         parsed = parse_guided_submission(raw, goal=goal, joint=joint)
@@ -151,11 +158,16 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
             linked_selections(payload["candidate"]["turns"], raw["correction"][0])
         return parsed
 
+    decision_last = (payload.get("document_review") == "single" and
+                     (practice.get("evidence_check") or {}).get("decision_last"))
+    if decision_last:
+        practice = {**practice, "decision_last": True,
+                    "pairs": [*practice["pairs"], *practice["evidence_check"].get("document_pairs", [])]}
     schema = (goal_review_schema(payload["candidate"]["turns"], track_issues=tracking, reading_impact=reading,
                                  linked_repair=linked, reading_check_targets=payload.get("reading_check_targets") == 1,
                                  reading_edit_refs=linked and payload.get("reading_edit_refs") == 1,
                                  draft_changes=draft_changes, direct_edit=direct_edit)
-              if goal else guided_schema(payload["candidate"]["turns"]))
+              if goal else guided_schema(payload["candidate"]["turns"], decision_last=decision_last))
     if joint:
         from ..domain.answer_delivery import delivery_schema
         schema["properties"]["answer_check"] = delivery_schema(
@@ -169,9 +181,22 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
             "可以对照一处错误和一处正确表述。test 说明具体差异、反例或核查结果。")
         fields["watch"]["items"]["properties"]["impact"]["description"] = (
             "material 包括违反读者明确要求或无依据的断言。style 是读者未要求的个人表达偏好。resolved 已有依据排除。")
-    return _guided_check(runtime, key, role, payload, system, practice=practice, investigation=investigation,
+    if decision_last and (instruction := practice["evidence_check"].get("document_margins")):
+        from ..domain.review_json import document_margins
+        client = runtime.client(role, stage="review")
+        if not uses_review_tools(client) and getattr(client, "strata_json_schema", False) is True:
+            margins = document_margins(payload["candidate"]["turns"])
+            if margins:
+                schema["properties"] = {"margins": margins, **schema["properties"]}
+                schema["required"] = list(schema["properties"])
+                system += "\n" + instruction
+    parsed, raw, details = _guided_check(runtime, key, role, payload, system, practice=practice, investigation=investigation,
         name="submit_guided_review", description="Inspect the complete draft. Identify a grounded correction only if needed.",
         schema=schema, parse=parse)
+    if margins:
+        details = {**details, "document_margins": raw["margins"], "margin_policy": "edits_only"}
+        raw = {k: v for k, v in raw.items() if k != "margins"}
+    return parsed, raw, details
 
 
 def _reading_wire(payload):
@@ -277,24 +302,32 @@ def stream_review_recovery(client, messages, schema, *, qwen4_sampling=None, **o
                        penalty_last_n=qwen4_sampling["penalty_last_n"])
     text = client.chat(outgoing, retries=1, temperature=1.0 if qwen4 else 0.2, json_mode=False,
                        allow_reasoning_fallback=False, **options)
+    details = options.get("response_details")
     try:
         body = joint_review_body(text) if joint else text
-        raw = decode_review_json(body)
-        if body != text and options.get("response_details") is not None:
-            options["response_details"]["review_format_recovery"] = {
-                "kind": "joint_with_explanation", "original_text": text}
+        raw, recovery = decode_review_receipt(body)
     except json.JSONDecodeError as error:
         invalid = ModelJSONError(1)
         invalid.visible_output = text
-        if options.get("response_details"):
-            invalid.response_details = dict(options["response_details"])
+        if details:
+            invalid.response_details = dict(details)
         raise invalid from error
+    if recovery or body != text:
+        if details is None:
+            details = {}
+        details["review_format_recovery"] = {
+            "kind": recovery or "joint_with_explanation", "original_text": text}
     if review_field_conflicts(schema, raw):
         invalid = ModelJSONError(1)
         invalid.submission = raw
-        if options.get("response_details"):
-            invalid.response_details = dict(options["response_details"])
+        if details:
+            invalid.response_details = dict(details)
         raise invalid
+    if details and options.get("response_details") is None:
+        # Single-pass reviews retain the visible receipt without requesting
+        # provider reasoning or adding a field to the model's submission.
+        from lib.model_response_details import ModelJSONResult
+        return ModelJSONResult(raw, details)
     return raw
 
 
@@ -323,10 +356,10 @@ def request_json_review(runtime, key, role, payload, parse, *, instruction=None,
             if not guided or not visible:
                 raise
             try:
-                raw = decode_review_json(visible)
+                raw, recovery = decode_review_receipt(visible)
             except json.JSONDecodeError:
                 raise error from None
-            details = {"review_format_recovery": {"kind": "local", "original_text": visible}}
+            details = {"review_format_recovery": {"kind": recovery or "local", "original_text": visible}}
         else:
             details = getattr(raw, "response_details", {})
         assistant = {"role": "assistant", "content": canonical(raw)}
@@ -498,8 +531,13 @@ def _practice_messages(system, examples, name):
             identifier = f"practice_review_{index}"
             # For a reading lesson preserve the author's evidence-before-decision
             # dialogue. Canonical JSON elsewhere keeps old request prefixes stable.
-            arguments = (json.dumps(judgment, ensure_ascii=False, separators=(",", ":"))
-                         if examples.get("reading_edit_refs") == 1 else canonical(judgment))
+            if examples.get("decision_last"):
+                from ..domain.guided_review import evidence_before_decision
+                arguments = json.dumps(evidence_before_decision(judgment), ensure_ascii=False, separators=(",", ":"))
+            elif examples.get("reading_edit_refs") == 1:
+                arguments = json.dumps(judgment, ensure_ascii=False, separators=(",", ":"))
+            else:
+                arguments = canonical(judgment)
             call = {"type": "function", "id": identifier, "function": {"name": name, "arguments": arguments}}
             prepared.append({"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": [call]})
             prepared.append({"role": "tool", "tool_call_id": identifier, "content": "示范结束，未执行实际提交。"})

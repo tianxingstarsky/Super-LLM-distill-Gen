@@ -109,6 +109,82 @@ def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
     return channel, messages
 
 
+def _document_draft(current, turn, version):
+    from lib.contexts.review.contracts import review_fragments
+
+    draft = {}
+    for prefix, key in (("R", "reasoning_content"), ("A", "content")):
+        for index, part in enumerate(review_fragments(current[key], version=version), 1):
+            if part.strip():
+                draft[f"{prefix}{turn}.{index}"] = part.strip()
+    return draft
+
+
+def prepare_document_edit(instruction, session, current, hint):
+    """The model edits by reference. The program owns quotes, turn boundaries and whitespace."""
+    if hint.get("sections"):
+        channel = "content"
+        data = {"assigned": hint["sections"], "target": hint["passage"], "retain": hint["preserve"],
+                "retain_meaning": hint.get("retain_meaning", ""), "suggestion": hint.get("guidance", [])}
+        messages = [*deepcopy(session["messages"]), {}, {"role": "system", "content": instruction +
+            "\n每组 assigned 只修正有误的句子。答案只能改组内编号，关联推导可以一并修正。"
+            "retain_meaning 是保留原意的提醒。\n" + json.dumps(data, ensure_ascii=False)}]
+    else:
+        channel, messages = prepare_passage({"version": 1, "author": instruction}, session, current, hint)
+    draft = _document_draft(current, hint["turn"], 1 if hint.get("sections") else 2)
+    # Present the two editable fields together even if the provider hides prior reasoning.
+    messages[-2] = {"role": "assistant", "content": "\n".join(f"{k} {v}" for k, v in draft.items())}
+    schema = {"type": "object", "properties": {
+        "edits": {"type": "array", "items": {"type": "object", "properties": {
+            "ref": {"type": "string"}, "new_text": {"type": "string"}}}},
+        "notes": {"type": "string"}}}
+    tool = {"type": "function", "function": {"name": "revise_document", "strict": True,
+            "description": "提交本轮指定问题和关联推导的原位替换。notes 仅供核对。",
+            "parameters": strict_tool_schema(schema)}}
+    return channel, draft, messages, tool
+
+
+def apply_document_edit(current, hint, turn, tool, channel, draft):
+    """Apply linked author edits atomically. An unrelated change cannot resolve a refusal."""
+    details = turn.get("response_details") or {}
+    if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
+        raise ValueError("passage_submission_incomplete")
+    patch = read_edit_tool({**turn["assistant"], "content": ""}, "revise_document", tool["function"]["parameters"])
+    if not patch["edits"]:
+        return {"issue": "author_deferred", "reason": patch["notes"]}
+    changes = []
+    for item in patch["edits"]:
+        ref = item["ref"]
+        if ref not in draft:
+            raise ValueError("passage_unknown_reference")
+        changes.append({"field": "reasoning" if ref.startswith("R") else "answer",
+                        "old_text": draft[ref], "new_text": item["new_text"].strip()})
+    updated = replace_channels(current, changes)
+    if hint["passage"] in updated[channel]:
+        raise ValueError("passage_target_unchanged")
+    retain = hint["preserve"]
+    if retain and any(retain in current[k] and retain not in updated[k] for k in ("content", "reasoning_content")):
+        raise ValueError("passage_retained_text_changed")
+    field = "reasoning_content" if updated["reasoning_content"] != current["reasoning_content"] else "content"
+    receipt = {"field": field, "changes": changes, "before": dialogue_digest(current),
+               "after": dialogue_digest(updated)}
+    if hint.get("sections") and not verify_document_sections(current, updated, hint["turn"], hint["sections"], receipt):
+        raise ValueError("document_edit_scope_mismatch")
+    return {"reasoning": updated["reasoning_content"], "answer": updated["content"],
+            "author_note": patch["notes"], "passage_edit": receipt}
+
+
+def verify_document_sections(current, updated, turn, sections, receipt):
+    draft = _document_draft(current, turn, 1)
+    boundaries = [{draft[ref] for ref in section["refs"]} for section in sections]
+    modified = {change["old_text"] for change in receipt["changes"] if change["field"] == "answer"}
+    if not boundaries or not modified <= set.union(*boundaries) or not all(modified & part for part in boundaries):
+        return False
+    restored = replace_channels(current, receipt["changes"])
+    return (receipt["before"] == dialogue_digest(current) and receipt["after"] == dialogue_digest(restored)
+            and all(restored[k] == updated[k] for k in ("content", "reasoning_content")))
+
+
 def apply_selected_passage(current, hint, channel, original, replacement, *, omit_duplicate=False):
     """Replay one exact edit, including any author-proposed adjoining text."""
     target, retain = hint["passage"], hint["preserve"]

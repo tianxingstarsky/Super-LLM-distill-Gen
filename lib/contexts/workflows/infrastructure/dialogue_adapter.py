@@ -93,19 +93,29 @@ class CheckpointedDialogueAdapter:
     def edit_passage(self, key, session, messages, tool):
         return self.author_tool_turn(key, session, messages, tool)
 
-    def author_tool_turn(self, key, session, messages, tool):
+    def edit_document(self, key, session, messages, tool, *, opening):
+        # Adaptive dialogues reuse the SFT author's opening. Route that turn
+        # back through its original node, including its model identity check.
+        port = self
+        if (opening and self._model_stage == "multiturn" and session.get("stage") == "sft"
+                and self._runtime.recipe.get("adaptive_sft_version") == 1):
+            port = CheckpointedDialogueAdapter(self._runtime, model_stage="sft")
+        return port.author_tool_turn(key, session, messages, tool, require_tool=True)
+
+    def author_tool_turn(self, key, session, messages, tool, *, require_tool=False):
         from .native_feedback_adapter import NativeFeedbackAdapter
         if session.get("stage") != self._model_stage:
             raise ValueError("passage_author_stage_changed")
         return NativeFeedbackAdapter(self._runtime).turn(
-            key, session, messages, tool if isinstance(tool, list) else [tool], strict=True, passage=True)
+            key, session, messages, tool if isinstance(tool, list) else [tool], strict=True, passage=True,
+            require_tool=require_tool)
 
     def recover_edit_session(self, call, expected):
         """Resolve a redacted dialogue prefix only from its original, verified model checkpoint."""
         from re import fullmatch
         from lib.infrastructure.workflow_store import digest, read_json
         stage, key = call.get("stage"), call.get("sha256")
-        if stage not in ("multiturn", "review") or not fullmatch("[0-9a-f]{64}", key or ""):
+        if stage not in ("sft", "multiturn", "review") or not fullmatch("[0-9a-f]{64}", key or ""):
             return None
         runtime = self._runtime
         if runtime._production_checkpoints is not None:

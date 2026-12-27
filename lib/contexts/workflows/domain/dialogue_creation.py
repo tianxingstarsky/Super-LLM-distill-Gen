@@ -7,8 +7,8 @@ from lib.domain.workflow_qa_director import validate_qa_director, qa_director_ap
 def adaptive_dialogue_targets(targets, turns, production):
     """One user-facing target, two disjoint delivery files sharing a single quota.
 
-    Generation always starts with SFT. Package the continuation first so only
-    a successfully admitted conversation can supersede its opening.
+    Generation always starts with SFT. Package the continuation first so its
+    final disposition determines whether to mark the opening continued or hold it.
     """
     if "sft" not in targets or "multiturn" in targets or "multiturn" in (production or {}).get("goals", {}):
         raise ValueError("adaptive_sft_requires_one_sft_target")

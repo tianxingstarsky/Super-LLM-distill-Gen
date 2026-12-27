@@ -127,6 +127,7 @@ REASON_LABELS = {
     "duplicate_qa_contract_in_batch": "同批问答任务重复",
     "released_qa_contract_duplicate": "与历史合格问答重复",
     "opening_rejected_in_dialogue": "多轮复核已否决这份首答",
+    "opening_followup_not_admitted": "多轮对话未入库，首答不单独导出",
     "directed_sft_quality_failed_after_repair": "修订后问答规则仍未通过",
     "preference_qa_contract_rejected": "优选回答未遵循问答规则",
     "cot_qa_contract_rejected": "推理样本未遵循问答规则",

@@ -7,14 +7,16 @@ import re
 from jsonschema import Draft202012Validator
 
 from lib.domain.workflow_quality import accepted, text_issue
-from lib.prompts.document_review import CONSOLIDATED_REVIEW, DOCUMENT_DELIVERY, INDEPENDENT_READING
+from lib.prompts.document_review import (
+    CONSOLIDATED_REVIEW, DOCUMENT_DELIVERY, DOCUMENT_MARGINS, DOCUMENT_REPAIR, INDEPENDENT_READING,
+)
 from lib.contexts.datasets.contracts import formal_answer_record, without_control_text_metadata
 from lib.contexts.workflows.contracts import apply_linked_passages, apply_selected_passage
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
 from .answer_delivery import (
-    delivery_recheck_refs, document_decisions, index_delivery_checks, inspect_delivery, review_document,
+    delivery_recheck_refs, document_decisions, index_delivery_checks, inspect_delivery, review_document, review_fragments,
 )
 from .document_basis import valid_basis
 from .goal_review import expand_goal_decision, goal_schema
@@ -58,7 +60,7 @@ def requires_guided_review(recipe, target, row):
 
 def freeze_guided_review(recipe, *, examples, practice_sets=None):
     from lib.prompts import get, render
-    from .native_review_examples import _example
+    from .native_review_examples import _example, document_review_examples
     template = recipe["node_prompt_templates"]["review"]["workflow.review_score"]
     builtin = template in [render(get("workflow.review_score", version=v)) for v in ("1.28.0", "1.29.0")]
     practice = []
@@ -78,6 +80,11 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
                                           "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
             if (recipe.get("qa_director") or {}).get("enabled"):
                 snapshot["evidence_check"]["consolidated"] = CONSOLIDATED_REVIEW
+                snapshot["evidence_check"]["decision_last"] = True
+                snapshot["evidence_check"]["document_margins"] = DOCUMENT_MARGINS
+                snapshot["evidence_check"]["document_repair"] = DOCUMENT_REPAIR
+                if examples:
+                    snapshot["evidence_check"]["document_pairs"] = document_review_examples()
                 snapshot["evidence_check"]["document_basis"] = {
                     "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY,
                     "decision": "finding", "section_slots": 1}
@@ -116,7 +123,16 @@ def joint_examples(recipe, payload):
     return examples
 
 
-def guided_schema(turns=()):
+def evidence_before_decision(fields):
+    """Keep the wire schema and worked examples in the same order, without changing the vote."""
+    # Passing checks require a positive justification. Don't prime it before looking for a correction.
+    first = {key: fields[key] for key in ("reason", "defect", "turn", "anchor", "retain", "task_notes", "checks")
+             if key in fields}
+    last = {key: fields[key] for key in ("keep", "memory_status", "memory_items") if key in fields}
+    return {**first, **{k: v for k, v in fields.items() if k not in last}, **last}
+
+
+def guided_schema(turns=(), *, decision_last=False):
     schema = review_evolution_submission_schema()
     fields = {name: {"type": "string"} for name in ("premise", "inference", "claim", "test")}
     for field, channel in (("premise", "user"), ("inference", "reasoning"), ("claim", "answer")):
@@ -132,6 +148,9 @@ def guided_schema(turns=()):
         schema["properties"][field] = ({"type": "integer", "minimum": 0} if field == "turn"
                                        else {"type": "string"})
         schema["required"].append(field)
+    if decision_last:
+        schema["properties"] = evidence_before_decision(schema["properties"])
+        schema["required"] = list(schema["properties"])
     return schema
 
 
@@ -234,6 +253,8 @@ def admission_grade(check, config):
 
 def passes(observation, config, payload):
     check = observation.get("verdict")
+    if document_edits(observation):
+        return False
     return bool(observation.get("status") == "observed" and check and admission_grade(check, config)
                 and not any(observation["focus"].values()) and not observation["task_notes"]
                 and checks_grounded(payload["messages"], observation["checks"],
@@ -530,11 +551,67 @@ def _numbered_edit(messages, observation):
             "ref": refs[0], "retain": refs[1]}
 
 
+_QUOTE_GLYPHS = str.maketrans("“”‘’", "\"\"''")
+
+
+def _unique_draft_quote(quote, channels):
+    """Use 1:1 quote glyphs for lookup only. Return one contiguous slice of the original turn."""
+    needle = quote.translate(_QUOTE_GLYPHS)
+    match = None
+    for text in channels:
+        folded = text.translate(_QUOTE_GLYPHS)
+        start = folded.find(needle)
+        if start < 0:
+            continue
+        if match is not None or folded.find(needle, start + 1) >= 0:
+            return None
+        match = text[start:start + len(needle)]
+    return match
+
+
+def document_edits(observation):
+    """Only an edit list is actionable. Earlier receipts contain descriptive notes in the same field."""
+    details = observation.get("response_details") or {}
+    if details.get("margin_policy") != "edits_only":
+        return {}
+    return {ref: note for ref, note in details["document_margins"].items() if note.strip()}
+
+
+def document_correction_requested(observation):
+    """A located edit request survives a simultaneous vote to keep the main argument."""
+    focus = observation.get("focus") or {}
+    return bool((observation.get("checkpoint") or {}).get("document_review") == "single"
+                and observation.get("task_notes") and focus.get("turn")
+                and focus.get("defect", "").strip() and focus.get("anchor", "").strip())
+
+
+def can_edit_document_fragment(message, quote):
+    """A sentence replacement needs a unique target and substantive text left outside its span."""
+    if not isinstance(quote, str) or not quote.strip():
+        return False
+    matches = [text for key in ("content", "reasoning_content") if quote in (text := message.get(key, ""))]
+    if len(matches) != 1:
+        return False
+    text, = matches
+    start = text.index(quote)
+    if text.find(quote, start + 1) >= 0:
+        return False
+    offset = 0
+    for fragment in review_fragments(text, version=2):
+        end = offset + len(fragment)
+        if (end <= start or offset >= start + len(quote)) and any(c.isalnum() for c in fragment):
+            return True
+        offset = end
+    return False
+
+
 def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
     """Ground each intervention before showing it to the answering model."""
     check = observation["verdict"]
     focus = observation["focus"]
-    if check["keep"] or not observation["task_notes"] or not focus["turn"]:
+    if check["keep"] and not document_correction_requested(observation):
+        return None
+    if not observation["task_notes"] or not focus["turn"]:
         return None
     messages = row["messages"]
     positions = answer_positions(messages)
@@ -543,17 +620,26 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
     index = positions[focus["turn"] - 1]
     response = messages[index]
     channels = (response["content"], response.get("reasoning_content", ""))
-    retained = focus["retain"] if isinstance(focus["retain"], list) else [focus["retain"]]
-    if (not focus["defect"].strip() or not any(focus["defect"] in text for text in channels)
-            or any(part and not any(part in text for text in channels) for part in retained)):
+    defect, preserve = focus["defect"], focus["retain"]
+    if not defect.strip():
         return None
+    retained = preserve if isinstance(preserve, list) else [preserve]
+    recover = any(part and not any(part in text for text in channels) for part in (defect, *retained))
+    if recover:
+        # Only a document review may recover free-text quotes. Keep the submission and draft intact.
+        if (observation.get("checkpoint") or {}).get("document_review") != "single" or not isinstance(preserve, str):
+            return None
+        defect = _unique_draft_quote(defect, channels)
+        preserve = _unique_draft_quote(preserve, channels) if preserve else ""
+        if defect is None or preserve is None:
+            return None
     anchor = focus["anchor"]
     users = [m["content"] for m in messages[:index] if m["role"] == "user"]
     origin = _anchor_source(anchor, users, evidence, facts)
     if not origin:
         return None
     hint = {"turn": focus["turn"], "index": index, "origin": origin, "anchor": anchor,
-            "preserve": focus["retain"]}
+            "preserve": preserve}
     if field := _primary_field(observation):
         hint["primary_field"] = field
     if observation.get("response_details", {}).get("fragment_version") == 2:
@@ -575,12 +661,17 @@ def next_hint(target, row, observation, evidence, *, facts="", numbered=False):
         if not all(part and part in response["content"] for part in disputed):
             return None
         hint["reconsider"] = disputed
-    elif index != positions[-1]:
-        hint["reconsider"] = focus["defect"]
+    elif (observation.get("checkpoint") or {}).get("document_review") == "single" or index != positions[-1]:
+        hint["reconsider"] = defect
     # Free-form feedback may quote later turns. Only the final answer's
     # author can see it. Earlier turns receive authenticated excerpts only.
     if index == positions[-1]:
         hint["guidance"] = list(observation["task_notes"])
+        # Only this turn's own notes. Review and editing use different sentence
+        # splitters, so carry the finding as advice, never reuse its sentence ID.
+        for ref, note in document_edits(observation).items():
+            if ref.startswith(f"A{focus['turn']}.") and note not in hint["guidance"]:
+                hint["guidance"].append(note)
     return hint
 
 

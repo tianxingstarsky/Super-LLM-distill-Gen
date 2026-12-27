@@ -6,6 +6,7 @@ from .domain.candidate_content import _row_training_surface_issue as training_su
 from .domain.advisory_policy import advisory_release_valid
 from .domain.document_revision import guided_publication_valid as guided_publication_valid
 from .domain.guided_review import (
+    evidence_before_decision,
     freeze_guided_review, guided_review_summary, guided_release_valid, guided_schema, joint_examples, requires_guided_review,
 )
 from .domain.guided_review import next_hint as grounded_revision_hint

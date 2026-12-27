@@ -518,6 +518,56 @@ def test_sealed_review_failure_resumes_after_the_existing_opening(tmp_path, prod
     assert app.state(state["id"])["status"] == "needs_attention"
 
 
+def test_failed_dialogue_review_holds_opening_and_pair_until_recovery(tmp_path):
+    from lib.bootstrap.workflows import workflow_application
+    from test_separated_dialogue_generation import Questioner
+
+    class FollowupUser(Questioner):
+        def chat(self, messages, **options):
+            if "<END_DIALOGUE>" in messages[0]["content"]:
+                return FOLLOWUP_QUESTION
+            return super().chat(messages, **options)
+
+    class PausedDialogue(Workshop):
+        unavailable = True
+
+        def chat(self, messages, **options):
+            body = task_payload(messages) or {}
+            if (self.unavailable and body.get("assessment") == "guided_review"
+                    and len(body["candidate"]["turns"]) == 2):
+                return ""
+            return super().chat(messages, **options)
+
+    run, writer, user, jev = make_run(tmp_path, writer=PausedDialogue(), questioner=FollowupUser(),
+        targets=["sft", "dpo"], adaptive_sft=True, conversation_turns=2,
+        qa_director=config(learning_goal="knowledge_application"),
+        node_generation={"sft": dict(enabled=True, answer_mode="native_joint")},
+        production={"version": 2, "goals": {"sft": 1, "dpo": 1}, "round_size": 1},
+        review_repair={"mode": "auto", "guided_rounds": 1, "document_review": "independent"})
+    state = run.execute()
+    assert state["status"] == "needs_attention", state.get("error")
+    opening, = records(run.path)
+    dialogue, = records(run.path, "multiturn")
+    assert dialogue["reason"] == "guided_review_review_invalid"
+    assert opening["status"] == "quarantined" and opening["reason"] == "opening_followup_not_admitted"
+    assert opening["disputed_in"] == dialogue["id"]
+    assert not records(run.path, "dpo")
+    original = engine.verify_artifacts(run.path)
+    assert original["counts"] == state["production"]["counts"] == {"sft": 0, "multiturn": 0, "dpo": 0}
+
+    draft_count = len(writer.drafts)
+    child_id = workflow_application(tmp_path, tmp_path / "out").recover_reviews(state["id"])
+    writer.unavailable = False
+    child = engine.Workflow(tmp_path / "out", child_id, tmp_path, generator=writer, questioner=user, jev=jev)
+    result = child.execute()
+    assert result["status"] == "completed", result.get("error")
+    assert len(writer.drafts) == draft_count
+    assert records(child.path, "multiturn")[0]["messages"] == dialogue["messages"]
+    assert records(child.path)[0]["status"] == "continued"
+    assert engine.verify_artifacts(child.path)["counts"] == {"sft": 0, "multiturn": 1, "dpo": 1}
+    assert engine.verify_artifacts(run.path) == original
+
+
 @pytest.mark.parametrize("action", ["release", "check"])
 def test_goal_resume_restores_the_chosen_route_without_forcing_a_second_grade(tmp_path, action):
     from lib.contexts.review.contracts import goal_example
@@ -653,7 +703,8 @@ def test_adaptive_sft_delivers_each_opening_once(tmp_path, limit, stop_after):
         assert first["status"] == "eligible"
 
 
-def test_rejected_opening_does_not_escape_as_sft_or_chosen():
+@pytest.mark.parametrize("amended", [False, True])
+def test_rejected_opening_does_not_escape_as_sft_or_chosen(amended):
     from lib.contexts.workflows.domain.dialogue import dialogue_digest
     from lib.contexts.workflows.infrastructure.dialogue_delivery import delivered_openings
 
@@ -663,6 +714,11 @@ def test_rejected_opening_does_not_escape_as_sft_or_chosen():
     decision = dict(status="observed", verdict={"keep": False}, focus=dict(turn=2, defect="Several points"))
     attempt = dict(payload={"messages": [*first, {"role": "user", "content": "Are you sure?"}]},
                    observation=decision)
+    if amended:
+        original["content"] = '"Several points"'
+        decision["verdict"]["keep"] = True
+        decision["focus"]["defect"] = "“Several points”"
+        attempt.update(hint=dict(turn=1, reconsider=original["content"]), revision={"author_note": "Replaced."})
     row = dict(source_id="plot", id="opening", status="eligible", messages=first)
     multi = dict(source_id="plot", id="dialogue", guided_review={"attempts": [attempt]},
                  sft_followup=dict(opening_id="opening", opening_sha256=dialogue_digest(first)))
@@ -680,6 +736,24 @@ def test_rejected_opening_does_not_escape_as_sft_or_chosen():
         ledger.reconcile("sft", corrected)
         assert row["reason"] == pair["reason"] == "opening_rejected_in_dialogue"
         assert corrected["status"] == "eligible"
+
+
+def test_unadmitted_followup_only_holds_the_matching_opening_version():
+    from lib.contexts.workflows.domain.dialogue import dialogue_digest
+    from lib.contexts.workflows.infrastructure.dialogue_delivery import delivered_openings
+
+    messages = [{"role": "user", "content": "Which one?"}, {"role": "assistant", "content": "A"}]
+    opening = dict(source_id="source", id="first", status="eligible", messages=messages)
+    dialogue = dict(source_id="source", id="full", status="quarantined", reason="package_ai_review_rejected",
+                    sft_followup=dict(opening_id="first", opening_sha256=dialogue_digest(messages)))
+    with delivered_openings(dict(adaptive_sft_version=1, targets=["multiturn", "sft"])) as ledger:
+        ledger.record(dialogue)
+        for other in (dict(opening, source_id="other"), dict(opening, id="other"),
+                      dict(opening, messages=[messages[0], dict(messages[1], content="B")])):
+            ledger.reconcile("sft", other)
+            assert other["status"] == "eligible"
+        ledger.reconcile("sft", opening)
+        assert opening["status"] == "quarantined" and opening["disputed_in"] == dialogue["id"]
 
 
 @pytest.mark.parametrize("legacy", [False, True])

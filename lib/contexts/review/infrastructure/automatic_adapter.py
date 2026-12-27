@@ -67,6 +67,16 @@ class CheckpointedReviewAdapter:
         from lib.bootstrap.review_evolution import record_review_memory
         return record_review_memory(self._runtime, target, original, observation)
 
+    def supports_document_edit(self, target, current, turn):
+        author = current if target == "sft" else current["turn_reviews"][turn - 1]
+        stage = (author.get("reasoning_call") or {}).get("stage") or target
+        if stage != target and not (stage == "sft" and turn == 1 and current.get("sft_followup")):
+            return False
+        client = self._runtime.client("generation", stage=stage)
+        capabilities = getattr(client, "model_info", None) or {}
+        return (getattr(client, "api_format", None) == "chat" and callable(getattr(client, "tool_turn", None))
+                and capabilities.get("tools") is not False and capabilities.get("reasoning") is not False)
+
     def optimize_native_sft(self, original, evidence, observation, memory_receipt):
         from lib.bootstrap.node_generation import native_sft_optimizer
         return native_sft_optimizer(self._runtime).execute(original, evidence, observation, memory_receipt)

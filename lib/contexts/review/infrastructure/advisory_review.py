@@ -230,10 +230,21 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     blind_packet = None
     single = bool(guided and not delivery and single_document_review(runtime.recipe["review_repair"], row))
     if guided and not goal and not row.get("images") and (check := guided.get("evidence_check")):
-        examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
+        if single and check.get("decision_last"):
+            examples = {**examples, "system": check["consolidated"] + "\n" + guided["admission"]["instruction"]}
+            # In a one-item window the SFT counters reveal the grade of the
+            # very opening under review. Retain diagnostics, not earlier votes.
+            if "production_context" in payload:
+                payload["production_context"] = {k: v for k, v in payload["production_context"].items()
+                                                 if k != "targets"}
+            # Supply the evidence before the draft and finish on the reader's actual deliverable.
+            payload["candidate"] = payload.pop("candidate")
+        else:
+            examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
         if single:
             payload["document_review"] = "single"
-            examples["system"] += "\n" + check["consolidated"]
+            if not check.get("decision_last"):
+                examples["system"] += "\n" + check["consolidated"]
         if ((delivery or single) and check.get("continuity") and target == "multiturn"
                 and sum(message["role"] == "user" for message in row["messages"]) > 1):
             examples["system"] += "\n" + check["continuity"]
@@ -450,6 +461,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
         if (conversation or investigation or details.get("visual_review_quotes") or details.get("review_format_recovery")
+                or details.get("document_margins")
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((delivery or payload.get("watch_subject") or payload.get("reading_edit_refs"))
                     and details.get("original_submission"))):

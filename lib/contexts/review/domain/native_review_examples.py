@@ -56,6 +56,39 @@ def _example(keep, reason, *, notes=(), lesson=None):
             "memory_status": "proposed" if lesson else "no_update", "memory_items": [lesson] if lesson else []}
 
 
+def document_review_examples():
+    """Same evidence and main advice, different consequences of an extra explanation."""
+    request = "U1.1 测试时关闭了联网搜索，本地索引仍可用。能说它只靠记忆吗？"
+    trial = "U1.1 新工艺在短途运输中减少了破损。长途运输要换包装吗？"
+    exchange = ("U1.1 试验里甲设备在潮湿时不灵，保持干燥后误差消失。说明什么？ "
+                "R1.1 同一设备，改变湿度。 A1.1 这台设备对湿度敏感。 "
+                "U2.1 那我有必要给车间装除湿机吗？ "
+                "R2.1 先确定设备型号和误差来源。 A2.1 先拿同型号做对照。 ")
+    return [
+        [request + " R1.1 不能联网，还可以查本地。 A1.1 不一定。 A1.2 关闭联网搜索相当于禁用所有检索。",
+         {**_example(False, "首句答对，但解释把可用的本地索引说成不可用。读者会学错实验条件。",
+                     notes=["检查关闭一个渠道后还有哪些渠道能取到信息。"]),
+          "checks": [], "turn": 1, "anchor": "本地索引仍可用", "defect": "关闭联网搜索相当于禁用所有检索。",
+          "retain": "不一定。"}],
+        [trial + " R1.1 缺长途对照。 A1.1 先小批试运。 A1.2 可以同时比较两种包装。",
+         {**_example(True, "提出有待验证的做法，没有预设效果。"),
+          "checks": [{"premise": "U1.1", "inference": "R1.1", "claim": "A1.2",
+                      "test": "即使两种包装的破损率一样，做对照的建议仍然成立。"}],
+          "turn": 0, "anchor": "", "defect": "", "retain": ""}],
+        [trial + " R1.1 缺长途对照。 A1.1 先小批试运。 A1.2 若长途仍有破损，换包装的作用也很小。",
+         {**_example(False, "先试运有道理，但后一句会让读者放弃测试。即使仍有破损，换包装也可能明显减少破损。",
+                     notes=["核对原试验改变的因素，区分尚未验证与作用很小。"]),
+          "checks": [], "turn": 1, "anchor": "新工艺在短途运输中减少了破损",
+          "defect": "若长途仍有破损，换包装的作用也很小。", "retain": "先小批试运。"}],
+        [exchange + "A2.2 如果设备一受潮就失灵，说明是设备本身不行，除湿意义不大。",
+         {**_example(True, "上一轮的解释和先做对照都成立。可把条件当真以后，试验中的甲设备就满足条件，"
+                      "除湿反而消除了误差。后半句会误导采购，值得单独改。",
+                      notes=["对照同一台设备在两个条件下的结果，核对从故障到建议之间的方向。"]),
+          "correctness": 4, "grounding": 4, "checks": [], "turn": 2, "anchor": "保持干燥后误差消失",
+          "defect": "如果设备一受潮就失灵，说明是设备本身不行，除湿意义不大。", "retain": "先拿同型号做对照。"}],
+    ]
+
+
 NATIVE_REVIEW_EXAMPLES_V3 = {
     "version": 3,
     "opening": "前面的练习只示范审查决定与工具提交方式，不构成本次证据。分数依据实际缺陷判断。",

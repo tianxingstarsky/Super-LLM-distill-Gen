@@ -276,9 +276,18 @@ class CheckpointedModelRequest:
             elif practice:
                 # Use the snapshot, never a later prompt or a previous grade.
                 pairs = practice["pairs"] if data["assessment"] == "answer_delivery" else guided["pairs"]
+                decision_last = (data.get("document_review") == "single" and
+                                 (guided.get("evidence_check") or {}).get("decision_last"))
+                if decision_last:
+                    pairs = [*pairs, *guided["evidence_check"].get("document_pairs", [])]
                 for question, submission in pairs:
+                    if decision_last:
+                        from lib.contexts.review.contracts import evidence_before_decision
+                        content = json.dumps(evidence_before_decision(submission), ensure_ascii=False, separators=(",", ":"))
+                    else:
+                        content = canonical(submission)
                     prefix.extend([{"role": "user", "content": question},
-                                   {"role": "assistant", "content": canonical(submission)}])
+                                   {"role": "assistant", "content": content}])
                 prefix.append({"role": "system", "content": practice["closing"]})
             return [*prefix, current]
         if request.prompt_id in {"workflow.sft_answer", "workflow.sft_directed", "workflow.multiturn_assistant"}:

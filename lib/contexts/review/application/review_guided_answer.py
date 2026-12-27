@@ -7,10 +7,14 @@ from lib.prompts.answer_delivery import revision_context
 from lib.domain.workflow_quality import canonical, conversation_issue, text_issue
 from ..domain.candidate_content import candidate_digest as digest
 from ..domain.answer_delivery import delivery_feedback
-from ..domain.document_revision import UNREVIEWED, guided_publication_valid, revision_receipt
+from ..domain.document_revision import (
+    UNREVIEWED, guided_publication_valid, revision_receipt, section_assignments, verified_document_changes,
+)
 from ..domain.reading_restore import restore_reading_draft, undo_editor_revision
 from ..domain.guided_review import (
-    admission_grade, answer_positions, single_document_review, next_hint, passes, returned_reading_scope,
+    admission_grade, answer_positions, can_edit_document_fragment, document_correction_requested, document_edits,
+    single_document_review,
+    next_hint, passes, returned_reading_scope,
     draft_was_revised, joint_delivery, resolved_author_objection, review_score, same_assignment, unchanged_task,
 )
 from ..domain.reading_commands import editor_access, editor_action_allowed, reading_protocol
@@ -162,7 +166,7 @@ class ReviewGuidedAnswer:
             if "delivery" in entry and delivery["status"] != "observed":
                 stop = receipt["review_status"]
                 break
-            if feedback["verdict"]["keep"]:
+            if feedback["verdict"]["keep"] and not (single and document_correction_requested(feedback)):
                 stop = "approval_not_supported"
                 break
             if step == last_check:
@@ -171,7 +175,7 @@ class ReviewGuidedAnswer:
             if editor and not editor_action_allowed(editor_access(limit, step), observed["raw_response"]["command"]):
                 stop = "editor_action_unavailable"
                 break
-            restore = None
+            restore, jobs = None, []
             if action == "restore":
                 if target == "sft":
                     restore = (undo_editor_revision(history[-2], payload["messages"][-1], observed) if step
@@ -194,12 +198,29 @@ class ReviewGuidedAnswer:
                 hint = next_hint(target, current, feedback, available,
                                  numbered=reading.get("numbered_direct_edit") == 1,
                                  facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
+                if single and document_edits(feedback):
+                    jobs = section_assignments(target, current, feedback, available)
+                    if jobs and all(self.port.supports_document_edit(target, current, job["turn"]) for job in jobs):
+                        hint = next(job for job in jobs if job["turn"] == feedback["focus"]["turn"])
+                    elif len(jobs) > 1:
+                        stop = "passage_revision_unavailable"
+                        break
+                    else:
+                        jobs = []
             if not hint:
                 stop = "unsubstantiated_guidance"
                 break
             if (goal.get("preservation") and action == "repair" and isinstance(hint["preserve"], str)
                     and hint["preserve"].strip()):
                 hint["passage"] = feedback["focus"]["defect"]
+            elif single and (self.recipe["guided_review"].get("evidence_check") or {}).get("document_repair"):
+                # Send the authenticated selection to the original author. A short
+                # answer with no surrounding text still needs a turn replacement.
+                quote = hint.get("reconsider")
+                turn = current["messages"][hint["index"]]
+                if (can_edit_document_fragment(turn, quote)
+                        and self.port.supports_document_edit(target, current, hint["turn"])):
+                    hint.update(passage=quote, document_edit=True)
             elif feedback.get("response_details", {}).get("reading_selection"):
                 # A sentence selection never delegates a full rewrite.
                 stop = "unsubstantiated_guidance"
@@ -250,6 +271,8 @@ class ReviewGuidedAnswer:
                     # A prior full re-answer owns a new author session. Local edits must continue that version.
                     owner = current if "passage" in hint and goal.get("source_editor", {}).get("version") == 2 else original
                     replacement = self.port.optimize_native_sft(owner, evidence, signal, entry.get("memory"))
+                elif jobs:
+                    replacement = self._revise_sections(current, jobs)
                 else:
                     replacement = self.port.optimize_native_dialogue(current, hint, instruction)
             except ValueError as error:
@@ -260,7 +283,9 @@ class ReviewGuidedAnswer:
                 break
             entry["revision"] = {k: v for k, v in replacement.items() if k != "record"}
             updated = replacement.get("record")
-            if not unchanged_task(current, updated, hint["index"]):
+            matches = (verified_document_changes(current, updated, observed, replacement["turn_edits"])
+                       if "turn_edits" in replacement else unchanged_task(current, updated, hint["index"]))
+            if not matches:
                 stop = replacement.get("issue") or "incomplete_or_changed_task"
                 if updated:
                     entry["failed_revision"] = updated
@@ -316,6 +341,19 @@ class ReviewGuidedAnswer:
         if stop == UNREVIEWED and not guided_publication_valid(row, payload, self.config):
             row.update(status="quarantined", reason="guided_review_receipt_missing_or_changed")
         return [row]
+
+    def _revise_sections(self, current, jobs):
+        """Edit each affected turn once. Only publish the complete set of fixes."""
+        edits = []
+        for job in jobs:
+            replacement = self.port.optimize_native_dialogue(current, job, canonical(job))
+            updated = replacement.get("record")
+            if not unchanged_task(current, updated, job["index"]) or not replacement.get("passage_edit"):
+                return {**replacement, "record": None, "partial_edits": edits}
+            edits.append({"turn": job["turn"], "passage_edit": replacement["passage_edit"],
+                          "author_note": replacement.get("author_note", "")})
+            current = updated
+        return {"record": current, "turn_edits": edits}
 
     def _receipt(self, payload, observed, passed, step):
         check = observed.get("verdict")

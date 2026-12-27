@@ -15,7 +15,8 @@ from ..domain.generation_control import generation_controls_metadata
 from ..domain.native_answer_examples import dialogue_revision_recipe, dialogue_turn_audit
 from ..domain.native_sft_optimization import native_sft_optimization_input
 from ..domain.passage_revision import (
-    LinkedPassageScopeConflict, apply_passage, apply_selected_passage, passage_tool, prepare_passage,
+    LinkedPassageScopeConflict, apply_document_edit, apply_passage, apply_selected_passage,
+    passage_tool, prepare_document_edit, prepare_passage,
 )
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from ..domain.reading_composition import reading_replacement
@@ -99,6 +100,17 @@ class OptimizeNativeSft:
             session = self.port.recover_edit_session(author.get("reasoning_call") or {}, native["author_session_sha256"])
         if not session:
             return {"issue": "passage_author_session_missing"}
+        if hint.get("document_edit"):
+            instruction = self.recipe["guided_review"]["evidence_check"]["document_repair"]
+            try:
+                channel, draft, messages, tool = prepare_document_edit(instruction, session, current, hint)
+                turn = self.port.edit_document([identity, dialogue_digest([instruction, tool])],
+                                               session, messages, tool, opening=hint["turn"] == 1)
+                edit = apply_document_edit(current, hint, turn, tool, channel, draft)
+            except ValueError as error:
+                return {"issue": "passage_revision_unavailable", "reason": str(error)}
+            edit["details"] = _edit_details(author, session)
+            return edit
         goal = self.recipe["production_lead"]["goal"]
         skill = goal["preservation"]
         allow_expansion = goal.get("conversation", {}).get("tool_history") == 1

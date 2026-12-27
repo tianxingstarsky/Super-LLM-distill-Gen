@@ -15,6 +15,32 @@ BEFORE = {"role": "assistant", "reasoning_content": "两种玩法的条件不同
 HINT = {"passage": TARGET, "preserve": RETAIN}
 
 
+def test_focused_document_edit_updates_linked_sentences_without_copying_quotes():
+    from lib.contexts.workflows.domain.passage_revision import apply_document_edit, prepare_document_edit
+
+    hint = dict(HINT, turn=2, anchor="按面计数", origin="user")
+    current = dict(BEFORE, content=BEFORE["content"].replace(TARGET, TARGET + "\n\n"),
+                   reasoning_content="两种玩法的条件不同。共有四个。")
+    field, draft, messages, tool = prepare_document_edit("改动依据", {"messages": []}, current, hint)
+    assert "A2.2 " + TARGET in messages[-2]["content"]
+
+    def apply(**changes):
+        patch = {"edits": [{"ref": key, "new_text": value} for key, value in changes.items()], "notes": ""}
+        call = {"function": {"name": "revise_document", "arguments": json.dumps(patch)}}
+        turn = {"assistant": {"role": "assistant", "tool_calls": [call]}}
+        return apply_document_edit(current, hint, turn, tool, field, draft)
+
+    result = apply(**{"A2.2": "共有3个红面。", "A2.3": "其中2个在红红卡上，概率为2/3。", "R2.2": "共有三个。"})
+    assert result["answer"] == "第一种玩法按面计数。共有3个红面。\n\n其中2个在红红卡上，概率为2/3。" + RETAIN
+    assert result["reasoning"] == "两种玩法的条件不同。共有三个。"
+    for ref in ("A1.2", "A2.4", "R2.9"):
+        with pytest.raises(ValueError):
+            apply(**{"A2.2": "共有3个红面。", ref: "越界。"})
+    with pytest.raises(ValueError, match="passage_target_unchanged"):
+        apply(**{"R2.2": "共有三个。"})
+    assert apply()["issue"] == "author_deferred" and TARGET in current["content"]
+
+
 @pytest.mark.parametrize("channel, prefix", [("content", "A"), ("reasoning_content", "R")])
 def test_numbered_direct_edit_preserves_the_selected_twin_and_replays_its_offsets(channel, prefix):
     from lib.contexts.review.domain.answer_delivery import review_document

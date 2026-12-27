@@ -211,6 +211,8 @@ def freeze_run_options(recipe, *, objective=None, goal_coaching=None, teacher_py
                 policy["goal"]["review"] += "\n" + REVIEW_AUTHOR_EXPERIENCE_V1
             else:
                 guided["system"] += "\n" + REVIEW_AUTHOR_EXPERIENCE_V1
+                if (check := guided.get("evidence_check", {})).get("decision_last"):
+                    check["consolidated"] += "\n" + REVIEW_AUTHOR_EXPERIENCE_V1
                 if guided.get("evidence_check", {}).get("document_basis", {}).get("version") == 1:
                     policy["author_experience"]["verified_review"] = dict(recipe["review_repair"])
         recipe["production_lead"] = policy

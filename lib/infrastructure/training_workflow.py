@@ -2396,8 +2396,6 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                 try:
                     for index, row in enumerate(candidates[target]):
                         self.check_cancel()
-                        if openings and target == "multiturn":
-                            openings.observe_review(row)
                         if row["status"] == "eligible":
                             payload = preferred_training_record(target, row, preferences, sft_output_style=node_style)
                             if target in review_plans:
@@ -2462,8 +2460,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                                 training.append(mark_training_control_text(admitted))
                                 if recitations:
                                     recitations.admitted(target, index, row)
-                                if openings and target == "multiturn":
-                                    openings.record(row)
+                        if openings and target == "multiturn":
+                            openings.record(row)
                         if lead:
                             self.pending_lead_delivery.observe(target, row)
                         records.append(row)

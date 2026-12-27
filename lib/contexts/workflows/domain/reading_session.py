@@ -68,13 +68,21 @@ def reviewed_opening(unit, rows, review_config):
 
 def adaptive_opening(unit, rows, recipe):
     """Accept the current SFT author's actual first exchange, never an earlier draft."""
+    from lib.contexts.review.contracts import guided_publication_valid
     from .native_answer_examples import dialogue_turn_audit
+    from .targets import training_record
 
     if not rows or len(rows) != 1 or rows[0].get("status") != "eligible":
         return None
     row = rows[0]
-    if row.get("guided_review"):
+    if row.get("guided_review") and row.get("semantic_status") != "revised_unreviewed":
         return reviewed_opening(unit, rows, recipe["review_repair"])
+    # This is a continuation of the same task. The complete exchange will
+    # receive its own review, without claiming approval of an ungraded edit.
+    if row.get("semantic_status") == "revised_unreviewed":
+        if ((row.get("guided_review") or {}).get("target") != "sft"
+                or not guided_publication_valid(row, training_record("sft", row), recipe["review_repair"])):
+            raise ValueError("sft_followup_opening_mismatch")
     messages = row.get("messages", [])
     if (row.get("id") != unit["id"] or row.get("source_id") != unit["source_id"]
             or row.get("qa_contract") != unit["qa_contract"]

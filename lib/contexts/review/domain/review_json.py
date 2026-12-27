@@ -12,10 +12,31 @@ from lib.domain.workflow_quality import canonical
 _PROSE = re.compile(r'"(?:test|reason|guidance)"\s*:\s*"(?:[^"\\\r\n]|\\.)*\Z')
 _QUOTATION = re.compile(r'"([^"\\\r\n{}\[\]:,]+)"')
 _MAX_QUOTE_PAIRS = 8
+_REPEATED_OPENING = re.compile(r"\A[ \t\r\n]*\{[ \t\r\n]*(?=\{)")
+
+
+def document_margins(turns):
+    """Address existing paragraphs once, without buying a model request per sentence."""
+    from .answer_delivery import answer_sections
+
+    fields = {}
+    for turn in turns:
+        for section in answer_sections(turn["answer"]):
+            first, last = next(iter(section)), next(reversed(section))
+            ref = first if first == last else f"{first}-{last}"
+            fields[ref] = {"type": "string"}
+    if len(fields) <= len(turns):
+        return None
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
 def decode_review_json(text: str) -> dict:
-    """Escape only paired quotation marks at a decoder-confirmed prose error.
+    """Decode a single visible review without supplying missing fields."""
+    return decode_review_receipt(text)[0]
+
+
+def decode_review_receipt(text: str) -> tuple[dict, str | None]:
+    """Report envelope recovery alongside the decoded review.
 
     Never complete a truncated object, choose between conflicting keys, or
     consume a field separator as part of a quotation. The ordinary review
@@ -37,12 +58,15 @@ def decode_review_json(text: str) -> dict:
     fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", text.strip(), re.I | re.S)
     if fenced:
         text = fenced[1]
+    # A stream can restart the object before its first field. Discard one
+    # bare opener only if the entire remainder decodes without other repairs.
+    text, restart = _REPEATED_OPENING.subn("", text, count=1)
     decoder = json.JSONDecoder(object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
     for attempt in range(_MAX_QUOTE_PAIRS + 1):
         try:
             value = decoder.decode(text)
         except json.JSONDecodeError as error:
-            if attempt == _MAX_QUOTE_PAIRS or error.msg != "Expecting ',' delimiter":
+            if restart or attempt == _MAX_QUOTE_PAIRS or error.msg != "Expecting ',' delimiter":
                 raise
             start = len(text[:error.pos].rstrip()) - 1
             quote = _QUOTATION.match(text, start)
@@ -55,7 +79,7 @@ def decode_review_json(text: str) -> dict:
             raise json.JSONDecodeError("Invalid review value", text, 0) from None
         if not isinstance(value, dict):
             raise json.JSONDecodeError("Expected a single review object", text, 0)
-        return value
+        return value, "duplicate_opening_brace" if restart else None
 
 
 def joint_review_body(text):
@@ -107,6 +131,8 @@ def resubmission_conflict(schema, original, previous_text, replacement):
     if partial and previous_text:
         if "answer_check" in schema["properties"]:
             previous_text = joint_review_body(previous_text)
+        # A repeated opener must not hide an earlier rejection from the veto.
+        previous_text = _REPEATED_OPENING.sub("", previous_text, count=1)
         try:
             original = from_json(previous_text, allow_partial=True)
         except ValueError:

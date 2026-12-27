@@ -17,6 +17,33 @@ setup_guided = guided.setup_guided
 grade = guided.grade
 
 
+def test_local_document_margins_share_one_review_and_stay_out_of_the_vote():
+    from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
+    from lib.contexts.review.domain.guided_review import passes
+
+    notes = {"A1.1-A1.2": "", "A1.3": ""}
+    runtime = SimpleNamespace(client=Mock(return_value=SimpleNamespace(strata_json_schema=True)),
+                              ask=Mock(return_value={**grade(True), "margins": notes}))
+    turn = {"user": {"U1.1": "怎么检查？"}, "reasoning": {"R1.1": "先断电。"},
+            "answer": {"A1.1": "## 检查\n\n", "A1.2": "先断电。\n\n", "A1.3": "再检查。"}}
+    task = {"document_review": "single", "assessment": "guided_review", "submission_contract": "guided_v1",
+            "candidate": {"turns": [turn]}}
+    lesson = {"system": "核实", "custom": "", "pairs": [],
+              "evidence_check": {"decision_last": True, "document_margins": "逐段校对"}}
+    vote, raw, details = request_guided_review(runtime, "key", "generation", task, lesson)
+    assert runtime.ask.call_count == 1
+    schema = runtime.ask.call_args.kwargs["response_schema"]["properties"]
+    assert list(schema)[0] == "margins" and schema["margins"]["required"] == list(notes)
+    assert details["document_margins"] == notes and raw == grade(True) and vote["verdict"]["keep"]
+    body = {"messages": [{"role": "user", "content": "怎么检查？"},
+                         {"role": "assistant", "content": "".join(turn["answer"].values()),
+                          "reasoning_content": "先断电。"}]}
+    receipt = {**vote, "response_details": details, "status": "observed"}
+    assert passes(receipt, {"score_threshold": .8}, body)
+    details["document_margins"] = {**notes, "A1.3": "顺序需要核实。"}
+    assert not passes(receipt, {"score_threshold": .8}, body)
+
+
 def _review(setup, *responses):
     port, first, _, author = setup
     port.client.return_value = SimpleNamespace(strata_json_schema=True)
@@ -119,10 +146,44 @@ def test_missing_joint_section_requests_only_the_body_reader(setup_guided, monke
 @pytest.mark.parametrize("bad", [
     '{"reason":"text "quoted" here"', '{"keep":false,"keep":true}', '{"test":"abc" "keep":true}',
     '{"test":"ok"}{}', '{"keep":true} extra', '{"test":"abc","safety":NaN}', '{"safety":1e999}', "[]", "",
+    '{{{"keep":true}', '{{"keep":true}}', '{{"keep":true', '{{"keep":true}{}', '{{"keep":true,"keep":false}',
+    '{"keep":false,\n{"keep":true}', '{{"reason":"text "quoted" here"}', '{{"safety":NaN}',
 ])
 def test_review_decoder_does_not_select_or_complete_a_decision(bad):
     with pytest.raises(json.JSONDecodeError):
         decode_review_json(bad)
+
+
+def test_stream_restarted_before_first_field_keeps_one_complete_receipt():
+    from lib.contexts.models.contracts import ModelJSONError
+    from lib.contexts.review.infrastructure.review_evolution_request import stream_review_recovery
+
+    messages = [{"role": "system", "content": "Review."}]
+    schema = {"type": "object", "properties": {"keep": {"type": "boolean"}}, "required": ["keep"]}
+    text = '{\n{"keep":false}'
+    client = Mock()
+    client.chat.side_effect = [text, text, '{\n{}']
+    receipt = {"kind": "duplicate_opening_brace", "original_text": text}
+    raw = stream_review_recovery(client, messages, schema)
+    assert raw == decode_review_json(text) == {"keep": False}
+    assert raw.response_details["review_format_recovery"] == receipt
+    details = {}
+    assert stream_review_recovery(client, messages, schema, response_details=details) == raw
+    assert details["review_format_recovery"] == receipt
+    with pytest.raises(ModelJSONError) as invalid:
+        stream_review_recovery(client, messages, schema)
+    assert invalid.value.submission == {}
+
+
+def test_empty_review_then_restarted_object_preserves_both_visible_receipts(setup_guided):
+    raw = grade(True)
+    raw["checks"][0]["test"] = '原文中的 "{顺序}" 已核对。'
+    text = "{\n" + json.dumps(raw, ensure_ascii=False)
+    row, _ = _review(setup_guided, "", text, _DELIVERY)
+    assert row["status"] == "eligible" and row["review_observation"]["raw_response"] == raw
+    details = row["review_observation"]["response_details"]["review_format_recovery"]
+    assert details["original_text"] == ""
+    assert details["replacement_recovery"] == {"kind": "duplicate_opening_brace", "original_text": text}
 
 
 def test_recovery_stream_keeps_images_and_requires_one_complete_decision():
@@ -179,7 +240,7 @@ def test_review_allows_one_format_resubmission_in_same_schema(setup_guided, resp
     assert first.kwargs["response_schema"] == second.kwargs["response_schema"]
 
 
-@pytest.mark.parametrize("response", ['{"keep":false}', '{"keep":false,"checks":['])
+@pytest.mark.parametrize("response", ['{"keep":false}', '{"keep":false,"checks":[', '{\n{"keep":false,"checks":['])
 def test_format_resubmission_cannot_overwrite_a_rejection(setup_guided, response):
     row, _ = _review(setup_guided, response, json.dumps(grade(True)))
     assert row["status"] == "quarantined"
