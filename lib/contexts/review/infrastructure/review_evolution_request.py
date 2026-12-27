@@ -62,7 +62,9 @@ def request_preference_review(runtime, key, role, payload):
 
 def request_answer_delivery(runtime, key, role, payload, practice):
     """Fresh reviewer context, without the rationale or a previous grade."""
-    from ..domain.answer_delivery import answer_sections, delivery_document, delivery_schema, inspect_delivery
+    from ..domain.answer_delivery import (
+        answer_sections, delivery_document, delivery_schema, document_decisions, inspect_delivery,
+    )
     candidate = payload["candidate"]
     document = delivery_document(candidate)
     payload = {**payload, "candidate": document}
@@ -72,7 +74,9 @@ def request_answer_delivery(runtime, key, role, payload, practice):
     paper = "independent_basis" in payload
     if examples:
         examples = {**examples, "closing": examples["closing"] + "\n只调用 submit_answer_delivery 一次提交。"}
-    schema = delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual, document=paper)
+    finding_only = paper and practice["document_basis"].get("decision") == "finding"
+    schema = delivery_schema(turns=document["turns"], retain_by_id=indexed, visual=visual, document=paper,
+                             finding_only=finding_only)
     if paper:
         # The software assigns complete passages. The reader chooses which
         # claim in each passage is most vulnerable, not which passages to see.
@@ -84,11 +88,18 @@ def request_answer_delivery(runtime, key, role, payload, practice):
         count = sum(len(t["answer"]) for t in assigned)
         schema["properties"]["checks"]["description"] = (
             f"Review all {count} assigned passages. Cite the weakest sentence of each by its own A reference.")
-    return _guided_check(runtime, key, role, payload, practice["system"], practice=examples,
+    def parse(raw):
+        return inspect_delivery(document_decisions(raw) if finding_only else raw, candidate,
+                                retain_by_id=indexed, visual=visual, document=paper,
+                                recheck_refs=payload.get("recheck_answer_refs", ()))
+
+    parsed, raw, details = _guided_check(runtime, key, role, payload, practice["system"], practice=examples,
         name="submit_answer_delivery", description="Check the visible response to each user turn.",
-        schema=schema,
-        parse=lambda raw: inspect_delivery(raw, candidate, retain_by_id=indexed, visual=visual, document=paper,
-                                           recheck_refs=payload.get("recheck_answer_refs", ())))
+        schema=schema, parse=parse)
+    if finding_only and parsed["raw_response"] != raw:
+        details = {**details, "document_submission": raw}
+        raw = parsed["raw_response"]
+    return parsed, raw, details
 
 
 def establish_reading_basis(runtime, role, payload, practice, investigation):

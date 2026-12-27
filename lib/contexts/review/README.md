@@ -39,6 +39,8 @@ flowchart TD
 
 如果某一轮的错误引出同轮后续错误，读者在 `basis` 里标出前句编号。程序检查原句顺序和前句的否决记录。先修一轮后，其他轮次仍保留的争议原句会重新定位。`recheck_answer_refs` 只传当前稿中的编号，读者独立核实，可以推翻旧判断。该清单不会进入盲读和作者原始输入。
 
+新文档协议由读者给出一次 `finding`。程序把这一结论映射成原收据所需的 `ok`，原始提交保存在 `response_details.document_submission`，导出时再次核对。旧响应中两个判断有冲突时仍保留隔离。主审明确否决并引用了只在一轮中出现的原句时，程序可以据此补齐遗漏的轮次编号。
+
 排查时按 `guided_review.attempts` 对照每版原稿、`observation`、`delivery.independent_basis` 与 `delivery.raw_response.checks`。某次盲读有没有复用可看 `document_basis` 事件的 `cached`。不要用主审的分数代替最终交付结果。
 
 ### 图文问答评审

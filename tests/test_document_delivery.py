@@ -7,7 +7,8 @@ from lib.contexts.models.contracts import ModelJSONError
 from lib.contexts.review.application.review_candidate import ReviewCandidate
 from lib.contexts.review.contracts import guided_release_valid
 from lib.contexts.review.domain.answer_delivery import (
-    answer_sections, delivery_feedback, delivery_recheck_refs, delivery_schema, inspect_delivery, review_document,
+    answer_sections, delivery_feedback, delivery_recheck_refs, delivery_schema, document_decisions,
+    inspect_delivery, review_document,
 )
 from lib.contexts.review.domain.guided_review import next_hint
 from lib.contexts.review.domain.candidate_content import candidate_digest as digest
@@ -86,6 +87,13 @@ def test_document_delivery_checks_claims_and_returns_the_first_failed_turn():
     raw = dict(checks=[derived, fact, cause], anchor="试点后销量增加了", retain="A1.1", guidance="核实因果关系。")
     result = inspect_delivery(raw, record, document=True, retain_by_id=True)
     assert not result["passed"]
+    wire = delivery_schema(turns=turns, document=True, finding_only=True)
+    assert "ok" not in wire["properties"]["checks"]["items"]["properties"]
+    sent = dict(raw, checks=[{k: v for k, v in c.items() if k != "ok"} for c in raw["checks"]])
+    assert document_decisions(sent) == raw and "ok" not in sent["checks"][0]
+    conflict = dict(raw, checks=[fact, dict(cause, ok=True), derived])
+    with pytest.raises(ValueError, match="inconsistent_document_delivery_check"):
+        inspect_delivery(document_decisions(conflict), record, document=True)
     focus = delivery_feedback(result, record, retain_by_id=True)["focus"]
     assert focus["turn"] == 1 and focus["defect"] == "一定是试点带来的。" and focus["retain"] == "销量增加了。"
     for checks in ([fact, cause], [fact, dict(derived, depends_on=2)], [fact, dict(derived, quote="A1.1")],

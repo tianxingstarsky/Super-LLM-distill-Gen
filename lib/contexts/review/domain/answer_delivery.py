@@ -112,8 +112,23 @@ _VISUAL_FINDINGS = (*_ACCEPTABLE_FINDINGS, "wrong_reading", "unsupported_claim",
 _DOCUMENT_FINDINGS = (*_ACCEPTABLE_FINDINGS, "unsupported_claim", "unsupported_causality", "inherited_error", "other_error")
 
 
+def document_decisions(raw):
+    """Project a single categorical decision to the existing review receipt.
+
+    Preserve any explicit vote so a conflict in an older response still fails.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list):
+        return raw
+    checks = []
+    for check in raw["checks"]:
+        if isinstance(check, dict) and "ok" not in check and check.get("finding") in _DOCUMENT_FINDINGS:
+            check = {**check, "ok": check["finding"] in _ACCEPTABLE_FINDINGS}
+        checks.append(check)
+    return {**raw, "checks": checks}
+
+
 def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=False, turn_from_quote=False,
-                    document=False):
+                    document=False, finding_only=False):
     check = {"turn": {"type": "integer"}, "ok": {"type": "boolean"},
              "quote": {"type": "string"}, "test": {"type": "string"}}
     if visual or document:
@@ -131,6 +146,8 @@ def delivery_schema(*, reasoning=False, turns=(), retain_by_id=False, visual=Fal
             "ok": check["ok"]}
         if turn_from_quote:
             del check["turn"]
+        if document and finding_only:
+            del check["ok"]
     if reasoning:
         check["inference"] = {"type": "string"}
     for name, field in (("quote", "answer"), ("inference", "reasoning")):
@@ -332,7 +349,9 @@ def delivery_feedback(submission, record, *, retain_by_id=False):
     failed = min((c for c in raw["checks"] if not c["ok"]), key=lambda check: check["turn"])
     turns = review_document(record["messages"])[:failed["turn"]]
     answer = turns[-1]["answer"]
-    anchor = _user_anchor(raw["anchor"], turns, allow_excerpt=bool(submission.get("independent_basis"))) if retain_by_id else raw["anchor"]
+    anchor = raw["anchor"]
+    if retain_by_id:
+        anchor = _user_anchor(anchor, turns, allow_excerpt=bool(submission.get("independent_basis")))
     rejected = _references(failed["quote"])
     retained = (answer[raw["retain"]] if retain_by_id and raw["retain"] else
                 _source_excerpt(raw["retain"], answer, rejected))

@@ -413,8 +413,8 @@ class Workshop(DirectorResponder):
             if body["assessment"] == "answer_delivery":
                 assert "production_context" not in body
                 evidence = (dict(basis=self.source_quote, depends_on=0, finding="supported")
-                            if body.get("independent_basis") else {})
-                return json.dumps(dict(checks=[dict(turn=t["turn"], ok=True, quote=f'A{t["turn"]}.1',
+                            if body.get("independent_basis") else {"ok": True})
+                return json.dumps(dict(checks=[dict(turn=t["turn"], quote=f'A{t["turn"]}.1',
                     test="操作卡包含断电顺序。", **evidence) for t in turns], anchor="", retain="", guidance=""))
             if len(self.reviews) == 1:
                 return json.dumps(grade(False, anchor=self.source_quote, defect="8 * 7 = 54",

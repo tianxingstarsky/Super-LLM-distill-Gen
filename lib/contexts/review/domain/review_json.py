@@ -129,10 +129,14 @@ def resubmission_conflict(schema, original, previous_text, replacement):
         elif name == "checks" and isinstance(value, list):
             # A missing test or quote must not let a failed delivery turn pass.
             for index, check in enumerate(value):
-                if (isinstance(check, dict) and type(check.get("ok")) is bool
+                if not isinstance(check, dict):
+                    continue
+                decision = "finding" if "finding" in check and "ok" not in check else "ok"
+                if ((type(check.get("ok")) is bool or decision == "finding")
                         and (not isinstance(replacement.get("checks"), list)
                              or index >= len(replacement["checks"])
                              or not isinstance(replacement["checks"][index], dict)
-                             or replacement["checks"][index].get("ok") is not check["ok"])):
+                             or replacement["checks"][index].get(decision) != check[decision]
+                             or type(replacement["checks"][index].get(decision)) is not type(check[decision]))):
                     return name
     return None

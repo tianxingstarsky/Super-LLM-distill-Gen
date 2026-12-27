@@ -13,7 +13,9 @@ from lib.contexts.workflows.contracts import apply_linked_passages, apply_select
 from lib.prompts.answer_delivery import (
     AUTHOR_V2, CHECK_CASES_V3, DELIVERY_V3, DELIVERY_VERSION, PRACTICE_END_V2, REVISION_V2, delivery_practice,
 )
-from .answer_delivery import delivery_recheck_refs, index_delivery_checks, inspect_delivery, review_document
+from .answer_delivery import (
+    delivery_recheck_refs, document_decisions, index_delivery_checks, inspect_delivery, review_document,
+)
 from .document_basis import valid_basis
 from .goal_review import expand_goal_decision, goal_schema
 from .reading_commands import editor_access, editor_action_allowed, reading_protocol
@@ -67,7 +69,7 @@ def freeze_guided_review(recipe, *, examples, practice_sets=None):
                                           "revision": REVISION_CHECK_V1, "continuity": TURN_GROUNDING_V1}
             if (recipe.get("qa_director") or {}).get("enabled"):
                 snapshot["evidence_check"]["document_basis"] = {
-                    "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY}
+                    "version": 1, "read": INDEPENDENT_READING, "delivery": DOCUMENT_DELIVERY, "decision": "finding"}
             if recipe.get("answer_retrieval_version") == 2:
                 snapshot["evidence_check"]["author_passages"] = {"version": 1, "instruction": AUTHOR_PASSAGES_V1}
         snapshot.update(version=2, delivery=DELIVERY_V3, delivery_version=DELIVERY_VERSION,
@@ -841,6 +843,10 @@ def guided_release_valid(row, payload, config):
                             or not valid_basis(delivery.get("independent_basis"), len(answer_positions(visible["messages"])))
                             or checkpoint["document_basis_sha256"] != digest(delivery["independent_basis"])):
                         return False
+                    if "document_submission" in delivery.get("response_details", {}):
+                        wire = delivery["response_details"]["document_submission"]
+                        if document_decisions(wire) != delivery["raw_response"]:
+                            return False
                 checked = inspect_delivery(delivery["raw_response"], visible,
                     visual="independent_image_read" in delivery, document=document, retain_by_id=document,
                     recheck_refs=delivery_recheck_refs(history[:i], visible["messages"]) if document and i else ())
