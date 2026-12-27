@@ -1,6 +1,8 @@
 """Public extension point for local, multi-turn SFT workflows."""
-from dataclasses import dataclass, field
+
 from collections.abc import Iterable
+from dataclasses import dataclass, field
+from time import monotonic
 from typing import Protocol
 
 
@@ -38,3 +40,24 @@ class WorkflowBranch:
                 if not lower <= value <= upper:
                     raise ValueError("branch_invalid_options")
         return values
+
+
+def generate_records(branch: WorkflowBranch, source: bytes, recipe: dict, chat: BranchChat, preview):
+    """Report only consumed records, throttling file updates while projecting a large book."""
+    records = branch.generate(
+        source.decode("utf-8-sig"),
+        seed=recipe["seed"],
+        options=branch.parameters(recipe["options"]),
+        chat=chat,
+    )
+    last_preview = 0
+    last_update = 0.0
+    count = 0
+    for count, record in enumerate(records, 1):
+        yield record
+        now = monotonic()
+        if not last_preview or now - last_update >= 0.5:
+            preview(count, record["messages"])
+            last_preview, last_update = count, now
+    if count > last_preview:
+        preview(count, record["messages"])

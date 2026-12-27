@@ -1,4 +1,5 @@
 """Launch registered workflow branches and follow one persisted job at a time."""
+
 from pathlib import Path
 
 import streamlit as st
@@ -8,10 +9,14 @@ from lib.presentation.file_sizes import format_file_size
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
 from lib.presentation.streamlit.shared import format_task_time
 
-
 _ACTIVE = {"queued", "running"}
-_STATUS = {"queued": "排队中", "running": "执行中", "completed": "已完成",
-           "interrupted": "已中断", "failed": "失败"}
+_STATUS = {
+    "queued": "排队中",
+    "running": "执行中",
+    "completed": "已完成",
+    "interrupted": "已中断",
+    "failed": "失败",
+}
 _ERRORS = {
     "branch_unknown": "分支不可用，请重新选择。",
     "branch_invalid_options": "请检查分支选项，至少选择一种输出。",
@@ -36,22 +41,39 @@ def _error(error):
 
 
 def _setup(application, workspace, root, catalog, prefix):
-    branch = st.selectbox("自定义分支", list(catalog), format_func=lambda key: catalog[key]["label"],
-                          key=prefix + ":branch")
+    branch = st.selectbox(
+        "自定义分支", list(catalog), format_func=lambda key: catalog[key]["label"], key=prefix + ":branch"
+    )
     definition = catalog[branch]
     st.caption(definition["description"])
     files = application.source_files(workspace, suffixes=frozenset({".txt", ".md"}), limit=5000)
     labels = {f["path"]: f["label"] for f in files}
-    existing = bool(labels) and st.segmented_control(
-        "资料来源", ("已有资料", "上传文件"), default="已有资料", required=True,
-        label_visibility="collapsed", key=prefix + ":mode") == "已有资料"
+    existing = (
+        bool(labels)
+        and st.segmented_control(
+            "资料来源",
+            ("已有资料", "上传文件"),
+            default="已有资料",
+            required=True,
+            label_visibility="collapsed",
+            key=prefix + ":mode",
+        )
+        == "已有资料"
+    )
     if existing:
-        selected = st.selectbox("选择资料", list(labels), format_func=labels.__getitem__, index=None,
-                              placeholder="选择 TXT 或 Markdown 文件", key=prefix + ":source")
+        selected = st.selectbox(
+            "选择资料",
+            list(labels),
+            format_func=labels.__getitem__,
+            index=None,
+            placeholder="选择 TXT 或 Markdown 文件",
+            key=prefix + ":source",
+        )
         source = Path(selected) if selected in labels else None
     else:
-        source = st.file_uploader("上传 TXT 或 Markdown 文件", type=["txt", "md"],
-                                  max_upload_size=50, key=prefix + ":upload")
+        source = st.file_uploader(
+            "上传 TXT 或 Markdown 文件", type=["txt", "md"], max_upload_size=50, key=prefix + ":upload"
+        )
     options = {}
     for name, default in definition["options"].items():
         key = f"{prefix}:{branch}:{name}"
@@ -60,18 +82,32 @@ def _setup(application, workspace, root, catalog, prefix):
             options[name] = st.toggle(label, value=default, key=key)
         else:
             low, high = definition.get("option_ranges", {}).get(name, (0, None))
-            options[name] = st.number_input(label, min_value=low, max_value=high, value=default, step=1, key=key)
+            options[name] = st.number_input(
+                label, min_value=low, max_value=high, value=default, step=1, key=key
+            )
     with st.expander("本地模型与随机种子"):
         endpoint = st.text_input("本地服务地址", value="http://127.0.0.1:8080/v1", key=prefix + ":endpoint")
         model = st.text_input("模型名称", value="qwen4-35b-a3b-ud-q4_k_xl", key=prefix + ":model")
         seed = st.number_input("随机种子", min_value=0, max_value=2**31 - 1, value=42, key=prefix + ":seed")
-    if st.button("运行分支", type="primary", width="stretch", icon=":material/play_arrow:",
-                 disabled=not source, key=prefix + ":launch"):
+    if st.button(
+        "运行分支",
+        type="primary",
+        width="stretch",
+        icon=":material/play_arrow:",
+        disabled=not source,
+        key=prefix + ":launch",
+    ):
         try:
             data = source.read_bytes() if existing else source.getvalue()
             st.session_state[prefix + ":focus"] = branches.launch_branch(
-                root=root, source=data, branch=branch, seed=seed, options=options,
-                endpoint=endpoint.strip(), model=model.strip())
+                root=root,
+                source=data,
+                branch=branch,
+                seed=seed,
+                options=options,
+                endpoint=endpoint.strip(),
+                model=model.strip(),
+            )
         except (OSError, ValueError) as error:
             _error(error)
 
@@ -120,8 +156,14 @@ def _render_job(root, job_id, prefix, *, watching=False):
         with st.container(horizontal=True):
             for name, file in job["files"].items():
                 size = format_file_size(Path(file).stat().st_size)
-                st.download_button(f"{name} · {size}", data=Path(file).read_bytes, file_name=name, on_click="ignore",
-                                   key=f"{prefix}:{job_id}:{name}", icon=":material/download:")
+                st.download_button(
+                    f"{name} · {size}",
+                    data=Path(file).read_bytes,
+                    file_name=name,
+                    on_click="ignore",
+                    key=f"{prefix}:{job_id}:{name}",
+                    icon=":material/download:",
+                )
 
 
 _watch_job = st.fragment(run_every=1.5)(_render_job)
