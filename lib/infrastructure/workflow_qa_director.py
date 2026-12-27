@@ -26,8 +26,7 @@ from lib.domain.workflow_qa_director import (
     validate_question_brief, learning_goal_types, scheduled_user_language, ANSWER_POLICIES,
     QuestionBriefValidationError, validate_question_brief_protocol_version,
 )
-from lib.domain.workflow_quality import accepted, canonical, conversation_issue, text_issue
-from lib.domain.provider_reasoning import reasoning_provenance, select_candidate_reasoning
+from lib.domain.workflow_quality import canonical, text_issue
 from lib.domain.workflow_scale import DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS
 from lib.domain.human_augmentation import (
     human_design, human_messages_identity, validate_human_check,
@@ -37,6 +36,10 @@ from lib.infrastructure.qa_history import QAHistory, contract_identity, learner_
 from lib.infrastructure.workflow_rows import WorkflowRows
 from lib.model_request_reliability import ModelJSONError
 from lib.contexts.workflows.contracts import open_dialogue_question_route
+from lib.contexts.workflows.contracts import actual_qa_input_identity, actual_qa_input_messages
+from lib.contexts.workflows.domain.dialogue import DialoguePlanError
+from lib.contexts.workflows.domain.generation import learner_prompt
+from lib.contexts.workflows.domain.generation import task_controls as _task_controls
 
 
 _PLAN_VALIDATION_CODES = frozenset({
@@ -105,9 +108,6 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-from lib.contexts.workflows.domain.generation import task_controls as _task_controls
-
-
 def _fixed_human_input(design):
     if not isinstance(design, dict):
         return False
@@ -138,12 +138,6 @@ def _candidate_controls(config, offset, design=None, *, recipe=None, candidate=N
     return controls
 
 
-from lib.contexts.workflows.domain.generation import learner_prompt
-
-
-from lib.contexts.workflows.contracts import actual_qa_input_identity, actual_qa_input_messages
-
-
 _MULTITURN_PREFERENCE = "multiturn_preference"
 _DIALOGUE_NAMESPACES = {"multiturn", _MULTITURN_PREFERENCE}
 
@@ -164,9 +158,6 @@ class DirectorPlanError(ValueError):
 
     def __init__(self):
         super().__init__(self.code)
-
-
-from lib.contexts.workflows.domain.dialogue import DialoguePlanError
 
 
 class DirectorBatchTooLarge(ValueError):

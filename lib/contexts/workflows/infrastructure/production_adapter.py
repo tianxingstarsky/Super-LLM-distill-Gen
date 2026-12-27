@@ -27,10 +27,6 @@ class FilesystemProductionAdapter:
     def open_session(self):
         runtime = self._runtime
         config = validate_production(runtime.recipe["production"], runtime.recipe["targets"])
-        quality_first = quality_first_production(config)
-        soft = soft_expectation_production(config)
-        evaluated_stop = evaluated_quality_stop(config)
-        reached_reason = "expectation_reached" if soft else "goal_reached"
         directory = runtime.path / "production"
         directory.mkdir(exist_ok=True)
         receipts = runtime._production_receipts(directory)
@@ -196,8 +192,9 @@ class FilesystemProductionAdapter:
 
     def execute_and_commit(self, progress, plan, batch):
         runtime = self._runtime
-        config, production, receipts = progress.config, progress.production, progress.receipts
-        number, size, generation_size, generation_offset, active = plan.number, plan.size, plan.generation_size, plan.generation_offset, plan.targets
+        config, production = progress.config, progress.production
+        number, active = plan.number, plan.targets
+        generation_size, generation_offset = plan.generation_size, plan.generation_offset
         generated, ready, source_batch = batch.generated, batch.ready, batch.sources
         arithmetic_count, generated_count = batch.arithmetic_count, batch.generated_count
         round_dir, source_index, identities = self._round_directory, self._sources, self._identities

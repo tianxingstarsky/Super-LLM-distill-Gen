@@ -18,12 +18,12 @@ class CheckpointedGenerationAdapter:
 
     def reading_messages(self, task, instruction):
         from lib.bootstrap.workflow_requests import workflow_request_adapter
-        from lib.infrastructure import training_workflow
         from ..domain.model_request import NodeModelRequest
         request = NodeModelRequest(key=[], role="generation", prompt_id="workflow.cot_native_joint",
                                    data=task, instruction=instruction, model_stage="sft", prompt_stage="sft")
         client = self._runtime.client("generation", stage="sft")
-        return workflow_request_adapter(self._runtime, vars(training_workflow)).messages(client, request)
+        adapter = workflow_request_adapter(self._runtime)
+        return adapter.messages(client, request)
 
     def reading_turn(self, key, messages, tools):
         from .authored_edit_adapter import author_session

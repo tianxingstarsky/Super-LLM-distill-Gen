@@ -15,20 +15,20 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import sqlite3
 import tempfile
 import uuid
-from itertools import islice
 import threading
 import time
 
 from lib.infrastructure.workflow_store import (
-    MAX_FILE_BYTES, now, digest, file_hash, read_json, run_path, list_runs, is_active, cancel, verify_artifacts,
+    MAX_FILE_BYTES, now, digest, file_hash, read_json, run_path,
+    # Existing callers use these store operations through the workflow facade.
+    list_runs as list_runs, is_active as is_active, cancel as cancel, verify_artifacts as verify_artifacts,
 )
 
 from lib.application.trainer_export_service import prepare_trl_export
-from lib.domain.workflow_quality import POLICY, accepted, canonical, conversation_issue, same_answer, text_issue, tool_error_flag, verdict
+from lib.domain.workflow_quality import POLICY, accepted, canonical, same_answer, text_issue, verdict
 from lib.domain.agent_trajectory import REPLAY_POLICY_VERSION, assess_recorded_trajectory
 from lib.domain.source_conversation import source_conversation_issue
 from lib.domain.corpus_quality import inspect_corpus, summarize_corpus_sources
@@ -42,17 +42,15 @@ from lib.domain.web_research import validate_web_research
 from lib.domain.workflow_scale import PLAN_BATCH_SIZE
 from lib.domain.workflow_generation import (validate_node_generation, style_for_sample,
                                              REASONING_LANGUAGE_CONTRACT_VERSION)
-from lib.domain.knowledge_voice import knowledge_voice_options
-from lib.domain.workflow_reasoning_route import cot_updates_sft, cot_with_sft_context, finalized_sft_rows
+from lib.domain.workflow_reasoning_route import cot_with_sft_context as cot_with_sft_context
 from lib.domain.reasoning_trim import validate_reasoning_trim, trim_prompt
 from lib.domain.workflow_package_review import validate_package_review, package_review_stage
 from lib.domain.cpt_processing import validate_cpt_processing
-from lib.domain.source_quote import quote_spans
 from lib.domain.workflow_qa_director import validate_qa_director
 from lib.domain.review_repair import validate_review_repair, validate_repair_inputs
-from lib.domain.human_augmentation import human_design, human_generation_instruction
+from lib.domain.human_augmentation import human_design
 from lib.domain.workflow_node_prompts import (
-    IMAGE_TRANSCRIPTION_VERSION, validate_node_prompts, snapshot_node_prompts, validate_node_prompt_snapshot,
+    IMAGE_TRANSCRIPTION_VERSION, validate_node_prompts, snapshot_node_prompts,
 )
 from lib.infrastructure.json_stream import iter_json_records, iter_source_json_records
 from lib.infrastructure.source_snapshot import snapshot_source
@@ -70,15 +68,13 @@ from lib.infrastructure.workflow_production import WorkflowProduction
 from lib.infrastructure.production_checkpoints import ProductionCheckpoints
 from lib.infrastructure.production_review_quality import package_review_escalation
 from lib.infrastructure.planning_identities import PlanningIdentities
-from lib.infrastructure.workflow_qa_director import WorkflowQADirector, DialoguePlanError
+from lib.infrastructure.workflow_qa_director import WorkflowQADirector
 from lib.infrastructure.workflow_knowledge_agent import WorkflowKnowledgeAgent
 from lib.domain.knowledge_agent import KNOWLEDGE_AGENT_INSTRUCTION, KNOWLEDGE_AGENT_ARCHIVE_INSTRUCTION
 from lib.infrastructure.workflow_cpt_processing import WorkflowCPTProcessing
 from lib.infrastructure.workflow_review_repair import WorkflowReviewRepair
 from lib.infrastructure.workflow_source_library import WorkflowSourceLibrary
-from lib.domain.multiturn import completed_turn_ends
-from lib.domain.workflow_targets import (INPUT_EXTENSIONS, PREFERENCE_TARGETS, STAGES, TARGETS,
-                                         rlaif_feedback_issue, rlaif_reward_model_record, training_record)
+from lib.domain.workflow_targets import (INPUT_EXTENSIONS, PREFERENCE_TARGETS, STAGES, training_record as training_record)
 from lib.infrastructure.corpus_reference import exact_release_match, released_corpus_index, snapshot_released_corpus
 from lib.infrastructure.evaluation_reference import load_evaluation_index, snapshot_evaluation_sources
 from lib.infrastructure.agent_docker_replay import (DockerLedgerReplay, IMAGE_ENV, RUNNER_SHA256,
@@ -89,6 +85,7 @@ from lib.llm_client import ChatClient, chat_json, load_backend, snapshot_backend
 from lib.infrastructure.workflow_stream_journal import StreamJournal
 from lib.prompts import get, registry, render
 from lib.contexts.workflows.domain.execution import WorkflowCancelled as Cancelled
+from lib.contexts.workflows.domain.dialogue import document_evidence_level
 
 
 EXTENSIONS = INPUT_EXTENSIONS
@@ -110,7 +107,18 @@ UNAPPLIED_PREFERENCE_FIELDS = (
 )
 
 
-from lib.contexts.workflows.domain.dialogue import document_evidence_level
+def model_request_dependencies() -> dict:
+    """Resolve only the request port's dependencies, including per-run test overrides."""
+    return {
+        "ChatClient": ChatClient,
+        "StreamJournal": StreamJournal,
+        "load_backend": load_backend,
+        "chat_json": chat_json,
+        "digest": digest,
+        "canonical": canonical,
+        "get": get,
+        "render": render,
+    }
 
 
 def _write_quality_report(path: Path, report: dict, input_records: Path) -> None:
@@ -484,10 +492,11 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
         document_parser_signature = docling_parse_signature(document_parser)
         if document_parser.get("assistance"):
             from lib.infrastructure.document_vision import require_vision_model
-            binding=document_parser["assistance"]["binding"]
-            if settings_root is None:raise ValueError("document_vision_model_required")
-            require_vision_model(Path(settings_root),binding)
-            node_models.setdefault("ingest",{})["vision"]=binding
+            binding = document_parser["assistance"]["binding"]
+            if settings_root is None:
+                raise ValueError("document_vision_model_required")
+            require_vision_model(Path(settings_root), binding)
+            node_models.setdefault("ingest", {})["vision"] = binding
     if not repair_inputs and document_parser["mode"] == "vision":
         from lib.infrastructure.document_vision import require_vision_model
         if settings_root is None or not files or any(path.suffix.lower() in {".json", ".jsonl"} for path in files):
@@ -1085,22 +1094,22 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
 
     def client(self, role, *, stage=None):
         from lib.bootstrap.workflow_requests import workflow_request_adapter
-        return workflow_request_adapter(self, globals()).client(role, stage=stage)
+        return workflow_request_adapter(self).client(role, stage=stage)
 
     def historical_prompt(self, prompt_id):
         from lib.bootstrap.workflow_requests import workflow_request_adapter
-        return workflow_request_adapter(self, globals()).historical_prompt(prompt_id)
+        return workflow_request_adapter(self).historical_prompt(prompt_id)
 
     def prompt_text(self, prompt_id, *, stage=None):
         from lib.bootstrap.workflow_requests import workflow_request_adapter
-        return workflow_request_adapter(self, globals()).prompt_text(prompt_id, stage=stage)
+        return workflow_request_adapter(self).prompt_text(prompt_id, stage=stage)
 
     def ask(self, key, role, prompt_id, data, *, image=None, instruction=None,
             allow_reasoning_fallback=True, model_stage=None, prompt_stage=None,
             capture_response_details=False, reasoning_prefix=None, native_request_attempts=None,
             structured_response_attempts=None, review_exchange=(), response_schema=None):
         from lib.bootstrap.workflow_requests import workflow_model_request
-        return workflow_model_request(self, globals()).execute(key, role, prompt_id, data,
+        return workflow_model_request(self).execute(key, role, prompt_id, data,
             image=image, instruction=instruction, allow_reasoning_fallback=allow_reasoning_fallback,
             model_stage=model_stage, prompt_stage=prompt_stage,
             capture_response_details=capture_response_details, reasoning_prefix=reasoning_prefix,
@@ -1789,7 +1798,6 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
             unit["messages"], tool_snapshots=unit.get("tool_snapshots"),
             source_snapshot_sha256=unit["source_id"],
             sandbox_replay=DockerLedgerReplay(sandbox_image) if sandbox_image else None)
-        reason = result.get("reason")
         is_container_evidence = (result.get("verification", {}).get("method") in {
             "isolated_docker_ledger_replay", "mixed_verified_tool_replay"}
             or result.get("negative", {}).get("evidence", {}).get("basis") in {
@@ -2557,7 +2565,8 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
                 from lib.infrastructure.document_figure_bundle import write_document_figure_bundle
                 figures=write_document_figure_bundle(iter_json_records(input_records),destination/"source_figures.zip",
                     check_cancel=self.check_cancel)
-                if figures["figures"]:report["source_figures"]=figures
+                if figures["figures"]:
+                    report["source_figures"] = figures
             counts = {target: result["eligible"] for target, result in report["targets"].items()}
             visual = self.recipe.get("visual_sft_version") == 1
             training_images = {}

@@ -36,9 +36,8 @@ def native_sft_optimizer(runtime, *, stage="sft"):
 def cot_generator(runtime) -> GenerateCot:
     """Build CoT generation with source lookup and optional numeric verification."""
     from .workflow_requests import workflow_request_adapter
-    from lib.infrastructure import training_workflow
     from lib.contexts.workflows.infrastructure.generation_source_adapter import GenerationSourceAdapter
-    source_lookup = GenerationSourceAdapter(runtime, workflow_request_adapter(runtime, vars(training_workflow)))
+    source_lookup = GenerationSourceAdapter(runtime, workflow_request_adapter(runtime))
     from lib.contexts.review.api import VerifyReferenceAnswer
     from lib.contexts.review.infrastructure.math_reference_adapter import MathVerifyReferenceAdapter
     return GenerateCot(CheckpointedGenerationAdapter(runtime, source_lookup), runtime.recipe,
@@ -52,11 +51,10 @@ def authored_submission_repairer(runtime):
     a page or constructing this use case does not automatically retry a request.
     """
     from .workflow_requests import workflow_request_adapter
-    from lib.infrastructure import training_workflow
     from lib.contexts.workflows.infrastructure.generation_source_adapter import GenerationSourceAdapter
     from lib.contexts.workflows.application.repair_authored_submission import RepairAuthoredSubmission
     from lib.contexts.workflows.infrastructure.authored_edit_adapter import AuthoredEditAdapter
-    source_lookup = GenerationSourceAdapter(runtime, workflow_request_adapter(runtime, vars(training_workflow)))
+    source_lookup = GenerationSourceAdapter(runtime, workflow_request_adapter(runtime))
     return RepairAuthoredSubmission(
         CheckpointedGenerationAdapter(runtime, source_lookup), AuthoredEditAdapter(runtime)
     )

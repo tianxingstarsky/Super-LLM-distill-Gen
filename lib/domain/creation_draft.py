@@ -3,7 +3,7 @@ from copy import deepcopy
 import hashlib
 from math import isfinite
 import re
-from lib.domain.workflow_scale import MAX_CANDIDATES, MAX_CONCURRENCY, MAX_BATCH_SIZE
+from lib.domain.workflow_scale import MAX_CONCURRENCY, MAX_BATCH_SIZE
 from lib.domain.workflow_scale import NODE_ROLES, validate_node_models
 from lib.domain.workflow_targets import TARGETS
 from lib.domain.workflow_production import MAX_PRODUCTION_GOAL, validate_production

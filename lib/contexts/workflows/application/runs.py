@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Any
 
 from lib.contexts.workflows.application.ports import WorkflowRunPort
-from lib.contexts.workflows.domain.targets import TARGETS
 from lib.contexts.workflows.domain.creation import validate_creation, validate_generation_review
 from lib.domain.web_research import validate_web_research
 from lib.domain.workflow_generation import validate_node_generation
