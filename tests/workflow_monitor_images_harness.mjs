@@ -42,6 +42,25 @@ assert.equal($("dialog[open] img").src,preview);
 $("dialog button").click();
 assert.equal($("dialog[open]"),null);
 
+const watch={actor:"reader",parent_actor:"lead",action:"runs.supervise",status:"running",at:"2026-01-01T00:00:00Z"};
+const tip={actor:"reader",parent_actor:"lead",speaker:"supervisor",status:"assigned",unit_id:"case-11",
+  text:"Check source",at:"2026-01-01T00:01:00Z"};
+function supervision(active){
+  show({language:"zh",layout:4,query:"",counts:{all:1,watching:Number(active)},pins:[],panes:[
+    {id:run.id,run:{...run,active:true,watchers:active?["reader"]:[]},sample,
+      activity:[{...watch,status:active?"running":"completed"}],notes:[tip]}
+  ]});
+}
+supervision(true);
+assert.match($("article.watched .activity-head").textContent,/子智能体值守.*reader.*case-11.*主审已领取/);
+$(".activity-head").click();
+assert.match($(".operations").textContent,/Check source/);
+supervision(false);
+assert.equal($("article.watched"),null);
+assert.equal($(".watch-filter"),null);
+assert.match($(".operations").textContent,/Check source/);
+$(".activity-head").click();
+
 const stream={id:"writer",stage:"multiturn",status:"active",reasoning:"Thinking",text:"",updated_at:""};
 const liveSample={...sample,turns:[{...opening,reasoning:"Previous reasoning",ids:{reasoning:"previous"}}]};
 function update(request){

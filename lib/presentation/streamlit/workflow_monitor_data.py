@@ -44,6 +44,17 @@ def _safe(value):
     return value.strip()
 
 
+def active_watchers(activity, *, active):
+    """A live delegated watch is distinct from a worker, a past read or an unanswered note."""
+    if not active:
+        return []
+    return list(dict.fromkeys(
+        op["actor"] for op in activity
+        if op.get("parent_actor") and op.get("actor")
+        and op.get("action") == "runs.supervise" and op.get("status") == "running"
+    ))
+
+
 def supervision(application, run_id, *, cache=None, active=False):
     """Read operations even if a run's production counters have not changed."""
     if (cache is not None and cache.get("supervision_active") == active

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from time import monotonic, sleep
 import uuid
 
 from filelock import FileLock
@@ -153,6 +154,31 @@ class WorkflowControl:
             item["stream_error"] = "control_streams_unavailable"
         return item
 
+    def _watch_changed(self, item):
+        # The stream journal advances per token. Poll only the much smaller state file.
+        run_id = item["run_id"]
+        try:
+            state = self.workflows.state(run_id)
+            return (state.get("updated_at") != item.get("updated_at")
+                    or state["status"] != item["status"]
+                    or not self.workflows.is_active(run_id)
+                    or (run_path(self.output, run_id) / "cancel.json").exists())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return True  # Refresh through _supervise to return a per-run error.
+
+    def _watch(self, run_ids, wait_seconds):
+        """Keep a named supervisor visible while waiting for a real workflow transition."""
+        items = [self._supervise(run_id) for run_id in run_ids]
+        if not wait_seconds or not all(item.get("active") and not item["cancellation_requested"] for item in items):
+            return items
+
+        deadline = monotonic() + wait_seconds
+        while (remaining := deadline - monotonic()) > 0:
+            sleep(min(remaining, 1))
+            if any(self._watch_changed(item) for item in items):
+                break
+        return [self._supervise(run_id) for run_id in run_ids]
+
     def _create(self, request):
         """Retry a confirmed create; never repeat an ambiguous interrupted create."""
         key = hashlib.sha256(request["request_id"].encode()).hexdigest()
@@ -207,7 +233,7 @@ class WorkflowControl:
                     "max_supervised_runs": MAX_SUPERVISED_RUNS, "max_live_items": 20,
                     "model_admission": "shared_across_runs_nodes_and_roles"}
         if action == "runs.supervise":
-            return {"items": [self._supervise(run_id) for run_id in params["run_ids"]]}
+            return {"items": self._watch(params["run_ids"], params.get("wait_seconds", 0))}
         if action == "runs.activity":
             run_id = params["run_id"]
             return {"run_id": run_id, "items": app.activity(run_id)}

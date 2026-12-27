@@ -65,6 +65,7 @@ def test_unknown_or_ambiguous_protocol_rejected(patch):
     ("runs.create", {"recipe": {"run_id": RUN}}),
     ("runs.live", {"run_id": RUN, "limit": 21}),
     ("runs.supervise", {"run_ids": []}), ("runs.supervise", {"run_ids": RUN}),
+    ("runs.supervise", {"run_ids": [RUN], "wait_seconds": 301}),
     ("runs.supervise", {"run_ids": [RUN, RUN]}), ("runs.supervise", {"run_ids": [RUN, "../other"]}),
     ("runs.supervise", {"run_ids": [f"{i:032x}" for i in range(17)]}),
 ])
@@ -133,7 +134,7 @@ def test_delegated_monitor_reads_live_receipts_without_cross_run_cancellation(tm
             assert active["streams"][0]["status"] == "active"
             _, cancelled = cli(request("runs.cancel", {"run_id": RUN}), tmp_path, mutations=True, only_run=RUN)
             assert cancelled["data"]["cancellation_requested"]
-            _, report = cli(request("runs.supervise", {"run_ids": [RUN]}), tmp_path, only_run=RUN)
+            _, report = cli(request("runs.supervise", {"run_ids": [RUN], "wait_seconds": 60}), tmp_path, only_run=RUN)
             monitored, = report["data"]["items"]
             assert monitored["cancellation_requested"] and monitored["active"] and monitored["status"] == "running"
             assert not (other / "cancel.json").exists()

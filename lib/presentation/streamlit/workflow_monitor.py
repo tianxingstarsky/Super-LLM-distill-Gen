@@ -8,7 +8,7 @@ from time import monotonic, time
 import streamlit as st
 import streamlit.components.v1 as components
 
-from .workflow_monitor_data import inventory, streams, summary, supervision
+from .workflow_monitor_data import active_watchers, inventory, streams, summary, supervision
 from .workflow_monitor_reader import delivery_receipt, read_pane, request_channels
 from .workflow_monitor_refresh import monitor_refresh
 
@@ -36,16 +36,20 @@ def _category(item):
 
 def visible_page(rows, selection, layout):
     """Keep each live window in place across token updates, with new work ahead of history."""
-    counts = dict(all=len(rows), active=0, attention=0, completed=0, errors=0, cancelled=0, other=0)
+    counts = dict(all=len(rows), active=0, watching=0, attention=0, completed=0, errors=0, cancelled=0, other=0)
     by_id = {}
     query = selection["query"].strip().casefold()
     for row in rows:
         category = _category(row)
         counts[category] += 1
-        if selection["filter"] not in {"all", category}:
+        watched = bool(row.get("watchers"))
+        counts["watching"] += watched
+        if selection["filter"] == "watching" and not watched:
+            continue
+        if selection["filter"] not in {"all", "watching", category}:
             continue
         if query and not any(query in str(row.get(k, "")).casefold()
-                             for k in ("name", "source", "id", "stage_label", "stage", "unit", "role", "targets")):
+                             for k in ("name", "source", "id", "stage_label", "stage", "unit", "role", "targets", "watchers")):
             continue
         by_id[row["id"]] = row
     # A running request changes its update time on every chunk. Retain its position.
@@ -117,8 +121,14 @@ def _buffered_progress(application, panes, state):
 def _snapshot(application, state):
     # Reading the whole workspace every token poll can starve the live panes
     # on a busy disk. Only the inventory is sampled at the task-list cadence.
+    cache = state["cache"]
     if monotonic() >= state.get("inventory_until", 0):
         state["inventory"] = inventory(application)
+        # Include active tasks on other pages in the filter, without opening historical journals.
+        for run in state["inventory"]:
+            if run["active"]:
+                ops, _ = supervision(application, run["id"], cache=cache.setdefault(run["id"], {}), active=True)
+                run["watchers"] = active_watchers(ops, active=True)
         state["inventory_until"] = monotonic() + 2
     runs = state["inventory"]
     scope = state.get("scope")
@@ -128,9 +138,8 @@ def _snapshot(application, state):
     choice = state["requests" if parent else "tasks"]
     rows = streams(application, parent["id"], preview_chars=12000) if parent else runs
     visible, counts, matches, pages = visible_page(rows, choice, state["layout"])
-    cache = state["cache"]
     if not parent:
-        ids = {row["id"] for row in visible}
+        ids = {row["id"] for row in visible} | {row["id"] for row in runs if row["active"]}
         for key in set(cache) - ids:
             del cache[key]
     panes = []
@@ -210,7 +219,7 @@ def _action(application, ws, widget, state):
     if action == "layout" and type(value) is int and value in (2, 4, 6):
         choice["page"] = choice["page"] * state["layout"] // value
         state["layout"] = value
-    elif action == "filter" and value in ("all", "active", "attention", "completed", "errors", "cancelled"):
+    elif action == "filter" and value in ("all", "active", "watching", "attention", "completed", "errors", "cancelled"):
         choice.update(filter=value, page=0)
     elif action == "search" and isinstance(value, str):
         choice.update(query=value.strip()[:128], page=0)

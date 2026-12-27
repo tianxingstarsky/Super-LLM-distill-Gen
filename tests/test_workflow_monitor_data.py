@@ -472,6 +472,23 @@ def test_tool_arguments_are_never_used_as_assistant_or_review_text():
     assert detail(app, "run", "other-request") is None
 
 
+def test_watch_filter_distinguishes_delegation_from_a_worker_or_past_read():
+    from lib.presentation.streamlit.workflow_monitor import visible_page
+    from lib.presentation.streamlit.workflow_monitor_data import active_watchers
+
+    watching = dict(actor="reader", parent_actor="lead", action="runs.supervise", status="running")
+    others = [dict(watching, status="completed"), dict(watching, status="interrupted"),
+              dict(watching, action="runs.execute"), dict(watching, parent_actor="")]
+    assert not active_watchers(others, active=True)
+    assert not active_watchers([watching], active=False)
+    names = active_watchers([watching, *others, watching], active=True)
+    assert names == ["reader"]
+    rows = [dict(id="a", status="active"), dict(id="b", status="active", watchers=names)]
+    choice = dict(page=0, pins=["a"], order=[], filter="watching", query="Reader")
+    page, counts, matches, _ = visible_page(rows, choice, 2)
+    assert page == rows[1:] and matches == counts["watching"] == 1 and counts["active"] == 2
+
+
 def test_monitor_keeps_live_positions_across_updates_and_honours_pin_filter_and_page():
     from lib.presentation.streamlit.workflow_monitor import visible_page
 

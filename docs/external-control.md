@@ -71,6 +71,13 @@ Give each child its workspace, one run ID and the corresponding `recipe_hash`. I
 {"protocol":"dataforge.control","version":1,"request_id":"child-2","action":"runs.live","params":{"run_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"sft","limit":3}}
 ```
 
+For live supervision, supply both `--agent reader --parent-agent lead` and the existing `--only-run` scope.
+Use `"wait_seconds":60` alongside `run_ids` in `runs.supervise` to wait for a task update, cancellation,
+worker exit or timeout (0–300 seconds, default 0). Reissue while the assignment continues. This reads local
+state without calling a model. While the delegated watch is running the monitor highlights its task and
+the **子智能体值守** filter lists it. Past checks remain in activity history. A numbered suggestion applies
+only to its candidate. Open the highlighted strip to distinguish pending, assigned and answered suggestions.
+
 - Compare `attempt`, `updated_at`, stage counts and `production.goals` across polls. For document and knowledge tasks, check `knowledge_context` and `production_lead` when recorded. The latter can identify recent failures by sample ID.
 - `events` covers up to five recent state events. `last_tool_event` searches the retained event window for the most recent tool, even if later model events displaced it from the last five. Each supervisor keeps its own `runs.events` cursor. The first three stream summaries identify the stage and request for `runs.stream_delta`. Use `runs.streams` for additional requests. A `stream_error` means the preview could not be read.
 - `runs.live` returns up to 20 recent sample summaries, default 3. Omit `stage` to let the workflow select a stage with records. The stage counters cover scanned complete lines. Check `indexing`, `partial_line` and `oversized` before interpreting coverage. These rows have `finalized: false`. Use `runs.quality` and `runs.preview` to check a packaged delivery.

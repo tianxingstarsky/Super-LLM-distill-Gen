@@ -12,7 +12,7 @@ ACTIONS = {
     "capabilities": set(),
     "runs.list": {"offset", "limit"},
     "runs.inspect": {"run_id"},
-    "runs.supervise": {"run_ids"},
+    "runs.supervise": {"run_ids", "wait_seconds"},
     "runs.live": {"run_id", "stage", "limit"},
     "runs.discussion": {"run_id", "limit"},
     "runs.activity": {"run_id"},
@@ -69,6 +69,7 @@ def validate_request(value, *, only_run=None):
     if "run_id" in ACTIONS[action]:
         _run_id(params.get("run_id"))
     if action == "runs.supervise":
+        integer(params.get("wait_seconds", 0), minimum=0, maximum=300)
         ids = params.get("run_ids")
         if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SUPERVISED_RUNS
                 or len({_run_id(run_id) for run_id in ids}) != len(ids)):
