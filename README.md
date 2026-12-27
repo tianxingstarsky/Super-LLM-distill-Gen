@@ -156,6 +156,8 @@ Use the initial style or save a personal edition. DSH histories can help draft l
 
 Style proposals are a starting point. Automatic feedback and continuous experience updates are still being completed. See the [current preview notes](docs/release-v0.0.5.md) for the scope and open work.
 
+**Roadmap** · When compute allows, we plan to test [multi-model revision](docs/architecture/multi-model-repair.md). A different model could check disputed claims against the source and propose a local fix. We’ll measure how often that saves a sample, how often it breaks a correct answer, and what each recovery costs.
+
 ### Missing reasoning: work in progress
 
 Imported histories may have no reasoning. Choose whether to keep them, supplement missing reasoning, or exclude affected records. Templates stay on the input node.
