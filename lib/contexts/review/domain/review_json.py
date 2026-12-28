@@ -15,17 +15,23 @@ _MAX_QUOTE_PAIRS = 8
 _REPEATED_OPENING = re.compile(r"\A[ \t\r\n]*\{[ \t\r\n]*(?=\{)")
 
 
-def document_margins(turns):
-    """Address existing paragraphs once, without buying a model request per sentence."""
+def document_margin_sections(turns):
+    """Use the same assigned paragraphs when issuing and reading the tool."""
     from .answer_delivery import answer_sections
 
-    fields = {}
+    sections = {}
     for turn in turns:
         for section in answer_sections(turn["answer"]):
             first, last = next(iter(section)), next(reversed(section))
             ref = first if first == last else f"{first}-{last}"
-            fields[ref] = {"type": "string"}
-    if len(fields) <= len(turns):
+            sections[ref] = tuple(section)
+    return sections if len(sections) > len(turns) else {}
+
+
+def document_margins(turns):
+    """Address existing paragraphs once, without buying a model request per sentence."""
+    fields = {ref: {"type": "string"} for ref in document_margin_sections(turns)}
+    if not fields:
         return None
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
@@ -35,13 +41,8 @@ def decode_review_json(text: str) -> dict:
     return decode_review_receipt(text)[0]
 
 
-def decode_review_receipt(text: str) -> tuple[dict, str | None]:
-    """Report envelope recovery alongside the decoded review.
-
-    Never complete a truncated object, choose between conflicting keys, or
-    consume a field separator as part of a quotation. The ordinary review
-    validators still own the resulting object.
-    """
+def decode_review_arguments(text: str) -> dict:
+    """Strict tool JSON rejects duplicate fields, including nested evidence IDs."""
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -54,6 +55,19 @@ def decode_review_receipt(text: str) -> tuple[dict, str | None]:
             raise json.JSONDecodeError("Non-finite review number", text, 0)
         return value
 
+    value = json.loads(text, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
+    if not isinstance(value, dict):
+        raise json.JSONDecodeError("Expected a single review object", text, 0)
+    return value
+
+
+def decode_review_receipt(text: str) -> tuple[dict, str | None]:
+    """Report envelope recovery alongside the decoded review.
+
+    Never complete a truncated object, choose between conflicting keys, or
+    consume a field separator as part of a quotation. The ordinary review
+    validators still own the resulting object.
+    """
     # Accept one envelope, never select a decision out of prose or multiple blocks.
     fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", text.strip(), re.I | re.S)
     if fenced:
@@ -61,10 +75,9 @@ def decode_review_receipt(text: str) -> tuple[dict, str | None]:
     # A stream can restart the object before its first field. Discard one
     # bare opener only if the entire remainder decodes without other repairs.
     text, restart = _REPEATED_OPENING.subn("", text, count=1)
-    decoder = json.JSONDecoder(object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
     for attempt in range(_MAX_QUOTE_PAIRS + 1):
         try:
-            value = decoder.decode(text)
+            value = decode_review_arguments(text)
         except json.JSONDecodeError as error:
             if restart or attempt == _MAX_QUOTE_PAIRS or error.msg != "Expecting ',' delimiter":
                 raise
@@ -77,8 +90,6 @@ def decode_review_receipt(text: str) -> tuple[dict, str | None]:
             continue
         except (ValueError, RecursionError):
             raise json.JSONDecodeError("Invalid review value", text, 0) from None
-        if not isinstance(value, dict):
-            raise json.JSONDecodeError("Expected a single review object", text, 0)
         return value, "duplicate_opening_brace" if restart else None
 
 

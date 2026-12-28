@@ -187,11 +187,13 @@ class ReviewGuidedAnswer:
             else:
                 reading = goal.get("reading_composition") or {}
                 available = allowed
+                passages = ()
                 if visual and (read := observed.get("independent_image_read")):
                     available = {"teacher_evidence": "\n".join([read["observations"], read["limits"]])}
                 elif (anchor := feedback["focus"]["anchor"]) and anchor not in ((allowed or {}).get("teacher_evidence") or ""):
                     # A later lookup cannot authorize feedback to the author of an earlier answer.
-                    for item in review_answer_passages(self.recipe, target, current, allowed):
+                    passages = review_answer_passages(self.recipe, target, current, allowed)
+                    for item in passages:
                         if feedback["focus"]["turn"] in item["turns"] and anchor in item["text"]:
                             available = {"teacher_evidence": item["text"]}
                             break
@@ -199,10 +201,21 @@ class ReviewGuidedAnswer:
                                  numbered=reading.get("numbered_direct_edit") == 1,
                                  facts=(self.recipe.get("open_qa") or {}).get("facts", "") if paired else "")
                 if single and document_edits(feedback):
-                    jobs = section_assignments(target, current, feedback, available)
+                    jobs = section_assignments(target, current, feedback, allowed, passages=passages)
+                    if not jobs and (feedback.get("response_details") or {}).get("document_tool_history"):
+                        # A verified reviewer lookup is new evidence for the author,
+                        # independent of any lookups in later dialogue turns.
+                        citation = self.port.verified_review_passage(current, feedback, allowed)
+                        if citation:
+                            jobs = section_assignments(target, current, feedback, {"teacher_evidence": citation["text"]})
+                            for job in jobs:
+                                if job["turn"] == feedback["focus"]["turn"]:
+                                    job["review_lookup"] = citation
+                                    job.setdefault("guidance", []).append("请核对本次查阅的同源原文 " + citation["text"])
                     if jobs and all(self.port.supports_document_edit(target, current, job["turn"]) for job in jobs):
                         hint = next(job for job in jobs if job["turn"] == feedback["focus"]["turn"])
-                    elif len(jobs) > 1 or self.config.get("document_preview_version"):
+                    elif (not jobs or len(jobs) > 1 or self.config.get("document_preview_version")
+                          or not feedback["task_notes"]):
                         stop = "passage_revision_unavailable"
                         break
                     else:

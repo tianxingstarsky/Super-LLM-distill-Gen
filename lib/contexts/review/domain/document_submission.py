@@ -1,0 +1,131 @@
+"""Lossless wire recovery for the single document review, before ordinary validation."""
+import json
+import re
+
+from lib.domain.workflow_quality import text_issue
+from .review_dialogue import missing_review_fields
+from .review_json import decode_review_receipt, document_margin_sections
+
+
+_INFERENCE = re.compile(
+    r"R([1-9][0-9]*)\.([1-9][0-9]*)(?:-R\1\.([1-9][0-9]*))?(?:[ \t]+([^\W\d_].*))?")
+_LOOKUP = re.compile(
+    r"\s*<function=search_source>\s*(?:<parameter=(?:mode|query)>[^<>]+</parameter>\s*){2}"
+    r"</function>\s*</tool_call>\s*")
+
+
+def misplaced_document_lookup(response):
+    """Recognize an empty, normally stopped turn. Never recover arguments from reasoning."""
+    if response.get("assistant") != {}:
+        return False
+    try:
+        incomplete = response["response_details"]["incomplete_response"]
+        details = incomplete["details"]
+        choice, = details["strict_tool_response"]["choices"]
+        message = choice["message"]
+        text = details["reasoning_content"]
+        if (incomplete["status"] != "incomplete" or details["api_format"] != "chat"
+                or choice["finish_reason"] != "stop" or message["role"] != "assistant"
+                or message.get("content") or message.get("refusal") or message.get("function_call")
+                or message.get("tool_calls") or not isinstance(text, str) or message["reasoning_content"] != text):
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    _, *blocks = text.split("<tool_call>")
+    return bool(blocks) and all(_LOOKUP.fullmatch(block) and block.count("<parameter=mode>") == 1
+                                for block in blocks)
+
+
+def _inferences(check, reasoning):
+    """Expand only one unambiguous, contiguous citation in the requested turn."""
+    if not isinstance(check, dict) or text_issue(check.get("inference")):
+        return [check]
+    match = _INFERENCE.fullmatch(check["inference"])
+    if not match or not (match[3] or match[4]):
+        return [check]
+    turn, first, last, comment = match.groups()
+    request = check.get("request", check.get("premise"))
+    # A numeric suffix may name further lines, including abbreviated endpoints.
+    if (not isinstance(request, str) or not request.startswith(f"U{turn}.")
+            or re.search(r"\d", comment or "")):
+        return [check]
+    lines = reasoning.get(turn, {})
+    # Check endpoints before converting or enumerating a model-supplied range.
+    if f"R{turn}.{first}" not in lines or f"R{turn}.{last or first}" not in lines:
+        return [check]
+    start, stop = int(first), int(last or first)
+    if not 0 <= stop - start < len(lines):
+        return [check]
+    refs = [f"R{turn}.{i}" for i in range(start, stop + 1)]
+    if not all(lines.get(ref, "").strip() for ref in refs):
+        return [check]
+    return [{**check, "inference": ref} for ref in refs]
+
+
+def _checks(value, turns):
+    if isinstance(value, str):
+        try:
+            envelope, _ = decode_review_receipt('{"checks":' + value + '}')
+        except json.JSONDecodeError:
+            return value
+        if set(envelope) != {"checks"} or not isinstance(envelope["checks"], list):
+            return value
+        value = envelope["checks"]
+    if not isinstance(value, list):
+        return value
+    reasoning = {str(t["turn"]): t["reasoning"] for t in turns}
+    return [item for check in value for item in _inferences(check, reasoning)]
+
+
+def _margins(notes, turns):
+    """Collapse complete sets only. Keep partial sentence IDs locked for completion."""
+    if not isinstance(notes, dict) or any(not isinstance(note, str) for note in notes.values()):
+        return notes, []
+    remaining = dict(notes)
+    grouped, missing = {}, []
+    for section, lines in document_margin_sections(turns).items():
+        if section in remaining:
+            grouped[section] = remaining.pop(section)
+        elif all(ref in remaining for ref in lines):
+            entries = [(ref, remaining.pop(ref)) for ref in lines]
+            grouped[section] = "\n".join(f"{ref} {note}" for ref, note in entries if note.strip())
+        elif any(ref in remaining for ref in lines):
+            for ref in lines:
+                if ref in remaining:
+                    grouped[ref] = remaining.pop(ref)
+                else:
+                    missing.append(ref)
+        else:
+            missing.append(section)
+    # Unknown IDs and overlapping paragraph/sentence votes must still fail validation.
+    return (notes, []) if remaining else (grouped, missing)
+
+
+def recover_document_submission(raw, turns):
+    """Replay one decoded tool receipt without changing the archived arguments."""
+    if not isinstance(raw, dict):
+        return raw
+    result = dict(raw)
+    if "checks" in raw:
+        result["checks"] = _checks(raw["checks"], turns)
+    if isinstance(raw.get("margins"), dict):
+        result["margins"], _ = _margins(raw["margins"], turns)
+        if raw.get("margin") is None:
+            result.pop("margin", None)
+    return result
+
+
+def missing_document_margins(schema, submission, turns):
+    """Request only unexamined sections or the uncovered lines of a partial section."""
+    if not isinstance(submission, dict) or "margins" not in submission:
+        return None
+    _, missing = _margins(submission["margins"], turns)
+    if not missing:
+        return None
+    rest = {k: v for k, v in submission.items() if k != "margins"}
+    patch = missing_review_fields(schema, rest)
+    if not patch or "margins" not in patch["required"]:
+        return None
+    patch["properties"]["margins"] = {"type": "object", "required": missing,
+        "properties": {ref: {"type": "string"} for ref in missing}, "additionalProperties": False}
+    return patch

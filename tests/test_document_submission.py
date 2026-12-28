@@ -1,0 +1,159 @@
+"""Offline replay of document lookup, original review and restricted completion."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from lib.contexts.models.contracts import ModelJSONError
+from lib.contexts.review.domain.document_submission import recover_document_submission
+from lib.contexts.review.domain.review_json import decode_review_arguments
+from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
+import test_guided_review as guided
+
+
+grade = guided.grade
+mock_llm_server = guided.mock_llm_server
+TURNS = [{"turn": 1, "user": {"U1.1": "怎么检查？"},
+          "reasoning": {"R1.1": "先断电。", "R1.2": "确认。", "R1.3": "再检查。"},
+          "answer": {"A1.1": "先断电。", "A1.2": "确认。\n\n", "A1.3": "再检查。"}}]
+CHECK = {"premise": "U1.1", "inference": "R1.1-R1.3 对照先后顺序", "claim": "A1.1", "test": '先"断电"再检查。'}
+
+
+def _replay(monkeypatch, submitted, patch=None):
+    def reply(name, args):
+        return {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "id": name,
+                "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+    lookup = [reply("search_source", {"query": "断电"}), {"role": "tool", "tool_call_id": "search_source",
+              "content": "维护前必须断电。"}]
+    vote = reply("submit_guided_review", submitted)
+
+    def consult(messages, decision, request, capture):
+        return [*messages, *lookup], {"assistant": vote}
+
+    def complete(key, role, messages, tools, **kwargs):
+        assert patch is not None and messages[-4:-1] == [*lookup, vote]
+        assert messages[-1]["tool_call_id"] == "submit_guided_review"
+        tool, = tools
+        schema = tool["function"]["parameters"]
+        assert schema["required"] == ["margins"]
+        assert schema["properties"]["margins"]["required"] == ["A1.2", "A1.3"]
+        return {"assistant": reply("complete_review_fields", patch)}
+
+    monkeypatch.setattr("lib.bootstrap.review_evolution.review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=complete))
+    runtime = SimpleNamespace(recipe={}, client=lambda *args, **kwargs: None)
+    task = {"document_review": "single", "candidate": {"turns": TURNS}}
+    practice = {"system": "核实", "custom": "", "pairs": [], "closing": "提交",
+                "evidence_check": {"decision_last": True, "document_margins": "逐段校对"}}
+    investigation = SimpleNamespace(history=[], consult=consult)
+    _, raw, details = request_guided_review(runtime, "key", "review", task, practice, investigation=investigation)
+    assert investigation.history[:3] == [*lookup, vote]
+    return raw, details
+
+
+def test_document_recovers_nested_checks_and_complete_line_margins(monkeypatch):
+    wire = json.dumps([CHECK], ensure_ascii=False).replace(r'\"', '"')
+    submitted = grade(True, checks=wire, margin=None, margins={"A1.1": "甲", "A1.2": "乙", "A1.3": ""})
+    raw, details = _replay(monkeypatch, submitted)
+    assert details["original_submission"] == submitted
+    assert details["document_margins"] == {"A1.1-A1.2": "A1.1 甲\nA1.2 乙", "A1.3": ""}
+    assert raw == grade(True, checks=[{**CHECK, "inference": ref} for ref in TURNS[0]["reasoning"]])
+
+
+@pytest.mark.parametrize("patch", [{"margins": {"A1.2": "乙", "A1.3": ""}},
+    {"margins": {"A1.1": "", "A1.2": "乙", "A1.3": ""}}, {"margins": {"A1.3": ""}},
+    {"margins": {"A1.2": "乙", "A1.3": ""}, "keep": False}])
+def test_only_unexamined_lines_can_be_completed(monkeypatch, patch):
+    submitted = grade(True, checks=[], margins={"A1.1": "甲"})
+    if patch != {"margins": {"A1.2": "乙", "A1.3": ""}}:
+        with pytest.raises(ModelJSONError):
+            _replay(monkeypatch, submitted, patch)
+        return
+    raw, details = _replay(monkeypatch, submitted, patch)
+    assert details["field_completion"]["submitted"] == submitted
+    assert details["field_completion"]["fields"] == patch
+    assert details["document_margins"] == {"A1.1-A1.2": "A1.1 甲\nA1.2 乙", "A1.3": ""}
+    assert raw == grade(True, checks=[])
+
+
+@pytest.mark.parametrize("ref", ["R1.3-R1.1", "R1.1-R2.1", "R1.1-R1.9", "R1.1 另见 R1.3", "R1.1-R1.3",
+                                 "R1.1 至 4", "R1.1 注释\x00"])
+def test_ambiguous_ranges_and_empty_intermediate_lines_remain_unresolved(ref):
+    turns = [{**TURNS[0], "reasoning": {**TURNS[0]["reasoning"], "R1.2": " "}}]
+    raw = grade(True, checks=[{**CHECK, "inference": ref}])
+    assert recover_document_submission(raw, turns) == raw
+
+
+@pytest.mark.parametrize("extra", [{"checks": '[],"keep":true'}, {"checks": '[{"test":"甲","test":"乙"}]'},
+    {"margin": "另有勘误"}, {"margins": {"A1.1": "", "A1.1-A1.2": "", "A1.3": ""}}, {"margins": {"A1.4": ""}}])
+def test_conflicting_or_unknown_fields_cannot_disappear(monkeypatch, extra):
+    raw = grade(True, **{"margins": {"A1.1-A1.2": "", "A1.3": ""}, **extra})
+    with pytest.raises(ModelJSONError):
+        _replay(monkeypatch, raw)
+
+
+@pytest.mark.parametrize("wire", ['{"margins":{"A1.1":"错","A1.1":""}}', '{{"keep":true}', '{"keep":true'])
+def test_document_tool_envelope_is_strict(wire):
+    with pytest.raises(json.JSONDecodeError):
+        decode_review_arguments(wire)
+
+
+@pytest.mark.parametrize("case", ["resubmit", "repeat", "truncated", "visible", "foreign"])
+def test_misplaced_lookup_gets_one_native_retry_and_no_implicit_execution(monkeypatch, case):
+    from lib.contexts.review.application.reading_investigation import ReadingInvestigation
+    from lib.contexts.review.infrastructure.review_evolution_request import _tool_turn
+    from lib.prompts.document_review import document_investigation
+
+    text = ("笔记。" + "<tool_call>\n<function=search_source>\n<parameter=mode>rag</parameter>"
+            "<parameter=query>未正式提交</parameter>\n</function>\n</tool_call>" * 2)
+    if case == "foreign":
+        text = text.replace("search_source", "check_python")
+    message = {"role": "assistant", "reasoning_content": text, "content": "另有判断" if case == "visible" else ""}
+    choice = {"message": message, "finish_reason": "length" if case == "truncated" else "stop"}
+    original = {"incomplete_response": {"status": "incomplete", "details": {"api_format": "chat",
+        "reasoning_content": text, "strict_tool_response": {"choices": [choice]}}}}
+    searches, requests = [], []
+    source = SimpleNamespace(source_sha256="draft", search=lambda **args: searches.append(args["query"]) or {})
+    review = ReadingInvestigation(document_investigation(), source, None, lambda key, run: run(), lambda: None)
+
+    def request(key, role, messages, tools, **kwargs):
+        assert kwargs["strict"] and kwargs["require_tool"]
+        requests.append((messages, tools))
+        step = len(requests)
+        if step == 2 or step == 4 and case == "repeat":
+            return {"assistant": {}, "response_details": original}
+        if step == 3:
+            previous, menu = requests[1]
+            assert previous[1:] == messages[1:] and previous[0] != messages[0] and menu == tools
+            assert messages[-1]["tool_call_id"] == "1" and "未正式提交" not in str(messages)
+        if step in (1, 3):
+            name, args = "search_source", {"mode": "keyword", "query": f"正式{step}"}
+        else:
+            assert step == 4
+            name, args = "submit_guided_review", grade(False)
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [{"type": "function",
+                "id": str(step), "function": {"name": name, "arguments": json.dumps(args)}}]}}
+
+    monkeypatch.setattr("lib.bootstrap.review_evolution.review_evolution_tool_transport",
+                        lambda runtime: SimpleNamespace(prepared_tool_turn=request))
+    runtime = SimpleNamespace(recipe={}, check_cancel=lambda: None)
+    tool = {"function": {"name": "submit_guided_review"}}
+    messages = [{"role": "system", "content": "核实"}, {"role": "user", "content": "原稿"}]
+
+    def run():
+        return _tool_turn(runtime, ["key"], "review", messages, tool, True, require_tool=True, document=True,
+                          investigation=review, capture=lambda *args: None)
+
+    if case == "resubmit":
+        raw, details, _ = run()
+        assert raw == grade(False)
+    else:
+        with pytest.raises(ModelJSONError) as error:
+            run()
+        details = error.value.response_details
+    if case in ("resubmit", "repeat"):
+        assert details["document_tool_recovery"]["original"] == original
+        assert searches == ["正式1", "正式3"] and len(requests) == 4
+    else:
+        assert details == original and searches == ["正式1"] and len(requests) == 2

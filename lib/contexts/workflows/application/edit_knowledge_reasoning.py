@@ -4,7 +4,7 @@ import json
 from lib.prompts.workflow_knowledge_reasoning import KNOWLEDGE_ATTRIBUTION_PATCH, KNOWLEDGE_ATTRIBUTION_PATCH_V2
 from .generation_ports import NativeAnswerPort
 from ..domain.dialogue import dialogue_digest
-from ..domain.knowledge_edit_scope import check_edit_scope, knowledge_edit_scope
+from ..domain.knowledge_edit_scope import attribution_findings, check_edit_scope, knowledge_edit_scope
 from ..domain.knowledge_reasoning_editor import (
     apply_local_edits, knowledge_reasoning_editor_tool, prepare_self_edit_messages,
 )
@@ -52,7 +52,8 @@ class EditKnowledgeReasoning:
     def __init__(self, port: NativeAnswerPort):
         self.port = port
 
-    def execute(self, row, *, learning_goal, stage, public_system_positions=(), check_only=False, version=1):
+    def execute(self, row, *, learning_goal, stage, public_system_positions=(), check_only=False, version=1,
+                allow_surface_repair=False):
         contract = row.get("qa_contract") or {}
         original, answer = (row.get("reasoning") or [""])[0], row.get("answer", "")
         question = row.get("question", [])
@@ -88,12 +89,19 @@ class EditKnowledgeReasoning:
             details = turn.get("response_details") or {}
             if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
                 return {**audit, "reason": "knowledge_edit_incomplete_response"}
-            derived, patch = apply_local_edits(original, turn["assistant"], final_answer=answer)
+            derived, patch = apply_local_edits(original, turn["assistant"], final_answer=answer,
+                candidates=[a["patch"] for a in anchors] if version == 2 else None)
             audit["patch"] = patch
-            if patch["status"] != "edited" or patch["issues"]:
+            findings = (attribution_findings(patch["issues"], derived, question, answer, contract)
+                        if version == 2 and patch["issues"] else [])
+            if patch["status"] != "edited" or (patch["issues"] and not findings):
                 return {**audit, "reason": "knowledge_edit_unresolved"}
             check_edit_scope(original, patch["edits"], spans)
-            if knowledge_edit_scope(derived, question, contract, public_system_positions, version=version)[0]:
+            if findings or knowledge_edit_scope(derived, question, contract, public_system_positions, version=version)[0]:
+                if version == 2 and allow_surface_repair:
+                    # This intermediate text is not a candidate. The caller
+                    # commits it only with a successful, rechecked repair.
+                    audit.update(proposed_reasoning=derived, findings=findings)
                 return {**audit, "reason": "knowledge_edit_reference_remains"}
             return {**audit, "status": "edited", "reason": trigger, "derived_reasoning": derived}
         except ValueError as error:

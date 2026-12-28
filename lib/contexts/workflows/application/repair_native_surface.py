@@ -12,6 +12,8 @@ from ..domain.native_text_checks import learner_view
 from lib.domain.workflow_quality import text_issue
 from lib.prompts.workflow_knowledge_reasoning import NATIVE_SURFACE_REPAIR_V1, NATIVE_SURFACE_FOLLOWUP_V1
 
+_LOCAL_FINDINGS = {"knowledge_source_attribution", "native_reasoning_invalid_encoding"}
+
 
 def _passages(text):
     # Numbers belong to this response only. Neither whitespace nor unrelated
@@ -27,6 +29,12 @@ def _passages(text):
 def _targets(original, checks, session, prompt, contract, public_positions, field):
     """Make only the detected sentences addressable. The editor cannot replace neighbours."""
     text = original[field]
+    reported = [f["quote"] for f in checks.leakage if f.get("issue") in _LOCAL_FINDINGS
+                and f["field"] == "reasoning" and field == "reasoning_content" and text.count(f["quote"]) == 1]
+    if reported:
+        # The author's own additional observations address just a label.
+        # An adjacent citation may have internal sentence punctuation.
+        return dict(enumerate(dict.fromkeys(reported), 1))
     quotes, positions = set(), []
     for f in (checks.surface_finding, *checks.leakage):
         if not f or f.get("field") != ("reasoning" if field == "reasoning_content" else "answer"):
@@ -57,9 +65,11 @@ def _targets(original, checks, session, prompt, contract, public_positions, fiel
 
 
 def repair_native_surface(port, session, sample_id, stage, reasoning, answer, checks, inspect, *,
-                          prompt, contract, public_positions, followup=False, preserve_quotes=False):
+                          prompt, contract, public_positions, followup=False, preserve_quotes=False,
+                          retry_quotes=False):
     """A patch is provisional. Failed or incomplete repairs leave the raw draft quarantined."""
-    finding = checks.surface_finding or next(iter(checks.leakage), None)
+    finding = next((f for f in checks.leakage if f.get("issue") in _LOCAL_FINDINGS),
+                   checks.surface_finding or next(iter(checks.leakage), None))
     if not finding or not finding.get("quote"):
         return reasoning, answer, None
     field = {"reasoning": "reasoning_content", "answer": "content"}.get(finding.get("field"))
@@ -83,6 +93,21 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
             "parameters": strict_tool_schema(schema)}}
     material = {"field": field, "flagged": finding["quote"], "editable": targets}
     instruction = NATIVE_SURFACE_FOLLOWUP_V1 if followup else NATIVE_SURFACE_REPAIR_V1
+    if finding.get("characters"):
+        start = reasoning.index("\ufffd")
+        material.update(context=reasoning[max(0, start - 80):start + 81], characters=finding["characters"])
+        instruction = ("原稿中只有一个字符损坏。根据上下文和固定答案核对，仅从 characters 中选择对应的单字。"
+                       "调用 repair_draft_surface 提交该编号和一个字，不能确定就提交空列表。\n")
+    elif finding.get("exact_replacement"):
+        material.update(replacement=finding["exact_replacement"])
+        instruction = ("核对上次报告的书名占位疑点和原始依据。仅在确认该书名错误而后面的引文能独立定位时，"
+                       "调用 repair_draft_surface 提交编号和给出的完整 replacement。否则提交空列表。\n")
+    elif finding["issue"] == "knowledge_source_attribution":
+        instruction = ("仅改编号标出的来源措辞，前后的正文和标点由程序保留。引用和书名必须逐字保留。"
+                       "调用 repair_draft_surface，提交编号和对应短语的替换，无法安全修改则提交空列表。\n")
+    if retry_quotes:
+        instruction = (NATIVE_SURFACE_REPAIR_V1.rstrip() + "上次修改动到了引文，已撤销。"
+                       "仅改来源旁白，逐字保留所有引号、书名号及其中的文字。无法做到就提交空列表。\n")
     note = instruction + json.dumps(material, ensure_ascii=False)
     messages = [*session["messages"], original, {"role": "system", "content": note}]
     key = [sample_id, stage, "native_surface_repair_v1", digest(messages)]
@@ -97,8 +122,29 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
             return reasoning, answer, {**receipt, "reason": "no_safe_edit"}
         changes = [{"old_text": targets[e["number"]], "new_text": e["replacement"]} for e in edits]
         value, receipt["patch"] = replace_local_passages(original[field], changes)
-        if preserve_quotes and not preserves_quoted_text(original[field], value):
-            return reasoning, answer, {**receipt, "reason": "knowledge_edit_quotation_changed"}
+        if finding.get("characters") and changes[0]["new_text"] not in finding["characters"]:
+            return reasoning, answer, {**receipt, "reason": "invalid_character_repair"}
+        if finding.get("exact_replacement"):
+            if value != reasoning.replace(finding["quote"], finding["exact_replacement"], 1):
+                return reasoning, answer, {**receipt, "reason": "knowledge_edit_quotation_changed"}
+        elif preserve_quotes:
+            prefix = session["messages"]
+            private = prefix[:-len(prompt)] if prompt and prefix[-len(prompt):] == prompt else []
+            instructions = "\n".join(m["content"] for m in private
+                                     if m.get("role") == "system" and isinstance(m.get("content"), str))
+            visible = "\n".join(m["content"] for m in prompt if isinstance(m.get("content"), str))
+            if not preserves_quoted_text(original[field], value, visible=visible,
+                                         instructions=instructions, answer=answer):
+                if not followup:
+                    result_r, result_a, second = repair_native_surface(
+                        port, session, sample_id, stage, reasoning, answer, checks, inspect,
+                        prompt=prompt, contract=contract, public_positions=public_positions,
+                        followup=True, preserve_quotes=True, retry_quotes=True)
+                    if second and second["status"] == "edited":
+                        return result_r, result_a, {**second, "rejected_attempt":
+                            {**receipt, "reason": "knowledge_edit_quotation_changed"}}
+                    receipt["followup"] = second
+                return reasoning, answer, {**receipt, "reason": "knowledge_edit_quotation_changed"}
     except ValueError as error:
         if (not str(error).startswith(("knowledge_reasoning_editor_", "native_feedback_"))
                 and str(error) not in {"model_context_window_exceeded", "max_output_tokens_exceeds_context_window",
@@ -115,7 +161,8 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
         # edited text and keep both receipts. Commit the pair or neither.
         remaining = _targets(revised, after, session, prompt, contract, public_positions, field)
         newly_visible = any(part in original[field] and part not in targets.values() for part in remaining.values())
-        if (not followup and after.delivery["observable_passed"] and (after.surface or after.leakage)
+        if (not followup and not finding.get("characters")
+                and after.delivery["observable_passed"] and (after.surface or after.leakage)
                 and value != original[field] and (len(remaining) < len(targets) or newly_visible)):
             result_r, result_a, second = repair_native_surface(
                 port, session, sample_id, stage, new_reasoning, new_answer, after, inspect,

@@ -58,6 +58,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         payload["production_context"] = lead.review_context(
             target, candidate, **({"initial_draft": row} if initial else {}),
             **({"fragment_version": 2} if protocol == 2 else {}))
+        recovery = getattr(runtime, "round_recovery", None)
+        if recovery and not prior_attempts and recovery.review_target == target:
+            payload["production_context"] = deepcopy(recovery.review_context)
         if teacher_receipt:
             payload["production_context"]["teacher_python"] = teacher_receipt
     if pair:
@@ -229,6 +232,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             payload["source_evidence"] = {"teacher_evidence": evidence["teacher_evidence"]}
     blind_packet = None
     single = bool(guided and not delivery and single_document_review(runtime.recipe["review_repair"], row))
+    recovery = getattr(runtime, "round_recovery", None)
     if guided and not goal and not row.get("images") and (check := guided.get("evidence_check")):
         if single and check.get("decision_last"):
             examples = {**examples, "system": check["consolidated"] + "\n" + guided["admission"]["instruction"]}
@@ -243,6 +247,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             examples = {**examples, "system": examples["system"] + "\n" + check["instruction"]}
         if single:
             payload["document_review"] = "single"
+            if recovery and recovery.recheck and recovery.review_target == target and not prior_attempts:
+                examples = {**examples, "system": examples["system"] +
+                            "\n重新对照原文核实关键称谓、关系和推导。只按可定位的原文提出勘误，推导和答案同时核对。"}
             if not check.get("decision_last"):
                 examples["system"] += "\n" + check["consolidated"]
         if ((delivery or single) and check.get("continuity") and target == "multiturn"
@@ -382,6 +389,9 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
         identity["review_unit_id"] = unit_id
     slot = digest(identity if len(identity) > 1 else payload)
     observation_key = ["single_pass_advisory_observation", target, slot]
+    if single and investigation and recovery and not prior_attempts and recovery.review_target == target:
+        investigation.recorded_submission = recovery.submission(observation_key)
+        observation_key = recovery.observation_key(observation_key)
 
     def failure_details(error, retain):
         saved = getattr(error, "response_details", None) or {}

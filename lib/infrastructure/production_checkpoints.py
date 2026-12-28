@@ -36,6 +36,14 @@ class ProductionCheckpoints:
             raise ValueError("checkpoint_integrity_error")
         return True, json.loads(row[0])
 
+    def by_content(self, stage, sha256):
+        """Look up an exact historical result when the lead window has advanced."""
+        with closing(self._connect()) as connection:
+            connection.execute("CREATE INDEX IF NOT EXISTS checkpoint_content ON checkpoints(stage, sha256)")
+            row = connection.execute("SELECT key FROM checkpoints WHERE stage=? AND sha256=? LIMIT 1",
+                                     (stage, sha256)).fetchone()
+        return self.get(stage, row[0])[1] if row else None
+
     def put(self, stage, key, data):
         payload = canonical(data)
         with closing(self._connect()) as connection, connection:

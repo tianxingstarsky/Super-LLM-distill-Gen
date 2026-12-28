@@ -77,7 +77,7 @@ def read_edit_tool(assistant, tool_name, schema):
 
 def _submission(assistant, tool_name, schema):
     patch = read_edit_tool(assistant, tool_name, schema)
-    status, edits, issues = patch["status"], patch["edits"], patch["issues"]
+    status, edits = patch["status"], patch["edits"]
     if status == "unchanged" and edits or status == "edited" and not edits:
         raise ValueError("knowledge_reasoning_editor_status_mismatch")
     return patch
@@ -140,9 +140,34 @@ def _apply_patch(original, patch, final_answer, *, selected_start=None):
     return _receipt(original, derived, patch, final_answer)
 
 
-def apply_local_edits(original, assistant, *, final_answer=None):
+def apply_local_edits(original, assistant, *, final_answer=None, candidates=None):
     """Preserve original content outside validated local patches; reject full coverage."""
-    derived, receipt = apply_edits(original, assistant, final_answer=final_answer)
+    if candidates is None:
+        derived, receipt = apply_edits(original, assistant, final_answer=final_answer)
+    else:
+        _text(original, nonblank=True)
+        _text(final_answer, nonblank=True)
+        patch = _submission(assistant, EDIT_KNOWLEDGE_REASONING, _schema())
+        # Frozen v2 turns copied the proposed patch, sometimes with a newline
+        # at its edge. Recover the selection, never use the copied separators.
+        # A noncanonical edit still has to pass the original literal checks.
+        def signature(edit):
+            return edit["old_text"].strip("\r\n"), edit["new_text"].strip("\r\n")
+
+        selections = []
+        for edit in patch["edits"]:
+            matches = [i for i, candidate in enumerate(candidates, 1) if signature(candidate) == signature(edit)]
+            if len(matches) == 1:
+                selections.append(matches[0])
+            else:
+                break
+        if selections and len(selections) == len(patch["edits"]):
+            patch = {**patch, "edits": [candidates[i - 1] for i in selections]}
+        else:
+            selections = []
+        derived, receipt = _apply_patch(original, patch, final_answer)
+        if selections:
+            receipt["selected_numbers"] = selections
     return _local_receipt(original, derived, receipt, "atomic_local_replacements")
 
 

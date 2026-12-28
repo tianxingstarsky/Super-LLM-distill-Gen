@@ -77,6 +77,10 @@ class CheckpointedReviewAdapter:
         return (getattr(client, "api_format", None) == "chat" and callable(getattr(client, "tool_turn", None))
                 and capabilities.get("tools") is not False and capabilities.get("reasoning") is not False)
 
+    def verified_review_passage(self, row, observed, evidence):
+        from .document_lookup import verified_review_passage
+        return verified_review_passage(self._runtime, row, observed, evidence)
+
     def optimize_native_sft(self, original, evidence, observation, memory_receipt):
         from lib.bootstrap.node_generation import native_sft_optimizer
         return native_sft_optimizer(self._runtime).execute(original, evidence, observation, memory_receipt)

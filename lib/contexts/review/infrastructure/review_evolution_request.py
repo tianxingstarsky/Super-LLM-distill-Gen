@@ -12,10 +12,14 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
+from ..domain.document_submission import (
+    misplaced_document_lookup, missing_document_margins, recover_document_submission,
+)
 from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
 from ..domain.review_json import (
-    bind_rejected_turn, decode_review_receipt, flat_guided_scores, joint_review_body, resubmission_conflict,
+    bind_rejected_turn, decode_review_arguments, decode_review_receipt, flat_guided_scores, joint_review_body,
+    resubmission_conflict,
 )
 from ..domain.preference_comparison import comparison_submission_schema
 
@@ -672,7 +676,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             history = [*prepared, *investigation.history[:-1]]
             note = "只补交漏项。保留已交内容和判断，按原稿逐段填写缺少的勘误。"
             return _complete_fields(runtime, call_key, role, history, wire_tool, turn, note,
-                                    capture=capture_document, document=True)
+                                    capture=capture_document, document_turns=payload["candidate"]["turns"])
 
         return review_in_context(key, payload, None, submit_document, parse)
 
@@ -808,10 +812,17 @@ def _decision_fields(tool):
 
 
 def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None,
-                     document=False):
+                     document_turns=None):
     """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
+    document = document_turns is not None
+    if document:
+        recovered = recover_document_submission(raw, document_turns)
+        if recovered != raw:
+            details = {**details, "original_submission": raw,
+                       "review_format_recovery": {"kind": "document_tool"}}
+            raw = recovered
     submission = raw
     if (document and isinstance(raw, dict) and isinstance(raw.get("reason", ""), str)
             and not raw.get("reason", "").strip()):
@@ -821,9 +832,12 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
         reason_only = True
         note = ("原判断、评分、核查和勘误已锁定。只依据已提交的核查或勘误补写 reason，不重新评审。"
                 "若无法说明原判断的依据，reason 填空字符串，不得编造。")
-    schema = missing_review_fields(_decision_fields(tool), submission, reason_only=reason_only)
+    fields = _decision_fields(tool)
+    schema = missing_review_fields(fields, submission, reason_only=reason_only)
+    if document and not schema and not reason_only:
+        schema = missing_document_margins(fields, submission, document_turns)
     if not schema:
-        return turn
+        return raw, details, assistant
     supplement = {"type": "function", "function": {"name": "complete_review_fields",
         "description": note, "strict": True, "parameters": schema}}
     feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"],
@@ -845,6 +859,9 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
         invalid = ModelJSONError(1)
         invalid.response_details = receipt
         raise invalid
+    if document and "margins" in raw and "margins" in patch:
+        merged = {**raw, **patch, "margins": {**raw["margins"], **patch["margins"]}}
+        return recover_document_submission(merged, document_turns), receipt, assistant
     return {**raw, **patch}, receipt, assistant
 
 
@@ -852,6 +869,7 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
                require_tool=False, investigation=None, document=False):
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
+    recovery = {}
 
     def request(messages, tools):
         wire = project_tool_ids(messages) if capture else messages
@@ -868,12 +886,15 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         if retain_incomplete:
             options["checkpoint_incomplete"] = True
 
-        def submit():
+        def submit(outgoing):
             return review_evolution_tool_transport(runtime).prepared_tool_turn(
-                key, role, wire, tools, model_stage="review", strict=True, capture_details=True, **options)
+                key, role, outgoing, tools, model_stage="review", strict=True, capture_details=True, **options)
 
+        saved = getattr(investigation, "incomplete_lookup", None)
+        if saved:
+            investigation.incomplete_lookup = None
         try:
-            return submit()
+            response = saved if saved and document and misplaced_document_lookup(saved) else submit(wire)
         except ModelStreamError as error:
             if not document or str(error) != "review_reasoning_loop":
                 raise
@@ -881,21 +902,39 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
             # has its own checkpoint, including when the original loop is replayed.
             runtime.check_cancel()
             options["request_options"].update(temperature=1.0, repetition_penalty=1.05, penalty_last_n=512)
-            response = submit()
+            response = submit(wire)
             details = {**response["response_details"], "review_loop_recovery": error.evidence}
             return {**response, "response_details": details}
+        if (document and not recovery and name == "submit_guided_review"
+                and any(t["function"]["name"] == "search_source" for t in tools)
+                and misplaced_document_lookup(response)):
+            # One format reminder across the whole investigation, including subsequent
+            # lookups. The new system suffix has its own checkpoint. Keep all receipts.
+            runtime.check_cancel()
+            note = ("上轮未收到正式工具调用，检索未执行。继续使用已有查证结果。"
+                    "需要再查时请正式调用 search_source，核实完毕后单独调用 submit_guided_review。"
+                    "不要在推理或正文中书写工具标签。")
+            recovery["document_tool_recovery"] = {"original": response["response_details"], "instruction": note,
+                                                   "request_sha256": candidate_digest(wire)}
+            system = {**wire[0], "content": wire[0]["content"] + "\n" + note}
+            response = submit([system, *wire[1:]])
+        return response
     try:
         if investigation:
             prepared, response = investigation.consult(prepared, tool, request, capture)
         else:
             response = request(prepared, [tool])
-    except ValueError as error:
+    except (ValueError, ModelJSONError, ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
         details = getattr(error, "response_details", {})
+        if recovery:
+            error.response_details = details = {**details, **recovery}
         if str(error) != "invalid_model_tool_arguments" or not details.get("incomplete_response"):
             raise
         invalid = ModelJSONError(1)
         invalid.response_details = deepcopy(details)
         raise invalid from error
+    if recovery:
+        response = {**response, "response_details": {**response.get("response_details", {}), **recovery}}
     try:
         assistant = response["assistant"]
         if capture:
@@ -903,7 +942,8 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         calls = assistant.get("tool_calls", [])
         if len(calls) != 1 or calls[0].get("function", {}).get("name") != name:
             raise ValueError("review_evolution_submission_invalid")
-        raw = json.loads(calls[0]["function"]["arguments"])
+        arguments = calls[0]["function"]["arguments"]
+        raw = decode_review_arguments(arguments) if document else json.loads(arguments)
         aside = (assistant.get("content") or "").strip()
         goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
         confirm = None

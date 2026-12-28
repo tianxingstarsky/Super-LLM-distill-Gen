@@ -109,8 +109,12 @@ class FilesystemProductionAdapter:
             identities.commit()
             self._directory, self._sources, self._seen = directory, source_index, seen
             self._identities = identities
-            yield ProductionProgress(runtime.recipe, config, production, receipts,
+            progress = ProductionProgress(runtime.recipe, config, production, receipts,
                 source_index.count, runtime.state["input_summary"].get("deferred", 0), runtime.independent_arithmetic())
+            if getattr(runtime, "requested_recovery", ()) or runtime.state.get("round_recovery", {}).get("pending"):
+                from .round_recovery import recover_pending
+                recover_pending(self, progress, getattr(runtime, "requested_recovery", ()))
+            yield progress
 
     def check_cancel(self):
         self._runtime.check_cancel()
@@ -282,7 +286,7 @@ class FilesystemProductionAdapter:
             receipt["sha256"]["planning.json"] = _hash_file(round_dir / "planning.json")
         atomic_json(round_dir / "receipt.json", receipt)
         identities.commit()
-        if lead := getattr(runtime, "production_lead", None):
+        if (lead := getattr(runtime, "production_lead", None)) and not getattr(runtime, "round_recovery", None):
             lead.committed = runtime.pending_lead_delivery
             runtime.state["production_lead"] = lead.committed.snapshot()
         return receipt

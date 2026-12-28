@@ -164,6 +164,116 @@ def test_teacher_edits_recheck_closed_book_attribution_without_another_model_cal
     assert revised["native_generation"]["raw_reasoning_preserved"] is False
 
 
+def run_author_edits(reasoning, replacements, *, issues=(), answer="爻位有别。", evidence=()):
+    from lib.contexts.workflows.application.generate_native_cot import GenerateNativeCot
+    from lib.model_response_details import ModelJSONResult
+
+    prompt = [{"role": "user", "content": "两爻如何区分？"}]
+    session = dict(stage="sft", messages=prompt)
+    contract = dict(qa_type="closed_book", learning_goal="knowledge_application", evidence_quotes=list(evidence))
+    sample = dict(id="edit", source_id="text", messages=prompt, qa_contract=contract)
+    recipe = dict(node_generation={"sft": {}}, native_context_contract_version=1, knowledge_edit_version=1,
+                  knowledge_attribution_version=2, knowledge_application_voice_version=3,
+                  native_surface_repair_version=1, qa_director={"learning_goal": "knowledge_application"})
+    seen = []
+
+    class Port:
+        def request(self, *args, **kwargs):
+            return ModelJSONResult(dict(reasoning=reasoning, answer=answer), dict(author_session=session))
+
+        def reject(self, _, reason):
+            return dict(status="quarantined", reason=reason)
+
+        def edit_knowledge_reasoning(self, key, recorded, messages, tools, *, require_tool):
+            assert require_tool and recorded == session and messages[-2]["content"] == answer
+            material = json.loads(messages[-1]["content"].splitlines()[-1])
+            if key[2] == "knowledge_self_edit_v2":
+                assistant = submission("edited", [a["patch"] for a in material], issues)
+            else:
+                number, = material["editable"]
+                replacement = replacements[len(seen)]
+                seen.append(material["editable"][number])
+                edits = [dict(number=int(number), replacement=replacement)] if replacement else []
+                assistant = {"role": "assistant", "tool_calls": [{"function": {
+                    "name": "repair_draft_surface", "arguments": json.dumps(dict(edits=edits))}}]}
+            return dict(assistant=assistant, author_continuation={})
+
+    row, = GenerateNativeCot(Port(), recipe, stage="sft").execute(sample, {}, draft=True)
+    assert row["answer"] == answer
+    return row, seen
+
+
+def test_v2_cached_selection_keeps_exact_separators_and_rejects_a_changed_claim():
+    marker = "注意不要说「根据材料」。"
+    original = "爻位有别。" + marker + "\r\n不得推断结果。"
+    candidates = [dict(old_text=marker, new_text="")]
+    for suffix in ("\n", "\r\n", "\n\n"):
+        turn = submission("edited", [dict(old_text=marker + suffix, new_text="")])
+        edited, patch = apply_local_edits(original, turn, candidates=candidates, final_answer="有别。")
+        assert edited == "爻位有别。\r\n不得推断结果。"
+        assert patch["selected_numbers"] == [1] and patch["edits"] == candidates
+    with pytest.raises(ValueError, match="stale_edit"):
+        apply_local_edits(original, submission("edited", [dict(old_text=marker + "\n不", new_text="")]),
+                          candidates=candidates, final_answer="有别。")
+
+
+@pytest.mark.parametrize("replacement", ["该句尚未核实。", ""])
+def test_checked_partial_patch_and_sentence_commit_together(replacement):
+    raw = "爻位有别。注意不要说「根据材料」。资料里没有给出原句。"
+    row, seen = run_author_edits(raw, [replacement])
+    native = row["native_generation"]
+    assert seen == ["资料里没有给出原句。"]
+    if replacement:
+        assert row["status"] == "eligible" and row["reasoning"] == ["爻位有别。" + replacement]
+        assert native["knowledge_edit"]["original_reasoning"] == raw
+        assert native["surface_repair"]["original"]["reasoning_content"] == "爻位有别。资料里没有给出原句。"
+        assert native["raw_reasoning_preserved"] is False
+    else:
+        assert row["status"] == "quarantined" and row["reasoning"] == [raw]
+        assert native["knowledge_edit"]["status"] == "needs_review" and native["raw_reasoning_preserved"]
+
+
+def test_narrow_author_findings_and_quoted_locators_remain_bound():
+    lead = "原文说什么？注意不要说「根据材料」。"
+    quote = '出自《placeholder》"乾元用九"那一段'
+    raw = lead + quote + "，另有一解。"
+    report = [dict(quote=quote, reason="书名疑为占位。")]
+    corrected = '出自"乾元用九"那一段'
+    row, seen = run_author_edits(raw, [corrected], issues=report, evidence=["乾元「用九」、天下治也。"])
+    assert seen == [quote] and row["reasoning"] == ["原文说什么？" + corrected + "，另有一解。"]
+    for evidence, replacements in [([], []), (["乾元用九"], ["出自《其他》。"])]:
+        row, _ = run_author_edits(raw, replacements, issues=report, evidence=evidence)
+        assert row["status"] == "quarantined" and row["reasoning"] == [raw]
+    label = "关于《需》卦卦辞在提供的资料里："
+    row, seen = run_author_edits(lead + label + "有孚。", ["《需》卦卦辞为："],
+                                 issues=[dict(quote=label, reason="来源旁白。")])
+    assert seen == [label] and row["reasoning"] == ["原文说什么？《需》卦卦辞为：有孚。"]
+
+
+def test_private_wording_removable_but_protected_quotation_must_survive_retry():
+    from lib.contexts.workflows.domain.knowledge_edit_scope import preserves_quoted_text
+    cue = '不要说"根据给出的材料"。'
+    assert preserves_quoted_text(cue, "核实爻位。")
+    assert not preserves_quoted_text(cue, "核实爻位。", visible="根据给出的材料")
+    assert not preserves_quoted_text(cue + "《需》", "《乾》")
+    assert preserves_quoted_text('"使用教师资料支持的必要事实."', "核对原文。", instructions="使用教师资料支持的必要事实。")
+    raw = "爻位有别。资料里没有给出「有孚」的注解。"
+    row, seen = run_author_edits(raw, ["注解尚未核实。", "「有孚」的注解尚未核实。"])
+    assert seen == [raw.split("。")[1] + "。"] * 2
+    assert row["reasoning"] == ["爻位有别。「有孚」的注解尚未核实。"]
+    assert "rejected_attempt" in row["native_generation"]["surface_repair"]
+
+
+@pytest.mark.parametrize("replacement,accepted", [("爻", True), ("卦", False), ("爻位", False), ("", False)])
+def test_only_single_supported_damaged_character_is_addressable(replacement, accepted):
+    raw = "爻位有别。若以\ufffd位计，可再核实。"
+    row, seen = run_author_edits(raw, [replacement])
+    assert seen == ["\ufffd"]
+    assert row["status"] == ("eligible" if accepted else "quarantined")
+    assert row["reasoning"] == [raw.replace("\ufffd", "爻") if accepted else raw]
+    assert row["native_generation"]["raw_reasoning_preserved"] is not accepted
+
+
 def segment_submission(status, edits=(), issues=()):
     assistant = submission(status, edits, issues)
     assistant["tool_calls"][0]["function"]["name"] = EDIT_KNOWLEDGE_REASONING_SEGMENTS

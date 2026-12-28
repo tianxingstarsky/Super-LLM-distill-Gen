@@ -1027,8 +1027,10 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
     Batch ordering and run lifecycle are composed in bootstrap/workflow_execution.
     New orchestration belongs there, rather than in another runtime mixin.
     """
-    def __init__(self, output, run_id, root, *, generator=None, judge=None, jev=None, questioner=None):
+    def __init__(self, output, run_id, root, *, generator=None, judge=None, jev=None, questioner=None,
+                 retry_rounds=()):
         self.path = run_path(output, run_id)
+        self.requested_recovery = tuple(retry_rounds)
         self.root = Path(root)
         self.state = read_json(self.path / "state.json")
         self.recipe = read_json(self.path / "recipe.json")
@@ -1086,6 +1088,11 @@ class TrainingWorkflowRuntime(WorkflowProduction, WorkflowQADirector, WorkflowKn
 
     def checkpoint(self, key, action):
         self.check_cancel()
+        if recovery := getattr(self, "round_recovery", None):
+            return recovery.checkpoint(self.stage, key, lambda actual: self._checkpoint(actual, action))
+        return self._checkpoint(key, action)
+
+    def _checkpoint(self, key, action):
         if self._production_checkpoints is not None:
             cached, data = self._production_checkpoints.get(self.stage, digest(key))
             if cached:

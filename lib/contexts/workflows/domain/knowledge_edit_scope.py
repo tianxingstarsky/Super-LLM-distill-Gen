@@ -52,15 +52,88 @@ _RETRIEVAL_FRAME = re.compile(
     r"[ \t，,：:]*"
 )
 _QUOTED = re.compile(r'「[^」\n]*」|“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|《[^》\n]*》|『[^』\n]*』')
+_GUIDANCE_ASIDE = re.compile(r"(?:^|(?<=[。！？\n]))这(?:也)?是指导员(?:明确)?要求的。")
+_WORDING_CUE = re.compile(r"(?:不要|不能|避免|不应|别)(?:说|出现|提到|写|声称|使用)\s*$")
+_SOURCE_LABEL = re.compile(r"(?:根据|依据|参考|据|从)(?:给定的?|给出的?|所给的?|提供的?)?(?:材料|资料|文档|上下文)")
+_SOURCE_ISSUE = re.compile(
+    r"(?:(?:关于|至于)[^，。！？；\n:：]{1,32})?在(?:给出的|提供的|所给的)(?:资料|材料)(?:里|中)[：:]"
+    r"|(?:资料|材料)(?:里|中)就是(?:这|那)么(?:写|断|标|记|说)的[。]?"
+)
 
 
 def _conditional(prefix):
     return re.search(r"若|假如|如果|例如|比如|\bif\b", re.split(r"[。！？\n]", prefix)[-1], re.I)
 
 
-def preserves_quoted_text(before, after):
-    """A wider sentence-level correction may not alter quoted evidence."""
-    return _QUOTED.findall(before) == _QUOTED.findall(after)
+def preserves_quoted_text(before, after, *, visible="", instructions="", answer=""):
+    """Protect evidence in order, including quoted words supplied by the user."""
+    quoted = _QUOTED.findall(before)
+    revised = _QUOTED.findall(after)
+    if quoted == revised:
+        return True
+    required = []
+    for match in _QUOTED.finditer(before):
+        words = match[0][1:-1]
+        # Private instructions can be quoted with an ASCII final full stop.
+        private = ("教师资料" in words and words.rstrip("。.") in instructions)
+        wording = _SOURCE_LABEL.fullmatch(words) and _WORDING_CUE.search(before[:match.start()])
+        if (match[0][0] != "《" and (private or wording)
+                and words not in visible and words not in answer):
+            continue
+        required.append(match[0])
+    if required == quoted:
+        return False
+    # An author can name a work or term already used in both channels when
+    # replacing the aside. No newly invented citation or missing evidence.
+    index = 0
+    for quote in revised:
+        if index < len(required) and quote == required[index]:
+            index += 1
+        elif not quote[1:-1] or quote[1:-1] not in before or quote[1:-1] not in answer:
+            return False
+    return index == len(required)
+
+
+def attribution_findings(issues, reasoning, question, answer, contract):
+    """Only a uniquely locatable source label can be sent for a second edit."""
+    findings = []
+    visible = "\n".join(m["content"] for m in question if isinstance(m.get("content"), str))
+    for item in issues:
+        quote = item["quote"]
+        if not quote or reasoning.count(quote) != 1 or quote in visible or quote in answer:
+            return []
+        finding = {"field": "reasoning", "issue": "knowledge_source_attribution", "quote": quote}
+        if not _SOURCE_ISSUE.fullmatch(quote):
+            # A reported placeholder before a verifiable passage locator can
+            # only be omitted. Do not guess the intended title or touch the
+            # quoted locator. The author must confirm this exact omission.
+            match = re.fullmatch(r'出自(《[a-z]{2,32}》)["“「]([\u4e00-\u9fff]{4,32})["”」]那一段', quote)
+            evidence = "\n".join(s for s in (contract.get("evidence_quotes") or []) if isinstance(s, str))
+            if (not match or len(issues) != 1 or not re.search("占位|讹字", item["reason"])
+                    or match[1][1:-1] in visible + answer + evidence or reasoning.count(match[1]) != 1
+                    or match[2] not in re.sub("[「」]", "", evidence)):
+                return []
+            finding["exact_replacement"] = quote.replace(match[1], "")
+        findings.append(finding)
+    return findings
+
+
+def damaged_character_finding(reasoning, answer):
+    """Only one unknown CJK character with context in both channels is repairable."""
+    if reasoning.count("\ufffd") != 1:
+        return None
+    left, right = reasoning.split("\ufffd")
+    if not left or not right or any("\ufffd" in m[0] for m in _QUOTED.finditer(reasoning)):
+        return None
+    def pairs(text):
+        return set(re.findall(r"(?=([\u4e00-\u9fff]{2}))", text))
+
+    common = pairs(reasoning) & pairs(answer)
+    options = {b for a, b in common if a == left[-1]} | {a for a, b in common if b == right[0]}
+    if options:
+        return {"field": "reasoning", "issue": "native_reasoning_invalid_encoding", "quote": "\ufffd",
+                "characters": sorted(options)}
+    return None
 
 
 def _private_frames(text, users):
@@ -68,6 +141,9 @@ def _private_frames(text, users):
     protected = [m.span() for m in _QUOTED.finditer(text)]
     asides = [m.span() for m in _WORDING_ASIDE.finditer(text)
               if m[0] not in users and not any(a <= m.start() < b for a, b in protected)]
+    if "指导员" not in users:
+        asides.extend(m.span() for m in _GUIDANCE_ASIDE.finditer(text)
+                      if not any(a <= m.start() < b for a, b in protected))
     spans = list(asides)
     for match in _RETRIEVAL_FRAME.finditer(text):
         if match[0].strip() in users or any(a < match.end() and b > match.start()
@@ -112,6 +188,10 @@ def knowledge_edit_scope(reasoning, question, contract, public_system_positions=
         if phrase.casefold() in visible:
             continue
         preceding = reasoning[:match.start()].rstrip()
+        if version == 2 and phrase == "原文说" and re.match(r"了?什么", reasoning[match.end():]):
+            # A question about the meaning of a passage is not a claim
+            # attributed to a hidden document.
+            continue
         if version == 2 and (preceding.endswith(("》", "」", "”"))
                 or any(a < match.end() and b > match.start() for a, b in protected + spans)):
             continue

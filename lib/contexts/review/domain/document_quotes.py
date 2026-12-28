@@ -1,0 +1,71 @@
+"""Resolve explicit sentence references and typography against a numbered document."""
+
+import re
+
+from .guided_review import _unique_draft_quote
+
+
+_BOLD = re.compile(r"(?<!\*)\*\*([^\s*](?:[^\n*]*?[^\s*])?)\*\*(?!\*)")
+_ANSWER_REF = re.compile(r"^(A[1-9]\d*\.[1-9]\d*)\s*「([^「」\n]+)」")
+_USER_REF = re.compile(r"(U[1-9]\d*\.[1-9]\d*)\s+([^：:；;\n]+)[：:]([^：:；;\n]+)")
+
+
+def _unformatted_quote(quote, text):
+    """Return one original slice when a reviewer copied rendered bold text."""
+    # Only paired markup and the separating space after a bold phrase may be
+    # absent. Keep all remaining punctuation, numbers, order and paragraph breaks.
+    hidden = set()
+    for match in _BOLD.finditer(text):
+        hidden.update((match.start(), match.start() + 1, match.end() - 2, match.end() - 1))
+        if text[match.end():match.end() + 1] == " ":
+            hidden.add(match.end())
+    if not hidden:
+        return None
+    offsets = [i for i in range(len(text)) if i not in hidden]
+    plain = "".join(text[i] for i in offsets)
+    start = plain.find(quote)
+    if start < 0 or plain.find(quote, start + 1) >= 0:
+        return None
+    first, last = offsets[start], offsets[start + len(quote) - 1] + 1
+    if first >= 2 and text[first - 2:first] == "**":
+        first -= 2
+    if text[last:last + 2] == "**":
+        last += 2
+    return text[first:last]
+
+
+def assigned_quote(defect, answer, sections):
+    """Bind an erratum to a single original answer span inside its assigned sections."""
+    body = "".join(answer.values())
+    if match := _ANSWER_REF.match(defect):
+        ref, excerpt = match.groups()
+        if not any(ref in p["refs"] for p in sections):
+            return None
+        # A numbered excerpt may flatten nested quotation marks. Validate its
+        # words on that exact line before selecting the original numbered text.
+        quote = answer[ref].strip()
+        plain = quote.replace("「", "").replace("」", "")
+        if not any(c.isalnum() for c in excerpt) or plain.count(excerpt) != 1:
+            return None
+    else:
+        quote = _unique_draft_quote(defect, [body]) or _unformatted_quote(defect, body)
+    if not quote or body.find(quote, body.index(quote) + 1) >= 0:
+        return None
+    return quote if any(quote in part["text"] for part in sections) else None
+
+
+def numbered_user_quotes(anchor, turns):
+    """Verify each labelled value against its own user sentence and return that sentence verbatim."""
+    users = {ref: text.strip() for turn in turns for ref, text in turn["user"].items()}
+    quotes = {}
+    for entry in re.split(r"[；;]", anchor):
+        match = _USER_REF.fullmatch(entry.strip())
+        if not match:
+            return {}
+        ref, label, value = (part.strip() for part in match.groups())
+        text = users.get(ref, "")
+        if (ref in quotes or not label or not value or text.count(label) != 1 or text.count(value) != 1
+                or text.index(value) < text.index(label) + len(label)):
+            return {}
+        quotes[ref] = text
+    return quotes

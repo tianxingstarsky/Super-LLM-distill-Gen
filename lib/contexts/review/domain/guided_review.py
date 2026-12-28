@@ -588,8 +588,9 @@ def document_correction_requested(observation):
     """A located edit request survives a simultaneous vote to keep the main argument."""
     focus = observation.get("focus") or {}
     return bool((observation.get("checkpoint") or {}).get("document_review") == "single"
-                and observation.get("task_notes") and focus.get("turn")
-                and focus.get("defect", "").strip() and focus.get("anchor", "").strip())
+                and focus.get("turn") and focus.get("defect", "").strip() and focus.get("anchor", "").strip()
+                and (observation.get("task_notes") or any(
+                    ref.startswith(f"A{focus['turn']}.") for ref in document_edits(observation))))
 
 
 def can_edit_document_fragment(message, quote):

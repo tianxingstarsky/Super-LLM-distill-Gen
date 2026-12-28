@@ -1,5 +1,6 @@
 """One provider thinking response owns both the rationale and the answer."""
 from copy import deepcopy
+from dataclasses import replace
 from functools import lru_cache, partial
 
 from .generation_ports import NativeAnswerPort
@@ -219,8 +220,20 @@ class GenerateNativeCot:
             issues.append("reading_composition_incomplete")
         if feedback_receipt is not None and feedback_receipt.get("status") != "completed":
             issues.append(feedback_receipt.get("issue") or "native_feedback_incomplete")
-        if text_issue(reasoning):
-            issues.append("native_reasoning_missing_or_invalid")
+        repair_enabled = (self.recipe.get("native_surface_repair_version") == 1 and draft
+                          and self.stage in {"sft", "multiturn"} and not previous and authored_edit is None)
+        damaged = None
+        if problem := text_issue(reasoning):
+            if (repair_enabled and not issues and not goal.get("source_editor") and not feedback_receipt
+                    and self.recipe.get("knowledge_edit_version") == 1
+                    and self.recipe.get("knowledge_attribution_version") == 2
+                    and context_contract and context_contract.get("knowledge_application_voice")
+                    and problem == "invalid_encoding"
+                    and not text_issue(reasoning.replace("\ufffd", " ")) and not text_issue(answer)):
+                from ..domain.knowledge_edit_scope import damaged_character_finding
+                damaged = damaged_character_finding(reasoning, answer)
+            if not damaged:
+                issues.append("native_reasoning_missing_or_invalid")
         if text_issue(answer):
             issues.append("native_answer_missing_or_invalid")
         inspect = partial(check_native_text, prompt=prompt, task_contract=contract,
@@ -284,7 +297,8 @@ class GenerateNativeCot:
         # Only the proposed training text is edited. The author's untouched
         # response stays bound to its own request and is never used as a verdict.
         edit = None
-        if not issues and knowledge_check:
+        can_repair = repair_enabled and not issues and not source_edit
+        if not issues and knowledge_check and not damaged:
             if teacher_edit or source_edit is not None:
                 edit, _ = knowledge_check(reasoning, answer)
             else:
@@ -292,36 +306,61 @@ class GenerateNativeCot:
                     "reasoning": [reasoning], "qa_contract": qa_contract,
                     "native_generation": {"content_sha256": digest([reasoning, answer]),
                                           "author_session": details.get("author_session")}}
-                edit = EditKnowledgeReasoning(self.port).execute(original, **knowledge_options)
+                edit = EditKnowledgeReasoning(self.port).execute(
+                    original, allow_surface_repair=can_repair, **knowledge_options)
             if edit and edit["status"] == "edited":
                 edit["original_reasoning"] = reasoning
                 reasoning = edit.pop("derived_reasoning")
                 edit["derived_content_sha256"] = digest([reasoning, answer])
-        checks = inspect(reasoning, answer)
-        if edit and edit["status"] != "edited":
+        proposed = edit.pop("proposed_reasoning", None) if edit else None
+        pending = [damaged] if damaged else (edit or {}).get("findings", [])
+
+        def inspect_repair(text, visible):
+            result = inspect(text, visible)
+            remaining = [f for f in pending if f["quote"] in text]
+            return replace(result, leakage=[*result.leakage, *remaining]) if remaining else result
+
+        checks = inspect_repair(proposed or reasoning, answer)
+        if damaged and (checks.surface or checks.leakage != [damaged]):
+            can_repair = False
+        if edit and edit["status"] != "edited" and not proposed:
             # A protocol leak can require a sentence patch instead of removing
             # a detachable cue. Keep the existing repair path if no tool ran.
             if (edit["version"] == 2 and edit["reason"] == "knowledge_edit_no_safe_span"
-                    and self.recipe.get("native_surface_repair_version") == 1 and draft
+                    and can_repair
                     and (checks.surface or checks.leakage)):
                 edit = None
             else:
                 issues.append(edit["reason"])
         surface_repair = None
-        if (self.recipe.get("native_surface_repair_version") == 1 and draft
-                and self.stage in {"sft", "multiturn"} and not previous and authored_edit is None
-                and not issues and not edit and not source_edit and (checks.surface or checks.leakage)):
+        if can_repair and (not edit or proposed) and (checks.surface or checks.leakage):
             from .repair_native_surface import repair_native_surface
-            reasoning, answer, surface_repair = repair_native_surface(
-                self.port, details.get("author_session"), sample["id"], self.stage, reasoning, answer, checks, inspect,
+            preserve_quotes = bool(knowledge_check and self.recipe.get("knowledge_attribution_version") == 2)
+            revised_r, revised_a, surface_repair = repair_native_surface(
+                self.port, details.get("author_session"), sample["id"], self.stage,
+                proposed or reasoning, answer, checks, inspect_repair,
                 prompt=prompt, contract=qa_contract, public_positions=public_note_positions,
-                preserve_quotes=bool(knowledge_check and self.recipe.get("knowledge_attribution_version") == 2))
+                preserve_quotes=preserve_quotes)
             if surface_repair and surface_repair["status"] == "edited":
-                checks = inspect(reasoning, answer)
-                if knowledge_check and self.recipe.get("knowledge_attribution_version") == 2:
-                    edit, _ = knowledge_check(reasoning, answer)
-                    if edit:
-                        issues.append(edit["reason"])
+                unresolved = knowledge_check(revised_r, revised_a)[0] if preserve_quotes else None
+                if unresolved or (proposed and revised_a != answer):
+                    reason = unresolved["reason"] if unresolved else "knowledge_edit_answer_changed"
+                    surface_repair.update(status="unresolved", reason=reason)
+                    issues.append(reason)
+                else:
+                    if proposed:
+                        edit.update(status="edited", reason=edit["trigger"], original_reasoning=reasoning,
+                                    derived_content_sha256=digest([proposed, answer]))
+                    reasoning, answer = revised_r, revised_a
+                    checks = inspect(reasoning, answer)
+        if proposed and edit["status"] != "edited":
+            # Both changes commit together or the provider's original pair
+            # remains intact, with the failed receipts attached for review.
+            issues.append(edit["reason"])
+            checks = inspect(reasoning, answer)
+        if damaged and text_issue(reasoning):
+            issues.append("native_reasoning_missing_or_invalid")
+            checks = inspect(reasoning, answer)
         surface = checks.surface
         if surface and (source_edit is None or surface not in issues):
             issues.append(surface)

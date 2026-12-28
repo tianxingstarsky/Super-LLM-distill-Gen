@@ -252,6 +252,19 @@ class ReadingInvestigation:
         """Pair every call before the next turn. Never treat an observation as a verdict."""
         self.lesson_receipts = []
         actions = decision if isinstance(decision, list) else [decision]
+        # A saved submission is still untrusted. Return it to the normal parser,
+        # including its original lookup dialogue for any *missing* fields.
+        replay = getattr(self, "recorded_submission", None)
+        if replay:
+            self.recorded_submission = None
+            history, details = replay
+            last = history[-1]
+            if last.get("role") == "assistant":
+                return [*messages, *history[:-1]], {"assistant": last, "response_details": details}
+            messages = [*messages, *history]
+            self.history = history
+            self.incomplete_lookup = {"assistant": {}, "response_details": details}
+            self.remaining = max(0, self.remaining - sum(t["role"] == "assistant" for t in history))
         while self.remaining:
             response = request(messages, [*actions, *self.tools])
             assistant = response["assistant"]
