@@ -35,6 +35,61 @@ def test_sealed_opening_and_paired_review_can_be_reused_but_not_transferred(tmp_
         recovery.submission(key)
 
 
+def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_path):
+    from types import SimpleNamespace
+    from lib.contexts.workflows.infrastructure.round_recovery import retry_conversation
+
+    db = ProductionCheckpoints(tmp_path / "history.sqlite")
+    rt = SimpleNamespace(path=tmp_path, _production_checkpoints=db, check_cancel=lambda: None,
+                         recipe={"adaptive_sft_version": 1, "targets": ["sft", "multiturn"]},
+                         event=lambda *args, **kwargs: None)
+    folder = tmp_path / "production" / "round-000001"
+    folder.mkdir(parents=True)
+    unit = {"id": "a", "source_id": "source", "status": "ready"}
+    opening = {**unit, "status": "eligible", "messages": [{"role": "user", "content": "q"}]}
+    original = {**opening, "status": "quarantined", "reason": "guided_review_review_invalid",
+                "review_observation": {"production_lead": {"round": 1}, "request_sha256": "first"}}
+    followup = {**opening, "id": "b", "sft_followup": {"opening_id": "a"},
+                "messages": [*opening["messages"], {"role": "user", "content": "next"}]}
+    failed = {**followup, "status": "quarantined", "reason": "guided_review_passage_revision_unavailable",
+              "review_observation": {"production_lead": {"round": 2}, "request_sha256": "second"}}
+
+    def write(directory, name, row):
+        path = directory / f"{name}.jsonl"
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return _hash_file(path)
+
+    write(folder, "generated", unit)
+    write(folder, "source-batch", unit)
+    prior = {"round": 1, "attempts": {"sft": 1, "multiturn": 1}, "attempted": 1, "planned_ready": 1,
+             "rows": {"sft": 1, "multiturn": 0}, "eligible": {"sft": 0, "multiturn": 0},
+             "sha256": {"sft.jsonl": write(folder, "sft", original)}}
+    progress = SimpleNamespace(receipts=[prior])
+    calls = []
+
+    def execute(progress, plan, batch):
+        recovery = rt.round_recovery
+        calls.append((recovery.review_target, recovery.recheck))
+        if len(calls) == 1:
+            db.put("review", "approved", opening)
+            first = {**opening, "status": "quarantined", "reason": "opening_followup_not_admitted"}
+            second = failed
+        else:
+            assert recovery.failed == failed and recovery.slot == "second"
+            assert recovery.checkpoint("review", ["production_lead", "sft"], pytest.fail) == opening
+            first, second = {**opening, "status": "continued"}, followup
+        staged = adapter._round_directory
+        return {**prior, "rows": {"sft": 1, "multiturn": 1},
+                "eligible": {"sft": 0, "multiturn": int(second["status"] == "eligible")},
+                "sha256": {"sft.jsonl": write(staged, "sft", first),
+                           "multiturn.jsonl": write(staged, "multiturn", second)}}
+
+    adapter = SimpleNamespace(_runtime=rt, _directory=folder.parent, execute_and_commit=execute,
+                              refresh_progress=lambda progress: None)
+    assert retry_conversation(adapter, progress, 1) == "admitted"
+    assert calls == [("sft", False), ("multiturn", True)]
+
+
 def test_interrupted_publication_keeps_selecting_the_original(tmp_path, monkeypatch):
     folder = tmp_path / "round-000001"
     staged = tmp_path / "staged"

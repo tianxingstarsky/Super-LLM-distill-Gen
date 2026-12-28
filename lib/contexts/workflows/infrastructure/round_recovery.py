@@ -26,13 +26,14 @@ def _only(path: Path):
 class RoundRecovery:
     """One item per window. Never reuse a review solely on the basis of a row ID."""
 
-    def __init__(self, checkpoints, opening, followup, *, recheck=False):
+    def __init__(self, checkpoints, opening, followup, *, recheck=False, generated_by=None):
         self.checkpoints = checkpoints
         self.opening = None
         self.failed = followup or opening
         self.reason = self.failed.get("reason")
         self.identity = _digest(self.failed)
         self.recheck = recheck
+        self.generated_by = generated_by
         self.replan = self.reason in {"question_not_suitable", "qa_director_plan_invalid_after_repair"}
         if followup:
             # Delivery withholds approved openings when a follow-up fails. Read
@@ -49,6 +50,16 @@ class RoundRecovery:
         self.review_context = observed.get("production_lead")
         self.review_target = ("multiturn" if followup else "sft") if self.review_context else None
         self.slot = (observed.get("checkpoint") or observed).get("request_sha256")
+        self.namespace = "recheck_evidence_v1" if recheck else "replay_quarantine_v1"
+        if self.review_target and self.slot and not recheck:
+            # The old parser cached "invalid" for complete ballots returned
+            # instead of deltas. Reparse only the derived result, never invalidate
+            # the model's request, the original vote or its field completion.
+            key = ["single_pass_advisory_observation", self.review_target, self.slot]
+            found, prior = checkpoints.get("review", _digest(self.observation_key(key)))
+            if (found and prior.get("status") == "invalid"
+                    and (prior.get("response_details") or {}).get("field_completion")):
+                self.namespace = "replay_completion_v2"
 
     def submission(self, key):
         if self.recheck or key[1] != self.review_target or key[2] != self.slot:
@@ -81,11 +92,15 @@ class RoundRecovery:
     def observation_key(self, key):
         if key[2] != self.slot and not self.recheck:
             raise ValueError("recovery_review_identity_changed")
-        return ["recheck_evidence_v1" if self.recheck else "replay_quarantine_v1", self.identity, key]
+        return [self.namespace, self.identity, key]
 
     def checkpoint(self, stage, key, run):
         if key[:2] == ["production_lead", "sft"] and self.opening:
             return deepcopy(self.opening)
+        if self.generated_by and (stage == "director" or key[0] == "item"):
+            # The original recovery may have generated the missing turns. Keep
+            # those exact requests and redirect only the disputed review.
+            return self.generated_by.checkpoint(stage, key, run)
         recalculate = key[0] == "production_lead" or (self.replan and stage == "director")
         if key[0] == "item":
             found, rows = self.checkpoints.get(stage, _digest(key))
@@ -93,7 +108,7 @@ class RoundRecovery:
                 return rows
             recalculate = True
         if recalculate:
-            return run(["recheck_evidence_v1" if self.recheck else "replay_quarantine_v1", self.identity, key])
+            return run([self.namespace, self.identity, key])
         return run(key)
 
 
@@ -124,7 +139,7 @@ def publish_recovery(directory, staged, prior, updated):
     return result
 
 
-def retry_conversation(adapter, progress, number, *, recheck=False):
+def retry_conversation(adapter, progress, number):
     runtime = adapter._runtime
     directory = adapter._directory
     if (type(number) is not int or not 1 <= number <= len(progress.receipts)
@@ -139,12 +154,10 @@ def retry_conversation(adapter, progress, number, *, recheck=False):
         raise ValueError("unsupported_round_recovery")
     opening = _only(_production_collection_file(directory, prior, "sft"))
     followup = _only(_production_collection_file(directory, prior, "multiturn")) if prior["rows"]["multiturn"] else None
-    recovery = RoundRecovery(runtime._production_checkpoints, opening, followup, recheck=recheck)
+    recovery = RoundRecovery(runtime._production_checkpoints, opening, followup)
     if recovery.failed.get("status") != "quarantined":
         return "not_quarantined"
     base = directory / f"round-{number:06d}"
-    staged = runtime.path / "recovery" / base.name / uuid4().hex
-    staged.mkdir(parents=True)
     generated = WorkflowRows(base / "generated.jsonl", 1)
     unit = _only(generated.path)
     if (unit["status"] != "ready" or unit["source_id"] != opening["source_id"]
@@ -155,15 +168,38 @@ def retry_conversation(adapter, progress, number, *, recheck=False):
         count = sum(1 for line in src if line.strip())
     batch = PreparedProductionRound(generated, generated, WorkflowRows(source, count), 0, 1, None)
     plan = ProductionRoundPlan(number, 1, 1, number - 1, list(prior["attempts"]))
-    runtime.round_recovery = recovery
-    adapter._round_directory = staged
-    runtime._production_destination = staged / "artifacts"
-    runtime._production_collecting = True
-    try:
+
+    def replay(attempt):
+        runtime.check_cancel()
+        staged = runtime.path / "recovery" / base.name / uuid4().hex
+        staged.mkdir(parents=True)
+        runtime.round_recovery = attempt
+        adapter._round_directory = staged
+        runtime._production_destination = staged / "artifacts"
+        runtime._production_collecting = True
         if lead := getattr(runtime, "production_lead", None):
             lead.begin_window(plan.targets)
-        runtime.event("production_recovery_started", round=number, reason=recovery.reason, recheck=recheck)
-        receipt = adapter.execute_and_commit(progress, plan, batch)
+        runtime.event("production_recovery_started", round=number, reason=attempt.reason, recheck=attempt.recheck)
+        return staged, adapter.execute_and_commit(progress, plan, batch)
+
+    try:
+        staged, receipt = replay(recovery)
+        if not any(receipt["eligible"].values()):
+            # The first attempt can have repaired an opening and uncovered
+            # a different issue in the follow-up. Recheck that actual draft.
+            current = _only(staged / "sft.jsonl")
+            later = _only(staged / "multiturn.jsonl") if receipt["rows"]["multiturn"] else None
+            issue = (later or current).get("reason", "not_admitted")
+            if issue != "guided_review_passage_revision_unavailable":
+                return issue
+            if (current["source_id"] != opening["source_id"]
+                    or opening.get("qa_contract") and current.get("qa_contract") != opening["qa_contract"]):
+                raise ValueError("recovery_input_mismatch")
+            retry = RoundRecovery(runtime._production_checkpoints, current, later, recheck=True, generated_by=recovery)
+            if not retry.review_target:
+                return issue
+            staged, receipt = replay(retry)
+            followup = followup or later
         if not any(receipt["eligible"].values()):
             target = "multiturn" if receipt["rows"]["multiturn"] else "sft"
             return _only(staged / f"{target}.jsonl").get("reason", "not_admitted")
@@ -182,7 +218,7 @@ def retry_conversation(adapter, progress, number, *, recheck=False):
                 raise ValueError("recovery_dialogue_changed")
         runtime.check_cancel()
         progress.receipts[number - 1] = publish_recovery(directory, staged, prior, receipt)
-        if lead:
+        if lead := getattr(runtime, "production_lead", None):
             lead.reset_committed()
             for committed in progress.receipts:
                 lead.committed.trial = None
@@ -216,10 +252,6 @@ def recover_pending(adapter, progress, requested):
         rt.check_cancel()
         number = queue["pending"][0]
         outcome = retry_conversation(adapter, progress, number)
-        if outcome == "guided_review_passage_revision_unavailable":
-            # An ungrounded correction is not an instruction to the author.
-            # Ask once for a fresh comparison, with no proposed answer.
-            outcome = retry_conversation(adapter, progress, number, recheck=True)
         if outcome in {"admitted", "already_delivered"}:
             # Even an interrupted publication may already have changed the
             # receipt. Rebuild and verify the delivery before advancing the cursor.

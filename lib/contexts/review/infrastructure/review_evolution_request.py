@@ -13,7 +13,7 @@ from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
 from ..domain.document_submission import (
-    misplaced_document_lookup, missing_document_margins, recover_document_submission,
+    misplaced_document_lookup, missing_document_margins, project_document_margin_completion, recover_document_submission,
 )
 from ..domain.reading_commands import reading_premises as _reading_premises
 from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
@@ -675,8 +675,13 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             # Resolve only missing fields in the same dialogue, including all lookups.
             history = [*prepared, *investigation.history[:-1]]
             note = "只补交漏项。保留已交内容和判断，按原稿逐段填写缺少的勘误。"
-            return _complete_fields(runtime, call_key, role, history, wire_tool, turn, note,
-                                    capture=capture_document, document_turns=payload["candidate"]["turns"])
+            turns = payload["candidate"]["turns"]
+            vote = _complete_fields(runtime, call_key, role, history, wire_tool, turn, note,
+                                    capture=capture_document, document_turns=turns)
+            if (runtime.recipe.get("review_repair") or {}).get("document_preview_version") == 1:
+                return _locate_document_edit(runtime, call_key, role, [*prepared, *investigation.history],
+                                             wire_tool, vote, capture_document)
+            return vote
 
         return review_in_context(key, payload, None, submit_document, parse)
 
@@ -811,10 +816,40 @@ def _decision_fields(tool):
     return schema
 
 
+def _locate_document_edit(runtime, key, role, history, tool, vote, capture):
+    """An edit with a blank locator is not permission to publish the unchanged answer."""
+    from jsonschema import Draft202012Validator
+
+    raw, details, assistant = vote
+    if (not isinstance(raw, dict) or not isinstance(raw.get("margins"), dict)
+            or not Draft202012Validator(_decision_fields(tool)).is_valid(raw)):
+        return vote
+    edits = {ref: note for ref, note in raw["margins"].items() if note.strip()}
+    if not edits:
+        return vote
+    affected = sorted({int(ref[1:].split(".")[0]) for ref in edits})
+    if raw["turn"] and raw["turn"] not in affected:
+        return vote
+    properties = {}
+    if not raw["turn"]:
+        properties["turn"] = {"type": "integer", "enum": affected}
+    for field in ("defect", "anchor"):
+        if not raw[field].strip():
+            properties[field] = {"type": "string"}
+    if not properties:
+        return vote
+    schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    note = ("只补齐已有非空勘误的定位，保留原判断、分数和勘误。turn 是对应助手轮次，"
+            "defect 逐字摘录该段需修改的原句，anchor 逐字摘录该轮或此前用户的要求或已查证的原文。"
+            "无法确定的引文留空，不补造依据。")
+    patch, receipt = _supplement_fields(runtime, key, role, history, raw, details, schema, note, capture,
+                                        location=edits)
+    return {**raw, **patch}, receipt, assistant
+
+
 def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None,
                      document_turns=None):
     """Keep the submitted verdict and request only the missing fields."""
-    from jsonschema import Draft202012Validator
     raw, details, assistant = turn
     document = document_turns is not None
     if document:
@@ -838,31 +873,51 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
         schema = missing_document_margins(fields, submission, document_turns)
     if not schema:
         return raw, details, assistant
-    supplement = {"type": "function", "function": {"name": "complete_review_fields",
+    patch, receipt = _supplement_fields(runtime, key, role, [*messages, assistant], raw, details, schema, note,
+                                        capture, document_turns=document_turns)
+    if document and "margins" in raw and "margins" in patch:
+        merged = {**raw, **patch, "margins": {**raw["margins"], **patch["margins"]}}
+        return recover_document_submission(merged, document_turns), receipt, assistant
+    return {**raw, **patch}, receipt, assistant
+
+
+def _supplement_fields(runtime, key, role, history, raw, details, schema, note, capture, *,
+                       document_turns=None, location=None):
+    from jsonschema import Draft202012Validator
+
+    document = document_turns is not None or bool(location)
+    assistant = history[-1]
+    suffix = "location" if location else "fields"
+    supplement = {"type": "function", "function": {"name": "complete_review_" + suffix,
         "description": note, "strict": True, "parameters": schema}}
+    request = {"instruction": note, "missing": schema["required"]}
+    if location:
+        request["edits"] = location
     feedback = {"role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"],
-                "content": canonical({"instruction": note, "missing": schema["required"]})}
-    completion_key = ["review_fields", key, candidate_digest([assistant, feedback])]
+                "content": canonical(request)}
+    completion_key = ["review_" + suffix, key, candidate_digest([assistant, feedback])]
     record = {"submitted": raw, "feedback": feedback, "key": completion_key}
-    receipt = {**details, "field_completion": record}
+    receipt = {**details, "location_completion" if location else "field_completion": record}
     if document and capture:
-        capture([*messages, assistant], feedback)
+        capture(history, feedback)
     try:
-        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True,
+        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*history, feedback], supplement, True,
                                      capture=capture, document=document, require_tool=document)
     except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded, ValueError) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt
         raise
     record.update(fields=patch, response_details=extra)
-    if not Draft202012Validator(schema).is_valid(patch):
+    validator = Draft202012Validator(schema)
+    if document_turns is not None and not validator.is_valid(patch):
+        projected = project_document_margin_completion(details.get("original_submission", raw), patch, document_turns)
+        if projected is not None:
+            record["projected_fields"] = patch = projected
+    if not validator.is_valid(patch):
         invalid = ModelJSONError(1)
         invalid.response_details = receipt
         raise invalid
-    if document and "margins" in raw and "margins" in patch:
-        merged = {**raw, **patch, "margins": {**raw["margins"], **patch["margins"]}}
-        return recover_document_submission(merged, document_turns), receipt, assistant
-    return {**raw, **patch}, receipt, assistant
+    return patch, receipt
 
 
 def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None,

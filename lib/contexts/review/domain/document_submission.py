@@ -129,3 +129,27 @@ def missing_document_margins(schema, submission, turns):
     patch["properties"]["margins"] = {"type": "object", "required": missing,
         "properties": {ref: {"type": "string"} for ref in missing}, "additionalProperties": False}
     return patch
+
+
+def project_document_margin_completion(submission, patch, turns):
+    """Extract missing slots from a complete sentence ballot, leaving both receipts intact.
+
+    A repeated nonempty note may be worded differently. It stays in the original
+    patch for audit and can never replace the locked note or cancel an edit.
+    """
+    if not isinstance(submission, dict) or not isinstance(patch, dict) or set(patch) != {"margins"}:
+        return None
+    locked, lines = submission.get("margins"), patch["margins"]
+    if not isinstance(locked, dict) or not isinstance(lines, dict):
+        return None
+    assigned = {ref for section in document_margin_sections(turns).values() for ref in section}
+    if (lines.keys() != assigned or not locked.keys() < assigned
+            or any(not isinstance(note, str) for note in lines.values())
+            or any(not isinstance(note, str) or bool(note.strip()) != bool(lines[ref].strip())
+                   for ref, note in locked.items())):
+        return None
+    _, missing = _margins(locked, turns)
+    grouped, _ = _margins(lines, turns)
+    # A partially examined paragraph needs individual lines. A wholly missing
+    # paragraph retains all of its new sentence notes under the assigned range.
+    return {"margins": {ref: lines[ref] if ref in lines else grouped[ref] for ref in missing}}

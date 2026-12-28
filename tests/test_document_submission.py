@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from lib.contexts.models.contracts import ModelJSONError
-from lib.contexts.review.domain.document_submission import recover_document_submission
+from lib.contexts.review.domain.document_submission import project_document_margin_completion, recover_document_submission
 from lib.contexts.review.domain.review_json import decode_review_arguments
 from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
 import test_guided_review as guided
@@ -19,7 +19,7 @@ TURNS = [{"turn": 1, "user": {"U1.1": "怎么检查？"},
 CHECK = {"premise": "U1.1", "inference": "R1.1-R1.3 对照先后顺序", "claim": "A1.1", "test": '先"断电"再检查。'}
 
 
-def _replay(monkeypatch, submitted, patch=None):
+def _replay(monkeypatch, submitted, patch=None, *, locator=None):
     def reply(name, args):
         return {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "id": name,
                 "function": {"name": name, "arguments": json.dumps(args)}}]}
@@ -32,6 +32,11 @@ def _replay(monkeypatch, submitted, patch=None):
         return [*messages, *lookup], {"assistant": vote}
 
     def complete(key, role, messages, tools, **kwargs):
+        if key[0] == "review_location":
+            assert locator is not None and messages[-1]["tool_call_id"] == "complete_review_fields"
+            assert messages[-2] == reply("complete_review_fields", patch)
+            assert tools[0]["function"]["parameters"]["required"] == ["turn", "defect", "anchor"]
+            return {"assistant": reply("complete_review_location", locator)}
         assert patch is not None and messages[-4:-1] == [*lookup, vote]
         assert messages[-1]["tool_call_id"] == "submit_guided_review"
         tool, = tools
@@ -42,7 +47,8 @@ def _replay(monkeypatch, submitted, patch=None):
 
     monkeypatch.setattr("lib.bootstrap.review_evolution.review_evolution_tool_transport",
                         lambda runtime: SimpleNamespace(prepared_tool_turn=complete))
-    runtime = SimpleNamespace(recipe={}, client=lambda *args, **kwargs: None)
+    recipe = {"review_repair": {"document_preview_version": 1}} if locator is not None else {}
+    runtime = SimpleNamespace(recipe=recipe, client=lambda *args, **kwargs: None)
     task = {"document_review": "single", "candidate": {"turns": TURNS}}
     practice = {"system": "核实", "custom": "", "pairs": [], "closing": "提交",
                 "evidence_check": {"decision_last": True, "document_margins": "逐段校对"}}
@@ -50,6 +56,18 @@ def _replay(monkeypatch, submitted, patch=None):
     _, raw, details = request_guided_review(runtime, "key", "review", task, practice, investigation=investigation)
     assert investigation.history[:3] == [*lookup, vote]
     return raw, details
+
+
+def test_full_supplement_keeps_original_note_and_only_completes_location(monkeypatch):
+    submitted = grade(True, checks=[], margins={"A1.1": "补充断电范围"})
+    patch = {"margins": {"A1.1": "明确断电范围", "A1.2": "", "A1.3": ""}}
+    loc = {"turn": 1, "defect": "先断电。", "anchor": "怎么检查？"}
+    raw, details = _replay(monkeypatch, submitted, patch, locator=loc)
+    assert details["field_completion"]["fields"] == patch
+    assert details["document_margins"]["A1.1-A1.2"] == "A1.1 补充断电范围"
+    assert raw == {**grade(True, checks=[]), **loc}
+    with pytest.raises(ModelJSONError):
+        _replay(monkeypatch, submitted, patch, locator={**loc, "keep": False})
 
 
 def test_document_recovers_nested_checks_and_complete_line_margins(monkeypatch):
@@ -75,6 +93,27 @@ def test_only_unexamined_lines_can_be_completed(monkeypatch, patch):
     assert details["field_completion"]["fields"] == patch
     assert details["document_margins"] == {"A1.1-A1.2": "A1.1 甲\nA1.2 乙", "A1.3": ""}
     assert raw == grade(True, checks=[])
+
+
+def test_full_sentence_completion_keeps_both_receipts_and_projects_only_missing_slots():
+    turns = [*TURNS, {"turn": 2, "answer": {"A2.1": "复查。", "A2.2": "确认。"}}]
+    original = {"margins": {"A1.1": "次序有误", "A1.3": ""}}
+    patch = {"margins": {"A1.1": "操作次序有误", "A1.2": "漏了确认", "A1.3": "",
+                         "A2.1": "", "A2.2": "条件不明"}}
+    projected = project_document_margin_completion(original, patch, turns)
+    assert projected == {"margins": {"A1.2": "漏了确认", "A2.1-A2.2": "A2.2 条件不明"}}
+    merged = {"margins": {**original["margins"], **projected["margins"]}}
+    assert recover_document_submission(merged, turns)["margins"]["A1.1-A1.2"] == "A1.1 次序有误\nA1.2 漏了确认"
+    assert original["margins"]["A1.1"] == "次序有误" and patch["margins"]["A1.1"] == "操作次序有误"
+    assert project_document_margin_completion(original, original, turns) is None
+    assert project_document_margin_completion(original, {**patch, "keep": True}, turns) is None
+
+
+@pytest.mark.parametrize("changes", [{"A1.1": ""}, {"A1.3": "新判断"}, {"A1.4": ""}, {"A1.2": None}])
+def test_full_completion_rejects_vote_changes_and_bad_coverage(changes):
+    original = {"margins": {"A1.1": "原勘误", "A1.3": ""}}
+    lines = {**original["margins"], "A1.2": "", **changes}
+    assert project_document_margin_completion(original, {"margins": lines}, TURNS) is None
 
 
 @pytest.mark.parametrize("ref", ["R1.3-R1.1", "R1.1-R2.1", "R1.1-R1.9", "R1.1 另见 R1.3", "R1.1-R1.3",
