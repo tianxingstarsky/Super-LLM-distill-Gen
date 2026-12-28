@@ -65,6 +65,9 @@ def review_document(messages, *, version=1):
     """Keep chronology, but separate each speaker and both native answer channels."""
     turns, context, user = [], [], None
     for message in messages:
+        # Checkpoints store sorted JSON keys. Keep the same role-first wire
+        # order on replay so a tool lookup does not buy a second review.
+        message = {"role": message["role"], **message}
         if message["role"] == "user":
             if user is not None:
                 context.append(user)

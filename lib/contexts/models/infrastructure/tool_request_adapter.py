@@ -43,7 +43,8 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
         # tool channel must additionally charge every historical thought, signature,
         # encrypted item and complete tool schema. Overcount duplicates conservatively.
         accounting = self.runtime.tool_context_accounting(messages, tools)
-        request_max, reservation_usd = self.client._budget_request_bound(accounting, max_tokens)
+        request_max, reservation_usd = self.client._budget_request_bound(
+            accounting, max_tokens, tool_request=(messages, tools))
         self._kwargs = self.runtime._request_kwargs(self.client, messages, tools, request_max, temperature, tool_choice=tool_choice)
         self._generation_control = reasoning_control_receipt(self.client.reasoning)
         self._names = {tool["function"]["name"] for tool in tools}

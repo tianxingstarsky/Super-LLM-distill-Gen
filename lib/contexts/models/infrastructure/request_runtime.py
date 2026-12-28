@@ -305,7 +305,7 @@ class ChatClient:
     """Text client with bounded retries, normalized output and token accounting."""
 
     @cached_property
-    def _strata_output(self) -> dict:
+    def _strata_status(self) -> dict:
         """Discover Strata on a direct local endpoint, once for this client."""
         base = getattr(self, "base_url", "") or ""
         parts = urlsplit(base)
@@ -323,7 +323,11 @@ class ChatClient:
             return {}
         if not isinstance(status, dict) or status.get("service") != "strata":
             return {}
-        protocol = status.get("structured_output")
+        return status
+
+    @cached_property
+    def _strata_output(self) -> dict:
+        protocol = self._strata_status.get("structured_output")
         return protocol if isinstance(protocol, dict) else {}
 
     @cached_property
@@ -407,7 +411,7 @@ class ChatClient:
         self.json_supported: bool | None = None
 
     def _check_context(self, messages: List[Dict[str, Any]], max_tokens: int | None,
-                       *, context_limit: int | None = None) -> None:
+                       *, context_limit: int | None = None, tool_request=None) -> None:
         """Conservative text-only preflight; providers remain the final token authority."""
         context_limit = self.context_window_tokens if context_limit is None else context_limit
         if context_limit is None:
@@ -431,10 +435,16 @@ class ChatClient:
                 text_parts.append(message["reasoning_content"])
         tool_overhead = 1024 if any(message.get("role") == "tool" for message in messages) else 0
         if sum(len(part.encode("utf-8")) for part in text_parts) + tool_overhead + output > context_limit:
+            # A byte ceiling can reject a valid long tool conversation before
+            # inference. Only the matching local engine can refine that estimate.
+            if tool_request and self._strata_status.get("model") == self.model:
+                from .strata_context import fits_tool_turn
+                if fits_tool_turn(self, *tool_request, output=output, limit=context_limit):
+                    return
             raise ValueError("model_context_window_exceeded")
 
     def _budget_request_bound(self, messages: List[Dict[str, Any]],
-                              max_tokens: int | None) -> tuple[int | None, float]:
+                              max_tokens: int | None, *, tool_request=None) -> tuple[int | None, float]:
         """Reserve a full input context plus the explicit output ceiling.
 
         The configured context must upper-bound provider-billed input tokens.
@@ -442,7 +452,7 @@ class ChatClient:
         A provider reporting usage beyond either bound closes future admission.
         """
         if not any(guard.hard_stop for guard in self._budgets()) or not (self.price_input or self.price_output):
-            self._check_context(messages, max_tokens)
+            self._check_context(messages, max_tokens, tool_request=tool_request)
             return max_tokens, 0.0
         context = self.context_window_tokens or DEFAULT_BUDGET_CONTEXT_TOKENS
         output = max_tokens or (ANTHROPIC_DEFAULT_MAX_TOKENS if self.api_format == "anthropic"
@@ -450,7 +460,7 @@ class ChatClient:
         if self.context_window_tokens is None and any(
                 not isinstance(message.get("content", ""), str) for message in messages):
             raise ValueError("budget_multimodal_context_required")
-        self._check_context(messages, output, context_limit=context)
+        self._check_context(messages, output, context_limit=context, tool_request=tool_request)
         return output, (context * self.price_input + output * self.price_output) / 1e6
 
     def _budgets(self) -> list[BudgetGuard]:

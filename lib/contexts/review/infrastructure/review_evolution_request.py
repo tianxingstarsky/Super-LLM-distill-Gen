@@ -812,7 +812,16 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     """Keep the submitted verdict and request only the missing fields."""
     from jsonschema import Draft202012Validator
     raw, details, assistant = turn
-    schema = missing_review_fields(_decision_fields(tool), raw, reason_only=reason_only)
+    submission = raw
+    if (document and isinstance(raw, dict) and isinstance(raw.get("reason", ""), str)
+            and not raw.get("reason", "").strip()):
+        # An empty reason passes the wire schema but fails the verdict parser.
+        # Keep the original receipt intact and require a complete vote first.
+        submission = {k: v for k, v in raw.items() if k != "reason"}
+        reason_only = True
+        note = ("原判断、评分、核查和勘误已锁定。只依据已提交的核查或勘误补写 reason，不重新评审。"
+                "若无法说明原判断的依据，reason 填空字符串，不得编造。")
+    schema = missing_review_fields(_decision_fields(tool), submission, reason_only=reason_only)
     if not schema:
         return turn
     supplement = {"type": "function", "function": {"name": "complete_review_fields",
@@ -822,10 +831,12 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     completion_key = ["review_fields", key, candidate_digest([assistant, feedback])]
     record = {"submitted": raw, "feedback": feedback, "key": completion_key}
     receipt = {**details, "field_completion": record}
+    if document and capture:
+        capture([*messages, assistant], feedback)
     try:
         patch, extra, _ = _tool_turn(runtime, completion_key, role, [*messages, assistant, feedback], supplement, True,
                                      capture=capture, document=document, require_tool=document)
-    except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded) as error:
+    except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded, ValueError) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt
         raise

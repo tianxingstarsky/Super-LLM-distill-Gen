@@ -100,6 +100,47 @@ def test_document_lookups_stay_in_one_review_and_out_of_training(tmp_path):
         assert details["field_completion"]["fields"]["margins"] == details["document_margins"]
 
 
+@pytest.mark.parametrize("production,lookup,error", [
+    (True, True, "model_context_window_exceeded"),
+    (True, False, "model_context_window_exceeded"),
+    (True, True, "max_output_tokens_exceeds_context_window"),
+    (False, True, "model_context_window_exceeded"),
+])
+def test_only_production_overflow_after_document_lookup_is_isolated(tmp_path, production, lookup, error):
+    class Investigator(Workshop):
+        def tool_turn(self, messages, tools, **options):
+            if messages[-1].get("tool_call_id") == "look":
+                raise ValueError(error)
+            if self.reviews:
+                return super().tool_turn(messages, tools, **options)
+            self.reviews.append(deepcopy(messages))
+            if not lookup:
+                raise ValueError(error)
+            return {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "look", "type": "function", "function": {"name": "search_source",
+                    "arguments": json.dumps({"mode": "keyword", "query": "检查"})}}]}
+
+    writer = Investigator()
+    run = create(tmp_path, guided=True, production=production, document_tools=True, enabled=False)
+    runtime = engine.Workflow(tmp_path / "out", run, tmp_path, generator=writer)
+    state = runtime.execute()
+    if not (production and lookup and error == "model_context_window_exceeded"):
+        assert state["status"] == "failed" and state["error"] == error
+        return
+
+    assert state["status"] == "needs_attention", state.get("error")
+    assert len(writer.reviews) == 2
+    held, accepted, *_ = engine.read_json(runtime.path / "artifacts/sft.records.json")
+    assert held["status"] == "quarantined" and held["semantic_status"] == "not_assessed"
+    assert held["reason"] == "guided_review_review_unavailable"
+    assert held["messages"] == held["reviewed_first_draft"]["record"]["messages"]
+    observation = held["review_observation"]
+    assert observation["status"] == "unavailable" and observation["error"] == error
+    assert observation["response_details"]["document_tool_history"][-1]["tool_call_id"] == "look"
+    assert guided_release_valid(accepted, training_record("sft", accepted), runtime.recipe["review_repair"])
+    assert engine.verify_artifacts(runtime.path)["counts"] == {"sft": 1}
+
+
 @pytest.mark.parametrize("target,conflict", [("sft", False), ("multiturn", False), ("sft", True)])
 def test_one_document_review_separates_revised_from_assessed(tmp_path, target, conflict):
     class Writer(Workshop):
@@ -205,6 +246,17 @@ def test_elided_evidence_only_restores_verified_ordered_quotes_for_assigned_sect
                    dict(evidence, source_line_ranges=evidence["source_line_ranges"][::-1]),
                    dict(evidence, teacher_evidence_blocks=duplicate, teacher_evidence="\n\n".join(duplicate))):
         assert not section_assignments("sft", row, observed, source)
+
+    joined = dict(observed, focus=dict(observed["focus"], anchor="甲组停电。乙组断网"))
+    for newline in ("\n", "\r\n"):
+        source = {"teacher_evidence": newline.join(blocks)}
+        job, = section_assignments("sft", row, joined, source)
+        assert job["anchor"] == "甲组停电。" + newline + "乙组断网"
+        assert job["sections"] == [{"refs": ["A1.2"], "note": "乙组未停电。"}]
+        assert not section_assignments("sft", row, joined, dict(source, teacher_evidence_blocks=blocks))
+        assert not section_assignments("sft", row, joined, {"teacher_evidence": source["teacher_evidence"] * 2})
+    assert not section_assignments("sft", row, joined, evidence)
+    assert joined["focus"]["anchor"] == "甲组停电。乙组断网"
 
 
 def test_two_turn_errata_replay_only_the_reviewers_marked_sections():

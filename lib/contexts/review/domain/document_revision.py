@@ -36,6 +36,17 @@ def _expand_evidence_quote(anchor, evidence):
     text = (evidence or {}).get("teacher_evidence") or ""
     if not text or anchor in text:
         return None
+    # Adjacent Chinese sentences can be quoted on one line. Preserve their
+    # exact source bytes, never bridge paragraphs, split numbers or join blocks.
+    sentences = re.split(r"(?<=[。！？；])(?=\S)", anchor)
+    if len(sentences) > 1 and "\n" in text:
+        pattern = re.compile(r"(?:\r?\n)?".join(map(re.escape, sentences)))
+        match = pattern.search(text)
+        if match:
+            if pattern.search(text, match.start() + 1):
+                return None
+            quote = match.group()
+            return quote if _evidence_quote_spans(evidence, [quote]) else None
     pieces = [s.strip() for s in re.split(r"…+|\.{3,}", anchor)]
     if len(pieces) < 2 or not all(any(c.isalnum() for c in s) for s in pieces):
         return None

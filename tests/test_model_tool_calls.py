@@ -296,6 +296,44 @@ def test_schema_and_historical_thinking_are_counted_before_admission(api):
         client.client.close()
 
 
+def test_strata_recounts_oversized_tool_history_without_modifying_the_wire(monkeypatch):
+    sent, counts = [], []
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=reply("chat", calls=False))
+
+    def count(url, **options):
+        assert url == "http://127.0.0.1:8080/v1/messages/count_tokens"
+        assert not options["trust_env"] and not options["follow_redirects"]
+        counts.append(options["json"])
+        return httpx.Response(200, json={"input_tokens": measured})
+
+    client = sdk_client("chat", handler)
+    client.base_url = "http://127.0.0.1:8080/v1"
+    client.context_window_tokens = 8192
+    status = {"service": "strata", "model": "writer", "loaded": True, "context": {"max_positions": 8192}}
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=status))
+    monkeypatch.setattr(httpx, "post", count)
+    thought = "读原文" * 1000
+    prior = reply("chat", content="", thought=thought)["choices"][0]["message"]
+    history = [*MESSAGES, prior, {"role": "tool", "content": "原文", "tool_call_id": "call-1"}]
+    original = deepcopy(history)
+    try:
+        measured = 3500
+        client.tool_turn(history, TOOLS, max_tokens=2048)
+        assert history == original and sent[0]["messages"] == original
+        assert counts[0]["messages"][-2]["content"][0]["thinking"] == thought
+        assert counts[0]["messages"][-2]["content"][1]["input"] == {"start": 1}
+        assert counts[0]["messages"][-1]["content"][0]["content"] == "原文"
+        assert counts[0]["tools"][0]["input_schema"] == TOOLS[0]["function"]["parameters"]
+        for measured in (7000, 0, True, None):
+            with pytest.raises(ValueError, match="model_context_window_exceeded"):
+                client.tool_turn(history, TOOLS, max_tokens=2048)
+        assert len(sent) == 1
+    finally:
+        client.client.close()
+
+
 def test_invalid_tools_unpaired_history_and_beta_prefix_fail_without_queue_or_network():
     client = sdk_client("chat", lambda request: pytest.fail("must not be requested"))
     class Never:

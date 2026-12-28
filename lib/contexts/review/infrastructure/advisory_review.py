@@ -458,7 +458,14 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             return {"status": "invalid", "error": _safe_error(error, "advisory_response_invalid"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **failure_details(error, guided or evolving or dialogue_tool or pair_tool or dialogue)}
-        except (ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
+        except (ModelRequestError, ModelQueueTimeout, BudgetExceeded, ValueError) as error:
+            if isinstance(error, ValueError):
+                # A completed lookup can fill this draft's review window. An oversized
+                # initial request or a different validation failure must still stop the run.
+                if not (str(error) == "model_context_window_exceeded" and single and runtime.recipe.get("production")
+                        and investigation and investigation.history and investigation.history[-1].get("role") == "tool"):
+                    raise
+                runtime.check_cancel()
             return {"status": "unavailable", "error": _safe_error(error, "advisory_request_unavailable"),
                     "request_sha256": request_hash, "request_key": deepcopy(key),
                     **failure_details(error, dialogue or investigation)}

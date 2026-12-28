@@ -21,6 +21,14 @@ mock_llm_server = guided.mock_llm_server
 setup_guided = guided.setup_guided
 
 
+def test_review_context_serializes_identically_after_checkpoint_round_trip():
+    import json
+    history = [{"role": "system", "content": "setting"}, {"role": "user", "content": "first"},
+               {"role": "user", "content": "clarify"}, {"role": "assistant", "content": "answer"}]
+    stored = json.loads(json.dumps(history, sort_keys=True))
+    assert json.dumps(review_document(history)) == json.dumps(review_document(stored))
+
+
 def test_blind_reading_depends_on_questions_and_authorized_text_only():
     row = {"source_id": "paper", "qa_contract": {"learning_goal": "knowledge_application",
                                                   "guidance": "author plan"}}
