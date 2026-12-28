@@ -146,3 +146,37 @@ def test_export_interruption_resumes_without_repeating_the_author(tmp_path, monk
     rt._production_partial_export = lambda *args: rt.state["production"].update(partial_export=True)
     round_recovery.recover_pending(adapter, progress, ())
     assert rt.state["round_recovery"] == {"pending": [], "results": {"1": "admitted"}}
+
+
+def test_link_conflict_does_not_poison_next_round_or_hide_database_damage(tmp_path, monkeypatch):
+    import sqlite3
+    from threading import Event
+    from types import SimpleNamespace
+    from lib.contexts.workflows.infrastructure import round_recovery
+
+    rt = SimpleNamespace(path=tmp_path, state={}, check_cancel=lambda: None, _abort=Event(),
+                         recipe={"adaptive_sft_version": 1, "targets": ["sft", "multiturn"]},
+                         _production_counts={"multiturn": 0}, save=lambda: None, event=lambda *a, **kw: None)
+    db = sqlite3.connect(":memory:")
+    db.execute("create table accepted (id integer primary key)")
+    adapter = SimpleNamespace(_runtime=rt, _identities=db, refresh_progress=lambda p: None)
+    progress = SimpleNamespace(receipts=[{"attempted": 1} for _ in range(3)])
+
+    def attempt(adapter, progress, number):
+        assert not rt._abort.is_set() and rt._production_counts == {"multiturn": 0}
+        db.execute("insert into accepted values (1)")
+        rt._production_counts["multiturn"] += 1
+        if number == 1:
+            rt._abort.set()
+            raise round_recovery.RecoveryConflict("recovery_opening_mismatch")
+        if number == 2:
+            return "not_admitted"
+        raise ValueError("checkpoint_integrity_error")
+
+    monkeypatch.setattr(round_recovery, "retry_conversation", attempt)
+    with pytest.raises(ValueError, match="checkpoint_integrity_error"):
+        round_recovery.recover_pending(adapter, progress, [1, 2, 3])
+    assert rt.state["round_recovery"] == {"pending": [3], "results": {
+        "1": "recovery_opening_mismatch", "2": "not_admitted"}}
+    assert list((tmp_path / "recovery/round-000001").glob("conflict-*.json"))
+    db.close()

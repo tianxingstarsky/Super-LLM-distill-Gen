@@ -92,6 +92,36 @@ def test_malformed_confirmation_can_retry_only_against_the_same_preview():
     assert not preview_valid(ORIGINAL, updated, HINT, edit)
 
 
+def test_last_edit_can_be_confirmed_or_deferred_without_a_new_draft():
+    proposals = [proposal(f"甲组有一项失败，修订{i}。") for i in range(5)]
+    for decision in (CONFIRM, ("defer_document", {"notes": "仍缺依据。"}), proposals[0]):
+        teacher = Teacher(*proposals, decision)
+        result = preview_document_edit(teacher, "test", SESSION, ORIGINAL, HINT, "核对", dict(POLICY, version=1))
+        messages, tools = teacher.requests[-1]
+        assert len(teacher.requests) == 6 and tools == ["confirm_document", "defer_document"]
+        assert messages[-1]["tool_call_id"] == "step-5" and "修订4" in messages[-1]["content"]
+        if decision == CONFIRM:
+            updated = {"content": result["answer"], "reasoning_content": result["reasoning"]}
+            assert preview_valid(ORIGINAL, updated, HINT, result["passage_edit"])
+            result["passage_edit"]["preview"]["steps"][-1].pop("decision_only")
+            assert not preview_valid(ORIGINAL, updated, HINT, result["passage_edit"])
+        else:
+            assert "answer" not in result
+            assert result["reason"] == ("document_preview_deferred" if decision[0] == "defer_document"
+                                        else "document_preview_invalid_decision")
+
+
+def test_resuming_previous_changes_preserves_wire_text_and_cache_key():
+    earlier = [{"turn": 1, "changes": [{"field": "answer", "old_text": "全合格", "new_text": "有失败"}]}]
+    requests = []
+    for state in (earlier, json.loads(json.dumps(earlier, sort_keys=True))):
+        teacher = Teacher(proposal("甲组有一项失败。"), CONFIRM)
+        preview_document_edit(teacher, "test", SESSION, ORIGINAL, HINT, "核对", POLICY, earlier=state)
+        requests.append(teacher.requests)
+    assert requests[0] == requests[1]
+    assert requests[1][0][0][-1]["content"].endswith(json.dumps(earlier, ensure_ascii=False))
+
+
 def test_parallel_edits_share_one_preview_but_require_separate_tool_replies():
     class ParallelTeacher(Teacher):
         def edit_document(self, *args, **kwargs):

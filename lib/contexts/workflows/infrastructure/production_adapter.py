@@ -285,8 +285,12 @@ class FilesystemProductionAdapter:
             receipt["planning"] = runtime._production_planning_summary(metadata)
             receipt["sha256"]["planning.json"] = _hash_file(round_dir / "planning.json")
         atomic_json(round_dir / "receipt.json", receipt)
+        # A recovery writes a staging receipt here. Its deduplication keys
+        # belong to the transaction publishing the final round instead.
+        if getattr(runtime, "round_recovery", None):
+            return receipt
         identities.commit()
-        if (lead := getattr(runtime, "production_lead", None)) and not getattr(runtime, "round_recovery", None):
+        if lead := getattr(runtime, "production_lead", None):
             lead.committed = runtime.pending_lead_delivery
             runtime.state["production_lead"] = lead.committed.snapshot()
         return receipt

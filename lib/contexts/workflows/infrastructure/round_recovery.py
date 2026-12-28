@@ -16,11 +16,25 @@ from lib.io_utils import atomic_json
 from ..application.production_ports import PreparedProductionRound
 from ..domain.production_rounds import ProductionRoundPlan
 from .production_storage import ProductionCollections, _digest, _hash_file, _production_collection_file
+from .recovery_opening import RecoveryConflict, restored_opening
 
 
 def _only(path: Path):
     row, = WorkflowRows(path, 1)
     return row
+
+
+def _unfinished_preview(value):
+    """Only recompute the wrappers that cached an exhausted, unconfirmed edit."""
+    if isinstance(value, list):
+        return len(value) == 1 and _unfinished_preview(value[0])
+    if not isinstance(value, dict):
+        return False
+    attempts = (value.get("guided_review") or {}).get("attempts", [])
+    edit = (attempts[-1].get("revision") or {}) if attempts else value
+    steps = edit.get("preview_steps") or []
+    return bool(edit.get("reason") == "document_preview_unconfirmed" and steps
+                and steps[-1].get("status") == "preview" and not steps[-1].get("decision_only"))
 
 
 class RoundRecovery:
@@ -38,14 +52,7 @@ class RoundRecovery:
         if followup:
             # Delivery withholds approved openings when a follow-up fails. Read
             # back the exact prior *review result* from the integrity-checked DB.
-            saved = {k: v for k, v in opening.items() if k not in {"disputed_in", "reason"}}
-            saved["status"] = "eligible"
-            if (opening.get("reason") != "opening_followup_not_admitted"
-                    or followup.get("sft_followup", {}).get("opening_id") != saved["id"]):
-                raise ValueError("recovery_opening_mismatch")
-            self.opening = checkpoints.by_content("review", _digest(saved))
-            if self.opening != saved:
-                raise ValueError("recovery_opening_checkpoint_missing")
+            self.opening = restored_opening(checkpoints, opening, followup)
         observed = self.failed.get("review_observation") or {}
         self.review_context = observed.get("production_lead")
         self.review_target = ("multiturn" if followup else "sft") if self.review_context else None
@@ -84,14 +91,14 @@ class RoundRecovery:
             elif turn["role"] == "tool" and turn["tool_call_id"] in pending:
                 pending.remove(turn["tool_call_id"])
             else:
-                raise ValueError("recovery_tool_history_mismatch")
+                raise RecoveryConflict("recovery_tool_history_mismatch")
         if pending:
-            raise ValueError("recovery_tool_history_mismatch")
+            raise RecoveryConflict("recovery_tool_history_mismatch")
         return history, details
 
     def observation_key(self, key):
         if key[2] != self.slot and not self.recheck:
-            raise ValueError("recovery_review_identity_changed")
+            raise RecoveryConflict("recovery_review_identity_changed")
         return [self.namespace, self.identity, key]
 
     def checkpoint(self, stage, key, run):
@@ -107,9 +114,17 @@ class RoundRecovery:
             if found and rows and all(row.get("status") == "eligible" for row in rows):
                 return rows
             recalculate = True
-        if recalculate:
-            return run([self.namespace, self.identity, key])
-        return run(key)
+        actual = [self.namespace, self.identity, key] if recalculate else key
+        if stage == "review" and key[0] in {
+                "production_lead", "item", "guided_dialogue_turn_v1", "native_sft_optimization_attempt_v1"}:
+            found, prior = self.checkpoints.get(stage, _digest(actual))
+            if found:
+                if not _unfinished_preview(prior):
+                    return prior
+                # All earlier calls and previews remain bound to their original
+                # keys. Only the final author decision can require a new call.
+                return run(["finish_document_preview_v1", actual])
+        return run(actual)
 
 
 def publish_recovery(directory, staged, prior, updated):
@@ -162,7 +177,7 @@ def retry_conversation(adapter, progress, number):
     unit = _only(generated.path)
     if (unit["status"] != "ready" or unit["source_id"] != opening["source_id"]
             or unit["id"] != (opening.get("source_context") or opening)["id"]):
-        raise ValueError("recovery_input_mismatch")
+        raise RecoveryConflict("recovery_input_mismatch")
     source = base / "source-batch.jsonl"
     with source.open("rb") as src:
         count = sum(1 for line in src if line.strip())
@@ -192,9 +207,14 @@ def retry_conversation(adapter, progress, number):
             issue = (later or current).get("reason", "not_admitted")
             if issue != "guided_review_passage_revision_unavailable":
                 return issue
+            attempts = ((later or current).get("guided_review") or {}).get("attempts", [])
+            if attempts and attempts[-1].get("revision"):
+                # The author had the evidence and tried to edit. A new review
+                # of the old draft cannot confirm a deferred or invalid edit.
+                return attempts[-1]["revision"].get("reason") or issue
             if (current["source_id"] != opening["source_id"]
                     or opening.get("qa_contract") and current.get("qa_contract") != opening["qa_contract"]):
-                raise ValueError("recovery_input_mismatch")
+                raise RecoveryConflict("recovery_input_mismatch")
             retry = RoundRecovery(runtime._production_checkpoints, current, later, recheck=True, generated_by=recovery)
             if not retry.review_target:
                 return issue
@@ -204,20 +224,22 @@ def retry_conversation(adapter, progress, number):
             target = "multiturn" if receipt["rows"]["multiturn"] else "sft"
             return _only(staged / f"{target}.jsonl").get("reason", "not_admitted")
         if followup and not receipt["eligible"]["multiturn"]:
-            raise ValueError("recovery_lost_followup")
+            raise RecoveryConflict("recovery_lost_followup")
         active = "multiturn" if receipt["eligible"]["multiturn"] else "sft"
         row = _only(staged / f"{active}.jsonl")
         if row["status"] != "eligible" or row["source_id"] != opening["source_id"]:
-            raise ValueError("recovery_delivery_mismatch")
+            raise RecoveryConflict("recovery_delivery_mismatch")
         if opening.get("qa_contract") and row.get("qa_contract") != opening["qa_contract"]:
-            raise ValueError("recovery_contract_changed")
+            raise RecoveryConflict("recovery_contract_changed")
         if followup:
             def dialogue(record):
                 return [m for m in record["messages"] if m["role"] != "assistant"]
             if dialogue(row) != dialogue(followup) or len(row["messages"]) != len(followup["messages"]):
-                raise ValueError("recovery_dialogue_changed")
+                raise RecoveryConflict("recovery_dialogue_changed")
         runtime.check_cancel()
         progress.receipts[number - 1] = publish_recovery(directory, staged, prior, receipt)
+        if (identities := getattr(adapter, "_identities", None)) is not None:
+            identities.commit()
         if lead := getattr(runtime, "production_lead", None):
             lead.reset_committed()
             for committed in progress.receipts:
@@ -230,6 +252,39 @@ def retry_conversation(adapter, progress, number):
         return "admitted"
     finally:
         runtime.round_recovery = None
+
+
+def _recover_one(adapter, progress, number):
+    """Keep document conflicts local. Storage and post-publication failures propagate."""
+    rt = adapter._runtime
+    prior = progress.receipts[number - 1]
+    counts = dict(getattr(rt, "_production_counts", {}))
+    try:
+        return retry_conversation(adapter, progress, number)
+    except RecoveryConflict as error:
+        if progress.receipts[number - 1] is not prior:
+            raise
+        # A failed worker sets the in-memory abort flag while joining its
+        # siblings. The user's cancellation file still takes precedence.
+        if abort := getattr(rt, "_abort", None):
+            abort.clear()
+        rt.check_cancel()
+        location = rt.path / "recovery" / f"round-{number:06d}"
+        location.mkdir(parents=True, exist_ok=True)
+        incident = {"round": number, "reason": str(error), "receipt": _digest(prior),
+                    "stage": getattr(rt, "stage", None)}
+        staged = getattr(adapter, "_round_directory", None)
+        if staged and staged.parent == location:
+            incident["attempt"] = staged.name
+        atomic_json(location / f"conflict-{uuid4().hex}.json", incident)
+        rt.event("production_recovery_deferred", round=number, reason=str(error))
+        return str(error)
+    finally:
+        if progress.receipts[number - 1] is prior:
+            if (identities := getattr(adapter, "_identities", None)) is not None:
+                identities.rollback()
+            if hasattr(rt, "_production_counts"):
+                rt._production_counts = counts
 
 
 def recover_pending(adapter, progress, requested):
@@ -251,7 +306,7 @@ def recover_pending(adapter, progress, requested):
     while queue and queue["pending"]:
         rt.check_cancel()
         number = queue["pending"][0]
-        outcome = retry_conversation(adapter, progress, number)
+        outcome = _recover_one(adapter, progress, number)
         if outcome in {"admitted", "already_delivered"}:
             # Even an interrupted publication may already have changed the
             # receipt. Rebuild and verify the delivery before advancing the cursor.

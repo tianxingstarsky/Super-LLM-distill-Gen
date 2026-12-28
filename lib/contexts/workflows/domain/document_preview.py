@@ -14,6 +14,14 @@ def confirmation_tool():
             "notes": {"type": "string", "description": "核对推导、结论及其适用条件的依据。仅记入回执。"}}})}}
 
 
+def defer_document_tool():
+    return {"type": "function", "function": {
+        "name": "defer_document", "strict": True,
+        "description": "本次修改还不能交付。保留预览并说明具体疑点或未完成的修改。",
+        "parameters": strict_tool_schema({"type": "object", "properties": {
+            "notes": {"type": "string", "description": "尚未解决的问题和下一步建议。"}}})}}
+
+
 def document_proposal(reply, tool, draft):
     """A provider may split one proposed change set across parallel tool calls."""
     parts = [read_edit_tool({**reply, "content": "", "tool_calls": [call]},
@@ -67,8 +75,11 @@ def preview_valid(before, after, hint, receipt):
     refs, changes = proof["refs"], receipt["changes"]
     steps = proof["steps"]
     ids = [key for step in steps for key in [step["tool_call_id"], *step.get("parallel_ids", [])]]
+    # The closing decision may inspect the final preview, never make a sixth edit.
+    closing = bool(steps and steps[-1].get("decision_only") is True)
     if (not refs or len(refs) != len(changes) or not proof["confirmation"].strip()
-            or not 2 <= len(steps) <= 5
+            or not 2 <= len(steps) <= (6 if closing else 5)
+            or any(s.get("decision_only") for s in steps[:-1])
             or len(set(ids)) != len(ids) or steps[-1].get("parallel_ids")
             or steps[-1]["tool"] != "confirm_document" or steps[-1]["status"] != "confirmed"):
         return False

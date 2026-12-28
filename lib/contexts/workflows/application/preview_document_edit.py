@@ -3,7 +3,9 @@ from copy import deepcopy
 import json
 
 from ..domain.dialogue import dialogue_digest
-from ..domain.document_preview import confirmation_tool, document_proposal, preview_document, rejected_patch
+from ..domain.document_preview import (
+    confirmation_tool, defer_document_tool, document_proposal, preview_document, rejected_patch,
+)
 from ..domain.knowledge_reasoning_editor import read_edit_tool
 from ..domain.native_feedback import history_tool_ids
 from ..domain.passage_revision import prepare_document_edit
@@ -12,7 +14,12 @@ from ..domain.passage_revision import prepare_document_edit
 def preview_document_edit(port, identity, session, current, hint, instruction, policy, earlier=()):
     channel, draft, messages, tool = prepare_document_edit(instruction, session, current, hint, preview=True)
     if earlier:
-        messages[-1]["content"] += "\n已确认的前轮改动，仅用于核对前后关系。\n" + json.dumps(earlier, ensure_ascii=False)
+        # The checkpoint store sorts object keys. Rebuild the original wire
+        # order before serializing a receipt into *text* for a later turn.
+        previous = [{"turn": item["turn"], "changes": [
+            {"field": change["field"], "old_text": change["old_text"], "new_text": change["new_text"]}
+            for change in item["changes"]]} for item in earlier]
+        messages[-1]["content"] += "\n已确认的前轮改动，仅用于核对前后关系。\n" + json.dumps(previous, ensure_ascii=False)
     confirm = confirmation_tool()
     related = []
     if policy.get("recall_reasoning"):
@@ -28,8 +35,17 @@ def preview_document_edit(port, identity, session, current, hint, instruction, p
     def failure(reason):
         return {"issue": "passage_revision_unavailable", "reason": reason, "preview_steps": steps}
 
-    for step in range(policy["max_calls"]):
-        menu = [tool] if pending is None else [confirm, tool]
+    limit = policy["max_calls"]
+    for step in range(limit + 1):
+        closing = step == limit
+        if closing:
+            if not pending or policy.get("version") != 1:
+                break
+            # Last edit produced a valid view. Give the author a real choice,
+            # without extending the edit loop or changing any prior request.
+            menu = [confirm, defer_document_tool()]
+        else:
+            menu = [tool] if pending is None else [confirm, tool]
         turn = port.edit_document([*key, step], session, deepcopy(messages), menu, opening=hint["turn"] == 1)
         details = turn.get("response_details") or {}
         if details.get("incomplete_response") or details.get("finish_reason") not in (None, "stop", "tool_calls"):
@@ -52,6 +68,14 @@ def preview_document_edit(port, identity, session, current, hint, instruction, p
         steps.append(event)
         patch = None
         try:
+            if closing:
+                event["decision_only"] = True
+                if len(calls) != 1 or name not in ("confirm_document", "defer_document"):
+                    return failure("document_preview_invalid_decision")
+                if name == "defer_document":
+                    decision = read_edit_tool({**reply, "content": ""}, name, menu[1]["function"]["parameters"])
+                    event.update(status="deferred", preview_sha256=pending["passage_edit"]["preview"]["view_sha256"])
+                    return {**failure("document_preview_deferred"), "author_note": decision["notes"]}
             if len(calls) > 1 and any(c["function"].get("name") != "revise_document" for c in calls):
                 raise ValueError("document_preview_mixed_actions")
             if name == "confirm_document" and pending:
@@ -81,6 +105,10 @@ def preview_document_edit(port, identity, session, current, hint, instruction, p
                 pending = None
                 event.update(status="rejected", error=str(error))
                 feedback = rejected_patch(str(error), draft, patch)
+        if pending and step + 1 == limit and policy.get("version") == 1:
+            feedback["instruction"] = ("这是最后一版预览，还未写入。请对照原始依据、用户要求、推导与答复。"
+                                       "已解决且未引入新问题时用 confirm_document 说明依据。"
+                                       "仍需修改或证据不足时用 defer_document 说明要留下处理的问题。")
         messages.append(deepcopy(reply))
         for call in calls[:-1]:
             messages.append({"role": "tool", "tool_call_id": call["id"],
