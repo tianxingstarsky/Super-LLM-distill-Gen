@@ -12,7 +12,7 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
         super().__init__(client, tool_transport)
 
     def prepare_request(self, messages, tools, *, max_tokens, temperature, retries, tool_choice, strict=False,
-                        stream_requested=False):
+                        stream_requested=False, repetition_penalty=None, penalty_last_n=None):
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
             raise ValueError("max_tokens must be a positive integer")
         if type(retries) is not int or not 1 <= retries <= 10:
@@ -46,6 +46,13 @@ class SDKToolRequestAdapter(ClientRequestAdmission):
         request_max, reservation_usd = self.client._budget_request_bound(
             accounting, max_tokens, tool_request=(messages, tools))
         self._kwargs = self.runtime._request_kwargs(self.client, messages, tools, request_max, temperature, tool_choice=tool_choice)
+        if repetition_penalty is not None or penalty_last_n is not None:
+            if (type(repetition_penalty) not in (int, float) or not 0 < repetition_penalty < float("inf")
+                    or type(penalty_last_n) is not int or penalty_last_n <= 0):
+                raise ValueError("invalid_repetition_sampling")
+            if self.client.buffered_structured_stream:
+                self._kwargs["extra_body"] = {**self._kwargs.get("extra_body", {}),
+                                              "repetition_penalty": repetition_penalty, "penalty_last_n": penalty_last_n}
         self._generation_control = reasoning_control_receipt(self.client.reasoning)
         self._names = {tool["function"]["name"] for tool in tools}
         self.streaming = strict or (stream_requested and self.api_format == "chat"

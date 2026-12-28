@@ -13,7 +13,7 @@ class ExecuteToolTurn:
 
     def execute(self, messages, tools, *, max_tokens=1024, temperature=0.7, retries=3,
                   response_details=None, on_stream=None, tool_choice="auto", recover_arguments=False,
-                  strict=False):
+                  strict=False, repetition_penalty=None, penalty_last_n=None):
         """Return a complete assistant/tool decision; never execute a function.
 
         Each channel is emitted once, either as native stream deltas or after
@@ -24,6 +24,8 @@ class ExecuteToolTurn:
             response_details.clear()
         reservation_usd = port.prepare_request(messages, tools, max_tokens=max_tokens,
             temperature=temperature, retries=retries, tool_choice=tool_choice,
+            **({"repetition_penalty": repetition_penalty, "penalty_last_n": penalty_last_n}
+               if repetition_penalty is not None or penalty_last_n is not None else {}),
             **({"strict": True} if strict else {"stream_requested": True} if on_stream is not None else {}))
         callback_error = cancel_error = None
 

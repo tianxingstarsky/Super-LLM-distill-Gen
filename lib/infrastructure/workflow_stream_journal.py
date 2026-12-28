@@ -239,6 +239,22 @@ def _committed(run: Path, row: dict) -> bool:
         return False
 
 
+def interrupted_review(run: Path, checkpoint: str):
+    """Find a previous worker's interrupted stream for this exact request only."""
+    try:
+        paths = _directory(run).glob("review.*.interrupted.json")
+        for path in paths:
+            try:
+                row = _read(path)
+            except (OSError, ValueError):
+                continue
+            if row["stage"] == "review" and row["checkpoint"] == checkpoint:
+                return row
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def read_streams(run: Path, *, active: bool, run_attempt: int, stage: str | None = None) -> list[dict]:
     """Read bounded slots. A dead worker's unfinished slot is retryable."""
     if stage is not None and (not isinstance(stage, str) or stage not in _STAGES):

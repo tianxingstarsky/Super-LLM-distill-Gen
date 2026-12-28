@@ -76,3 +76,51 @@ def test_document_reason_completion_preserves_vote_and_receipt(tmp_path, case):
         assert row["semantic_status"] == "not_assessed"
         assert row["messages"] == row["reviewed_first_draft"]["record"]["messages"]
         assert observed["status"] == ("unavailable" if case == "overflow" else "invalid")
+
+
+@pytest.mark.parametrize("repeat_again", [False, True])
+def test_stalled_local_review_reuses_lookup_and_retries_only_once(tmp_path, repeat_again):
+    class LocalReader(Workshop):
+        model = "qwen4-local"
+        buffered_structured_stream = True
+
+        def tool_turn(self, messages, tools, **options):
+            def reply(name, args):
+                return {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "read", "type": "function", "function": {
+                        "name": name, "arguments": json.dumps(args)}}]}
+
+            if len(self.reviews) >= 3:
+                return super().tool_turn(messages, tools, **options)
+            self.reviews.append(deepcopy(messages))
+            if len(self.reviews) == 1:
+                return reply("search_source", {"mode": "keyword", "query": "检查"})
+            assert messages[-1]["role"] == "tool" and messages[-1]["tool_call_id"] == "read"
+            assert options["strict"] and options["retries"] == 1
+            if len(self.reviews) == 3:
+                assert self.reviews[1] == messages
+                assert options["temperature"] == 1 and options["repetition_penalty"] == 1.05
+                if not repeat_again:
+                    return reply("submit_guided_review", grade(True, checks=[
+                        dict(premise="U1.1", inference="R1.1", claim="A1.1", test="已核对。")]))
+            stream = options["on_stream"]
+            stream({"type": "start"})
+            for i in range(200):
+                stream({"type": "delta", "channel": "reasoning", "text": "我现在就提交结果。马上提交结果。"})
+            pytest.fail("repeating stream was not interrupted")
+
+    writer = LocalReader()
+    run = create(tmp_path, guided=True, production=True, document_tools=True, enabled=False)
+    runtime = engine.Workflow(tmp_path / "out", run, tmp_path, generator=writer)
+    state = runtime.execute()
+    assert state["status"] == ("needs_attention" if repeat_again else "completed"), state.get("error")
+    row, *_ = engine.read_json(runtime.path / "artifacts/sft.records.json")
+    observed = row["reviewed_first_draft"]["observation"]
+    if repeat_again:
+        assert observed["error"] == "review_reasoning_loop"
+        assert row["semantic_status"] == "not_assessed"
+    else:
+        details = observed["response_details"]
+        assert details["review_loop_recovery"]["repetitions"] >= 8
+        assert guided_release_valid(row, training_record("sft", row), runtime.recipe["review_repair"])
+    assert len(writer.reviews) == 4

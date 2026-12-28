@@ -381,10 +381,12 @@ def _assistant(response, api, names, *, recover_arguments=False):
 
 
 def tool_turn(client, messages, tools, *, max_tokens=1024, temperature=0.7, retries=3,
-              response_details=None, on_stream=None, tool_choice="auto", recover_arguments=False, strict=False):
+              response_details=None, on_stream=None, tool_choice="auto", recover_arguments=False, strict=False,
+              repetition_penalty=None, penalty_last_n=None):
     """Compatibility entry for the admitted function-calling application use case."""
     from lib.bootstrap.model_requests import tool_turn_request
     return tool_turn_request(client).execute(messages, tools, max_tokens=max_tokens,
+        repetition_penalty=repetition_penalty, penalty_last_n=penalty_last_n,
         temperature=temperature, retries=retries, response_details=response_details,
         on_stream=on_stream, tool_choice=tool_choice, recover_arguments=recover_arguments,
         **({"strict": True} if strict else {}))

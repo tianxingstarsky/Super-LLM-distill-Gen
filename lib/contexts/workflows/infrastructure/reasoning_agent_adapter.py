@@ -67,7 +67,8 @@ class CheckpointedReasoningAgent:
 
     def prepared_tool_turn(self, key, role, prepared, tools, *, recover_arguments=False, final=False, strict=False,
                            request_options=None, capture_details=False, model_stage="cot", reasoning_prefix=None,
-                           reasoning_prefix_mode="reasoning", checkpoint_incomplete=False, require_tool=False):
+                           reasoning_prefix_mode="reasoning", checkpoint_incomplete=False, require_tool=False,
+                           guard_document=False):
         """Transport a prepared author or reviewer turn; never add role instructions here."""
         runtime = self.runtime
         call_key = [*key, checklist_digest(prepared), checklist_digest(tools)]
@@ -100,11 +101,19 @@ class CheckpointedReasoningAgent:
 
         def invoke():
             nonlocal journal
-            from lib.infrastructure.workflow_stream_journal import StreamJournal
+            from lib.infrastructure.workflow_stream_journal import StreamJournal, interrupted_review
+            from .document_review_stream import RepeatedReview, ReviewStream
             client = runtime.client(role, stage=model_stage)
             with runtime._client_locks[id(client)]:
                 before = dict(getattr(client, "usage", {}))
                 runtime.check_cancel()
+                watch = (guard_document and strict and model_stage == "review" and capture_details
+                         and "qwen4" in str(getattr(client, "model", "")).lower()
+                         and getattr(client, "buffered_structured_stream", False) is True)
+                if watch and runtime.state.get("attempt", 0) > 1:
+                    prior = interrupted_review(runtime.path, checklist_digest(call_key))
+                    if evidence := ReviewStream.evidence(prior):
+                        return {"review_reasoning_loop": evidence}
                 runtime.event("model_started", role=role)
                 journal = StreamJournal(runtime.path, stage=runtime.stage, unit=checklist_digest(key)[:16],
                            role=role, run_attempt=runtime.state.get("attempt", 0), checkpoint=checklist_digest(call_key))
@@ -140,8 +149,18 @@ class CheckpointedReasoningAgent:
                                {"tool_choice": "none"} if final and not strict else {}),
                             **({"strict": True, "retries": 1} if strict else {}),
                             **({"response_details": details} if capture_details else {}),
-                            **({"on_stream": journal} if journal is not None else {}))
+                            on_stream=ReviewStream(journal) if watch else journal)
                     return {"assistant": assistant, "response_details": details} if capture_details else assistant
+                except RepeatedReview as loop:
+                    # No terminal usage chunk is available when closing a live stream.
+                    # Count the request but do not invent a token count or a vote.
+                    journal.interrupted()
+                    journal = None
+                    with runtime._lock:
+                        counts = runtime.state.setdefault("usage", {}).setdefault(role, {})
+                        counts["calls"] = counts.get("calls", 0) + 1
+                    runtime.check_cancel()
+                    return {"review_reasoning_loop": loop.evidence}
                 except ValueError as error:
                     if capture_details and details.get("incomplete_response"):
                         if strict and checkpoint_incomplete:
@@ -160,6 +179,9 @@ class CheckpointedReasoningAgent:
 
         try:
             assistant = runtime.checkpoint(call_key, invoke)
+            if guard_document and "review_reasoning_loop" in assistant:
+                from .document_review_stream import RepeatedReview
+                raise RepeatedReview(assistant["review_reasoning_loop"])
         except BaseException:
             if journal is not None:
                 try:

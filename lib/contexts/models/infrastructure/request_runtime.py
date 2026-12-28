@@ -787,11 +787,13 @@ class ChatClient:
         return result
 
     def tool_turn(self, messages, tools, *, max_tokens=1024, temperature=0.7, retries=3,
-                  response_details=None, on_stream=None, tool_choice="auto", recover_arguments=False, strict=False):
+                  response_details=None, on_stream=None, tool_choice="auto", recover_arguments=False, strict=False,
+                  repetition_penalty=None, penalty_last_n=None):
         """One admitted function-calling turn; callers execute and record tools."""
         from lib.model_tool_calls import tool_turn
         return tool_turn(self, messages, tools, max_tokens=max_tokens,
                          temperature=temperature, retries=retries,
+                         repetition_penalty=repetition_penalty, penalty_last_n=penalty_last_n,
                          response_details=response_details, on_stream=on_stream,
                          tool_choice=tool_choice, **({"recover_arguments": True} if recover_arguments else {}),
                          **({"strict": True} if strict else {}))

@@ -862,10 +862,28 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
         if document:
             binding = runtime.recipe.get("node_models", {}).get("review", {}).get(role, {})
             options["request_options"] = {"temperature": 0.2, "max_tokens": binding.get("max_output_tokens", 32768)}
-        return review_evolution_tool_transport(runtime).prepared_tool_turn(key, role, wire, tools,
-            model_stage="review", strict=True, capture_details=True, **options,
-            **({"require_tool": True} if require_tool and (len(tools) == 1 or menu) else {}),
-            **({"checkpoint_incomplete": True} if retain_incomplete else {}))
+            options["guard_document"] = True
+        if require_tool and (len(tools) == 1 or menu):
+            options["require_tool"] = True
+        if retain_incomplete:
+            options["checkpoint_incomplete"] = True
+
+        def submit():
+            return review_evolution_tool_transport(runtime).prepared_tool_turn(
+                key, role, wire, tools, model_stage="review", strict=True, capture_details=True, **options)
+
+        try:
+            return submit()
+        except ModelStreamError as error:
+            if not document or str(error) != "review_reasoning_loop":
+                raise
+            # Keep the precise lookup history and submission schema. Changed sampling
+            # has its own checkpoint, including when the original loop is replayed.
+            runtime.check_cancel()
+            options["request_options"].update(temperature=1.0, repetition_penalty=1.05, penalty_last_n=512)
+            response = submit()
+            details = {**response["response_details"], "review_loop_recovery": error.evidence}
+            return {**response, "response_details": details}
     try:
         if investigation:
             prepared, response = investigation.consult(prepared, tool, request, capture)
