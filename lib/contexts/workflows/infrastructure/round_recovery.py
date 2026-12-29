@@ -214,7 +214,11 @@ def retry_conversation(adapter, progress, number):
             current = _only(staged / "sft.jsonl")
             later = _only(staged / "multiturn.jsonl") if receipt["rows"]["multiturn"] else None
             issue = (later or current).get("reason", "not_admitted")
-            if issue != "guided_review_passage_revision_unavailable":
+            # A fresh continuation can have its own sealed but undecoded vote.
+            # Replay that exact receipt, never ask for another grade on a parse error.
+            replay_vote = (followup is None and later is not None and issue == "guided_review_review_invalid"
+                           and (later.get("review_observation") or {}).get("status") == "invalid")
+            if not replay_vote and issue != "guided_review_passage_revision_unavailable":
                 return issue
             attempts = ((later or current).get("guided_review") or {}).get("attempts", [])
             if attempts and attempts[-1].get("revision"):
@@ -224,9 +228,17 @@ def retry_conversation(adapter, progress, number):
             if (current["source_id"] != opening["source_id"]
                     or opening.get("qa_contract") and current.get("qa_contract") != opening["qa_contract"]):
                 raise RecoveryConflict("recovery_input_mismatch")
-            retry = RoundRecovery(runtime._production_checkpoints, current, later, recheck=True, generated_by=recovery)
+            retry = RoundRecovery(runtime._production_checkpoints, current, later,
+                                  recheck=not replay_vote, generated_by=recovery)
             if not retry.review_target:
                 return issue
+            if replay_vote:
+                saved = retry.submission(["single_pass_advisory_observation", retry.review_target, retry.slot])
+                if not saved or not any(
+                    call.get("function", {}).get("name") == "submit_guided_review"
+                    for turn in saved[0] for call in turn.get("tool_calls", [])
+                ):
+                    return issue
             staged, receipt = replay(retry)
             followup = followup or later
         if not any(receipt["eligible"].values()):

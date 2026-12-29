@@ -123,6 +123,15 @@ def test_only_unexamined_lines_can_be_completed(monkeypatch, patch):
     assert raw == grade(True, checks=[])
 
 
+def test_blank_range_must_cover_whole_nonoverlapping_paragraphs(monkeypatch):
+    submitted = grade(True, checks=[], margins={"A1.1-A1.3": ""})
+    _, details = _replay(monkeypatch, submitted)
+    assert details["original_submission"] == submitted
+    assert details["document_margins"] == {"A1.1-A1.2": "", "A1.3": ""}
+    for ranges in ({"A1.1-A1.3": "错"}, {"A1.2-A1.3": ""}, {"A1.1-A1.3": "", "A1.2": "错"}):
+        assert recover_document_submission({"margins": ranges}, TURNS)["margins"] == ranges
+
+
 def test_full_sentence_completion_keeps_both_receipts_and_projects_only_missing_slots():
     turns = [*TURNS, {"turn": 2, "answer": {"A2.1": "复查。", "A2.2": "确认。"}}]
     original = {"margins": {"A1.1": "次序有误", "A1.3": ""}}

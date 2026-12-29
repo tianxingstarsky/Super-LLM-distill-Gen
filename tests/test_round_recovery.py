@@ -95,7 +95,8 @@ def test_recorded_vote_and_supplements_replay_without_transport(tmp_path, monkey
         review((history[:-1], receipt))
 
 
-def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_path):
+@pytest.mark.parametrize("recheck", [True, False])
+def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_path, recheck):
     from types import SimpleNamespace
     from lib.contexts.workflows.infrastructure.round_recovery import retry_conversation
 
@@ -113,6 +114,13 @@ def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_p
                 "messages": [*opening["messages"], {"role": "user", "content": "next"}]}
     failed = {**followup, "status": "quarantined", "reason": "guided_review_passage_revision_unavailable",
               "review_observation": {"production_lead": {"round": 2}, "request_sha256": "second"}}
+    slot = ["single_pass_advisory_observation", "multiturn", "second"]
+    if not recheck:
+        failed["reason"] = "guided_review_review_invalid"
+        history = [{"role": "assistant", "tool_calls": [
+            {"id": "vote", "function": {"name": "submit_guided_review", "arguments": "{}"}}]}]
+        failed["review_observation"].update(status="invalid", response_details={"document_tool_history": history})
+        db.put("review", _digest(slot), failed["review_observation"])
 
     def write(directory, name, row):
         path = directory / f"{name}.jsonl"
@@ -136,6 +144,8 @@ def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_p
             second = failed
         else:
             assert recovery.failed == failed and recovery.slot == "second"
+            if not recheck:
+                assert recovery.submission(slot)[0] == history
             assert recovery.checkpoint("review", ["production_lead", "sft"], pytest.fail) == opening
             first, second = {**opening, "status": "continued"}, followup
         staged = adapter._round_directory
@@ -147,7 +157,7 @@ def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_p
     adapter = SimpleNamespace(_runtime=rt, _directory=folder.parent, execute_and_commit=execute,
                               refresh_progress=lambda progress: None)
     assert retry_conversation(adapter, progress, 1) == "admitted"
-    assert calls == [("sft", False), ("multiturn", True)]
+    assert calls == [("sft", False), ("multiturn", recheck)]
 
 
 @pytest.mark.parametrize("changed_call", [False, True])

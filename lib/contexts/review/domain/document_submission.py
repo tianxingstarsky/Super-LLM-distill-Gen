@@ -82,13 +82,43 @@ def _checks(value, turns):
     return [item for check in value for item in _inferences(check, reasoning)]
 
 
+def _split_blank_ranges(notes, sections):
+    """A blank spanning whole adjacent paragraphs means no edits on either.
+
+    A written finding cannot be assigned this way. Keep partial, overlapping
+    and cross-turn ranges unchanged so the ordinary validator rejects them.
+    """
+    groups = list(sections)
+    starts = {refs[0]: i for i, refs in enumerate(sections.values())}
+    ends = {refs[-1]: i for i, refs in enumerate(sections.values())}
+    result = dict(notes)
+    for key, value in notes.items():
+        if value != "" or key in sections or not isinstance(key, str):
+            continue
+        first, _, last = key.partition("-")
+        if first not in starts or last not in ends or first.partition(".")[0] != last.partition(".")[0]:
+            continue
+        covered = groups[starts[first]:ends[last] + 1]
+        if len(covered) < 2 or any(group in result for group in covered):
+            continue
+        refs = [ref for group in covered for ref in sections[group]]
+        if any(ref in result for ref in refs):
+            continue
+        if any(int(b.split(".")[1]) != int(a.split(".")[1]) + 1 for a, b in zip(refs, refs[1:])):
+            continue
+        del result[key]
+        result.update(dict.fromkeys(covered, value))
+    return result
+
+
 def _margins(notes, turns):
     """Collapse complete sets only. Keep partial sentence IDs locked for completion."""
     if not isinstance(notes, dict) or any(not isinstance(note, str) for note in notes.values()):
         return notes, []
-    remaining = dict(notes)
+    sections = document_margin_sections(turns)
+    remaining = _split_blank_ranges(notes, sections)
     grouped, missing = {}, []
-    for section, lines in document_margin_sections(turns).items():
+    for section, lines in sections.items():
         if section in remaining:
             grouped[section] = remaining.pop(section)
         elif all(ref in remaining for ref in lines):
