@@ -242,6 +242,41 @@ def test_closed_source_citation_can_have_an_explicit_explanation_outside_the_quo
     assert not jobs(anchor + "（source_evidence 中另有解释）以及另一段。")
 
 
+def test_script_anchor_recovers_only_one_reversible_line_in_authorized_evidence():
+    pytest.importorskip("opencc")
+    original = "九四：履虎尾愬愬，終吉。"
+    anchor = "九四：履虎尾愬愬，终吉。"
+    row = _row(("这爻怎么读？", "题目。\n\n爻辞就四个字加两个字。"))
+    observed = _review(1, anchor, "爻辞就四个字加两个字", "A1.2")
+    blocks = ["六三。\n", original + "\n《象》曰：「愬愬終吉」、志行也。"]
+    evidence = dict(teacher_evidence="\n\n".join(blocks), teacher_evidence_blocks=blocks)
+    initial = deepcopy((row, observed, evidence))
+    job, = section_assignments("sft", row, observed, evidence)
+    assert job["origin"] == "evidence" and job["anchor"] == original
+    assert job["sections"] == [{"refs": ["A1.2"], "note": "核实前提。"}]
+    assert (row, observed, evidence) == initial
+    assert not section_assignments("sft", row, observed, dict(evidence, teacher_evidence_blocks=blocks[:1]))
+    ambiguous = _row((original, row["messages"][-1]["content"]))
+    assert not section_assignments("sft", ambiguous, observed, evidence)
+    assert not section_assignments("sft", ambiguous, observed, None)
+    for bad in (original + "\n" + original, "前缀" + original, original.replace("四", "五"),
+                original.replace("，", "、")):
+        assert not section_assignments("sft", row, observed, {"teacher_evidence": bad})
+    for quote, source in (("髮。", "发。"), ("发。", "髮。\n發。")):
+        other = _review(1, quote, observed["focus"]["defect"], "A1.2")
+        assert not section_assignments("sft", row, other, {"teacher_evidence": source})
+
+
+def test_script_anchor_stays_literal_without_opencc(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "opencc", None)
+    row = _row(("怎么读？", "应为凶。"))
+    observed = _review(1, "终吉。", "应为凶。", "A1.1")
+    assert not section_assignments("sft", row, observed, {"teacher_evidence": "終吉。"})
+    job, = section_assignments("sft", row, observed, {"teacher_evidence": "终吉。"})
+    assert job["anchor"] == "终吉。"
+
+
 def _lookup_fixture(tmp_path, text, anchor, *, keyword=None):
     identity = sha256(text.encode()).hexdigest()
     path = tmp_path / "inputs" / "input.txt"

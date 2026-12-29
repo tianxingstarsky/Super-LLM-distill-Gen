@@ -78,6 +78,38 @@ def test_document_reason_completion_preserves_vote_and_receipt(tmp_path, case):
         assert observed["status"] == ("unavailable" if case == "overflow" else "invalid")
 
 
+def test_review_recognizes_long_cycles_beyond_the_display_window():
+    from lib.contexts.workflows.infrastructure.document_review_stream import RepeatedReview, ReviewStream
+
+    class Preview:
+        def __call__(self, event):
+            if event["type"] == "start":
+                self.row = dict(id="test", text_chars=0, reasoning_chars=0, reasoning="")
+                return
+            self.row["reasoning_chars"] += len(event["text"])
+            self.row["reasoning"] = (self.row["reasoning"] + event["text"])[-12000:]
+
+    watch = ReviewStream(Preview())
+    block = "".join(f"核对证据第{i}项及相关论据。\n" for i in range(220))
+    start = {"type": "start"}
+
+    def emit(text):
+        for i in range(0, len(text), 128):
+            watch({"type": "delta", "channel": "reasoning", "text": text[i:i + 128]})
+
+    watch(start)
+    for n in range(10):
+        emit(f"各次结论不同 {n}。" + block)
+    watch(start)
+    emit(block * 7)
+    watch(start)
+    emit(block * 7)
+    with pytest.raises(RepeatedReview) as error:
+        emit(block * 2)
+    assert error.value.evidence["period_chars"] == len(block)
+    assert error.value.evidence["repetitions"] == 8
+
+
 @pytest.mark.parametrize("repeat_again", [False, True])
 def test_stalled_local_review_reuses_lookup_and_retries_only_once(tmp_path, repeat_again):
     class LocalReader(Workshop):

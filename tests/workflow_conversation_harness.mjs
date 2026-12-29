@@ -31,6 +31,8 @@ assert.match($("#production").textContent,/合格 3 \/ 10.*第 5 批.*已尝试 
 assert.match($(".by .live").textContent,/等待结构化结果 · 服务端整段返回/);
 assert.equal($(".thought"),null);
 assert.ok($(".body").hidden);
+show([row],{monitor:true,production:{eligible:96,target:1000,round:148,recovering:146}});
+assert.match($("#production").textContent,/返修第 146 批/);
 stream(0,32,"核对");
 assert.doesNotMatch($(".by .live").textContent,/等待结构化结果/);
 const first = $(".thought").firstChild;

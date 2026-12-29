@@ -34,22 +34,48 @@ def _unformatted_quote(quote, text):
     return text[first:last]
 
 
-def _script_quote(defect, answer):
-    """A reversible change of Chinese script can identify a whole numbered line, never new evidence."""
-    if not re.search(r"[\u3400-\u9fff]", defect) or any(defect in part for part in answer.values()):
-        return None
+def _script_variants(excerpt):
+    """Offer same-length, reversible Chinese script variants for lookup only."""
+    if not re.search(r"[\u3400-\u9fff]", excerpt):
+        return
     try:
         from opencc import OpenCC
         simple, traditional = OpenCC("t2s"), OpenCC("s2t")
     except (ImportError, OSError):
+        return
+    for convert, restore in ((simple, traditional), (traditional, simple)):
+        quote = convert.convert(excerpt)
+        if quote != excerpt and len(quote) == len(excerpt) and restore.convert(quote) == excerpt:
+            yield quote, convert, restore
+
+
+def _script_quote(defect, answer):
+    """A reversible change of Chinese script can identify a whole numbered line."""
+    if any(defect in part for part in answer.values()):
         return None
     lines = [part.strip() for part in answer.values()]
+    candidates = [quote for quote, convert, _ in _script_variants(defect)
+                  if quote in lines and sum(convert.convert(line) == quote for line in lines) == 1]
+    if len(candidates) == 1:
+        return candidates[0]
+
+
+def script_evidence_quote(anchor, text):
+    """Return only an original evidence line, unique even when script variants collapse."""
+    if not text or anchor in text:
+        return None
+    lines = text.splitlines()
     candidates = []
-    for convert, restore in ((simple, traditional), (traditional, simple)):
-        quote = convert.convert(defect)
-        if (quote != defect and len(quote) == len(defect) and quote in lines
-                and restore.convert(quote) == defect and sum(convert.convert(line) == quote for line in lines) == 1):
-            candidates.append(quote)
+    for quote, convert, restore in _script_variants(anchor):
+        original = next((line for line in lines if line == quote), None)
+        if original is None:
+            continue
+        # Check overlapping occurrences too. Never take offsets from converted text.
+        for source, needle in ((text, quote), (convert.convert(text), quote), (restore.convert(text), anchor)):
+            start = source.find(needle)
+            if start < 0 or source.find(needle, start + 1) >= 0:
+                return None
+        candidates.append(original)
     if len(candidates) == 1:
         return candidates[0]
 

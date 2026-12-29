@@ -189,6 +189,7 @@ def _summary(path, identity, recipe_identity):
             "accepts_discussion": isinstance(lead, dict) and bool(lead.get("discussion")),
             "inputs_blocked": isinstance(inputs, dict) and inputs.get("ready") == 0 and bool(inputs.get("quarantined")),
             "production": state.get("production"),
+            **_recovery_preview(state),
             "qa_director_enabled": state.get("qa_director_enabled", False),
             "reasoning_trim_enabled": state.get("reasoning_trim_enabled", False),
             "arithmetic_seed_protocol_version": (recipe.get("arithmetic_seed_protocol_version", 0)
@@ -209,6 +210,14 @@ def _summary(path, identity, recipe_identity):
                                           "parsed_sources", "cached_sources", "current_source"}}
                        for key, stage in state.get("stages", {}).items()},
             "events": state.get("events", [])[-3:]}
+
+
+def _recovery_preview(state):
+    queue = state.get("round_recovery")
+    pending = queue.get("pending") if isinstance(queue, dict) else None
+    if isinstance(pending, list) and pending and all(type(n) is int and n > 0 for n in pending):
+        return {"round_recovery": {"pending": pending}}
+    return {}
 
 
 def task_runs(output):

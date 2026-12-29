@@ -39,11 +39,13 @@ _WORDING_ASIDE = re.compile(
     r"(?:在(?:回答|答复|答案)中)?(?:说|提及|提到|用|使用|写|出现)"
     r"[ \t]*[\"“‘「'](?:根据|依据|据|参考|从)?(?:给定的?|所给的?|提供的?)?"
     r"(?:材料|资料|检索结果|文档|上下文)(?:中|里|显示|指出|可知)?[\"”’」']"
-    r"(?:(?:之类(?:的)?|这(?:类|样的|种))(?:话|说法|字眼|措辞|表述)?)?[。！]"
+    r"(?:(?:之类(?:的)?|这(?:类|样的|种))(?:话|说法|字眼|措辞|表述)?)?"
+    r"(?:[，,][ \t]*直接(?:把知识用起来|运用知识|用知识(?:回答|作答)))?[。！]"
     r"(?:直接(?:讲|说|回答|作答)(?:[\u4e00-\u9fff]{0,4}知识)?[。！])?"
 )
 _RETRIEVAL_FRAME = re.compile(
     r"(?m)^(?:关键|检索到的|补充)(?:材料|资料|片段)[：:][ \t]*(?:\r?\n|$)"
+    r"|(?:^|(?<=[.!?。！？])|(?<=[.!?。！？] ))(?i:in the (?:given|provided|supplied) text)[：:][ \t]*"
     r"|(?:在|(?<![\w》」”]))(?:检索(?:到|返回)的|给定的|所给的|上述)?"
     r"(?:资料|材料|检索结果|检索片段)(?:中|里)(?!的|心|面|加入|添加|含有)"
     r"(?:(?:明确)?(?:写到|写道|提到|指出|显示|记载|写明|说明|给出|说)|"
@@ -136,17 +138,18 @@ def damaged_character_finding(reasoning, answer):
     return None
 
 
-def _private_frames(text, users):
+def _private_frames(text, users, answer):
     """Keep cited words and named works immutable, even if they contain cues."""
     protected = [m.span() for m in _QUOTED.finditer(text)]
     asides = [m.span() for m in _WORDING_ASIDE.finditer(text)
-              if m[0] not in users and not any(a <= m.start() < b for a, b in protected)]
+              if m[0] not in users and not any(a <= m.start() < b for a, b in protected)
+              and not any(q[0][1:-1] in users or q[0][1:-1] in answer for q in _QUOTED.finditer(m[0]))]
     if "指导员" not in users:
         asides.extend(m.span() for m in _GUIDANCE_ASIDE.finditer(text)
                       if not any(a <= m.start() < b for a, b in protected))
     spans = list(asides)
     for match in _RETRIEVAL_FRAME.finditer(text):
-        if match[0].strip() in users or any(a < match.end() and b > match.start()
+        if match[0].strip().casefold() in users.casefold() or any(a < match.end() and b > match.start()
                                           for a, b in protected + asides):
             continue
         prefix = text[:match.start()].rstrip()
@@ -181,7 +184,7 @@ def knowledge_edit_scope(reasoning, question, contract, public_system_positions=
         issue = next((item["issue"] for item in native_instruction_scope_evidence(
             reasoning, question, public_system_positions=public_system_positions)
             if item["disposition"] == "block"), None)
-    spans, protected = _private_frames(reasoning, users) if version == 2 else ([], [])
+    spans, protected = _private_frames(reasoning, users, answer) if version == 2 else ([], [])
     visible = users.casefold()
     for match in _FRAME.finditer(reasoning):
         phrase = match[0]

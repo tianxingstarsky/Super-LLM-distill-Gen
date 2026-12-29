@@ -9,6 +9,9 @@ from .review_json import decode_review_receipt, document_margin_sections
 
 _INFERENCE = re.compile(
     r"R([1-9][0-9]*)\.([1-9][0-9]*)(?:-R\1\.([1-9][0-9]*))?(?:[ \t]+([^\W\d_].*))?")
+_CLAIM_RANGE = re.compile(r"A([1-9][0-9]*)\.([1-9][0-9]*)-A\1\.([1-9][0-9]*)")
+# Two short ranges can otherwise multiply into an arbitrarily large receipt.
+_MAX_RANGE_PAIRS = 4096
 _DOCUMENT_NOTES = {"search_source", "read_source", "mark_evidence"}
 _NOTE_NAME = re.compile(r"\s*<function=([^<>]+)>")
 
@@ -41,30 +44,21 @@ def misplaced_document_lookup(response):
                                 for block in blocks)
 
 
-def _inferences(check, reasoning):
-    """Expand only one unambiguous, contiguous citation in the requested turn."""
-    if not isinstance(check, dict) or text_issue(check.get("inference")):
-        return [check]
-    match = _INFERENCE.fullmatch(check["inference"])
-    if not match or not (match[3] or match[4]):
-        return [check]
-    turn, first, last, comment = match.groups()
-    request = check.get("request", check.get("premise"))
-    # A numeric suffix may name further lines, including abbreviated endpoints.
-    if (not isinstance(request, str) or not request.startswith(f"U{turn}.")
-            or re.search(r"\d", comment or "")):
-        return [check]
-    lines = reasoning.get(turn, {})
+def _citation_refs(match, request, turns, channel):
+    """Return every cited fragment only for a contiguous, nonempty span in the request turn."""
+    turn, first, last = match.group(1, 2, 3)
+    if not isinstance(request, str) or not request.startswith(f"U{turn}."):
+        return []
+    lines = turns.get(turn, {}).get(channel, {})
+    prefix = match[0][0] + turn + "."
     # Check endpoints before converting or enumerating a model-supplied range.
-    if f"R{turn}.{first}" not in lines or f"R{turn}.{last or first}" not in lines:
-        return [check]
+    if prefix + first not in lines or prefix + (last or first) not in lines:
+        return []
     start, stop = int(first), int(last or first)
     if not 0 <= stop - start < len(lines):
-        return [check]
-    refs = [f"R{turn}.{i}" for i in range(start, stop + 1)]
-    if not all(lines.get(ref, "").strip() for ref in refs):
-        return [check]
-    return [{**check, "inference": ref} for ref in refs]
+        return []
+    refs = [f"{prefix}{i}" for i in range(start, stop + 1)]
+    return refs if all(lines.get(ref, "").strip() for ref in refs) else []
 
 
 def _checks(value, turns):
@@ -78,8 +72,28 @@ def _checks(value, turns):
         value = envelope["checks"]
     if not isinstance(value, list):
         return value
-    reasoning = {str(t["turn"]): t["reasoning"] for t in turns}
-    return [item for check in value for item in _inferences(check, reasoning)]
+    by_turn = {str(t["turn"]): t for t in turns}
+    result = []
+    for check in value:
+        if not isinstance(check, dict) or text_issue(check.get("inference")) or text_issue(check.get("claim")):
+            result.append(check)
+            continue
+        request = check.get("request", check.get("premise"))
+        inference = _INFERENCE.fullmatch(check["inference"])
+        claim = _CLAIM_RANGE.fullmatch(check["claim"])
+        # A numeric suffix may name further lines, including abbreviated endpoints.
+        if not inference or re.search(r"\d", inference[4] or "") or not (inference[3] or inference[4] or claim):
+            result.append(check)
+            continue
+        steps = _citation_refs(inference, request, by_turn, "reasoning")
+        claims = _citation_refs(claim, request, by_turn, "answer") if claim else [check["claim"]]
+        if not steps or not claims or (claim and len(result) + len(steps) * len(claims) > _MAX_RANGE_PAIRS):
+            result.append(check)
+            continue
+        # The wire format requires scalar IDs. Keep the same test and premise
+        # for every reference in both spans, even when their lengths differ.
+        result.extend({**check, "inference": step, "claim": ref} for step in steps for ref in claims)
+    return result
 
 
 def _split_blank_ranges(notes, sections):

@@ -6,6 +6,7 @@ import pytest
 
 from lib.contexts.models.contracts import ModelJSONError
 from lib.contexts.review.domain.document_submission import project_document_margin_completion, recover_document_submission
+from lib.contexts.review.domain.guided_review import _grounded_in_turns, parse_guided_submission
 from lib.contexts.review.domain.review_json import decode_review_arguments
 from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
 import test_guided_review as guided
@@ -78,6 +79,37 @@ def test_document_recovers_nested_checks_and_complete_line_margins(monkeypatch):
     assert details["original_submission"] == submitted
     assert details["document_margins"] == {"A1.1-A1.2": "A1.1 甲\nA1.2 乙", "A1.3": ""}
     assert raw == grade(True, checks=[{**CHECK, "inference": ref} for ref in TURNS[0]["reasoning"]])
+
+
+@pytest.mark.parametrize("inference", ["R1.1", "R1.1-R1.3"])
+def test_answer_span_preserves_the_whole_check_and_original_vote(monkeypatch, inference):
+    check = {**CHECK, "inference": inference, "claim": "A1.1-A1.2"}
+    submitted = grade(True, checks=[check], margins={"A1.1-A1.2": "", "A1.3": ""})
+    raw, details = _replay(monkeypatch, submitted)
+    assert details["original_submission"] == submitted
+    steps = ["R1.1"] if inference == "R1.1" else list(TURNS[0]["reasoning"])
+    assert raw == grade(True, checks=[{**check, "inference": step, "claim": claim}
+                                    for step in steps for claim in ("A1.1", "A1.2")])
+    assert _grounded_in_turns(TURNS, parse_guided_submission(raw)["checks"])
+    assert recover_document_submission(raw, TURNS) == raw
+
+
+@pytest.mark.parametrize("ref", ["A1.3-A1.1", "A1.1-A2.1", "A2.1-A2.2", "A1.1-A1.9", "A1.1-3",
+                                 "A1.1-A1.2 另见 A1.3", "A1.1-A1.3", "A1.1-A1." + "9" * 4500])
+def test_answer_span_must_resolve_every_fragment_in_the_request_turn(ref):
+    turns = [{**TURNS[0], "answer": {**TURNS[0]["answer"], "A1.2": " "}},
+             {"turn": 2, "answer": {"A2.1": "次轮。", "A2.2": "补充。"}}]
+    raw = grade(True, checks=[{**CHECK, "inference": "R1.1", "claim": ref}])
+    recovered = recover_document_submission(raw, turns)
+    assert recovered == raw
+    assert not _grounded_in_turns(turns[:1], parse_guided_submission(recovered)["checks"])
+
+
+def test_double_range_cannot_create_an_unbounded_vote():
+    turns = [{**TURNS[0], "answer": {f"A1.{n}": "答。" for n in range(1, 101)},
+              "reasoning": {f"R1.{n}": "证。" for n in range(1, 101)}}]
+    raw = grade(True, checks=[{**CHECK, "inference": "R1.1-R1.100", "claim": "A1.1-A1.100"}])
+    assert recover_document_submission(raw, turns) == raw
 
 
 def test_identical_margin_alias_leaves_score_for_original_reviewer(monkeypatch):

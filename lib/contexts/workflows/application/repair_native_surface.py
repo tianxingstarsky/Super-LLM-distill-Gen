@@ -93,6 +93,11 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
             "parameters": strict_tool_schema(schema)}}
     material = {"field": field, "flagged": finding["quote"], "editable": targets}
     instruction = NATIVE_SURFACE_FOLLOWUP_V1 if followup else NATIVE_SURFACE_REPAIR_V1
+    private_reference = (preserve_quotes and field == "reasoning_content"
+                         and finding["issue"] == "training_surface_hidden_source_reference")
+    if followup and private_reference:
+        instruction += ("前一版仍在介绍证据来自哪里，换一种说法或翻译也会留下同一问题。"
+                        "请把这一句落到相邻推导所用的具体事实或关系上。保留原文引句、作品名和推断边界。\n")
     if finding.get("characters"):
         start = reasoning.index("\ufffd")
         material.update(context=reasoning[max(0, start - 80):start + 81], characters=finding["characters"])
@@ -161,9 +166,16 @@ def repair_native_surface(port, session, sample_id, stage, reasoning, answer, ch
         # edited text and keep both receipts. Commit the pair or neither.
         remaining = _targets(revised, after, session, prompt, contract, public_positions, field)
         newly_visible = any(part in original[field] and part not in targets.values() for part in remaining.values())
+        # A paraphrase (including a translation) can still point at the private
+        # source. Let the author see that failed replacement once, in context.
+        repeated_reference = (
+            private_reference and after.surface == finding["issue"] and any(
+                part in edit["new_text"] and part not in original[field]
+                for part in remaining.values() for edit in changes)
+        )
         if (not followup and not finding.get("characters")
                 and after.delivery["observable_passed"] and (after.surface or after.leakage)
-                and value != original[field] and (len(remaining) < len(targets) or newly_visible)):
+                and value != original[field] and (len(remaining) < len(targets) or newly_visible or repeated_reference)):
             result_r, result_a, second = repair_native_surface(
                 port, session, sample_id, stage, new_reasoning, new_answer, after, inspect,
                 prompt=prompt, contract=contract, public_positions=public_positions, followup=True,

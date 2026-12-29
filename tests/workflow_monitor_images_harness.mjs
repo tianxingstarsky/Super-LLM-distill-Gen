@@ -75,6 +75,11 @@ update({...pending,reasoning_chars:123},{eligible:1,target:10,round:2,attempted:
 assert.equal($(".production progress").position,0.1);
 assert.match($(".production").textContent,/合格 1 \/ 10.*第 2 批.*已尝试 1/);
 assert.match($(".request-activity").textContent,/思考中 123/);
+update(pending,{eligible:96,target:1000,round:148,attempted:147,recent:{rounds:6,eligible:2}});
+assert.match($(".production").textContent,/近 6 批合格 2 条/);
+update(pending,{eligible:96,target:1000,round:148,attempted:147,recovering:140});
+assert.match($(".production").textContent,/返修第 140 批/);
+assert.doesNotMatch($(".production").textContent,/第 148 批/);
 update(pending);
 assert.equal($(".stream-wait p").textContent,"等待模型返回首段");
 update({...pending,structured_buffering:true});

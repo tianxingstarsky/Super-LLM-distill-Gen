@@ -123,6 +123,29 @@ def _current_stage(run):
     return next((key for key in reversed(stages) if stages[key].get("status") == "completed"), "")
 
 
+def _recent_yield(production, goals):
+    """Count committed receipts only. Each goal already includes its pooled targets."""
+    histories = production.get("yield_history")
+    if not isinstance(histories, dict):
+        return {}
+    rounds, accepted = None, 0
+    for goal in goals:
+        history = histories.get(goal)
+        if not isinstance(history, list) or not history:
+            return {}
+        window = history[-6:]
+        if any(not isinstance(row, dict) or type(row.get("round")) is not int
+               or type(row.get("eligible")) is not int or row["eligible"] < 0 for row in window):
+            return {}
+        sequence = [row["round"] for row in window]
+        if rounds is None:
+            rounds = list(range(sequence[-1] - len(window) + 1, sequence[-1] + 1))
+        if sequence != rounds:
+            return {}
+        accepted += sum(row["eligible"] for row in window)
+    return {"recent": {"rounds": len(rounds), "eligible": accepted}}
+
+
 def production_progress(run):
     """Read the committed goal counters, not the current round's grade or package."""
     production = run.get("production")
@@ -147,6 +170,13 @@ def production_progress(run):
         value = production.get(key)
         if type(value) is int and value >= 0:
             progress[key] = value
+    queue = run.get("round_recovery")
+    pending = queue.get("pending") if isinstance(queue, dict) else None
+    if (run.get("status") == "running" and isinstance(pending, list) and pending
+            and type(pending[0]) is int and pending[0] > 0):
+        progress["recovering"] = pending[0]
+    else:
+        progress.update(_recent_yield(production, goals))
     return progress
 
 

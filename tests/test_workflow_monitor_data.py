@@ -13,8 +13,21 @@ from lib.bootstrap.workflows import workflow_application
 from lib.infrastructure.workflow_stream_journal import StreamJournal
 from lib.io_utils import atomic_json
 from lib.presentation.streamlit.workflow_monitor_data import (
-    detail, history, inventory, publication_info, published_record, request_preview, streams, summary,
+    detail, history, inventory, production_progress, publication_info, published_record, request_preview, streams, summary,
 )
+
+
+def test_progress_distinguishes_closed_rounds_from_the_recovery_queue():
+    recent = [{"round": n, "eligible": int(n in {141, 142, 147})} for n in range(141, 148)]
+    run = dict(status="running", production=dict(round=148, goals={"sft": {"eligible": 96, "goal": 1000}},
+                                                 yield_history={"sft": recent}))
+    assert production_progress(run)["recent"] == {"rounds": 6, "eligible": 2}
+    run["round_recovery"] = {"pending": [140, 146]}
+    retry = production_progress(run)
+    assert retry["recovering"] == 140 and "recent" not in retry and retry["eligible"] == 96
+    run["round_recovery"]["pending"].clear()
+    recent.pop(-2)
+    assert "recent" not in production_progress(run)
 
 
 def test_final_reader_uses_only_the_selected_published_row_and_never_a_draft():

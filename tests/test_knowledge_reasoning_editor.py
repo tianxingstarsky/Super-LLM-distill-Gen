@@ -250,6 +250,36 @@ def test_narrow_author_findings_and_quoted_locators_remain_bound():
     assert seen == [label] and row["reasoning"] == ["原文说什么？《需》卦卦辞为：有孚。"]
 
 
+def test_wording_aside_with_a_comma_is_offered_as_one_patch_without_the_citation():
+    raw = '爻位有别。注意：不要说"根据提供的材料"，直接把知识用起来。应对照「有孚」。'
+    row, seen = run_author_edits(raw, [])
+    assert row["reasoning"] == ["爻位有别。应对照「有孚」。"]
+    assert row["native_generation"]["knowledge_edit"]["original_reasoning"] == raw
+    assert not seen
+
+
+def test_author_edits_only_the_private_lead_in_before_a_named_quotation():
+    raw = '逐字比对。In the given text: 《象》曰：「噬膚滅鼻」、乘剛也。'
+    row, seen = run_author_edits(raw, [])
+    assert row["reasoning"] == [raw.replace("In the given text: ", "")]
+    assert not seen
+
+
+@pytest.mark.parametrize("last", ["爻位的不同支持这个区分。", "这里也是内部证据。"])
+def test_translated_leak_returns_once_to_the_author_and_is_rechecked(last):
+    raw = "爻位有别。Great internal evidence."
+    first = "此处属于内部证据，需核对其是否足以支持当前结论。"
+    row, seen = run_author_edits(raw, [first, last])
+    assert seen == ["Great internal evidence.", first]
+    receipt = row["native_generation"]["surface_repair"]
+    assert receipt["followup"]["patch"]["edits"][0]["old_text"] == first
+    if "内部证据" in last:
+        assert row["status"] == "quarantined" and row["reasoning"] == [raw]
+    else:
+        assert row["reasoning"] == ["爻位有别。" + last]
+        assert receipt["original"]["reasoning_content"] == raw
+
+
 def test_private_wording_removable_but_protected_quotation_must_survive_retry():
     from lib.contexts.workflows.domain.knowledge_edit_scope import preserves_quoted_text
     cue = '不要说"根据给出的材料"。'

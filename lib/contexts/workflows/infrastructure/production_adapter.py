@@ -210,6 +210,7 @@ class FilesystemProductionAdapter:
         runtime.save()
         collections = runtime._production_round(ready, source_batch, active)
         runtime.stage = "package"
+        runtime.state["stages"]["package"].pop("error", None)
         runtime.state["stages"]["package"].update(status="running", total=1, done=0)
         runtime.package(collections)
         rows, eligible, attempts, assessments = {}, {}, {}, {}

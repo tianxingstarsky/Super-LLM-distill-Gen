@@ -6,7 +6,7 @@ from lib.contexts.datasets.contracts import without_control_text_metadata
 
 from .candidate_content import _evidence_quote_spans, candidate_digest as digest
 from .answer_delivery import answer_sections, review_document
-from .document_quotes import assigned_quote, numbered_user_quotes
+from .document_quotes import assigned_quote, numbered_user_quotes, script_evidence_quote
 from .guided_review import (
     answer_positions, document_correction_requested, document_edits, guided_release_valid, next_hint,
     parse_guided_submission, single_document_review, unchanged_task,
@@ -149,12 +149,17 @@ def _section_hint(target, row, observed, evidence, passages, sections):
         return None
     users = ["".join(t["user"].values()) for t in turns]
     binding = {}
-    if not any(anchor in text for text in users) and anchor not in ((evidence or {}).get("teacher_evidence") or ""):
+    source = (evidence or {}).get("teacher_evidence") or ""
+    if not any(anchor in text for text in users) and anchor not in source:
         if quotes := numbered_user_quotes(anchor, turns):
             anchor = next(iter(quotes.values()))
             binding["user_evidence"] = quotes
         elif expanded := _expand_evidence_quote(anchor, evidence, source_note=True):
             anchor = expanded
+        elif original := script_evidence_quote(anchor, source):
+            if any(original in text for text in users) or not _evidence_quote_spans(evidence, [original]):
+                return None
+            anchor = original
         else:
             # Do not splice an elided user quote across messages.
             matches = [q for text in users if (q := _expand_evidence_quote(anchor, {"teacher_evidence": text}))]
