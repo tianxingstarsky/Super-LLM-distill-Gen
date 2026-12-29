@@ -86,6 +86,8 @@ Show the installed versions, what worked, and anything still unverified.
 
 [Agent installation guide](docs/agent-setup.md) · [Cold-start validation](docs/agent-cold-validation.md)
 
+**Local review runtime (experimental, source build).** Run text SFT reviews with the open-source Codex CLI and Qwen4 on local Strata. Codex handles the tool conversation while ShuJian Cube keeps evidence, revision history, and learning records. [Setup and limitations](docs/codex-local-runtime.md)
+
 ### Flexible supervision
 
 Ask your agent to reuse prepared sources, plan independent batches, inspect a waiting model, or resume saved work. It chooses the next action from actual task state. Models and prompts stay on workflow nodes.

@@ -192,7 +192,7 @@ def request_guided_review(runtime, key, role, payload, practice, *, investigatio
     if decision_last and (instruction := practice["evidence_check"].get("document_margins")):
         from ..domain.review_json import document_margins
         client = runtime.client(role, stage="review")
-        if investigation or (not uses_review_tools(client) and getattr(client, "strata_json_schema", False) is True):
+        if investigation or (not uses_review_tools(client, runtime) and getattr(client, "strata_json_schema", False) is True):
             margins = document_margins(payload["candidate"]["turns"])
             if margins:
                 schema["properties"] = {"margins": margins, **schema["properties"]}
@@ -232,7 +232,9 @@ def _reading_wire(payload):
     return {**payload, "source_evidence": {"visible_user_lines": refs}}
 
 
-def uses_review_tools(client):
+def uses_review_tools(client, runtime=None):
+    if getattr(runtime, "recipe", {}).get("review_agent_runtime") == "codex_cli":
+        return True  # The isolated session checks its own Responses provider before inference.
     return (getattr(client, "api_format", None) == "chat"
             and (getattr(client, "model_info", None) or {}).get("tools") is True
             and callable(getattr(client, "tool_turn", None)))
@@ -241,7 +243,7 @@ def uses_review_tools(client):
 def _guided_check(runtime, key, role, payload, system, *, name, description, schema, parse, practice=None,
                   investigation=None):
     client = runtime.client(role, stage="review")
-    if investigation or uses_review_tools(client):
+    if investigation or uses_review_tools(client, runtime):
         tool = {"type": "function", "function": {"name": name, "strict": True,
             "description": description, "parameters": schema}}
         if practice:

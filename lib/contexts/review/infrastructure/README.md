@@ -2,12 +2,13 @@
 
 ### 集中评审的会话与恢复
 
-文档主流程在项目内运行。外部 Agent 可以通过控制接口监督任务，内部会话不依赖 Codex CLI 进程。排查时按一次评审的请求摘要查找同一份稿件，先确认故障发生在提交、回放还是改稿。
+文档主流程在项目内运行。新建文本 SFT 任务可选用 [Codex CLI 本地评审](../../../../docs/codex-local-runtime.md)。外部 Agent 通过控制接口监督任务，和内部会话运行时分别配置。排查时按一次评审的请求摘要查找同一份稿件，先确认故障发生在提交、回放还是改稿。
 
 | 职责 | 代码入口 | 需要保留的证据 |
 | --- | --- | --- |
 | 装载同一稿件的历史 | `workflows/infrastructure/round_recovery.py` | 原任务、稿件摘要、原请求和已经配对的工具往来 |
 | 请求与工具交互 | `review_tool_exchange.py`、`application/reading_investigation.py` | 实际请求、工具 ID、正式回执、异常响应及恢复提示 |
+| 本地 Codex 会话 | `codex_review.py`、`codex_monitor.py`、`lib/infrastructure/codex_app_server.py` | 独立线程、工具回执、提交状态、调用用量和检查点 |
 | 重放已交字段 | `document_replay.py` | 初次投票及其后每组反馈与补交，按工具名、请求和内容逐组核对 |
 | 判断还有哪些缺项 | `review_evolution_request.py` | 保留已提交值，补交后继续做原有的证据与评分校验 |
 | 分派返修 | `application/review_guided_answer.py`、`document_lookup.py` | 当前轮次可见原文、勘误编号、核准的来源位置 |

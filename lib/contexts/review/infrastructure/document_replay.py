@@ -1,8 +1,20 @@
 """Replay the initial review and its already-paid supplements in wire order."""
+import json
+
 from lib.contexts.models.contracts import ModelJSONError
 
 from ..domain.candidate_content import candidate_digest
 from ..domain.review_json import decode_review_arguments
+
+
+def _rejected_submission(reply, call_id):
+    if reply.get("role") != "tool" or reply.get("tool_call_id") != call_id:
+        return False
+    try:
+        data = json.loads(reply["content"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("status") == "submission_rejected"
 
 
 def split_supplements(investigation):
@@ -14,6 +26,9 @@ def split_supplements(investigation):
             calls = message.get("tool_calls") or []
             if (message.get("role") == "assistant" and len(calls) == 1
                     and calls[0].get("function", {}).get("name") == "submit_guided_review"):
+                if (details.get("transport") == "codex_app_server"
+                        and _rejected_submission(history[index + 1], calls[0].get("id"))):
+                    continue
                 investigation.recorded_submission = history[:index + 1], details
                 return history[index + 1:]
     return []

@@ -39,11 +39,11 @@ from lib.domain.workflow_production import MAX_PRODUCTION_GOAL
 from lib.presentation.streamlit.workflow_production_settings import render_delivery_goal, review_coverage_hint, render_delivery_progress
 from lib.domain.web_research import MAX_QUERIES, validate_web_research
 from lib.domain.workflow_scale import MAX_CANDIDATES, MAX_CONCURRENCY, MAX_BATCH_SIZE, node_roles
-from lib.domain.workflow_node_models import missing_bindings
+from lib.domain.workflow_node_models import missing_bindings, supports_codex_review
 from lib.domain.workflow_node_prompts import active_node_prompt_ids
 from lib.presentation.streamlit.workflow_review_repair_settings import (
     builtin_document_review, document_review_setting, document_review_snapshot, review_repair_snapshot,
-    render_review_repair_settings,
+    codex_review_setting, render_review_repair_settings,
 )
 from lib.presentation.streamlit.workflow_package_review_settings import (
     package_review_snapshot, render_package_review_toggle, render_package_review_settings,
@@ -245,6 +245,7 @@ def _workflow_error(error) -> str:
         "review_repair_source_evidence_unavailable": "候选的原始来源依据暂不可读取，已停止修正。请检查来源记录。",
         "review_repair_inputs_too_large": "本次修正内容过大，请减少候选数量或精简内容。",
         "invalid_review_repair": "评分与修正配置无效，请检查方式、通过分数和修正次数。",
+        "codex_review_requires_local_qwen4": "Codex CLI 评审仅支持原生文本 SFT。请为评审节点选择本机 Strata 的 Qwen4，并确认工具调用能力。",
         "invalid_repair_inputs": "修正候选无效，请从原结果重新打开评分与修正。",
         "invalid_production": "生产计划配置无效，请检查期望数量与运行方式。",
         "invalid_production_goals": "期望数量应为每类 1 到 1,000,000 条。",
@@ -2061,6 +2062,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
         if qa_director["enabled"] and source_mode == "Agent 上下文":
             st.caption("已有完整对话保留原文并绕过指导员；指导员只设计文档与开放需求生成的新互动。")
     model_issues = []
+    review_agent_runtime = None
     sft_output_style = None
     if "sft" in targets:
         style_key = f"workflow-sft-output-style:{ws}"
@@ -2253,6 +2255,11 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     if review_repair["mode"] == "auto":
                         render_package_review_toggle(ws, save_field=_save_draft_value)
                         package_review = package_review_snapshot(ws)
+                if (adaptive_sft and creation_mode == "自动生成" and review_repair["mode"] == "auto"
+                        and qa_director.get("enabled") and document_parser.get("mode") != "vision"
+                        and node_generation.get("sft", {}).get("answer_mode") == "native_joint"):
+                    review_agent_runtime = codex_review_setting(ws, render=selected_node == "review",
+                        available=supports_codex_review(bindings, package_review, endpoints), save_field=_save_draft_value)
                 if selected_node == "director":
                     st.caption("对话指导员 · 新生成问答的必需步骤，模型与提示词在节点内配置。")
                     if document_branch:
@@ -2759,6 +2766,8 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                               ("Guided review" if language == "en" else "逐步引导与复核") if "guided_rounds" in review_repair else
                               "One advisory review" if language == "en" else "一次建议评审，随后输出")
             run_summary += " · " + translate(review_summary, language)
+            if review_agent_runtime:
+                run_summary += " · " + ("Local Codex CLI review" if language == "en" else "本地 Codex CLI 评审")
             if review_repair.get("document_tools"):
                 run_summary += " · " + ("Evidence tools" if language == "en" else "原文查证工具")
             if evaluation_uploads:
@@ -2855,6 +2864,7 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
                     human_options = {"initial_draft": human_snapshot(ws),
                                      "max_revision_depth": int(st.session_state.get(f"human-revision-limit:{ws}", 3))} if human_enabled else {}
                     run_id = create(**human_options, sources=sources, brief=brief, name=name, targets=targets,
+                                        **({"review_agent_runtime": review_agent_runtime} if review_agent_runtime else {}),
                                         **({"document_branch": document_branch} if document_branch else {}),
                                         **({"open_qa_facts": open_qa_facts} if open_qa_facts else {}),
                                         node_models=model_application.snapshot(graph_nodes, model_source_mode, bindings,

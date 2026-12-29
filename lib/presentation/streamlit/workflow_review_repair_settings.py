@@ -20,6 +20,22 @@ def _default_guidance(workspace, targets):
                for node in (targets or ()) if node in {"sft", "multiturn"})
 
 
+def codex_review_setting(workspace, *, available, render, save_field):
+    """Keep the optional runtime separate from the review and repair contract."""
+    enabled = available and _field(workspace, "codex-cli", False) is True
+    if render:
+        en = st.session_state.get("ui_language", "zh") == "en"
+        key = f"workflow-review-repair-codex-cli:{workspace}"
+        st.session_state[key] = enabled
+        st.toggle("Local Codex CLI review" if en else "使用本地 Codex CLI 评审",
+                  key=key, disabled=not available, on_change=save_field, args=(workspace, key),
+                  help=("Requires Codex CLI and Qwen4 on local Strata. The review checks the service and "
+                        "tool support at runtime. Generation settings stay unchanged." if en else
+                        "仅用于文本评审。需安装 Codex CLI 并选择本机 Strata 的 Qwen4。"
+                        "执行时会核对服务和工具调用能力，生成配置保持不变。"))
+    return "codex_cli" if enabled else None
+
+
 def builtin_document_review(workspace, source_scope):
     """Custom scoring and /goal tasks use their own review protocols."""
     draft = st.session_state.get(f"workflow-form-draft:{workspace}", {})

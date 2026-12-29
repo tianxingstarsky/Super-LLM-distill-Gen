@@ -69,7 +69,12 @@ def request_reading_decision(runtime, key, role, payload, practice, investigatio
                 model_stage="review", strict=True, require_tool=True, capture_details=True,
                 checkpoint_incomplete=True)
 
-        messages, response = investigation.consult([*prepared, *exchange], actions, request, capture)
+        if runtime.recipe.get("review_agent_runtime") == "codex_cli":
+            from .codex_review import exchange_codex_review
+            messages, response = exchange_codex_review(
+                runtime, call_key, role, [*prepared, *exchange], actions, investigation, capture)
+        else:
+            messages, response = investigation.consult([*prepared, *exchange], actions, request, capture)
         assistant = response["assistant"]
         capture(messages, assistant, *investigation.lesson_receipts)
         details = deepcopy(response.get("response_details", {}))

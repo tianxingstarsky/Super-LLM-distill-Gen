@@ -219,7 +219,9 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
                sft_reanswer_task_instructions_version=None, sft_reanswer_task_instructions=None,
                native_sft_review_evolution=True, agent_trajectory_optimization=False, native_answer_examples=False,
                knowledge_edit=True, open_qa_facts=None, goal_coaching=None, reading_author_trial=None,
-               adaptive_sft=False, document_branch=None):
+               adaptive_sft=False, document_branch=None, review_agent_runtime=None):
+    if review_agent_runtime is not None and review_agent_runtime != "codex_cli":
+        raise ValueError("invalid_review_agent_runtime")
     if type(adaptive_sft) is not bool or adaptive_sft and repair_inputs:
         raise ValueError("invalid_adaptive_sft")
     if type(knowledge_edit) is not bool:
@@ -568,6 +570,14 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
     if reanswer_sft:
         endpoint_pins = {**(endpoint_pins or {}), "sft": {"generation": deepcopy(
             reanswer_parent["endpoint_pins"]["sft"]["generation"])}}
+    if review_agent_runtime == "codex_cli":
+        from lib.bootstrap.backends import backend_application
+        from lib.domain.workflow_node_models import supports_codex_review
+        if ("sft" not in targets or not native_sft_review_evolution_version or human["enabled"]
+                or document_parser["mode"] == "vision" or not endpoint_pins
+                or not supports_codex_review(node_models, package_review,
+                                             backend_application(settings_root).merged_backends())):
+            raise ValueError("codex_review_requires_local_qwen4")
     author_endpoint = (endpoint_pins or {}).get("cot", {}).get("generation", {})
     from lib.contexts.workflows.domain.native_prefix_feedback import (
         native_feedback_guidance_version, DEFAULT_NATIVE_REFLECTION_SEED,
@@ -735,6 +745,7 @@ def create_run(output, *, sources=(), brief="", targets=("cpt", "sft", "dpo"),
               **({"review_advisory_policy_version": review_advisory_policy_version} if review_advisory_policy_version else {}),
               **({"native_sft_review_evolution_version": 1, "native_sft_observation_version": 1}
                  if native_sft_review_evolution_version == 1 else {}),
+              **({"review_agent_runtime": review_agent_runtime} if review_agent_runtime else {}),
               **({"dialogue_episode_projection_version": 1} if "multiturn" in targets else {}),
               **({"native_context_contract_version": 1} if native_context_contract_version == 1 else {}),
               **({"multiturn_advisory_review_version": 1}

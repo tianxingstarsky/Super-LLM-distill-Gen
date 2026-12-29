@@ -79,7 +79,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     investigation = None
     if ((not guided and target == "multiturn" and examples and examples.get("tool_prompt") and not control_context)
             or (pair and runtime.recipe.get("preference_review_transport_version") == 1)):
-        tools_enabled = uses_review_tools(runtime.client(role, stage="review"))
+        tools_enabled = uses_review_tools(runtime.client(role, stage="review"), None if pair else runtime)
         dialogue_tool, pair_tool = tools_enabled and not pair, tools_enabled and pair
         if dialogue_tool:
             payload["submission_contract"] = "dialogue_verdict_flat_v1"
@@ -134,7 +134,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                     examples["system"] += reading["review"]
                 editor = reading
                 if (payload.get("reading_editor_version") == 2 and reading.get("reference_editor")
-                        and uses_review_tools(runtime.client(role, stage="review"))):
+                        and uses_review_tools(runtime.client(role, stage="review"), runtime)):
                     editor = reading["reference_editor"]
                     if editor.get("reading_focus") == 1:
                         payload["reading_focus"] = 1
@@ -223,7 +223,7 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
                 if payload.get("reading_editor_version") == 2:
                     from ..domain.revision_issues import reading_revision_brief
                     if (payload.get("reading_peers") and reading.get("watch_subject")
-                            and uses_review_tools(runtime.client(role, stage="review"))):
+                            and uses_review_tools(runtime.client(role, stage="review"), runtime)):
                         payload["watch_subject"] = reading["watch_subject"]
                     payload["revision_brief"] = reading_revision_brief(payload)
         if candidate.get("tools"):
@@ -345,6 +345,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
     # The observation wraps the tool checkpoint. Both identities must reflect
     # teaching changes, without putting practice cases into the candidate.
     identity = {"payload": payload}
+    if runtime.recipe.get("review_agent_runtime") == "codex_cli" and (guided or evolving or dialogue_tool):
+        identity["review_agent_runtime"] = "codex_cli"
     if blind_packet:
         identity["blind_packet"] = digest(blind_packet)
     if "independent_image_read" in payload:
@@ -501,7 +503,8 @@ def review_once(runtime, target, row, evidence, instruction, *, prior_attempts=(
             "checkpoint_sha256": digest(["call", key]), "request_sha256": request_hash,
             "response_sha256": digest(raw)}
         conversation = details.get("review_dialogue")
-        if (conversation or investigation or details.get("visual_review_quotes") or details.get("review_format_recovery")
+        if (conversation or investigation or details.get("transport") == "codex_app_server"
+                or details.get("visual_review_quotes") or details.get("review_format_recovery")
                 or details.get("document_margins")
                 or details.get("reason_source") == "checks.test" or details.get("empty_correction")
                 or ((delivery or payload.get("watch_subject") or payload.get("reading_edit_refs"))

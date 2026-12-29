@@ -179,6 +179,24 @@ class ReadingInvestigation:
     def _capture(self, messages, reply):
         self.history = [*messages[1:], reply]
 
+    def observe(self, call):
+        """Run a registered evidence tool in the same scope as the original reader."""
+        return self._observation_text(call)
+
+    def restore_observations(self, turns):
+        """Rehydrate the reader from saved receipts without executing a tool."""
+        for assistant, receipt in zip(turns[::2], turns[1::2]):
+            call, = assistant["tool_calls"]
+            if receipt["tool_call_id"] != call["id"]:
+                raise ValueError("review_receipt_mismatch")
+            name = call["function"]["name"]
+            if name == "search_source" and self.search_document:
+                self.document_hits.extend(json.loads(receipt["content"]).get("document_hits", ()))
+            if name == "learn" and json.loads(receipt["content"]).get("status") == "proposed":
+                lesson = json.loads(call["function"]["arguments"])["lesson"].strip()
+                if lesson not in self.lessons:
+                    self.lessons = [*self.lessons, lesson]
+
     def _observation_text(self, call):
         name = call["function"]["name"]
         if name not in self.schemas:
@@ -248,10 +266,7 @@ class ReadingInvestigation:
             return self.checkpoint(["reading_observation_text_v1", *identity], lambda: _encode(execute()))
         return _encode(self.checkpoint(["reading_observation_v1", *identity], execute))
 
-    def consult(self, messages, decision, request, capture):
-        """Pair every call before the next turn. Never treat an observation as a verdict."""
-        self.lesson_receipts = []
-        actions = decision if isinstance(decision, list) else [decision]
+    def resume_submission(self, messages):
         # A saved submission is still untrusted. Return it to the normal parser,
         # including its original lookup dialogue for any *missing* fields.
         replay = getattr(self, "recorded_submission", None)
@@ -264,6 +279,15 @@ class ReadingInvestigation:
             self.history = history
             self.incomplete_lookup = {"assistant": {}, "response_details": details}
             self.remaining = max(0, self.remaining - sum(t["role"] == "assistant" for t in history))
+        return messages, None
+
+    def consult(self, messages, decision, request, capture):
+        """Pair every call before the next turn. Never treat an observation as a verdict."""
+        self.lesson_receipts = []
+        actions = decision if isinstance(decision, list) else [decision]
+        messages, replay = self.resume_submission(messages)
+        if replay:
+            return messages, replay
         while self.remaining:
             response = request(messages, [*actions, *self.tools])
             assistant = response["assistant"]

@@ -61,6 +61,35 @@ def _client(root, output, run_id):
     return run.client("generation")
 
 
+def test_codex_review_is_opt_in_and_requires_a_local_tool_capable_reviewer(tmp_path, monkeypatch):
+    from lib.contexts.workflows.api import WorkflowRunApplication
+    from lib.contexts.workflows.infrastructure.driver import FilesystemWorkflowRunDriver
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "configs"
+    folder.mkdir()
+    (folder / "preferences.yaml").write_text(PREFERENCES, encoding="utf-8")
+    model = "qwen4-local"
+    endpoint = {"base_url": "http://127.0.0.1:8080/v1", "models": [model]}
+    backend = folder / "backends.yaml"
+    backend.write_text(yaml.safe_dump({"backends": {"shared": endpoint}}), encoding="utf-8")
+    output = tmp_path / "output"
+    app = WorkflowRunApplication(FilesystemWorkflowRunDriver(tmp_path, output))
+    options = dict(brief="Make service examples", targets=["sft"], package_review={"enabled": False},
+                   qa_director={"enabled": True}, review_repair={"mode": "auto", "guided_rounds": 1},
+                   node_generation={"sft": {"enabled": True, "answer_mode": "native_joint"}},
+                   node_models={"review": {"generation": {"backend": "shared", "model": model}}})
+    legacy = app.create_run(**options)
+    assert "review_agent_runtime" not in read_json(run_path(output, legacy) / "recipe.json")
+    enabled = app.create_run(**options, review_agent_runtime="codex_cli")
+    assert read_json(run_path(output, enabled) / "recipe.json")["review_agent_runtime"] == "codex_cli"
+    for change in ({"base_url": "https://example.org/v1"}, {"base_url": "http://localhost/v1"},
+                   {"model_capabilities": {model: {"tools": False}}}):
+        backend.write_text(yaml.safe_dump({"backends": {"shared": {**endpoint, **change}}}), encoding="utf-8")
+        with pytest.raises(ValueError, match="codex_review_requires_local_qwen4"):
+            app.create_run(**options, review_agent_runtime="codex_cli")
+
+
 def test_submission_pins_safe_transport_and_never_persists_key_value(tmp_path, monkeypatch):
     root, output, run_id = _run(tmp_path)
     created = _fake_client(monkeypatch)

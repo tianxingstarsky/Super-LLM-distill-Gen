@@ -34,6 +34,11 @@ def exchange_review_tools(runtime, key, role, prepared, tool, *, retain_incomple
     """Pair observations in the original conversation. Only the caller may interpret a vote."""
     from lib.bootstrap.review_evolution import review_evolution_tool_transport
 
+    if (getattr(runtime, "recipe", {}).get("review_agent_runtime") == "codex_cli"
+            and tool["function"]["name"] != "submit_preference_review"):
+        from .codex_review import exchange_codex_review
+        return exchange_codex_review(runtime, key, role, prepared, [tool], investigation, capture)
+
     recovery = {}
 
     def request(messages, tools):

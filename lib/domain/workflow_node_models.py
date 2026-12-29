@@ -1,10 +1,37 @@
 """Pure rules for node-scoped model drafts and validated run snapshots."""
 from copy import deepcopy
+from urllib.parse import urlsplit
 
 from lib.domain.workflow_scale import (DEFAULT_CONTEXT_WINDOW_TOKENS,
                                        DEFAULT_MAX_OUTPUT_TOKENS,
                                        MAX_CONTEXT_WINDOW_TOKENS, node_roles,
                                        validate_node_models)
+
+
+def supports_codex_review(node_models, package_review, endpoints):
+    """Check configured capabilities only. Strata identifies itself at execution."""
+    role = "jev" if package_review.get("enabled") else "generation"
+    binding = node_models.get("review", {}).get(role) or {}
+    endpoint = endpoints.get(binding.get("backend")) or {}
+    model = binding.get("model") or ""
+    info = (endpoint.get("model_info") or {}).get(model) or {}
+    return (info.get("tools") is not False and endpoint.get("api_format", "chat") == "chat"
+            and is_local_qwen4(model, endpoint.get("base_url")))
+
+
+def is_local_qwen4(model, base_url):
+    """Both the frozen node selection and the actual CLI provider must be local."""
+    if not isinstance(model, str) or not model.lower().startswith("qwen4") or not isinstance(base_url, str):
+        return False
+    try:
+        url = urlsplit(base_url)
+        return (url.scheme == "http"
+                and url.hostname in {"127.0.0.1", "localhost", "::1"} and bool(url.port)
+                and url.username is None and url.password is None and url.path.rstrip("/") == "/v1"
+                and not url.query and not url.fragment and url.netloc.lower() in {
+                    f"127.0.0.1:{url.port}", f"localhost:{url.port}", f"[::1]:{url.port}"})
+    except ValueError:
+        return False
 
 
 def initialize_draft(nodes, source_mode, draft, initialized, inventory, *, node_generation=None,

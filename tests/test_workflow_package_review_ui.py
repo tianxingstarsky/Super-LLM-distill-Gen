@@ -69,6 +69,28 @@ def test_document_tools_are_opt_in_and_only_active_for_builtin_single_review():
     assert 'document_tools' not in review()
 
 
+def test_codex_review_reaches_submission_after_switching_nodes(tmp_path):
+    code = SCRIPT.replace("    def task_runs(self): return []",
+        "    def create_run(self, **kwargs):\n        st.session_state['submitted'] = kwargs\n        return '0' * 32\n"
+        "    def task_runs(self): return []").replace("'writer'", "'qwen4-local'").replace(
+        "'name':'local','models'", "'name':'local','base_url':'http://localhost:8080/v1',"
+        "'model_info':{'qwen4-local':{'tools':True}},'models'")
+    code, source = source_script(tmp_path, code)
+    ui = AppTest.from_string(code).run()
+    ui.pills(key='workflow-targets:fixture:自动推荐').set_value(['cpt', 'sft']).run()
+    ui.multiselect(key='workflow-sources:fixture:文档资料').set_value([source]).run()
+    ui.button(key='fixture-node:review').click().run()
+    key = 'workflow-review-repair-codex-cli:fixture'
+    assert not ui.toggle(key=key).value and not ui.toggle(key=key).disabled
+    ui.toggle(key=key).set_value(True).run()
+    confirm_source_review_models(ui)
+    ui.button(key='fixture-node:sft').click().run()
+    ui.button(key='workflow-create:fixture').click().run()
+    assert not ui.exception
+    assert ui.session_state['submitted']['review_agent_runtime'] == 'codex_cli'
+    assert 'review_agent_runtime' not in ui.session_state['submitted']['review_repair']
+
+
 def test_document_tools_restore_from_recipe_without_enabling_old_drafts():
     tools = 'workflow-review-repair-document-tools:fixture'
     review = {'mode': 'auto', 'guided_rounds': 1, 'document_review': 'single'}
@@ -268,6 +290,7 @@ def test_submission_pins_unified_review_roles_policy_limits_and_custom_prompts(t
     ui.button(key='workflow-create:fixture').click().run()
     assert not ui.exception
     saved = ui.session_state['fixture-submitted']
+    assert 'review_agent_runtime' not in saved
     assert saved['review_repair'] == {'mode': 'auto', 'max_rounds': 0, 'guided_rounds': 3, 'score_threshold': .85}
     assert saved['package_review']['enabled'] is True and saved['package_review']['mode'] == 'all'
     assert saved['node_models']['review']['jev'] == {'backend': 'local', 'model': 'judge',
