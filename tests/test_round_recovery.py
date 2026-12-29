@@ -38,6 +38,63 @@ def test_sealed_opening_and_paired_review_can_be_reused_but_not_transferred(tmp_
     assert recovery.submission(key) == ([], incomplete)
 
 
+def test_recorded_vote_and_supplements_replay_without_transport(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lib.contexts.models.contracts import ModelJSONError
+    from lib.contexts.review.application.reading_investigation import ReadingInvestigation
+    from lib.contexts.review.infrastructure.review_evolution_request import request_guided_review
+    from lib.prompts.document_review import document_investigation
+    from test_document_submission import TURNS, grade
+
+    key = ["single_pass_advisory_review", "sft", "slot"]
+    runtime = SimpleNamespace(recipe={"review_repair": {"document_preview_version": 1}},
+                              client=lambda *args, **kwargs: None)
+    task = {"document_review": "single", "candidate": {"turns": TURNS}}
+    practice = {"system": "核实", "custom": "", "pairs": [], "closing": "提交",
+                "evidence_check": {"decision_last": True, "document_margins": "逐段校对"}}
+    responses = iter([
+        ("submit_guided_review", grade(True, checks=[], margins={"A1.1": "补充范围"})),
+        ("complete_review_fields", {"margins": {"A1.2": "", "A1.3": ""}}),
+        ("complete_review_location", {"turn": 1, "anchor": "怎么检查？", "defect": "先断电。"}),
+    ])
+
+    def request(key, role, messages, tools, **options):
+        name, fields = next(responses)
+        assert name == tools[0]["function"]["name"]
+        call = {"type": "function", "id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
+        return {"assistant": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    transport = SimpleNamespace(prepared_tool_turn=request)
+    monkeypatch.setattr("lib.bootstrap.review_evolution.review_evolution_tool_transport", lambda _: transport)
+
+    def review(saved=None):
+        investigation = ReadingInvestigation(document_investigation(), None, None, pytest.fail, pytest.fail)
+        investigation.recorded_submission = saved
+        _, vote, details = request_guided_review(runtime, key, "review", task, practice, investigation=investigation)
+        return vote, {**details, "document_tool_history": investigation.history}
+
+    vote, details = review()
+    transport.prepared_tool_turn = pytest.fail
+    db = ProductionCheckpoints(tmp_path / "history.sqlite")
+    observed = {"production_lead": {"round": 1}, "request_sha256": "slot", "response_details": details}
+    opening = {"review_observation": observed}
+    slot = ["single_pass_advisory_observation", "sft", "slot"]
+    db.put("review", _digest(slot), observed)
+    old = RoundRecovery(db, opening, None)
+    db.put("review", _digest(old.observation_key(slot)), {"status": "invalid", "response_details": details})
+    recovery = RoundRecovery(db, opening, None)
+    assert old.observation_key(slot) != recovery.observation_key(slot)
+    assert review(recovery.submission(slot)) == (vote, details)
+    history, receipt = recovery.submission(slot)
+    with pytest.raises(ModelJSONError):
+        review((history[:-2], receipt))
+    history[-1]["tool_calls"][0]["function"]["arguments"] = '{"turn":1,"anchor":"改动","defect":"先断电。"}'
+    with pytest.raises(ModelJSONError):
+        review((history, receipt))
+    with pytest.raises(ModelJSONError):
+        review((history[:-1], receipt))
+
+
 def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_path):
     from types import SimpleNamespace
     from lib.contexts.workflows.infrastructure.round_recovery import retry_conversation
@@ -91,6 +148,34 @@ def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_p
                               refresh_progress=lambda progress: None)
     assert retry_conversation(adapter, progress, 1) == "admitted"
     assert calls == [("sft", False), ("multiturn", True)]
+
+
+@pytest.mark.parametrize("changed_call", [False, True])
+def test_only_failed_generation_can_extend_the_authenticated_dialogue(tmp_path, changed_call):
+    from lib.contexts.workflows.domain.reading_session import participant_history
+    from lib.contexts.workflows.infrastructure.recovery_dialogue import verified_dialogue_continuation
+
+    db = ProductionCheckpoints(tmp_path / "history.sqlite")
+    opening = [{"role": "user", "content": "One?"}, {"role": "assistant", "content": "One."}]
+    second = [*opening, {"role": "user", "content": "Two?"}, {"role": "assistant", "content": "Two."}]
+    messages = [*second, {"role": "user", "content": "Three?"}, {"role": "assistant", "content": "Three."}]
+    calls = []
+    for number, history in enumerate((opening, second), 2):
+        call = {"stage": "multiturn", "sha256": _digest(history)}
+        question = messages[len(history)]["content"]
+        db.put(call["stage"], call["sha256"], {"response_details": {"checkpoint": call}, "data": {"answer": question}})
+        calls.append({"turn": number, "role": "question", "utterance": question,
+                      "history_sha256": _digest(participant_history(history)), "call": call})
+    link = {"opening_id": "opening", "opening_sha256": _digest(opening), "user_simulation": calls[:1]}
+    failed = {"messages": [*second[:-1], {"role": "assistant", "content": "unfinished"}],
+              "generated_prefix": opening, "dialogue_end_reason": "generation_failed",
+              "failed_turn": 2, "sft_followup": link}
+    if changed_call:
+        calls[-1]["call"] = calls[0]["call"]
+    draft = {"messages": messages, "sft_followup": {**link, "user_simulation": calls}}
+    final = {**draft, "reviewed_first_draft": {"record": draft}}
+    assert verified_dialogue_continuation(failed, final, db) is not changed_call
+    assert not verified_dialogue_continuation({**failed, "dialogue_end_reason": "turn_limit"}, final, db)
 
 
 def test_interrupted_publication_keeps_selecting_the_original(tmp_path, monkeypatch):

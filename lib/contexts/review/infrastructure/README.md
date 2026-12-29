@@ -1,5 +1,20 @@
 # 审核持久化
 
+### 集中评审的会话与恢复
+
+文档主流程在项目内运行。外部 Agent 可以通过控制接口监督任务，内部会话不依赖 Codex CLI 进程。排查时按一次评审的请求摘要查找同一份稿件，先确认故障发生在提交、回放还是改稿。
+
+| 职责 | 代码入口 | 需要保留的证据 |
+| --- | --- | --- |
+| 装载同一稿件的历史 | `workflows/infrastructure/round_recovery.py` | 原任务、稿件摘要、原请求和已经配对的工具往来 |
+| 请求与工具交互 | `review_tool_exchange.py`、`application/reading_investigation.py` | 实际请求、工具 ID、正式回执、异常响应及恢复提示 |
+| 重放已交字段 | `document_replay.py` | 初次投票及其后每组反馈与补交，按工具名、请求和内容逐组核对 |
+| 判断还有哪些缺项 | `review_evolution_request.py` | 保留已提交值，补交后继续做原有的证据与评分校验 |
+| 分派返修 | `application/review_guided_answer.py`、`document_lookup.py` | 当前轮次可见原文、勘误编号、核准的来源位置 |
+| 修改与交付 | `workflows/application/preview_document_edit.py`、`domain/document_revision.py` | 原作者消息、前后差异、预览确认及交付状态 |
+
+查证工具的返回值不能代替评审结论，作者确认也不能代替新一轮评审。恢复时先从已有回执还原已经完成的步骤。原始回执与重新计算的判定分开保存。
+
 普通文本的内置双通道评审在新配方中冻结 `guided_review.evidence_check`。主审核对数字或引文实际支持的结论。返稿与上一版按轮次、推理、正文分别对齐，`revision_focus` 提供本稿新增或改写的编号范围和删文位置。正文删段只引用完整短段，每稿合计最多 600 字。首稿已经局部修复时，逐轮核对修复前后的摘要。多轮用 `end_message_index` 定位，包括从 SFT 沿用的首轮。旧评分、评语和修订建议不进入复审。独立交付检查只看正式答复及其对话和依据，不接收改动对照。离线回归见 `tests/test_guided_revision_focus.py`。
 
 新配方若有 `guided_review.evidence_check.author_passages.version=1`，普通知识应用题的两次评审可查作者当轮实收的补充原文。程序按本轮问题、答复、来源及选段还原 `answer_lookup` 回执，核对各片段和合并文本的摘要。有完整作者会话时还要核对实际发送的知识块。相同片段只发送一次，`author_passages[].turns` 限定可作依据的轮次。任一轮限定可见选段时，整段评审均不附加这些原文。评审不重新检索，也不向训练消息添加资料。离线回归见 `tests/test_review_answer_passages.py`。

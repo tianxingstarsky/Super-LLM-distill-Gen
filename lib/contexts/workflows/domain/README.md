@@ -1,6 +1,6 @@
 # 工作流规则
 
-`document_preview.py` 对照原句、关联推导和实际替换后的上下文生成预览，并在交付前重放确认过的补丁。`passage_revision.py` 负责原文定位、保留范围与原子替换。预览与实际应用共用同一套校验。
+`document_preview.py` 对照原句、关联推导和实际替换后的上下文生成预览，并在交付前重放确认过的补丁。`document_patch.py` 从原稿重建编号、定位替换并回验授权范围。原句唯一时沿用 V1 预览。原句重复时，V2 按原稿中的编号和偏移回放。重复目标必须在评审指定的编号内唯一命中，保留文字的每一处都受保护。预览与实际应用共用同一套校验，验证见 `tests/test_teacher_document_preview.py`。
 
 ### 知识问答的检索范围
 
@@ -56,7 +56,7 @@
 
 `native_text_checks.py` 复用原生推导与答复的交付检查。`learner_view` 在作者会话末尾与用户可见对话完全相符时才能统计额外示范。它只标出稿件里已经引用、与私有指令重合且不在对话或证据中的文字。重合仅供核实归属，不自动判错。行为验证见 `tests/test_source_draft_editing.py`。
 
-`teacher_readback.py` 定义主编工具协议，将推导和答复作为一组局部修改校验。`changed_passages` 按更新后的偏移合并相邻改动。原文定位失败时，`_quote_conflicts` 仅提供核对位置，重交后仍须逐字唯一匹配。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
+`teacher_readback.py` 定义主编工具协议。原文定位失败时，`_quote_conflicts` 仅提供核对位置，重交后仍须逐字唯一匹配。`channel_edits.py` 将推导和答复作为一组局部修改校验，按更新后的偏移合并相邻改动，生成回读窗口。`production_lead.py` 分开记录编辑决定、独立末答核验和交付状态，供同一路线的后续任务使用。覆盖见 `tests/test_source_draft_editing.py` 和 `tests/test_workflow_production_lead.py`。
 
 `passage_revision.py` 负责从当前回答选择局部编辑范围。阅读任务的主选区和关联原句使用 `replace_channels` 与 `knowledge_reasoning_editor.py` 的原子替换校验。任一选区有歧义、重叠或覆盖整栏时不交付部分修改。作者提交的替换只是一份新候选。实际工具调用和会话恢复见 `OptimizeNativeSft` 与 `CheckpointedDialogueAdapter`。验证见 `tests/test_passage_revision.py`。
 

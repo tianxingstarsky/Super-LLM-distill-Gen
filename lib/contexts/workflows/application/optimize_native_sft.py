@@ -21,7 +21,7 @@ from ..domain.passage_revision import (
 from ..domain.planned_sft_reanswer import authenticated_teacher_text
 from ..domain.reading_composition import reading_replacement
 from .native_generation import generate_native_turn
-from .preview_document_edit import preview_document_edit
+from .preview_document_edit import confirmed_answer_changes, preview_document_edit
 
 
 def _restore_author_turn(messages, session, native, policy):
@@ -250,19 +250,25 @@ class OptimizeNativeSft:
         prefix = current["messages"][:index]
         identity = dialogue_digest([self.run_id, "guided_dialogue_turn_v1", current["id"],
                                     current["messages"], turn, instruction])
+        key = self._attempt_key("guided_dialogue_turn_v1", identity, hint)
+        earlier = []
+        if hint.get("document_edit") and "passage" in hint:
+            for number, prior in enumerate(reviews[:turn-1], 1):
+                end = prior.get("end_message_index")
+                if (prior.get("turn") != number or type(end) is not int or not 0 <= end < len(prefix)
+                        or prefix[end].get("role") != "assistant"):
+                    continue
+                changes = confirmed_answer_changes(prior, prefix[end])
+                if changes:
+                    earlier.append({"turn": prior["turn"], "changes": changes})
+            if any("ref" in change for item in earlier for change in item["changes"]):
+                key.append(dialogue_digest(["numbered_answer_changes_v2", earlier]))
 
         def generate_once():
             try:
                 recipe = dialogue_revision_recipe(self.recipe, hint)
                 edit = None
                 if "passage" in hint:
-                    earlier = []
-                    if hint.get("document_edit"):
-                        for prior in reviews[:turn-1]:
-                            receipt = (prior.get("native_generation") or {}).get("passage_edit") or {}
-                            if receipt.get("preview"):
-                                earlier.append({"turn": prior["turn"], "changes": [
-                                    c for c in receipt["changes"] if c["field"] == "answer"]})
                     edit = self._edit_passage(identity, original, current["messages"][index], hint, earlier=earlier)
                     if edit.get("issue"):
                         return edit
@@ -285,7 +291,7 @@ class OptimizeNativeSft:
                     **(_edit_receipt(edit) if edit else {}),
                     "author": audit["native_generation"], "prefix_sha256": dialogue_digest(prefix)}
 
-        return self.port.checkpoint(self._attempt_key("guided_dialogue_turn_v1", identity, hint), generate_once)
+        return self.port.checkpoint(key, generate_once)
 
 
 def _replace_dialogue_turn(row, turn, native):

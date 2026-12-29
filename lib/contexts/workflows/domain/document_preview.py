@@ -1,9 +1,9 @@
 """Render checked local edits, preserving the original turn as the only coordinate system."""
 from .authored_submission import strict_tool_schema
+from .channel_edits import changed_passages
 from .dialogue import dialogue_digest
 from .knowledge_reasoning_editor import read_edit_tool
-from .passage_revision import _document_draft, apply_document_patch
-from .teacher_readback import changed_passages
+from .document_patch import apply_document_patch, document_draft
 
 
 def confirmation_tool():
@@ -55,14 +55,25 @@ def preview_document(current, hint, patch, channel, draft, related=()):
     rows = [{"ref": key, "before": draft[key], "after": replacements.get(key, draft[key])}
             for key in selected]
     updated = {"content": edit["answer"], "reasoning_content": edit["reasoning"]}
+    spans = receipt.get("document_positions", {}).get("spans")
     view = {"status": "preview", "written": False, "comparison": rows,
-            "in_context": changed_passages(current, updated, receipt["changes"]),
+            "in_context": changed_passages(current, updated, receipt["changes"], spans=spans),
             "reasoning_changed": updated["reasoning_content"] != current["reasoning_content"],
             "answer_changed": updated["content"] != current["content"]}
+    if spans:
+        # Sentences quoted in a longer inference can have different roles.
+        # Show the other occurrences, but never propagate edits into them.
+        quoted = {draft[item["ref"]] for item in spans}
+        view["other_occurrences"] = [
+            key for key, text in draft.items()
+            if key not in replacements and any(quote in text for quote in quoted)
+        ]
+        view["readback"] = ("已按原稿编号独立定位。请对照原文核实推导和答复，区分试探、转述和实际采用的结论。"
+                            "相同引文的其他位置没有自动修改。若保留不同说法或版本归属，核对是否确有出处。")
     related = list(dict.fromkeys([*related, *patch.get("also_read", [])]))
     if related:
         view["related_reasoning"] = {key: replacements.get(key, draft[key]) for key in related}
-    receipt["preview"] = {"version": 1, "refs": list(replacements), "reasoning_ref": ref,
+    receipt["preview"] = {"version": 2 if spans else 1, "refs": list(replacements), "reasoning_ref": ref,
                           "related": list(related),
                           "view_sha256": dialogue_digest(view)}
     return edit, view
@@ -71,7 +82,7 @@ def preview_document(current, hint, patch, channel, draft, related=()):
 def preview_valid(before, after, hint, receipt):
     """Recompute the exact preview the author confirmed, including unedited text."""
     proof = receipt["preview"]
-    draft = _document_draft(before, hint["turn"], 1 if hint.get("sections") else 2)
+    draft = document_draft(before, hint["turn"], 1 if hint.get("sections") else 2)
     refs, changes = proof["refs"], receipt["changes"]
     steps = proof["steps"]
     ids = [key for step in steps for key in [step["tool_call_id"], *step.get("parallel_ids", [])]]
@@ -96,9 +107,13 @@ def preview_valid(before, after, hint, receipt):
     channel = proof["channel"]
     if channel not in ("content", "reasoning_content") or hint["passage"] not in before[channel]:
         return False
-    restored, _ = preview_document(before, hint, patch, channel, draft, proof["related"])
+    try:
+        restored, _ = preview_document(before, hint, patch, channel, draft, proof["related"])
+    except ValueError:
+        return False
     replay = restored["passage_edit"]
     return (all(replay[k] == receipt[k] for k in ("before", "after", "field", "changes"))
+            and dialogue_digest(replay.get("document_positions")) == dialogue_digest(receipt.get("document_positions"))
             and all(proof[k] == value for k, value in replay["preview"].items())
             and restored["answer"] == after["content"] and restored["reasoning"] == after["reasoning_content"])
 

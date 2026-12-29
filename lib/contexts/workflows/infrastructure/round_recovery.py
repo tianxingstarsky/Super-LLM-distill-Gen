@@ -16,6 +16,7 @@ from lib.io_utils import atomic_json
 from ..application.production_ports import PreparedProductionRound
 from ..domain.production_rounds import ProductionRoundPlan
 from .production_storage import ProductionCollections, _digest, _hash_file, _production_collection_file
+from .recovery_dialogue import verified_dialogue_continuation
 from .recovery_opening import RecoveryConflict, restored_opening
 
 
@@ -64,9 +65,13 @@ class RoundRecovery:
             # the model's request, the original vote or its field completion.
             key = ["single_pass_advisory_observation", self.review_target, self.slot]
             found, prior = checkpoints.get("review", _digest(self.observation_key(key)))
-            if (found and prior.get("status") == "invalid"
-                    and (prior.get("response_details") or {}).get("field_completion")):
-                self.namespace = "replay_completion_v2"
+            if found and prior.get("status") == "invalid":
+                details = observed.get("response_details") or {}
+                if details.get("field_completion") or details.get("location_completion"):
+                    # Older replay treated the last supplement as the main vote.
+                    self.namespace = "replay_supplements_v1"
+                elif (prior.get("response_details") or {}).get("field_completion"):
+                    self.namespace = "replay_completion_v2"
 
     def submission(self, key):
         if self.recheck or key[1] != self.review_target or key[2] != self.slot:
@@ -235,11 +240,8 @@ def retry_conversation(adapter, progress, number):
             raise RecoveryConflict("recovery_delivery_mismatch")
         if opening.get("qa_contract") and row.get("qa_contract") != opening["qa_contract"]:
             raise RecoveryConflict("recovery_contract_changed")
-        if followup:
-            def dialogue(record):
-                return [m for m in record["messages"] if m["role"] != "assistant"]
-            if dialogue(row) != dialogue(followup) or len(row["messages"]) != len(followup["messages"]):
-                raise RecoveryConflict("recovery_dialogue_changed")
+        if followup and not verified_dialogue_continuation(followup, row, runtime._production_checkpoints):
+            raise RecoveryConflict("recovery_dialogue_changed")
         runtime.check_cancel()
         progress.receipts[number - 1] = publish_recovery(directory, staged, prior, receipt)
         if (identities := getattr(adapter, "_identities", None)) is not None:

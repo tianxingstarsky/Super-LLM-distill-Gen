@@ -1,6 +1,7 @@
 """Keep a single document author in its original tool conversation until confirmation."""
 from copy import deepcopy
 import json
+import re
 
 from ..domain.dialogue import dialogue_digest
 from ..domain.document_preview import (
@@ -11,15 +12,44 @@ from ..domain.native_feedback import history_tool_ids
 from ..domain.passage_revision import prepare_document_edit
 
 
+def confirmed_answer_changes(review, message):
+    """Only the author's final, confirmed public edits can inform another turn."""
+    receipt = (review.get("native_generation") or {}).get("passage_edit") or {}
+    proof = receipt.get("preview") or {}
+    steps = proof.get("steps") or []
+    if (not steps or steps[-1].get("tool") != "confirm_document"
+            or steps[-1].get("status") != "confirmed" or not proof.get("view_sha256")
+            or steps[-1].get("preview_sha256") != proof["view_sha256"]
+            or not (proof.get("confirmation") or "").strip() or receipt.get("after") != dialogue_digest(message)):
+        return []
+    turn = review["turn"]
+    changes = receipt["changes"]
+    refs = proof["refs"]
+    positions = receipt.get("document_positions")
+    if (len(refs) != len(changes) or proof.get("version") != (2 if positions else 1)
+            or positions and [span["ref"] for span in positions["spans"]] != refs):
+        return []
+    # Pair before filtering. The author may interleave R and A edits.
+    return [{"field": "answer", "old_text": change["old_text"], "new_text": change["new_text"],
+             **({"ref": ref} if positions else {})}
+            for ref, change in zip(refs, changes)
+            if change["field"] == "answer" and re.fullmatch(rf"A{turn}\.[1-9][0-9]*", ref)]
+
+
 def preview_document_edit(port, identity, session, current, hint, instruction, policy, earlier=()):
     channel, draft, messages, tool = prepare_document_edit(instruction, session, current, hint, preview=True)
     if earlier:
         # The checkpoint store sorts object keys. Rebuild the original wire
         # order before serializing a receipt into *text* for a later turn.
-        previous = [{"turn": item["turn"], "changes": [
-            {"field": change["field"], "old_text": change["old_text"], "new_text": change["new_text"]}
-            for change in item["changes"]]} for item in earlier]
-        messages[-1]["content"] += "\n已确认的前轮改动，仅用于核对前后关系。\n" + json.dumps(previous, ensure_ascii=False)
+        previous = []
+        for item in earlier:
+            changes = [{"field": "answer", "old_text": change["old_text"], "new_text": change["new_text"],
+                        **({"ref": change["ref"]} if "ref" in change else {})}
+                       for change in item["changes"] if change["field"] == "answer"]
+            if changes:
+                previous.append({"turn": item["turn"], "changes": changes})
+        if previous:
+            messages[-1]["content"] += "\n已确认的前轮改动，仅用于核对前后关系。\n" + json.dumps(previous, ensure_ascii=False)
     confirm = confirmation_tool()
     related = []
     if policy.get("recall_reasoning"):

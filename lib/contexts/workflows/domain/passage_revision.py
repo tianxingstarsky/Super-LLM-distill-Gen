@@ -4,9 +4,13 @@ import json
 import re
 
 from .authored_submission import strict_tool_schema
+from .channel_edits import replace_channels
 from .dialogue import dialogue_digest
+from .document_patch import (
+    apply_document_patch, document_draft as _document_draft, numbered_fragments,
+    verify_document_sections as verify_document_sections,
+)
 from .knowledge_reasoning_editor import omit_local_quotes, read_edit_tool, replace_local_passage
-from .teacher_readback import replace_channels
 
 
 def _passage_schema(allow_expansion):
@@ -60,19 +64,15 @@ def _selected_channel(current, hint):
     channel, = channels
     body = current[channel]
     if "selected_span" in hint:
-        from lib.contexts.review.contracts import review_fragments
-
         span = hint["selected_span"]
         if (not hint.get("lead_replacement") or related or span["version"] != hint.get("fragment_version", 1)
                 or span["before"] != dialogue_digest(current) or channel != hint["primary_field"]
                 or span["ref"] == span["retain"]):
             raise ValueError("passage_selection_ambiguous")
         prefix = "R" if channel == "reasoning_content" else "A"
-        position = 0
-        for index, part in enumerate(review_fragments(body, version=span["version"]), 1):
-            if span["ref"] == f"{prefix}{hint['turn']}.{index}" and part.strip() == quote:
-                return channel, position + len(part) - len(part.lstrip())
-            position += len(part)
+        for ref, text, start in numbered_fragments(body, prefix, hint["turn"], span["version"]):
+            if span["ref"] == ref and text == quote:
+                return channel, start
         raise ValueError("passage_selection_ambiguous")
     position = body.index(quote)
     if body.find(quote, position + 1) >= 0 or body.strip() == quote.strip():
@@ -107,17 +107,6 @@ def prepare_passage(skill, session, current, hint, *, linked_instruction=None):
                              {"role": "assistant", "content": reply, "reasoning_content": ""}])
     messages.append({"role": "system", "content": skill["author"] + "\n" + json.dumps(selection, ensure_ascii=False)})
     return channel, messages
-
-
-def _document_draft(current, turn, version):
-    from lib.contexts.review.contracts import review_fragments
-
-    draft = {}
-    for prefix, key in (("R", "reasoning_content"), ("A", "content")):
-        for index, part in enumerate(review_fragments(current[key], version=version), 1):
-            if part.strip():
-                draft[f"{prefix}{turn}.{index}"] = part.strip()
-    return draft
 
 
 def prepare_document_edit(instruction, session, current, hint, *, preview=False):
@@ -155,43 +144,6 @@ def apply_document_edit(current, hint, turn, tool, channel, draft):
         raise ValueError("passage_submission_incomplete")
     patch = read_edit_tool({**turn["assistant"], "content": ""}, "revise_document", tool["function"]["parameters"])
     return apply_document_patch(current, hint, patch, channel, draft)
-
-
-def apply_document_patch(current, hint, patch, channel, draft):
-    """Preview and single-submit protocols share the same two-channel validation."""
-    if not patch["edits"]:
-        return {"issue": "author_deferred", "reason": patch["notes"]}
-    changes = []
-    for item in patch["edits"]:
-        ref = item["ref"]
-        if ref not in draft:
-            raise ValueError("passage_unknown_reference")
-        changes.append({"field": "reasoning" if ref.startswith("R") else "answer",
-                        "old_text": draft[ref], "new_text": item["new_text"].strip()})
-    updated = replace_channels(current, changes)
-    if hint["passage"] in updated[channel]:
-        raise ValueError("passage_target_unchanged")
-    retain = hint["preserve"]
-    if retain and any(retain in current[k] and retain not in updated[k] for k in ("content", "reasoning_content")):
-        raise ValueError("passage_retained_text_changed")
-    field = "reasoning_content" if updated["reasoning_content"] != current["reasoning_content"] else "content"
-    receipt = {"field": field, "changes": changes, "before": dialogue_digest(current),
-               "after": dialogue_digest(updated)}
-    if hint.get("sections") and not verify_document_sections(current, updated, hint["turn"], hint["sections"], receipt):
-        raise ValueError("document_edit_scope_mismatch")
-    return {"reasoning": updated["reasoning_content"], "answer": updated["content"],
-            "author_note": patch["notes"], "passage_edit": receipt}
-
-
-def verify_document_sections(current, updated, turn, sections, receipt):
-    draft = _document_draft(current, turn, 1)
-    boundaries = [{draft[ref] for ref in section["refs"]} for section in sections]
-    modified = {change["old_text"] for change in receipt["changes"] if change["field"] == "answer"}
-    if not boundaries or not modified <= set.union(*boundaries) or not all(modified & part for part in boundaries):
-        return False
-    restored = replace_channels(current, receipt["changes"])
-    return (receipt["before"] == dialogue_digest(current) and receipt["after"] == dialogue_digest(restored)
-            and all(restored[k] == updated[k] for k in ("content", "reasoning_content")))
 
 
 def apply_selected_passage(current, hint, channel, original, replacement, *, omit_duplicate=False):

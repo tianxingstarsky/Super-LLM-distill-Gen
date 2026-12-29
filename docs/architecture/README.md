@@ -22,7 +22,9 @@ Agent 与模型节点的唯一提示词归属、实际用例、状态和共享�
 
 推理时利用用户发言示范、角色边界，以及 NVIDIA User Sim / Personas / Chat-v3 的采用范围见 [用户模拟与共建底座](user-simulation-2026-10-29.md)。当前只更新可编辑模板，没有引入另一套调度、训练模型或下载数据集。
 
-Codex、OpenCode 与 ADK 的状态、工具反馈和恢复机制取舍见 [Agent 运行环境适配](codex-harness-adoption-2026-10-29.md)，其中明确本次 `native_joint` 的实施范围与尚未接通的长任务、经验闭环。
+[Agent 运行环境适配](codex-harness-adoption-2026-10-29.md) 记录了当时借鉴 Codex、OpenCode 与 ADK 的设计。生产任务由项目的 [工作流运行时](../../lib/infrastructure/training_workflow.py) 调度，[生产负责人](../../lib/contexts/workflows/application/production_lead.py) 管理工作单元，[评审会话](../../lib/contexts/review/infrastructure/README.md) 保留消息和工具回执。要查实际使用的模型，请看任务配方的 `endpoint_pins`。
+
+[Codex 连接器](../../plugins/codex-shujian/README.md) 让外部 Codex 通过控制接口操作项目。应用没有内嵌 Codex CLI 会话引擎。外部子智能体数量、本地模型请求并发和模型服务的推理槽是三个独立设置。
 
 可使用的初始风格、DSH 轨迹分组、个人版本与操作历史整理见 [简洁全面与个人进化](experience-evolution-initial-2026-10-27.md)。
 

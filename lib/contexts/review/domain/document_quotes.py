@@ -67,11 +67,19 @@ def assigned_quote(defect, answer, sections):
         plain = quote.replace("「", "").replace("」", "")
         if not any(c.isalnum() for c in excerpt) or plain.count(excerpt) != 1:
             return None
+    elif defect and defect in body and body.find(defect, body.index(defect) + 1) >= 0:
+        quote = defect
     else:
         quote = (_unique_draft_quote(defect, [body]) or _unformatted_quote(defect, body)
                  or _script_quote(defect, answer))
-    if not quote or body.find(quote, body.index(quote) + 1) >= 0:
+    if not quote:
         return None
+    if body.find(quote, body.index(quote) + 1) >= 0:
+        # Only an exact quote on one assigned line can disambiguate copies.
+        # The author cannot choose which of several assigned copies to change.
+        lines = [answer[ref] for part in sections for ref in part["refs"]]
+        if _unique_draft_quote(quote, lines) != quote:
+            return None
     return quote if any(quote in part["text"] for part in sections) else None
 
 

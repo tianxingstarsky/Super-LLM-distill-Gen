@@ -117,26 +117,32 @@ def apply_edits(original, assistant, *, final_answer=None):
     return _apply_patch(original, patch, final_answer)
 
 
-def _apply_patch(original, patch, final_answer, *, selected_start=None):
-    edits = patch["edits"]
-    _check_issues(patch["issues"], original, final_answer)
-    spans = []
-    for edit in edits:
-        old, new = _text(edit["old_text"]), _text(edit["new_text"])
-        if old == new:
-            raise ValueError("knowledge_reasoning_editor_unchanged_edit")
-        start = original.find(old) if selected_start is None else selected_start
-        if start < 0 or not original.startswith(old, start):
-            raise ValueError("knowledge_reasoning_editor_stale_edit")
-        if selected_start is None and original.find(old, start + 1) >= 0:
-            raise ValueError("knowledge_reasoning_editor_ambiguous_edit")
-        spans.append((start, start + len(old), new))
-    spans.sort()
+def _replacement_span(original, edit, selected_start, *, nonblank=False):
+    old = _text(edit["old_text"], nonblank=nonblank)
+    new = _text(edit["new_text"], nonblank=nonblank)
+    if old == new:
+        raise ValueError("knowledge_reasoning_editor_unchanged_edit")
+    start = original.find(old) if selected_start is None else selected_start
+    if start < 0 or not original.startswith(old, start):
+        raise ValueError("knowledge_reasoning_editor_stale_edit")
+    if selected_start is None and original.find(old, start + 1) >= 0:
+        raise ValueError("knowledge_reasoning_editor_ambiguous_edit")
+    return start, start + len(old), new
+
+
+def _replace_spans(original, spans):
     if any(right[0] < left[1] for left, right in zip(spans, spans[1:])):
         raise ValueError("knowledge_reasoning_editor_overlapping_edits")
     derived = original
     for start, end, replacement in reversed(spans):
         derived = derived[:start] + replacement + derived[end:]
+    return derived
+
+
+def _apply_patch(original, patch, final_answer, *, selected_start=None):
+    _check_issues(patch["issues"], original, final_answer)
+    spans = sorted(_replacement_span(original, edit, selected_start) for edit in patch["edits"])
+    derived = _replace_spans(original, spans)
     return _receipt(original, derived, patch, final_answer)
 
 
@@ -201,19 +207,43 @@ def omit_local_quotes(original, fragments, *, final_answer):
     return _local_receipt(original, derived, receipt, "local_quote_omissions")
 
 
+def _require_untouched(original, ranges):
+    cursor = 0
+    for start, end in ranges:
+        if any(character.isalnum() for character in original[cursor:start]):
+            return
+        cursor = end
+    if not any(character.isalnum() for character in original[cursor:]):
+        raise ValueError("knowledge_reasoning_editor_full_rewrite_forbidden")
+
+
+def replace_positioned_passages(original, selections):
+    """Apply a batch at independently resolved positions in one immutable channel."""
+    spans = []
+    for start, end, edit in sorted(selections, key=lambda item: item[0]):
+        # Report the first conflict in original order, before inspecting the
+        # conflicting replacement text. The author uses this error to retry.
+        if spans and start < spans[-1][1]:
+            raise ValueError("knowledge_reasoning_editor_overlapping_edits")
+        if end != start + len(edit["old_text"]):
+            raise ValueError("knowledge_reasoning_editor_stale_edit")
+        spans.append(_replacement_span(original, edit, start, nonblank=True))
+        _require_untouched(original, [(start, end)])
+    if len(spans) > 1:
+        _require_untouched(original, ((start, end) for start, end, _ in spans))
+    derived = _replace_spans(original, spans)
+    if derived == original:
+        raise ValueError("knowledge_reasoning_editor_unchanged_edit")
+    return derived
+
+
 def _local_receipt(original, derived, receipt, application, *, selected_start=None):
     if receipt["edits"]:
         spans = []
         for edit in receipt["edits"]:
             start = original.find(edit["old_text"]) if selected_start is None else selected_start
             spans.append((start, start + len(edit["old_text"])))
-        cursor, untouched_content = 0, False
-        for start, end in sorted(spans):
-            untouched_content |= any(character.isalnum() for character in original[cursor:start])
-            cursor = end
-        untouched_content |= any(character.isalnum() for character in original[cursor:])
-        if not untouched_content:
-            raise ValueError("knowledge_reasoning_editor_full_rewrite_forbidden")
+        _require_untouched(original, sorted(spans))
     body = {key: value for key, value in receipt.items() if key != "sha256"}
     body.update(version=3, application=application)
     return derived, {**body, "sha256": dialogue_digest(body)}

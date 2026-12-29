@@ -12,16 +12,18 @@ from lib.contexts.models.contracts import (
 from lib.domain.workflow_quality import canonical
 from ..application.review_dialogue import review_in_context
 from ..domain.candidate_content import candidate_digest
+from .review_tool_exchange import exchange_review_tools
 from ..domain.document_submission import (
-    misplaced_document_lookup, missing_document_margins, project_document_margin_completion, recover_document_submission,
+    missing_document_margins, project_document_margin_completion, recover_document_submission,
 )
 from ..domain.reading_commands import reading_premises as _reading_premises
-from ..domain.review_dialogue import missing_review_fields, project_tool_ids, review_field_conflicts
+from ..domain.review_dialogue import missing_review_fields, review_field_conflicts
 from ..domain.review_json import (
     bind_rejected_turn, decode_review_arguments, decode_review_receipt, flat_guided_scores, joint_review_body,
     resubmission_conflict,
 )
 from ..domain.preference_comparison import comparison_submission_schema
+from .document_replay import recorded_supplement, split_supplements
 
 SUBMIT_REVIEW_EVOLUTION = "submit_review_evolution"
 SUBMISSION_INSTRUCTION = (
@@ -669,6 +671,7 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             investigation.history = [*prefix[len(prepared):], reply]
 
         def submit_document(call_key, exchange):
+            saved = split_supplements(investigation)
             turn = _tool_turn(runtime, call_key, role, [*prepared, *exchange], wire_tool, True,
                               capture=capture_document, investigation=investigation, require_tool=True,
                               document=True)
@@ -677,10 +680,12 @@ def _request_submission(runtime, key, role, prepared, tool, *, retain_incomplete
             note = "只补交漏项。保留已交内容和判断，按原稿逐段填写缺少的勘误。"
             turns = payload["candidate"]["turns"]
             vote = _complete_fields(runtime, call_key, role, history, wire_tool, turn, note,
-                                    capture=capture_document, document_turns=turns)
+                                    capture=capture_document, document_turns=turns, saved=saved)
             if (runtime.recipe.get("review_repair") or {}).get("document_preview_version") == 1:
-                return _locate_document_edit(runtime, call_key, role, [*prepared, *investigation.history],
-                                             wire_tool, vote, capture_document)
+                vote = _locate_document_edit(runtime, call_key, role, [*prepared, *investigation.history],
+                                              wire_tool, vote, capture_document, saved=saved)
+            if saved:
+                raise ModelJSONError(1)
             return vote
 
         return review_in_context(key, payload, None, submit_document, parse)
@@ -816,7 +821,7 @@ def _decision_fields(tool):
     return schema
 
 
-def _locate_document_edit(runtime, key, role, history, tool, vote, capture):
+def _locate_document_edit(runtime, key, role, history, tool, vote, capture, *, saved=None):
     """An edit with a blank locator is not permission to publish the unchanged answer."""
     from jsonschema import Draft202012Validator
 
@@ -843,12 +848,12 @@ def _locate_document_edit(runtime, key, role, history, tool, vote, capture):
             "defect 逐字摘录该段需修改的原句，anchor 逐字摘录该轮或此前用户的要求或已查证的原文。"
             "无法确定的引文留空，不补造依据。")
     patch, receipt = _supplement_fields(runtime, key, role, history, raw, details, schema, note, capture,
-                                        location=edits)
+                                        location=edits, saved=saved)
     return {**raw, **patch}, receipt, assistant
 
 
 def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_only=False, capture=None,
-                     document_turns=None):
+                     document_turns=None, saved=None):
     """Keep the submitted verdict and request only the missing fields."""
     raw, details, assistant = turn
     document = document_turns is not None
@@ -874,7 +879,7 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
     if not schema:
         return raw, details, assistant
     patch, receipt = _supplement_fields(runtime, key, role, [*messages, assistant], raw, details, schema, note,
-                                        capture, document_turns=document_turns)
+                                        capture, document_turns=document_turns, saved=saved)
     if document and "margins" in raw and "margins" in patch:
         merged = {**raw, **patch, "margins": {**raw["margins"], **patch["margins"]}}
         return recover_document_submission(merged, document_turns), receipt, assistant
@@ -882,7 +887,7 @@ def _complete_fields(runtime, key, role, messages, tool, turn, note, *, reason_o
 
 
 def _supplement_fields(runtime, key, role, history, raw, details, schema, note, capture, *,
-                       document_turns=None, location=None):
+                       document_turns=None, location=None, saved=None):
     from jsonschema import Draft202012Validator
 
     document = document_turns is not None or bool(location)
@@ -897,12 +902,17 @@ def _supplement_fields(runtime, key, role, history, raw, details, schema, note, 
                 "content": canonical(request)}
     completion_key = ["review_" + suffix, key, candidate_digest([assistant, feedback])]
     record = {"submitted": raw, "feedback": feedback, "key": completion_key}
-    receipt = {**details, "location_completion" if location else "field_completion": record}
+    field = "location_completion" if location else "field_completion"
+    receipt = {**details, field: record}
     if document and capture:
         capture(history, feedback)
     try:
-        patch, extra, _ = _tool_turn(runtime, completion_key, role, [*history, feedback], supplement, True,
-                                     capture=capture, document=document, require_tool=document)
+        if saved or (document and field in details):
+            patch, extra, reply = recorded_supplement(saved, supplement["function"]["name"], record, details.get(field))
+            capture([*history, feedback], reply)
+        else:
+            patch, extra, _ = _tool_turn(runtime, completion_key, role, [*history, feedback], supplement, True,
+                                         capture=capture, document=document, require_tool=document)
     except (ModelJSONError, ModelRequestError, ModelStreamError, ModelQueueTimeout, BudgetExceeded, ValueError) as error:
         record["response_details"] = getattr(error, "response_details", {})
         error.response_details = receipt
@@ -922,73 +932,10 @@ def _supplement_fields(runtime, key, role, history, raw, details, schema, note, 
 
 def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=False, capture=None,
                require_tool=False, investigation=None, document=False):
-    from lib.bootstrap.review_evolution import review_evolution_tool_transport
     name = tool["function"]["name"]
-    recovery = {}
-
-    def request(messages, tools):
-        wire = project_tool_ids(messages) if capture else messages
-        goal = (getattr(runtime, "recipe", {}).get("production_lead") or {}).get("goal") or {}
-        editor = (goal.get("reading_composition") or {}).get("reference_editor") or {}
-        menu = document or (investigation and editor.get("require_menu") == 1)
-        options = {}
-        if document:
-            binding = runtime.recipe.get("node_models", {}).get("review", {}).get(role, {})
-            options["request_options"] = {"temperature": 0.2, "max_tokens": binding.get("max_output_tokens", 32768)}
-            options["guard_document"] = True
-        if require_tool and (len(tools) == 1 or menu):
-            options["require_tool"] = True
-        if retain_incomplete:
-            options["checkpoint_incomplete"] = True
-
-        def submit(outgoing):
-            return review_evolution_tool_transport(runtime).prepared_tool_turn(
-                key, role, outgoing, tools, model_stage="review", strict=True, capture_details=True, **options)
-
-        saved = getattr(investigation, "incomplete_lookup", None)
-        if saved:
-            investigation.incomplete_lookup = None
-        try:
-            response = saved if saved and document and misplaced_document_lookup(saved) else submit(wire)
-        except ModelStreamError as error:
-            if not document or str(error) != "review_reasoning_loop":
-                raise
-            # Keep the precise lookup history and submission schema. Changed sampling
-            # has its own checkpoint, including when the original loop is replayed.
-            runtime.check_cancel()
-            options["request_options"].update(temperature=1.0, repetition_penalty=1.05, penalty_last_n=512)
-            response = submit(wire)
-            details = {**response["response_details"], "review_loop_recovery": error.evidence}
-            return {**response, "response_details": details}
-        if (document and not recovery and name == "submit_guided_review"
-                and any(t["function"]["name"] == "search_source" for t in tools)
-                and misplaced_document_lookup(response)):
-            # One format reminder across the whole investigation, including subsequent
-            # lookups. The new system suffix has its own checkpoint. Keep all receipts.
-            runtime.check_cancel()
-            note = ("上次调用未完整提交，只有已收到工具回执的操作才执行过。沿用已有查证结果，"
-                    "尚有必要的查阅或批注请通过工具重新提交，核实完毕后单独调用 submit_guided_review。")
-            recovery["document_tool_recovery"] = {"original": response["response_details"], "instruction": note,
-                                                   "request_sha256": candidate_digest(wire)}
-            system = {**wire[0], "content": wire[0]["content"] + "\n" + note}
-            response = submit([system, *wire[1:]])
-        return response
-    try:
-        if investigation:
-            prepared, response = investigation.consult(prepared, tool, request, capture)
-        else:
-            response = request(prepared, [tool])
-    except (ValueError, ModelJSONError, ModelRequestError, ModelQueueTimeout, BudgetExceeded) as error:
-        details = getattr(error, "response_details", {})
-        if recovery:
-            error.response_details = details = {**details, **recovery}
-        if str(error) != "invalid_model_tool_arguments" or not details.get("incomplete_response"):
-            raise
-        invalid = ModelJSONError(1)
-        invalid.response_details = deepcopy(details)
-        raise invalid from error
-    if recovery:
-        response = {**response, "response_details": {**response.get("response_details", {}), **recovery}}
+    prepared, response = exchange_review_tools(
+        runtime, key, role, prepared, tool, retain_incomplete=retain_incomplete, capture=capture,
+        require_tool=require_tool, investigation=investigation, document=document)
     try:
         assistant = response["assistant"]
         if capture:

@@ -1,11 +1,11 @@
 """Bind the author's post-notebook edits to the two channels of one turn."""
-from copy import deepcopy
 from difflib import SequenceMatcher
 
 from .authored_edits import edit_schema
 from .authored_submission import strict_tool_schema
 from .dialogue import dialogue_digest
-from .knowledge_reasoning_editor import read_edit_tool, replace_local_passages
+from .channel_edits import changed_passages as changed_passages, replace_channels
+from .knowledge_reasoning_editor import read_edit_tool
 
 
 def teacher_edit_tool():
@@ -162,38 +162,6 @@ def source_lookup_query(reply, tool):
     if len(query) > 500 or "\x00" in query:
         raise ValueError("invalid_generation_source_query")
     return query
-
-
-def changed_passages(previous, current, edits, *, radius=96):
-    """Show the actual joins, mapping offsets from the pre-edit text to the updated version."""
-    result = {}
-    for field, key in (("reasoning", "reasoning_content"), ("answer", "content")):
-        positions = sorted((previous[key].index(edit["old_text"]), edit) for edit in edits if edit["field"] == field)
-        if not positions:
-            continue
-        windows, shift = [], 0
-        for offset, edit in positions:
-            start = offset + shift
-            end = start + len(edit["new_text"])
-            shift += len(edit["new_text"]) - len(edit["old_text"])
-            left, right = max(0, start - radius), min(len(current[key]), end + radius)
-            if windows and left <= windows[-1][1]:
-                windows[-1] = windows[-1][0], max(right, windows[-1][1])
-            else:
-                windows.append((left, right))
-        result[field] = [current[key][a:b] for a, b in windows]
-    return result
-
-
-def replace_channels(current, edits, *, allow_omissions=False):
-    """Validate all edits against the original two fields before returning a new turn."""
-    updated = deepcopy(current)
-    for field, key in (("reasoning", "reasoning_content"), ("answer", "content")):
-        changes = [{"old_text": e["old_text"], "new_text": e["new_text"]}
-                   for e in edits if e["field"] == field]
-        if changes:
-            updated[key], _ = replace_local_passages(current[key], changes, allow_omissions=allow_omissions)
-    return updated
 
 
 def teacher_submission(current, assistant, tool):
