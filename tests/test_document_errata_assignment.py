@@ -208,3 +208,99 @@ def test_reviewer_lookup_is_rechecked_in_frozen_text_once_and_shown_only_as_sour
     result["content"] = json.dumps(data)
     path.write_bytes(original + b"changed")
     assert not verify(row, observed, evidence)
+
+
+def test_listed_user_sentences_are_bound_individually_without_joining_turns():
+    row = _row(("先说情况。已经三次了。", "记录在案。"), ("每次都在例会。", "会议变多了。"),
+               ("下一次在周一。", "明白。"))
+
+    def jobs(anchor):
+        observed = _review(2, anchor, "会议变多了。", "A2.1")
+        return section_assignments("multiturn", row, observed, None)
+
+    job, = jobs("每次都在例会。／已经三次了。")
+    assert job["user_evidence"] == {"U2.1": "每次都在例会。", "U1.2": "已经三次了。"}
+    for bad in ("每次都在例会。／下一次在周一。", "例会。／已经三次了。", "每次都在例会。／已经四次了。"):
+        assert not jobs(bad)
+    row["messages"][0]["content"] += "每次都在例会。"
+    assert not jobs("每次都在例会。／已经三次了。")
+
+
+def test_closed_source_citation_can_have_an_explicit_explanation_outside_the_quote():
+    row = _row(("判断归属。", "这是第二篇。"))
+    text = "原文：「第一章。中段。末句。」"
+    anchor = "原文：「第一章。……末句。」"
+
+    def jobs(quote):
+        observed = _review(1, quote, "这是第二篇。", "A1.1")
+        return section_assignments("sft", row, observed, {"teacher_evidence": text})
+
+    job, = jobs(anchor + "（source_evidence 中这句来自第一篇）")
+    assert job["anchor"] == text
+    assert not jobs(anchor + "（另一处也有这句）")
+    assert not jobs(anchor.replace("第一章", "第二章") + "（source_evidence 中另有解释）")
+    assert not jobs(anchor + "（source_evidence 中另有解释）以及另一段。")
+
+
+def _lookup_fixture(tmp_path, text, anchor, *, keyword=None):
+    identity = sha256(text.encode()).hexdigest()
+    path = tmp_path / "inputs" / "input.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(text.encode())
+    location = dict(file="original.txt", record="document", chunk=1)
+    row = _row(("有几个字？", "原文共三個字。\n\n引文：**「甲：第一。内容，结尾。」**"))
+    row.update(source_id=identity, source_context=dict(source_id=identity, kind="document", source_location=location),
+               provided_source_context={"scope": "selected_lines"})
+    evidence = dict(teacher_evidence="引言。", source_kind="document", source_id=identity)
+    digest = sha256(evidence["teacher_evidence"].encode()).hexdigest()
+    observed = _review(1, anchor, "原文共三个字。", "A1.1")
+    mode = "keyword" if keyword else "rag"
+    search = dict(id="lookup", function=dict(name="search_source",
+                  arguments=json.dumps({"mode": mode, "query": keyword or "原文"})))
+    result = dict(mode=mode, ok=True, source_sha256=digest)
+    if not keyword:
+        result["document_hits"] = [dict(source_id=identity, source_location=location, unit_id="chapter",
+                                        start=0, end=len(text), text=text, text_sha256=identity)]
+    observed["response_details"].update(
+        source_access=dict(scope="focus", location=location, document=identity, source_sha256=digest),
+        document_tool_history=[dict(role="assistant", tool_calls=[search]),
+                               dict(role="tool", tool_call_id="lookup", content=json.dumps(result))])
+    recipe = dict(guided_review={"author": "核实", "evidence_check": {"document_repair": True}},
+                  sources=[dict(file=path.name, sha256=identity)])
+    port = CheckpointedReviewAdapter(SimpleNamespace(recipe=recipe, path=tmp_path))
+    return port, recipe, row, observed, evidence
+
+
+def test_review_lookup_recovers_unique_sentence_break_and_quote_separator_only(tmp_path):
+    anchor = "第二句。作者曰：「原文」，另注。"
+    text = "第二句。\n作者曰：「原文」、另注。"
+    port, _, row, observed, evidence = _lookup_fixture(tmp_path, text, anchor)
+    assert port.verified_review_passage(row, observed, evidence)["text"] == text
+    for bad in (text.replace("第二句", "第三句"), text.replace("\n", "\n\n"), text + text):
+        port, _, row, observed, evidence = _lookup_fixture(tmp_path, bad, anchor)
+        assert not port.verified_review_passage(row, observed, evidence)
+
+
+def test_review_keyword_returns_only_the_unique_frozen_line_and_original_draft_script(tmp_path):
+    pytest.importorskip("opencc")
+    line = "《甲》第一。内容。结尾。"
+    anchor = "引文：**「甲：第一。内容，结尾。」**"
+    port, recipe, row, observed, evidence = _lookup_fixture(tmp_path, line, anchor, keyword="内容")
+    initial = deepcopy(observed)
+    config = dict(document_review="single", paired_answers=True, guided_rounds=1, document_preview_version=1)
+    port.evidence = Mock(return_value=evidence)
+    port.payload = lambda _, r: {"messages": r["messages"]}
+    port.record_review_memory = port.record_advisory_observation = Mock(return_value={})
+    port.review_once = Mock(return_value=observed)
+    port.supports_document_edit = Mock(return_value=True)
+    port.optimize_native_sft = Mock(return_value={"issue": "author_deferred"})
+    held, = ReviewGuidedAnswer(port, recipe, config).execute("sft", row)
+    assert held["status"] == "quarantined" and observed == initial
+    hint = port.optimize_native_sft.call_args.args[2]["passage_hint"]
+    assert hint["passage"] == "原文共三個字。" and hint["anchor"] == line
+    assert hint["review_lookup"]["scope"] == "frozen_document_line" and line in str(hint["guidance"])
+    for bad in (line.replace("甲", "乙"), line + "\n" + line, "另外：" + line):
+        port, _, row, obs, ev = _lookup_fixture(tmp_path, bad, anchor, keyword="内容")
+        assert not port.verified_review_passage(row, obs, ev)
+    port, _, row, obs, ev = _lookup_fixture(tmp_path, line, anchor, keyword="无关词")
+    assert not port.verified_review_passage(row, obs, ev)

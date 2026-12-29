@@ -9,13 +9,12 @@ from .review_json import decode_review_receipt, document_margin_sections
 
 _INFERENCE = re.compile(
     r"R([1-9][0-9]*)\.([1-9][0-9]*)(?:-R\1\.([1-9][0-9]*))?(?:[ \t]+([^\W\d_].*))?")
-_LOOKUP = re.compile(
-    r"\s*<function=search_source>\s*(?:<parameter=(?:mode|query)>[^<>]+</parameter>\s*){2}"
-    r"</function>\s*</tool_call>\s*")
+_DOCUMENT_NOTES = {"search_source", "read_source", "mark_evidence"}
+_NOTE_NAME = re.compile(r"\s*<function=([^<>]+)>")
 
 
 def misplaced_document_lookup(response):
-    """Recognize an empty, normally stopped turn. Never recover arguments from reasoning."""
+    """Recognize a lost lookup/annotation for resubmission, never for execution."""
     if response.get("assistant") != {}:
         return False
     try:
@@ -27,12 +26,18 @@ def misplaced_document_lookup(response):
         if (incomplete["status"] != "incomplete" or details["api_format"] != "chat"
                 or choice["finish_reason"] != "stop" or message["role"] != "assistant"
                 or message.get("content") or message.get("refusal") or message.get("function_call")
-                or message.get("tool_calls") or not isinstance(text, str) or message["reasoning_content"] != text):
+                or not isinstance(text, str) or not text.strip() or message["reasoning_content"] != text):
             return False
-    except (KeyError, TypeError, ValueError):
+        calls = message.get("tool_calls")
+        if calls:
+            # Strata can stop halfway through serializing a batch. No call in
+            # a rejected envelope has been executed, even if one was complete.
+            return isinstance(calls, list) and all(
+                c["type"] == "function" and c["function"]["name"] in _DOCUMENT_NOTES for c in calls)
+    except (AttributeError, KeyError, TypeError, ValueError):
         return False
     _, *blocks = text.split("<tool_call>")
-    return bool(blocks) and all(_LOOKUP.fullmatch(block) and block.count("<parameter=mode>") == 1
+    return bool(blocks) and all((match := _NOTE_NAME.match(block)) and match[1] in _DOCUMENT_NOTES
                                 for block in blocks)
 
 
@@ -65,7 +70,7 @@ def _inferences(check, reasoning):
 def _checks(value, turns):
     if isinstance(value, str):
         try:
-            envelope, _ = decode_review_receipt('{"checks":' + value + '}')
+            envelope, _ = decode_review_receipt('{"checks":' + value + '}', nested_checks=True)
         except json.JSONDecodeError:
             return value
         if set(envelope) != {"checks"} or not isinstance(envelope["checks"], list):
@@ -110,7 +115,9 @@ def recover_document_submission(raw, turns):
         result["checks"] = _checks(raw["checks"], turns)
     if isinstance(raw.get("margins"), dict):
         result["margins"], _ = _margins(raw["margins"], turns)
-        if raw.get("margin") is None:
+        # Compare the wire values before grouping. An extra note or a changed
+        # vote must remain visible to the ordinary submission validator.
+        if raw.get("margin") is None or raw["margin"] == raw["margins"]:
             result.pop("margin", None)
     return result
 

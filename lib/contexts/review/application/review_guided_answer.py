@@ -207,7 +207,8 @@ class ReviewGuidedAnswer:
                         # independent of any lookups in later dialogue turns.
                         citation = self.port.verified_review_passage(current, feedback, allowed)
                         if citation:
-                            jobs = section_assignments(target, current, feedback, {"teacher_evidence": citation["text"]})
+                            request = {**feedback, "focus": {**feedback["focus"], "anchor": citation["text"]}}
+                            jobs = section_assignments(target, current, request, {"teacher_evidence": citation["text"]})
                             for job in jobs:
                                 if job["turn"] == feedback["focus"]["turn"]:
                                     job["review_lookup"] = citation

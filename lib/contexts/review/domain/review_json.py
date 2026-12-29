@@ -12,6 +12,7 @@ from lib.domain.workflow_quality import canonical
 _PROSE = re.compile(r'"(?:test|reason|guidance)"\s*:\s*"(?:[^"\\\r\n]|\\.)*\Z')
 _QUOTATION = re.compile(r'"([^"\\\r\n{}\[\]:,]+)"')
 _MAX_QUOTE_PAIRS = 8
+_MAX_CHECK_ARRAY_QUOTE_PAIRS = 32
 _REPEATED_OPENING = re.compile(r"\A[ \t\r\n]*\{[ \t\r\n]*(?=\{)")
 
 
@@ -61,7 +62,7 @@ def decode_review_arguments(text: str) -> dict:
     return value
 
 
-def decode_review_receipt(text: str) -> tuple[dict, str | None]:
+def decode_review_receipt(text: str, *, nested_checks=False) -> tuple[dict, str | None]:
     """Report envelope recovery alongside the decoded review.
 
     Never complete a truncated object, choose between conflicting keys, or
@@ -75,16 +76,25 @@ def decode_review_receipt(text: str) -> tuple[dict, str | None]:
     # A stream can restart the object before its first field. Discard one
     # bare opener only if the entire remainder decodes without other repairs.
     text, restart = _REPEATED_OPENING.subn("", text, count=1)
-    for attempt in range(_MAX_QUOTE_PAIRS + 1):
+    # A stringified array may contain several independently quoted tests. Bound
+    # both the whole decode and each test, keeping the ordinary receipt limit.
+    limit = _MAX_CHECK_ARRAY_QUOTE_PAIRS if nested_checks else _MAX_QUOTE_PAIRS
+    repaired = {}
+    for attempt in range(limit + 1):
         try:
             value = decode_review_arguments(text)
         except json.JSONDecodeError as error:
-            if restart or attempt == _MAX_QUOTE_PAIRS or error.msg != "Expecting ',' delimiter":
+            if restart or attempt == limit or error.msg != "Expecting ',' delimiter":
                 raise
             start = len(text[:error.pos].rstrip()) - 1
             quote = _QUOTATION.match(text, start)
-            if (not quote or not quote[1].strip() or not _PROSE.search(text, 0, start)
+            field = _PROSE.search(text, 0, start)
+            if (not quote or not quote[1].strip() or not field
+                    or nested_checks and not field[0].startswith('"test"')
                     or text[quote.end():].lstrip().startswith((":", ",", "}", "]"))):
+                raise
+            repaired[field.start()] = repaired.get(field.start(), 0) + 1
+            if repaired[field.start()] > _MAX_QUOTE_PAIRS:
                 raise
             text = text[:start] + r'\"' + quote[1] + r'\"' + text[quote.end():]
             continue

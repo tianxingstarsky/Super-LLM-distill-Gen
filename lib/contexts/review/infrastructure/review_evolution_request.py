@@ -966,9 +966,8 @@ def _tool_turn(runtime, key, role, prepared, tool, retain_incomplete, *, edited=
             # One format reminder across the whole investigation, including subsequent
             # lookups. The new system suffix has its own checkpoint. Keep all receipts.
             runtime.check_cancel()
-            note = ("上轮未收到正式工具调用，检索未执行。继续使用已有查证结果。"
-                    "需要再查时请正式调用 search_source，核实完毕后单独调用 submit_guided_review。"
-                    "不要在推理或正文中书写工具标签。")
+            note = ("上次调用未完整提交，只有已收到工具回执的操作才执行过。沿用已有查证结果，"
+                    "尚有必要的查阅或批注请通过工具重新提交，核实完毕后单独调用 submit_guided_review。")
             recovery["document_tool_recovery"] = {"original": response["response_details"], "instruction": note,
                                                    "request_sha256": candidate_digest(wire)}
             system = {**wire[0], "content": wire[0]["content"] + "\n" + note}

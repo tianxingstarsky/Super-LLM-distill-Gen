@@ -19,7 +19,7 @@ TURNS = [{"turn": 1, "user": {"U1.1": "怎么检查？"},
 CHECK = {"premise": "U1.1", "inference": "R1.1-R1.3 对照先后顺序", "claim": "A1.1", "test": '先"断电"再检查。'}
 
 
-def _replay(monkeypatch, submitted, patch=None, *, locator=None):
+def _replay(monkeypatch, submitted, patch=None, *, locator=None, missing="margins"):
     def reply(name, args):
         return {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "id": name,
                 "function": {"name": name, "arguments": json.dumps(args)}}]}
@@ -41,8 +41,9 @@ def _replay(monkeypatch, submitted, patch=None, *, locator=None):
         assert messages[-1]["tool_call_id"] == "submit_guided_review"
         tool, = tools
         schema = tool["function"]["parameters"]
-        assert schema["required"] == ["margins"]
-        assert schema["properties"]["margins"]["required"] == ["A1.2", "A1.3"]
+        assert schema["required"] == list(schema["properties"]) == [missing]
+        if missing == "margins":
+            assert schema["properties"]["margins"]["required"] == ["A1.2", "A1.3"]
         return {"assistant": reply("complete_review_fields", patch)}
 
     monkeypatch.setattr("lib.bootstrap.review_evolution.review_evolution_tool_transport",
@@ -77,6 +78,33 @@ def test_document_recovers_nested_checks_and_complete_line_margins(monkeypatch):
     assert details["original_submission"] == submitted
     assert details["document_margins"] == {"A1.1-A1.2": "A1.1 甲\nA1.2 乙", "A1.3": ""}
     assert raw == grade(True, checks=[{**CHECK, "inference": ref} for ref in TURNS[0]["reasoning"]])
+
+
+def test_identical_margin_alias_leaves_score_for_original_reviewer(monkeypatch):
+    notes = {"A1.1-A1.2": "核对断电次序", "A1.3": ""}
+    submitted = grade(True, checks=[], grounded=False, margin=dict(notes), margins=notes)
+    del submitted["grounding"]
+    raw, details = _replay(monkeypatch, submitted, {"grounding": 2}, missing="grounding")
+    assert raw == grade(True, checks=[], grounded=False, grounding=2)
+    assert details["original_submission"] == submitted and details["document_margins"] == notes
+    assert "grounding" not in details["field_completion"]["submitted"]
+    with pytest.raises(ModelJSONError):
+        _replay(monkeypatch, submitted, {"grounding": 2, "keep": False}, missing="grounding")
+    with pytest.raises(ModelJSONError):
+        _replay(monkeypatch, {**submitted, "margin": {**notes, "A1.3": "另一处勘误"}}, missing="grounding")
+
+
+def test_nested_checks_preserve_many_quotations_across_separate_tests(monkeypatch):
+    checks = [{**CHECK, "inference": ref, "test": f'{label}包含"甲"和"乙"，对照"丙"、"丁"及"戊"。'}
+              for ref, label in [("R1.1", "首句"), ("R1.2", "次句")]]
+    wire = json.dumps(checks, ensure_ascii=False).replace(r'\"', '"')
+    submitted = grade(True, checks=wire, margins={"A1.1-A1.2": "", "A1.3": ""})
+    raw, details = _replay(monkeypatch, submitted)
+    assert raw == grade(True, checks=checks) and details["original_submission"] == submitted
+    overloaded = [{**checks[0], "test": checks[0]["test"] * 2}]
+    bad = json.dumps(overloaded, ensure_ascii=False).replace(r'\"', '"')
+    with pytest.raises(ModelJSONError):
+        _replay(monkeypatch, {**submitted, "checks": bad})
 
 
 @pytest.mark.parametrize("patch", [{"margins": {"A1.2": "乙", "A1.3": ""}},
@@ -138,7 +166,7 @@ def test_document_tool_envelope_is_strict(wire):
         decode_review_arguments(wire)
 
 
-@pytest.mark.parametrize("case", ["resubmit", "repeat", "truncated", "visible", "foreign"])
+@pytest.mark.parametrize("case", ["resubmit", "repeat", "truncated", "visible", "foreign", "note", "broken_batch"])
 def test_misplaced_lookup_gets_one_native_retry_and_no_implicit_execution(monkeypatch, case):
     from lib.contexts.review.application.reading_investigation import ReadingInvestigation
     from lib.contexts.review.infrastructure.review_evolution_request import _tool_turn
@@ -148,7 +176,13 @@ def test_misplaced_lookup_gets_one_native_retry_and_no_implicit_execution(monkey
             "<parameter=query>未正式提交</parameter>\n</function>\n</tool_call>" * 2)
     if case == "foreign":
         text = text.replace("search_source", "check_python")
+    if case == "note":
+        text = "<tool_call>\n<function=mark_evidence>\n<parameter=ref>A1.1</parameter></function></tool_call>"
     message = {"role": "assistant", "reasoning_content": text, "content": "另有判断" if case == "visible" else ""}
+    if case == "broken_batch":
+        message["tool_calls"] = [{"id": ident, "type": "function", "function": {
+            "name": "search_source", "arguments": args}}
+            for ident, args in [("a", '{"mode":"keyword","query":"未正式提交"}'), ("b", '{"mode":"key')]]
     choice = {"message": message, "finish_reason": "length" if case == "truncated" else "stop"}
     original = {"incomplete_response": {"status": "incomplete", "details": {"api_format": "chat",
         "reasoning_content": text, "strict_tool_response": {"choices": [choice]}}}}
@@ -184,14 +218,14 @@ def test_misplaced_lookup_gets_one_native_retry_and_no_implicit_execution(monkey
         return _tool_turn(runtime, ["key"], "review", messages, tool, True, require_tool=True, document=True,
                           investigation=review, capture=lambda *args: None)
 
-    if case == "resubmit":
+    if case in ("resubmit", "note", "broken_batch"):
         raw, details, _ = run()
         assert raw == grade(False)
     else:
         with pytest.raises(ModelJSONError) as error:
             run()
         details = error.value.response_details
-    if case in ("resubmit", "repeat"):
+    if case in ("resubmit", "repeat", "note", "broken_batch"):
         assert details["document_tool_recovery"]["original"] == original
         assert searches == ["正式1", "正式3"] and len(requests) == 4
     else:

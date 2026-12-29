@@ -258,9 +258,8 @@ class ReadingInvestigation:
         if replay:
             self.recorded_submission = None
             history, details = replay
-            last = history[-1]
-            if last.get("role") == "assistant":
-                return [*messages, *history[:-1]], {"assistant": last, "response_details": details}
+            if history and history[-1].get("role") == "assistant":
+                return [*messages, *history[:-1]], {"assistant": history[-1], "response_details": details}
             messages = [*messages, *history]
             self.history = history
             self.incomplete_lookup = {"assistant": {}, "response_details": details}

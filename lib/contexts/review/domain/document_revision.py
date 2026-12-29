@@ -32,11 +32,17 @@ def assigned_sections(messages, observed):
     return {} if notes else grouped
 
 
-def _expand_evidence_quote(anchor, evidence):
+def _expand_evidence_quote(anchor, evidence, *, source_note=False):
     """Restore an omitted span only inside the author's verified material."""
     text = (evidence or {}).get("teacher_evidence") or ""
     if not text or anchor in text:
         return None
+    if source_note:
+        # A parenthetical explanation of a closed source citation is not part
+        # of the evidence. Never discard an arbitrary qualifier or a second quote.
+        anchor = re.sub(r"(?<=[。！？][」』”])\s*（\s*source_evidence\b[^（）\r\n]+）\s*\Z", "", anchor)
+        if anchor in text:
+            return anchor if text.count(anchor) == 1 and _evidence_quote_spans(evidence, [anchor]) else None
     # Adjacent Chinese sentences can be quoted on one line. Preserve their
     # exact source bytes, never bridge paragraphs, split numbers or join blocks.
     sentences = re.split(r"(?<=[。！？；])(?=\S)", anchor)
@@ -147,7 +153,7 @@ def _section_hint(target, row, observed, evidence, passages, sections):
         if quotes := numbered_user_quotes(anchor, turns):
             anchor = next(iter(quotes.values()))
             binding["user_evidence"] = quotes
-        elif expanded := _expand_evidence_quote(anchor, evidence):
+        elif expanded := _expand_evidence_quote(anchor, evidence, source_note=True):
             anchor = expanded
         else:
             # Do not splice an elided user quote across messages.

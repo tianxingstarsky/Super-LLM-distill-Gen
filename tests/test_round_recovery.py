@@ -33,6 +33,9 @@ def test_sealed_opening_and_paired_review_can_be_reused_but_not_transferred(tmp_
     db.put("review", _digest(key), {"response_details": {"document_tool_history": history}})
     with pytest.raises(ValueError, match="history_mismatch"):
         recovery.submission(key)
+    incomplete = {"incomplete_response": {"status": "incomplete"}}
+    db.put("review", _digest(key), {"response_details": {"document_tool_history": [{}], **incomplete}})
+    assert recovery.submission(key) == ([], incomplete)
 
 
 def test_recheck_targets_newly_failed_followup_and_reuses_approved_opening(tmp_path):

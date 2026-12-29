@@ -80,6 +80,10 @@ class RoundRecovery:
             # The old transport captured an empty envelope after the last
             # successful lookup. Keep the raw receipt, never send {} as a turn.
             history.pop()
+            if not history:
+                # The first lookup itself may have failed. No tool receipt
+                # exists yet, but its incomplete response still belongs to this slot.
+                return [], details
         if not history:
             return None
         # Reuse only paired lookups and the final submission. Never synthesize

@@ -34,6 +34,26 @@ def _unformatted_quote(quote, text):
     return text[first:last]
 
 
+def _script_quote(defect, answer):
+    """A reversible change of Chinese script can identify a whole numbered line, never new evidence."""
+    if not re.search(r"[\u3400-\u9fff]", defect) or any(defect in part for part in answer.values()):
+        return None
+    try:
+        from opencc import OpenCC
+        simple, traditional = OpenCC("t2s"), OpenCC("s2t")
+    except (ImportError, OSError):
+        return None
+    lines = [part.strip() for part in answer.values()]
+    candidates = []
+    for convert, restore in ((simple, traditional), (traditional, simple)):
+        quote = convert.convert(defect)
+        if (quote != defect and len(quote) == len(defect) and quote in lines
+                and restore.convert(quote) == defect and sum(convert.convert(line) == quote for line in lines) == 1):
+            candidates.append(quote)
+    if len(candidates) == 1:
+        return candidates[0]
+
+
 def assigned_quote(defect, answer, sections):
     """Bind an erratum to a single original answer span inside its assigned sections."""
     body = "".join(answer.values())
@@ -48,7 +68,8 @@ def assigned_quote(defect, answer, sections):
         if not any(c.isalnum() for c in excerpt) or plain.count(excerpt) != 1:
             return None
     else:
-        quote = _unique_draft_quote(defect, [body]) or _unformatted_quote(defect, body)
+        quote = (_unique_draft_quote(defect, [body]) or _unformatted_quote(defect, body)
+                 or _script_quote(defect, answer))
     if not quote or body.find(quote, body.index(quote) + 1) >= 0:
         return None
     return quote if any(quote in part["text"] for part in sections) else None
@@ -58,6 +79,16 @@ def numbered_user_quotes(anchor, turns):
     """Verify each labelled value against its own user sentence and return that sentence verbatim."""
     users = {ref: text.strip() for turn in turns for ref, text in turn["user"].items()}
     quotes = {}
+    # A slash can enumerate distinct complete sentences in relevance order.
+    # Each one must independently identify a single visible user fragment.
+    parts = re.split(r"(?<=[。！？])\s*[/／]\s*", anchor)
+    if len(parts) > 1:
+        for part in parts:
+            refs = [ref for ref, text in users.items() if text == part]
+            if len(refs) != 1 or refs[0] in quotes or not any(c.isalnum() for c in part):
+                return {}
+            quotes[refs[0]] = part
+        return quotes
     for entry in re.split(r"[；;]", anchor):
         match = _USER_REF.fullmatch(entry.strip())
         if not match:
