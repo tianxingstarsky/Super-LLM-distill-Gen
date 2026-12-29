@@ -36,5 +36,9 @@ def select_console_page(state: MutableMapping, query: MutableMapping, page: str)
     if state.get("nav") != page:
         state["nav"] = page
     if query.get("page") != page:
+        if {query.get("page"), page} != {"任务管理", "工作管理"}:
+            query.pop("watch", None)
+            query.pop("diagnostic", None)
+            state.pop("opened-conversation", None)
         query["page"] = page
     return changes

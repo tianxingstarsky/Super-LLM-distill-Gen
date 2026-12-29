@@ -610,7 +610,7 @@ def test_expanded_english_task_view_uses_full_canvas_and_localized_quality(tmp_p
     assert app.segmented_control(key=f"workflow-result-view:{rid}").value == "样本报告"
     app.segmented_control(key=f"workflow-result-view:{rid}").set_value("运行过程").run()
     assert not app.exception
-    assert any(widget.label == "Expand workflow view" and widget.value for widget in app.toggle)
+    assert any(widget.label == "Expand details" and widget.value for widget in app.toggle)
     spec = canvas(app, f"live-canvas:{rid}")
     assert spec["selected"] == "package"
     assert not re.search(r"[\u4e00-\u9fff]", json.dumps(spec, ensure_ascii=False))

@@ -69,16 +69,14 @@ def test_card_timer_refreshes_failed_status_without_rerunning_detail_or_resettin
     assert len(ui.session_state['fixture-inventory-reads']) == 4
 
 
-def test_summary_timer_updates_attention_count_without_replaying_detail():
+def test_summary_timer_separates_failures_from_attention_without_replaying_detail():
     ui = AppTest.from_string(SCRIPT)
     ui.session_state['fixture-auto-refresh'] = True
     ui.session_state['fixture-summary-refresh'] = True
     ui.run()
     assert not ui.exception
-    summaries = markup(ui, 'class="df-task-summary"')
-    assert len(summaries) == 1
-    assert 'data-kind="attention"><span>待处理</span><strong>2</strong>' in summaries[0]
-    assert 'data-kind="processing"><span>待启动 / 执行中</span><strong>0</strong>' in summaries[0]
+    options = ui.segmented_control(key='task-center-filter:fixture').options
+    assert '异常  2' in options and '待处理  0' in options and '进行中  0' in options
     assert ui.session_state['fixture-full-renders'] == ui.session_state['fixture-detail-renders'] == 1
 
 

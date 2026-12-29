@@ -511,3 +511,84 @@ def test_monitor_keeps_live_positions_across_updates_and_honours_pin_filter_and_
     state.update(query="", filter="attention")
     selected, counts, _, _ = visible_page(rows, state, 2)
     assert [r["id"] for r in selected] == ["e"] and counts["errors"] == 1
+
+
+def test_monitor_watch_is_an_exact_scope_and_link_changes_clear_detail(monkeypatch):
+    from lib.presentation.streamlit import workflow_monitor as monitor
+
+    first, other = "a" * 32, "b" * 32
+    reads = []
+    runs = [dict(id=first, status="running", task_group="Main", name="Batch", targets=["sft"],
+                 production={"goals": {"sft": {"goal": 1000, "eligible": 94}}}),
+            dict(id=other, status="running", task_group="Main", name=first, targets=["sft"])]
+    app = SimpleNamespace(task_runs=lambda: runs, is_active=lambda rid: reads.append(rid) or True,
+                          read_streams=lambda rid: reads.append(rid) or [],
+                          activity=lambda rid: reads.append(rid) or [])
+    ui = SimpleNamespace(session_state={"ws": "ws", "nav": "工作监看"}, query_params={"watch": first})
+    monkeypatch.setattr(monitor, "st", ui)
+    state = monitor._grid_state("ws")
+    state["view"] = view = monitor._snapshot(app, state)
+    assert view["counts"]["all"] == view["counts"]["active"] == view["matches"] == 1
+    assert view["panes"][0]["run"]["production"] == {"eligible": 94, "target": 1000}
+    assert view["groups"] == [] and view["query"] == "" and set(reads) == {first}
+    ui.session_state["widget"] = dict(action="process", watch=first, scope="", value=first)
+    monitor._action(app, "ws", "widget", state)
+    assert ui.session_state["monitor-detail:ws"] == (first, "", "")
+    state["tasks"].update(query="old", filter="errors")
+    ui.query_params["watch"] = other
+    state = monitor._grid_state("ws")
+    assert "monitor-detail:ws" not in ui.session_state
+    assert monitor._snapshot(app, state)["panes"][0]["id"] == other
+    ui.query_params["watch"] = "c" * 32
+    assert monitor._snapshot(app, monitor._grid_state("ws"))["counts"]["all"] == 0
+
+
+def test_monitor_group_filters_before_status_counts_and_resets_search(monkeypatch):
+    from lib.presentation.streamlit import workflow_monitor as monitor
+
+    rows = [dict(id=str(i), targets=["sft"], name="Batch", task_group="Main" if i < 4 else "Other",
+                 status=status, attention_kind="manual" if status == "needs_attention" else "")
+            for i, status in enumerate(["queued", "needs_attention", "failed", "cancelled", "completed"])]
+    app = SimpleNamespace(task_runs=lambda: rows, is_active=lambda _: False)
+    ui = SimpleNamespace(session_state={"ws": "ws", "nav": "工作监看"}, query_params={})
+    monkeypatch.setattr(monitor, "st", ui)
+    state = monitor._grid_state("ws")
+    state["tasks"].update(query="old", filter="completed")
+    state["view"] = monitor._snapshot(app, state)
+    ui.session_state["widget"] = dict(scope="", action="group", value="Main")
+    monitor._action(app, "ws", "widget", state)
+    view = monitor._snapshot(app, state)
+    assert view["group"] == "Main" and view["matches"] == view["counts"]["all"] == 4
+    assert view["counts"]["completed"] == 0
+    assert all(view["counts"][key] == 1 for key in ("active", "attention", "errors", "cancelled"))
+    assert next(p["run"] for p in view["panes"] if p["id"] == "1")["status_label"] == "待人工审核"
+
+
+@pytest.mark.parametrize("action", ["manage", "all_runs"])
+def test_monitor_returns_to_all_or_opens_the_watched_run(monkeypatch, action):
+    from lib.presentation.streamlit import task_management_page as management, workflow_monitor as monitor
+
+    class Rerun(Exception):
+        pass
+
+    def rerun():
+        raise Rerun
+
+    rid = "a" * 32
+    ui = SimpleNamespace(session_state={"ws": "ws", "nav": "工作监看"}, rerun=rerun,
+                         query_params={"watch": rid, "page": "工作监看"})
+    monkeypatch.setattr(monitor, "st", ui)
+    monkeypatch.setattr(management, "st", ui)
+    state = monitor._grid_state("ws")
+    state.update(view={"scope": "", "counts": {"all": 1}}, paused=True)
+    ui.session_state["widget"] = dict(scope="", watch=rid, action=action)
+    monitor._action(None, "ws", "widget", state)
+    destinations = []
+    with pytest.raises(Rerun):
+        monitor._grid.__wrapped__(None, "ws", destinations.append)
+    assert "watch" not in ui.query_params
+    if action == "manage":
+        assert destinations == ["任务管理"]
+        assert ui.session_state["task-center-run:ws"] == ui.session_state["task-center-locate:ws"] == rid
+    else:
+        assert not destinations and not monitor._grid_state("ws")["watch"]

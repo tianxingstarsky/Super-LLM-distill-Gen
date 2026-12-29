@@ -1,7 +1,7 @@
 *{box-sizing:border-box}
 :root{color-scheme:light;--edge:#dbe2eb;--ink:#192840;--dim:#52647b;--soft:#f5f7fb;--blue:#235bc9;--green:#067660;--pad:16px;--line:1px solid var(--edge)}
 body{font:14px/1.58 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);margin:0;font-variant-numeric:tabular-nums}
-main{display:grid;grid-template-rows:54px minmax(0,1fr) 40px;height:var(--height,680px);background:#fff;border:var(--line);border-radius:12px;overflow:hidden}
+main{display:grid;grid-template-rows:auto minmax(0,1fr) 40px;height:var(--height,680px);background:#fff;border:var(--line);border-radius:12px;overflow:hidden}
 :fullscreen main,:root.expanded main{height:100vh;border-radius:0;border:0}
 button,input{color:inherit;font:inherit;border:0;outline-offset:-2px;background:none}
 button,nav,header,footer,#layouts,#lookup,.rail,.status,.bar,.meta{display:flex;align-items:center}
@@ -13,10 +13,13 @@ svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.65;stroke-linejoin
 [hidden],#shapes{display:none!important}
 ::selection{background:#c7deff}
 .spacer{flex:1}
-header{padding:0 12px 0 var(--pad);gap:4px;min-width:0}
+header{padding:0 12px 0 var(--pad);gap:4px;min-width:0;min-height:54px;flex-wrap:wrap}
+#taskGroup{height:32px;width:clamp(118px,15vw,220px);margin-right:6px;padding:0 7px;border:var(--line);border-radius:6px;
+  color:var(--ink);background:var(--soft);font:inherit;font-size:13px;text-overflow:ellipsis;cursor:pointer}
+#allRuns,#manage,#process{color:var(--blue)}
 h1{font-size:17px;line-height:1.35;font-weight:650;margin:0 17px 0 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:85px}
 header.scope h1{max-width:25%}
-nav{height:100%;gap:3px}
+nav{align-self:stretch;gap:3px;min-height:40px;max-width:100%;overflow-x:auto;scrollbar-width:thin}
 nav button{position:relative;height:100%;gap:6px;padding:0 10px;border-radius:0}
 nav button[aria-pressed=true]{background:none;font-weight:600}
 nav button[aria-pressed=true]:after{content:"";position:absolute;inset:auto 6px 0;height:2px;background:currentColor}
@@ -124,11 +127,29 @@ footer{padding:0 12px 0 var(--pad);font-size:12px;gap:9px;color:var(--dim)}
 #engine{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#275978;font-variant-numeric:tabular-nums}
 .empty{background:white;grid-column:1/-1;grid-row:1/-1;display:grid;justify-items:center;align-content:center;gap:12px;color:var(--dim)}
 .empty button{color:var(--blue);background:#eff5ff}
-@media(max-width:1080px){
+@media(min-width:1121px) and (max-width:1350px){
+  header{gap:2px;--pad:12px}
+  nav button{padding:0 7px}
+  #layouts{padding:0 3px;margin:0 2px}
+  input{width:96px}
+}
+@media(max-width:1120px){
   header{gap:2px;--pad:10px}h1{margin-right:6px;font-size:16px}nav button{padding:0 6px}
   #layouts{margin:0 2px;padding:0 2px}#layouts button{padding:0 6px}
   #grid[data-layout="6"] .bar time{display:none}
   #grid[data-layout="6"] .rail .title{font-size:13px}
+  header{padding-block:6px}
+  header:not(:has(#filters[hidden])) nav{order:2;flex-basis:100%;justify-content:safe center}
+}
+@media(max-width:660px){
+  nav button{padding:0 5px;font-size:12px;gap:3px}
+  #lookup{flex:1;min-width:84px}
+  #lookup input{width:100%}
+  #layouts button{padding:0 4px}
+  #layouts svg,#total,.bar time{display:none}
+  #grid{grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-auto-rows:minmax(285px,1fr);overflow-y:auto}
+  footer{gap:4px;padding:0 6px}
+  footer button{padding:0 4px}
 }
 @media(prefers-reduced-motion:no-preference){
   article[data-status=active] .status:before,.readout.live .line:last-child p:after{animation:blink 1.4s infinite}

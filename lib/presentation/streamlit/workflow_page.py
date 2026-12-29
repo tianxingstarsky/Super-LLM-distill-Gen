@@ -19,7 +19,8 @@ from lib.domain.creation_draft import CreationDraftConflict
 from lib.domain.workflow_production import delivery_goals
 from lib.domain.workflow_graph import execution_graph, uses_shared_source_cleaning
 from lib.presentation.streamlit.i18n import UntranslatedText, translate, translate_label
-from lib.presentation.streamlit.shared import page_header, section_heading
+from lib.presentation.streamlit.shared import format_task_time, page_header, section_heading
+from lib.presentation.streamlit.task_catalog import stage_progress, status_label
 from lib.presentation.streamlit.workflow_run_styles import workflow_run_styles
 from lib.presentation.streamlit.workflow_stream_view import render_stream_output
 from lib.presentation.streamlit.workflow_live_artifacts_view import render_live_artifacts
@@ -649,10 +650,7 @@ def _events_html(events, *, limit=12, node_generation=None):
     for event in reversed(events[-limit:]):
         kind = str(event.get("kind", "event"))
         label = EVENT_LABELS.get(kind, kind.replace("_", " "))
-        raw_time = str(event.get("at", ""))
-        moment = raw_time.replace("T", " ")[:19]
-        if raw_time.endswith(("Z", "+00:00")):
-            moment += " UTC"
+        moment = format_task_time(event.get("at"), seconds=True)
         stage_key = str(event.get("stage") or "")
         stage_label = (node_display_label(stage_key, GRAPH_LABELS, node_generation) if stage_key in GRAPH_LABELS
                        else "工作流" if not stage_key else stage_key)
@@ -663,7 +661,7 @@ def _events_html(events, *, limit=12, node_generation=None):
         rows.append(f'<div class="df-run-event" data-kind="{html.escape(kind, quote=True)}">'
                     '<i aria-hidden="true"></i><div class="df-run-event-body">'
                     f'<div class="df-run-event-head"><strong>{html.escape(label)}</strong>'
-                    f'<time>{html.escape(moment)}</time></div>'
+                    f'<time datetime="{html.escape(str(event.get("at") or ""), quote=True)}">{html.escape(moment)}</time></div>'
                     f'<div class="df-run-event-sub"><b>{html.escape(stage_label)}</b>'
                     + (f'<span>{html.escape(details)}</span>' if details else '') + '</div></div></div>')
     return '<div class="df-run-log">' + "".join(rows) + "</div>"
@@ -1005,7 +1003,7 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
     except (OSError, ValueError, TypeError, KeyError):
         st.warning("历史任务仍已保留，暂时无法读取完整运行记录。请检查任务文件。")
         return
-    updated = str(state.get("updated_at") or "")[:19].replace("T", " ") or "—"
+    updated = format_task_time(state.get("updated_at"), seconds=True) or "—"
     status = state["status"]
     stage_keys = list(state["stages"])
     active_stages = set(graph_nodes)
@@ -1016,17 +1014,18 @@ def _render_run_progress(application, run_id, begin, *, embedded=False, draft_ap
                           or next((key for key in stage_keys if state["stages"][key].get("status") == "failed"), None)
                           or ("package" if status in {"completed", "needs_attention"} and "package" in stage_keys else stage_keys[0]))
         st.session_state[selection_key] = selected_stage
-    selected_stages = [state["stages"][key] for key in stage_keys if key in active_stages]
-    completed_stages = sum(stage.get("status") == "completed" for stage in selected_stages)
+    completed_stages, total_stages = stage_progress({"stages": state["stages"], "scheduled_stages": list(graph_nodes)})
+    display_status = "interrupted" if status == "running" and not active else status
+    display_label = status_label({"status": display_status, "active": active})
     st.html('<div class="df-run-summary"><div class="df-run-summary-title">'
             f'<h3 data-user-content>{html.escape(state["name"])}</h3>'
-            f'<span class="df-run-status" data-status="{html.escape(status, quote=True)}">{html.escape(LABELS.get(status, status))}</span>'
-            f'<span class="df-run-stage-count">已完成节点 <b>{completed_stages} / {len(selected_stages)}</b></span>'
+            f'<span class="df-run-status" data-status="{html.escape(display_status, quote=True)}">{html.escape(display_label)}</span>'
+            f'<span class="df-run-stage-count">已完成节点 <b>{completed_stages} / {total_stages}</b></span>'
             '</div><div class="df-run-meta">'
             f'<span>任务编号 <b>{html.escape(run_id[:8])}</b></span><i>·</i>'
             f'<span>第 {attempt} 次运行</span><i>·</i>'
             f'<span>本次目标 <b>{len(delivery_goals(recipe))}</b></span><i>·</i>'
-            f'<span>更新于 {html.escape(updated)} UTC</span></div></div>')
+            f'<span>更新于 {html.escape(updated)}</span></div></div>')
     if status == "running" and not active:
         st.warning("执行进程已中断。可从已完成的逐条断点继续。")
     elif status == "failed":
@@ -1854,10 +1853,14 @@ def render_workbench(application: WorkflowApplication, begin, model_application,
     if branch_root is not None and creation_mode == "自动生成":
         source_modes += ("自定义分支",)
     _restore_selection(ws, source_key, "文档资料", source_modes)
+    def source_label(mode):
+        name = {"开放需求": "开放问答与需求", "文档资料": "文档与图片"}.get(mode, mode)
+        label = translate_label(name, "en" if en else "zh")
+        return label + " · TXT / Markdown" if mode == "自定义分支" else label
+
     source_mode = st.segmented_control(
         "选择来源类型", source_modes, required=True, label_visibility="collapsed",
-        format_func=lambda mode: translate_label({"开放需求": "开放问答与需求", "文档资料": "文档与图片"}.get(mode, mode),
-                                                 "en" if en else "zh"),
+        format_func=source_label,
         default=None, key=source_key, on_change=_change_source_mode, args=(ws, source_key),
         help="按来源选择合适的输入；文档或 Agent 记录还可以附加生成要求。",
     ) or "文档资料"

@@ -43,9 +43,13 @@ def test_home_uses_real_summaries_and_preserves_user_names():
     ui=AppTest.from_string(SCRIPT).run()
     assert not ui.exception
     rendered=''.join(item.proto.body for item in ui.get('html'))
-    assert '<small>Total workflows</small><strong>6</strong>' in rendered
-    assert '<strong data-user-content>工作流</strong>' in rendered
-    assert 'ORPO · 2026-09-28 07:57' in rendered
+    metrics = re.findall(r'data-kind="(\w+)"><small>([^<]+)</small><strong>(\d+)</strong>', rendered)
+    assert [(kind, int(count)) for kind, _, count in metrics] == [
+        ("all", 6), ("active", 2), ("attention", 1), ("completed", 1), ("errors", 1), ("cancelled", 1),
+    ]
+    assert all(label.isascii() for _, label, _ in metrics)
+    assert rendered.count('<strong data-user-content>工作流</strong>') == 1
+    assert '6 batches · ORPO · 2026-09-28 07:57' in rendered
     assert '工作流.txt' in rendered
     assert ui.button(key='overview-target:orpo')
 
@@ -74,9 +78,36 @@ def test_home_agent_and_recent_task_shortcuts_keep_context():
     ui.button(key='overview:Agent 上下文').click().run()
     assert ui.session_state['workflow-source-mode:fixture']=='Agent 上下文'
     assert ui.session_state['workflow-preset:fixture']=='Agent 轨迹'
-    ui.button(key='overview-run:0').click().run()
-    assert ui.session_state['task-center-run:fixture']=='0'
+    ui.session_state['task-center-filter:fixture'] = '已完成'
+    ui.session_state['task-center-search:fixture'] = 'unrelated task'
+    ui.session_state['task-center-focus:fixture'] = True
+    assert [b.key for b in ui.button if (b.key or '').startswith('overview-run:')] == ['overview-run:4']
+    ui.button(key='overview-run:4').click().run()
+    assert not ui.exception
+    assert ui.session_state['task-center-run:fixture']=='4'
+    assert ui.session_state['task-center-locate:fixture']=='4'
+    assert ui.session_state['task-center-filter:fixture'] != '已完成'
+    assert ui.session_state['task-center-search:fixture'] == ''
+    assert ui.session_state['task-center-focus:fixture'] is False
+    assert ui.session_state['task-view:fixture'] == '数据工作流'
     assert ui.session_state['nav']=='任务管理'
+
+
+def test_home_all_tasks_leaves_previous_search_and_focused_view():
+    ui = AppTest.from_string(SCRIPT).run()
+    ui.session_state["task-view:fixture"] = "运行日志"
+    ui.session_state["task-center-focus:fixture"] = True
+    ui.session_state["task-center-group:fixture"] = "old"
+    ui.session_state["task-center-search:fixture"] = "old"
+    ui.session_state["task-center-locate:fixture"] = "old"
+    ui.button(key="overview-all-tasks").click().run()
+    assert not ui.exception
+    assert ui.session_state["nav"] == "任务管理"
+    assert ui.session_state["task-view:fixture"] == "数据工作流"
+    assert ui.session_state["task-center-group:fixture"] == ""
+    assert "task-center-search:fixture" not in ui.session_state
+    assert "task-center-locate:fixture" not in ui.session_state
+    assert "task-center-focus:fixture" not in ui.session_state
 
 
 def test_home_document_and_manual_entries_keep_draft_and_workspace_context_without_format_duplicates():

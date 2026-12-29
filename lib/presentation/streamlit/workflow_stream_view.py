@@ -108,7 +108,7 @@ def render_stream_output(application, run_id: str, stage: str, *, reader_height=
         st.caption("实时输出暂时无法读取；已完成的样本断点仍会保留。")
 
 
-def render_diagnostic_link(application):
+def render_diagnostic_link(application, *, navigate=None):
     """Expose a diagnostic journal without registering it as a training task."""
     import re
     english = st.session_state.get("ui_language") == "en"
@@ -124,12 +124,12 @@ def render_diagnostic_link(application):
         st.subheader(state.get("name") or ("Diagnostics" if english else "诊断任务"))
         _diagnostic_stream(application, run_id, state.get("stage", "review"))
         return True
-    _diagnostic_links(application)
+    _diagnostic_links(application, navigate)
     return False
 
 
 @st.fragment(run_every=3)
-def _diagnostic_links(application):
+def _diagnostic_links(application, navigate):
     english = st.session_state.get("ui_language") == "en"
     try:
         runs = list(application.task_runs())
@@ -140,6 +140,8 @@ def _diagnostic_links(application):
             "Last diagnostic" if english else "最近诊断")
         for run in live or [max(runs, key=lambda r: r.get("updated_at", ""))]:
             if st.button(f'{label} · {run["name"]}', key="diagnostic-" + run["id"]):
+                if navigate:
+                    navigate("工作监看")
                 st.query_params["diagnostic"] = run["id"]
                 st.rerun()
     except (OSError, ValueError, TypeError, KeyError):

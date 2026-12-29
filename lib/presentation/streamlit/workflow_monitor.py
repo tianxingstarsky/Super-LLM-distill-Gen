@@ -1,6 +1,7 @@
 """One desktop monitor per workspace. Poll only visible previews and keep inspection separate."""
 from __future__ import annotations
 
+from collections import Counter
 from functools import partial
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ from time import monotonic, time
 import streamlit as st
 import streamlit.components.v1 as components
 
+from .task_catalog import status_key
 from .workflow_monitor_data import active_watchers, inventory, streams, summary, supervision
 from .workflow_monitor_reader import delivery_receipt, read_pane, request_channels
 from .workflow_monitor_refresh import monitor_refresh
@@ -19,21 +21,21 @@ _board = components.declare_component(
 _ROUTE = "工作监看"
 
 
-def _selection(watch=""):
-    query = watch if isinstance(watch, str) and re.fullmatch("[a-f0-9]{32}", watch) else ""
-    return dict(page=0, filter="all", query=query, pins=[], order=[])
+def _selection():
+    return dict(page=0, filter="all", query="", pins=[], order=[])
 
 
-def _category(item):
-    if item.get("active") or item["status"] == "active":
-        return "active"
-    if item["status"] == "needs_attention":
-        return "attention"
-    if item["status"] == "cancelled":
-        return "cancelled"
-    if item["status"] in {"failed", "interrupted", "unavailable"}:
-        return "errors"
-    return "completed" if item["status"] == "completed" else "other"
+def _grid_state(ws):
+    watch = st.query_params.get("watch")
+    watch = watch if isinstance(watch, str) and re.fullmatch("[a-f0-9]{32}", watch) else ""
+    key = "monitor-grid:" + ws
+    state = st.session_state.get(key)
+    if not state or state.get("watch") != watch:
+        st.session_state.pop("monitor-detail:" + ws, None)
+        state = dict(layout=4, tasks=_selection(), requests=_selection(), watch=watch,
+                     group="", cache={}, paused=False, scope="")
+        st.session_state[key] = state
+    return state
 
 
 def visible_page(rows, selection, layout):
@@ -42,7 +44,7 @@ def visible_page(rows, selection, layout):
     by_id = {}
     query = selection["query"].strip().casefold()
     for row in rows:
-        category = _category(row)
+        category = status_key(row)
         counts[category] += 1
         watched = bool(row.get("watchers"))
         counts["watching"] += watched
@@ -55,7 +57,7 @@ def visible_page(rows, selection, layout):
             continue
         by_id[row["id"]] = row
     # A running request changes its update time on every chunk. Retain its position.
-    live = {key for key, row in by_id.items() if _category(row) == "active"}
+    live = {key for key, row in by_id.items() if status_key(row) == "active"}
     prior = dict.fromkeys(key for key in selection["order"] if key in live)
     selection["order"] = list(prior) + [key for key in by_id if key in live and key not in prior]
     order = dict.fromkeys([key for key in selection["pins"] if key in by_id] + selection["order"] + list(by_id))
@@ -124,8 +126,16 @@ def _snapshot(application, state):
     # Reading the whole workspace every token poll can starve the live panes
     # on a busy disk. Only the inventory is sampled at the task-list cadence.
     cache = state["cache"]
+    watch = state["watch"]
     if monotonic() >= state.get("inventory_until", 0):
-        state["inventory"] = inventory(application)
+        inventory_rows = inventory(application, run_id=watch)
+        groups = Counter(r["task_group"] for r in inventory_rows) if not watch else {}
+        state["groups"] = list(groups.items())
+        group = state["group"]
+        if group and group not in groups:
+            state.update(group="", tasks=_selection(), scope="")
+            group = ""
+        state["inventory"] = [r for r in inventory_rows if not group or r["task_group"] == group]
         # Include active tasks on other pages in the filter, without opening historical journals.
         for run in state["inventory"]:
             if run["active"]:
@@ -183,7 +193,8 @@ def _snapshot(application, state):
     readers = state.setdefault("readers", {})
     for key in set(readers) - {p["run"]["id"] for p in panes}:
         del readers[key]
-    return dict(scope=state["scope"], parent=parent, panes=panes, counts=counts, matches=matches,
+    return dict(scope=state["scope"], watch=watch, group=state["group"],
+                groups=[] if parent else state["groups"], parent=parent, panes=panes, counts=counts, matches=matches,
                 engine=_buffered_progress(application, panes, state),
                 pages=pages, layout=state["layout"],
                 **{k: choice[k] for k in ("filter", "pins", "query", "page")})
@@ -200,10 +211,17 @@ def _action(application, ws, widget, state):
     if not isinstance(event, dict) or st.session_state.get("ws") != ws or st.session_state.get("nav") != _ROUTE:
         return
     view = state.get("view") or {}
-    if not view or event.get("scope") != view["scope"] or st.session_state.get("monitor-detail:" + ws):
+    if (not view or event.get("scope") != view["scope"] or st.session_state.get("monitor-detail:" + ws)
+            or event.get("watch", "") != state["watch"] or event.get("group", "") != state["group"]):
         return
     choice = state["requests" if view["scope"] else "tasks"]
     action, value = event.get("action"), event.get("value")
+    if action in ("all_runs", "manage") and state["watch"] and not view["scope"]:
+        if action == "all_runs" or view["counts"]["all"]:
+            state["navigate"] = action
+        return
+    if state["watch"] and not view["scope"] and action in ("filter", "search", "layout", "pin"):
+        return
     if action in ("history", "older", "newer", "message") and isinstance(value, dict) and not view["scope"]:
         pane = next((p for p in view["panes"] if p["id"] == value.get("pane")), None)
         if pane:
@@ -216,9 +234,12 @@ def _action(application, ws, widget, state):
         if not state["paused"]:
             _resume(state)
         return
-    if state["paused"] and action != "open":
+    if state["paused"] and action not in ("open", "process"):
         return
-    if action == "layout" and type(value) is int and value in (2, 4, 6):
+    if action == "group" and not state["watch"] and not view["scope"] and isinstance(value, str):
+        if not value or value in dict(state["groups"]):
+            state.update(group=value, tasks=_selection(), inventory_until=0)
+    elif action == "layout" and type(value) is int and value in (2, 4, 6):
         choice["page"] = choice["page"] * state["layout"] // value
         state["layout"] = value
     elif action == "filter" and value in ("all", "active", "watching", "attention", "completed", "errors", "cancelled"):
@@ -245,24 +266,28 @@ def _action(application, ws, widget, state):
                 choice["page"] = 0
         elif action == "requests" and not view["scope"]:
             state.update(scope=value, requests=_selection())
-        elif action == "open":
+        elif action in ("open", "process"):
             run_id = pane["run"]["id"]
             detail = (run_id, pane["request"]["stage"], value) if view["scope"] else (run_id, "", "")
             st.session_state["monitor-detail:" + ws] = detail
             st.session_state["monitor-pane:" + ws] = (
-                "request" if view["scope"] else "process" if pane["run"]["active"] else "auto")
+                "request" if view["scope"] else "process" if action == "process" or pane["run"]["active"] else "auto")
             sample = pane.get("sample") or {}
             st.session_state["monitor-record:" + ws] = {"target": sample.get("stage"), "offset": 0}
             state["handoff"] = True
 
 
 @st.fragment
-def _grid(application, ws):
+def _grid(application, ws, navigate):
     if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
         return
-    state = st.session_state.setdefault("monitor-grid:" + ws, dict(
-        layout=4, tasks=_selection(st.query_params.get("watch")), requests=_selection(),
-        cache={}, paused=False, scope=""))
+    state = _grid_state(ws)
+    destination = state.pop("navigate", None)
+    if destination:
+        st.query_params.pop("watch", None)
+        if destination == "manage":
+            _open_task(ws, state["watch"], navigate)
+        st.rerun()
     if state.pop("handoff", False):
         st.rerun()
     if st.session_state.get("monitor-detail:" + ws):
@@ -290,7 +315,7 @@ def _grid(application, ws):
                        else "暂时无法读取任务列表，正在重试。")
             monitor_refresh(ws, 2000)
             return
-    widget = "workflow-monitor:" + ws
+    widget = "workflow-monitor:" + ws + ":" + state["watch"]
     _board(spec={**state["view"], "paused": state["paused"], "response": response,
                  "language": st.session_state.get("ui_language", "zh")},
            key=widget, default=None, on_change=partial(_action, application, ws, widget, state))
@@ -341,10 +366,7 @@ def render_monitor(application, ws, navigate):
       iframe[data-monitor-expanded]{
         position:fixed!important;inset:0;width:100vw!important;height:100vh!important;
         max-height:none!important;max-width:none!important;z-index:999999;background:#fff}
-      [data-testid="stMainBlockContainer"]{max-width:none!important;padding:12px 18px 0!important}
-      body:has([data-testid="stSidebar"][aria-expanded="false"]) [data-testid="stMainBlockContainer"]{
-        padding-left:64px!important}
-      [data-testid="stMain"]{scrollbar-gutter:auto}
+      [data-testid="stApp"] [data-testid="stMainBlockContainer"]{padding-bottom:0}
       .st-key-monitor-controls [data-testid="stButton"] button{
         white-space:nowrap;border:0!important;box-shadow:none!important;background:transparent!important;
         padding:5px 10px!important;min-height:33px!important;color:#425570!important}
@@ -357,9 +379,10 @@ def render_monitor(application, ws, navigate):
       .st-key-monitor-controls [data-testid="stElementContainer"]:last-child{margin-left:auto}
     </style>""")
     key = "monitor-detail:" + ws
+    _grid_state(ws)
     detail = st.session_state.get(key)
     if not detail:
-        _grid(application, ws)
+        _grid(application, ws, navigate)
         return
     run_id, stage, request = detail
     from .workflow_monitor_data import publication_info

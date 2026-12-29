@@ -13,17 +13,9 @@ def task_management_styles() -> str:
   flex:1 1 0 !important;width:auto !important;min-width:0 !important}
 :is(.st-key-task-manager-navigation, .st-key-task-manager-navigation > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:not(:first-child) {
   flex:0 0 144px !important;width:144px !important;min-width:0 !important}
-.st-key-task-center-toolbar {container-type:inline-size;gap:0;padding:0 0 4px;margin:0}
-:is(.st-key-task-center-toolbar, .st-key-task-center-toolbar > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] {align-items:center}
-.df-task-summary {display:flex;align-items:center;flex-wrap:wrap;gap:5px 15px;
-  min-height:40px;margin:0;padding:0;background:transparent}
-.df-task-summary-item {display:inline-flex;align-items:baseline;gap:6px;padding:0;
-  line-height:1.4;white-space:nowrap}
-.df-task-summary-item strong {color:#23425f;font-size:17px;font-weight:720;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
-.df-task-summary-item span {color:#5b6d84;font-size:12px}
-.df-task-summary-item[data-kind="completed"] strong {color:#087d5c}
-.df-task-summary-item[data-kind="attention"] strong {color:#9e4e25}
-.df-task-summary-item[data-kind="processing"] strong {color:#1768d5}
+.st-key-task-center-toolbar {container-type:inline-size;gap:12px;padding:0 0 4px;margin:0}
+.df-task-card-activity {color:#366491;font-size:12px;line-height:1.55;margin:4px 0;font-variant-numeric:tabular-nums}
+.df-task-card-activity b {font-weight:650}
 .df-task-list-head {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 3px}
 .df-task-list-head strong {color:#1c304d;font-size:16px;letter-spacing:.01em}
 .df-task-list-head small {color:#64758b;font-size:12px;text-align:right}
@@ -36,24 +28,12 @@ def task_management_styles() -> str:
   flex:1 1 0 !important;width:auto !important;min-width:0 !important}
 [class*="st-key-task-center-list-"] {padding:3px 16px 3px 0;border:0;border-right:1px solid #dce7f4;
   border-radius:0;background:transparent;box-shadow:none;gap:9px}
-[class*="st-key-task-center-filter"] {max-width:100%}
-[class*="st-key-task-center-filter"] [role="radiogroup"] {max-width:100%;box-sizing:border-box}
-[class*="st-key-task-center-filter"] [role="radio"] {min-width:0;padding:4px 7px;font-size:12px}
-[class*="st-key-task-center-filter"] [data-testid="stButtonGroup"] {width:100%}
-[class*="st-key-task-center-filter"] [role="radiogroup"] {display:grid!important;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
-[class*="st-key-task-center-filter"] [data-testid="stButtonGroup"] button {width:100%;min-width:0;min-height:40px}
-.st-key-task-center-toolbar [data-testid="stWidgetLabel"] :is([title],[data-testid="stMarkdownContainer"],p) {white-space:normal;overflow:visible;text-overflow:clip}
-[class*="st-key-task_card_"] {padding:10px 9px;margin:0;border:1px solid #dbe5f1;
-  border-left:3px solid #dbe5f1;border-radius:10px;background:linear-gradient(145deg,#fff,#f3f7fd);
-  box-shadow:inset 0 1px 0 #fff,0 1px 2px #264a700c,0 6px 12px -10px #315c8938}
+[class*="st-key-task-center-filter"] [role="radiogroup"] {display:flex;flex-wrap:wrap;gap:4px}
+[class*="st-key-task-center-filter"] [role="radio"] {min-height:34px;padding:4px 12px;font-size:13px}
+[class*="st-key-task_card_"] {padding:10px 11px;margin:0;border:1px solid #dee6ef;border-radius:8px;background:#fff}
 [class*="st-key-task_card_"][data-testid="stVerticalBlock"],
 [class*="st-key-task_card_"] > [data-testid="stVerticalBlock"] {gap:4px}
-[class*="st-key-task_card_selected_"] {border-color:#b9d3f4;border-left-color:#3d8ce8;
-  background:linear-gradient(125deg,#f9fcff,#e4f0ff);box-shadow:inset 0 1px 0 #fff,0 2px 4px #2462a512,0 9px 16px -12px #2462a54a}
-[class*="st-key-task_card_completed_"] {border-left:3px solid #15a97e}
-[class*="st-key-task_card_running_"] {border-left:3px solid #277fe4}
-[class*="st-key-task_card_failed_"] {border-left:3px solid #d4596d}
-[class*="st-key-task_card_needs_attention_"] {border-left:3px solid #e4864b}
+[class*="st-key-task_card_selected_"] {border-color:#79a7eb;background:#f1f6fe}
 .df-task-card-top,.df-task-card-progress {display:flex;align-items:center;justify-content:space-between;gap:7px}
 .df-task-card-top {flex-wrap:wrap}
 .df-task-card-top time,.df-task-card-progress {color:#64758b;font-size:12px;line-height:1.5}
@@ -65,13 +45,13 @@ def task_management_styles() -> str:
 .df-task-status[data-status="failed"] {background:#fcebef;color:#af354b}
 .df-task-status[data-status="needs_attention"] {background:#fff0e7;color:#9e4e25}
 .df-task-status[data-status="cancelled"] {background:#f0f2f6;color:#627184}
-[class*="st-key-task_card_"] .stButton button {display:block;width:100%;min-height:44px;padding:6px 0;
+[class*="st-key-task_card_"] .stButton button {display:block;width:100%;min-height:34px;padding:3px 0;
   border:0;border-radius:6px;background:transparent;text-align:left;justify-content:flex-start;
   color:#20334f;box-shadow:none;transition:background .15s ease,color .15s ease}
 [class*="st-key-task_card_"] .stButton button > div,
 [class*="st-key-task_card_"] .stButton button > div > span {justify-content:flex-start;width:100%}
 [class*="st-key-task_card_"] .stButton button:hover,
-[class*="st-key-task_card_"] .stButton button:focus {border:0;background:linear-gradient(100deg,#e1edfc,#f2f7ff);color:#145dad;box-shadow:inset 0 1px 0 #fff,0 1px 2px #315c8910}
+[class*="st-key-task_card_"] .stButton button:focus {border:0;background:#e6f0fe;color:#145dad;box-shadow:none}
 [class*="st-key-task_card_"] .stButton button:active {background:#deebfc;box-shadow:inset 0 2px 4px #315c8920}
 [class*="st-key-task_card_"] .stButton button:focus-visible {outline:2px solid #1769e0;outline-offset:2px;border-radius:5px}
 [class*="st-key-task_card_"] .stButton button p {font-size:14px;line-height:1.4;font-weight:650;overflow-wrap:anywhere}
@@ -166,7 +146,6 @@ def task_management_styles() -> str:
   :is(.st-key-task-center-toolbar, .st-key-task-center-toolbar > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
     width:100% !important;min-width:0 !important;max-width:100%;flex:none !important}
   :is(.st-key-task-center-toolbar, .st-key-task-center-toolbar > [data-testid="stLayoutWrapper"]) > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {grid-column:1/-1}
-  .df-task-summary {gap:7px 14px}
   [class*="st-key-task-center-list-"] {padding:0 0 14px;border-right:0;border-bottom:1px solid #dce7f4}
   [class*="st-key-task-center-filter"] [role="radiogroup"] {
     display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;

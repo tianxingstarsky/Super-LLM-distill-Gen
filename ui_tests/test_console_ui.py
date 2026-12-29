@@ -424,7 +424,7 @@ def test_home_empty_workspace_shows_honest_next_steps():
     assert "本机还没有工作流任务" in markup
     assert "尚无来源文件" in markup
     assert "暂无最近任务" in markup
-    assert "工作流总数</small><strong>0" in markup
+    assert "全部批次</small><strong>0" in markup
     assert "本地发布版本 <b>0</b>" in markup
     assert any(button.label == "文档资料" for button in view.button)
     next(button for button in view.button if button.key == "overview:开放需求").click().run()

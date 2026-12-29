@@ -5,7 +5,7 @@ module renders the data-workflow tab without duplicating workflow execution.
 """
 from __future__ import annotations
 
-from heapq import nlargest
+from collections import Counter
 import html
 import re
 from typing import Callable
@@ -15,26 +15,22 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 from lib.domain.workflow_delivery import has_deliverable_results
 
 from lib.application.workflow_service import WorkflowApplication
-from lib.domain.workflow_graph import execution_graph
 from lib.presentation.streamlit.shared import format_task_time
-from lib.presentation.streamlit.task_management_styles import task_management_styles
+from lib.presentation.streamlit.task_catalog import (
+    ATTENTION_LABELS, RUN_FILTERS, catalog_runs, group_name, run_summary, stage_progress, status_key, status_label,
+)
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
 from lib.domain.workflow_production import delivery_goals
-from lib.presentation.streamlit.workflow_page import EVENT_LABELS, LABELS, TARGET_LABELS, render_run, _run_activity
+from lib.presentation.streamlit.workflow_page import EVENT_LABELS, TARGET_LABELS, render_run, _run_activity
 
 
-FILTERS = ("全部", "未结束", "已完成", "待处理")
-FILTER_STATUSES = {
-    "未结束": frozenset({"queued", "running"}),
-    "已完成": frozenset({"completed"}),
-    "待处理": frozenset({"failed", "cancelled", "needs_attention"}),
-}
+# Preserve saved filters from earlier workspaces while using one display vocabulary.
+FILTER_KEYS = {("全部" if key == "all" else "未结束" if key == "active" else label): key
+               for key, label in RUN_FILTERS.items()}
+PAGE_SIZE = 50
 STATUS_GLYPHS = {"queued": "○", "running": "◉", "completed": "✓", "failed": "!",
                  "cancelled": "■", "needs_attention": "◇"}
 MARKDOWN_META = re.compile(r"([\\`*_{}\[\]()#+.!|>~-])")
-QUICK_SWITCH_LIMIT = 3
-ACTIVE_STATUSES = frozenset({"queued", "running"})
-ATTENTION_STATUSES = frozenset({"failed", "cancelled", "needs_attention"})
 TARGET_SHORT_LABELS = {
     "cpt": "CPT", "sft": "SFT", "dpo": "DPO", "cot": "CoT", "orpo": "ORPO",
     "rlaif": "RLAIF", "agent": "Agent", "multiturn": "Multi-turn", "gsm8k": "GSM8K",
@@ -46,30 +42,10 @@ def _button_text(value: object) -> str:
     return MARKDOWN_META.sub(r"\\\1", str(value).replace("\r", " ").replace("\n", " "))
 
 
-def _stage_progress(run: dict) -> tuple[int, int]:
-    """Count completed stages in the run's actual dependency graph."""
-    stages = run.get("stages", {})
-    if isinstance(run.get("scheduled_stages"), list):
-        nodes = run["scheduled_stages"]
-        return sum(stages.get(key, {}).get("status") == "completed" for key in nodes), len(nodes)
-    # Older runs also carry unused stage keys. Only a scheduled trim stage
-    # contributes to progress; its recipe flag is copied into new run state.
-    trimming = bool(run.get("reasoning_trim_enabled")) or stages.get("trim", {}).get("status") in {
-        "running", "completed", "failed", "cancelled"}
-    nodes, _ = execution_graph(run.get("targets", []), reasoning_trim=trimming,
-                                node_generation=run.get("node_generation"),
-                                native_generation_version=run.get("native_generation_version", 0),
-                                qa_director={"enabled": bool(run.get("qa_director_enabled"))},
-                                package_review={"enabled": "jev" in stages, "node": "jev"},
-                                arithmetic_seed_protocol_version=run.get("arithmetic_seed_protocol_version", 0),
-                                cpt_review_policy_version=run.get("cpt_review_policy_version", 0))
-    return sum(stages.get(key, {}).get("status") == "completed" for key in nodes), len(nodes)
-
-
 def _run_card_html(run: dict, *, language: str = "zh") -> tuple[str, str]:
     status = str(run.get("status", "queued"))
     safe_status = html.escape(status, quote=True)
-    done, total = _stage_progress(run)
+    done, total = stage_progress(run)
     percent = round(100 * done / total) if total else 0
     progress_label = "已完成节点"
     goals = (run.get("production") or {}).get("goals", {})
@@ -106,7 +82,7 @@ def _run_card_html(run: dict, *, language: str = "zh") -> tuple[str, str]:
     moment = format_task_time(run.get("updated_at") or run.get("created_at"))
     compact_moment = html.escape(moment.replace(" 北京时间", ""))
     heading = (f'<div class="df-task-card-top"><span class="df-task-status" data-status="{safe_status}">'
-               f'<i>{STATUS_GLYPHS.get(status, "?")}</i>{html.escape(LABELS.get(status, status))}</span>'
+               f'<i>{STATUS_GLYPHS.get(status, "!")}</i>{html.escape(translate(status_label(run), language))}</span>'
                f'<time title="{html.escape(moment, quote=True)}">{compact_moment}</time></div>')
     source_modes = {"document": "文档资料", "agent": "Agent 上下文", "brief": "开放需求",
                     "arithmetic": "模板算术题（GSM8K 格式）", "planned_sft": "复用原计划"}
@@ -169,13 +145,16 @@ def _recent_events_html(run: dict) -> str:
 
 
 def _filtered_runs(runs: list[dict], status_filter: str, search: str) -> list[dict]:
-    allowed = FILTER_STATUSES.get(status_filter)
+    category = FILTER_KEYS.get(status_filter, "all")
     needle = search.casefold().strip()
     result = []
     for run in runs:
-        if allowed is not None and run.get("status") not in allowed:
+        if category != "all" and status_key(run) != category:
             continue
-        haystack = " ".join([str(run.get("name", "")), str(run.get("id", "")),
+        if not needle:
+            result.append(run)
+            continue
+        haystack = " ".join([group_name(run), str(run.get("name", "")), str(run.get("id", "")),
                              " ".join(str(target) for target in run.get("targets", [])),
                              " ".join(str(name) for name in run.get("source_names", [])),
                              str(run.get("source_brief", "")),
@@ -187,38 +166,40 @@ def _filtered_runs(runs: list[dict], status_filter: str, search: str) -> list[di
     return result
 
 
-def _summary_html(runs: list[dict]) -> str:
-    processing = sum(run.get("status") in {"running", "queued"} for run in runs)
-    completed = sum(run.get("status") == "completed" for run in runs)
-    attention = sum(run.get("status") in {"failed", "cancelled", "needs_attention"} for run in runs)
-    cells = (("all", "全部任务", len(runs)), ("processing", "待启动 / 执行中", processing),
-             ("completed", "已完成", completed), ("attention", "待处理", attention))
-    return '<div class="df-task-summary">' + "".join(
-        f'<div class="df-task-summary-item" data-kind="{kind}">'
-        f'<span>{label}</span><strong>{number:,}</strong></div>'
-        for kind, label, number in cells) + '</div>'
-
-
-def _quick_switch_runs(runs: list[dict], limit: int = QUICK_SWITCH_LIMIT
-                       ) -> tuple[tuple[list[dict], int], tuple[list[dict], int]]:
-    """Pick a bounded, recent sample of actionable runs from this inventory."""
-    unique: dict[str, dict] = {}
+def _group_runs(runs):
+    """Keep the inventory's date order within a task, including its recovery batches."""
+    groups = {}
     for run in runs:
-        run_id = str(run.get("id") or "")
-        if not run_id:
-            continue
-        previous = unique.get(run_id)
-        if previous is None or str(run.get("updated_at") or "") > str(previous.get("updated_at") or ""):
-            unique[run_id] = run
+        groups.setdefault(group_name(run), []).append(run)
+    return groups
 
-    def newest(rows: list[dict]) -> list[dict]:
-        return nlargest(max(0, limit), rows,
-                        key=lambda run: (str(run.get("updated_at") or run.get("created_at") or ""),
-                                         str(run.get("created_at") or ""), str(run["id"])))
 
-    attention = [run for run in unique.values() if run.get("status") in ATTENTION_STATUSES]
-    active = [run for run in unique.values() if run.get("status") in ACTIVE_STATUSES]
-    return (newest(attention), len(attention)), (newest(active), len(active))
+def _preferred_run(runs):
+    return next((r for r in runs if status_key(r) == "active"), runs[0] if runs else None)
+
+
+def _select_group(ws):
+    if st.session_state.get("ws", ws) != ws:
+        return
+    for field in ("run", "locate", "locate-batch", "reason"):
+        st.session_state.pop(f"task-center-{field}:{ws}", None)
+    st.session_state[f"task-center-filter:{ws}"] = "全部"
+    st.session_state[f"task-center-search:{ws}"] = ""
+    st.session_state[f"task-center-page:{ws}"] = 0
+
+
+def _select_batch(ws):
+    selected = st.session_state.get(f"task-center-batch:{ws}")
+    if selected and st.session_state.get("ws", ws) == ws:
+        st.session_state[f"task-center-run:{ws}"] = selected
+        st.session_state[f"task-center-locate-batch:{ws}"] = selected
+
+
+def _watch_batch(navigate, ws, run_id):
+    for key in ("monitor-grid", "monitor-detail"):
+        st.session_state.pop(f"{key}:{ws}", None)
+    navigate("工作监看")
+    st.query_params["watch"] = run_id
 
 
 def _select_run(selection_key: str, run_id: str) -> None:
@@ -239,32 +220,9 @@ def locate_task_conversation(workspace_id: str, run_id: str) -> None:
     """Open a watch link through the same task selector as the toolbar."""
     _switch_run(workspace_id, run_id)
     st.session_state.pop(f"task-view:{workspace_id}", None)
-    st.session_state[f"task-center-focus:{workspace_id}"] = True
+    st.session_state[f"task-center-focus:{workspace_id}"] = False
     st.session_state[f"workflow-result-view-memory:{run_id}"] = "工作对话"
     st.session_state.pop(f"workflow-result-view:{run_id}", None)
-
-
-def _show_quick_group(workspace_id: str, status_filter: str) -> None:
-    """Expose the complete actionable group in this page's task list."""
-    if (st.session_state.get("ws", workspace_id) != workspace_id
-            or status_filter not in {"未结束", "待处理"}):
-        return
-    st.session_state[f"task-center-filter:{workspace_id}"] = status_filter
-    st.session_state[f"task-center-search:{workspace_id}"] = ""
-    st.session_state[f"task-center-page:{workspace_id}"] = 0
-    st.session_state[f"task-center-focus:{workspace_id}"] = False
-    st.session_state.pop(f"task-center-locate:{workspace_id}", None)
-
-
-def _quick_choice(workspace_id: str, key: str) -> None:
-    selected = st.session_state.get(key)
-    if selected == "group:attention":
-        _show_quick_group(workspace_id, "待处理")
-    elif selected == "group:active":
-        _show_quick_group(workspace_id, "未结束")
-    elif selected:
-        _switch_run(workspace_id, selected)
-    st.session_state[key] = None
 
 
 def _change_page(page_key: str, page: int) -> None:
@@ -286,10 +244,30 @@ def _task_inventory_active(workspace_id: str) -> bool:
     return st.session_state.get(f"task-view:{workspace_id}") in {None, "数据工作流"}
 
 
-@st.fragment(run_every=2)
-def _render_task_summary(application: WorkflowApplication, workspace_id: str) -> None:
-    if _task_inventory_active(workspace_id):
-        st.html(_summary_html(application.task_runs()))
+@st.fragment(run_every=3)
+def _status_bar(application, ws, group):
+    """Update counts without replaying the running task or its editable inspector."""
+    if not _task_inventory_active(ws):
+        return
+    rows = catalog_runs(application)
+    counts = {key: (label, count) for key, label, count in run_summary(
+        r for r in rows if not group or group_name(r) == group)}
+    language = st.session_state.get("ui_language", "zh")
+
+    def option(value):
+        label, count = counts[FILTER_KEYS[value]]
+        return f"{translate(label, language)}  {count:,}"
+
+    key = f"task-center-filter:{ws}"
+    selected = st.segmented_control("筛选任务", list(FILTER_KEYS), key=key,
+                                    default=None if key in st.session_state else "全部",
+                                    format_func=option, label_visibility="collapsed") or "全部"
+    previous = st.session_state.get(key + ":last")
+    st.session_state[key + ":last"] = selected
+    ctx = get_script_run_ctx()
+    if previous != selected and ctx and ctx.fragment_ids_this_run:
+        st.rerun()
+    return selected
 
 
 @st.fragment(run_every=2)
@@ -302,7 +280,7 @@ click requests a full render to select a different detail view.
     """
     if not _task_inventory_active(workspace_id):
         return
-    current = {str(run["id"]): run for run in application.task_runs()}
+    current = {str(run["id"]): run for run in catalog_runs(application)}
     selection_key = f"task-center-run:{workspace_id}"
     selected_id = st.session_state.get(selection_key)
     with st.container(height=600 if len(visible) > 3 else "content", border=False):
@@ -326,7 +304,8 @@ click requests a full render to select a different detail view.
 
 def render_task_management(application: WorkflowApplication, workspace_id: str,
                            begin: Callable[[list[str]], None],
-                           on_new_workflow: Callable[[], None], *, draft_application=None, backend_application=None, human_application=None) -> str | None:
+                           on_new_workflow: Callable[[], None], *, navigate=None, draft_application=None,
+                           backend_application=None, human_application=None) -> str | None:
     """Render the data-workflow task view and return the selected run ID.
 
     ``begin`` starts or resumes a persisted workflow, while
@@ -334,9 +313,6 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
     delegated to ``render_run``, which keeps stop, resume, download and
     artifact-preview operations attached to the real run.
     """
-    st.html(task_management_styles())
-    st.html('<style>.df-task-card-activity{color:#3677b6;font-size:11px;line-height:1.65;margin:6px 0;'
-            'font-variant-numeric:tabular-nums}.df-task-card-activity b{font-weight:650}</style>')
     if st.session_state.pop("workflow-scroll-top", False):
         # Streamlit keeps the workbench's long-form scroll position across a
         # rerun.  On a fresh handoff, start at this page's header and summary.
@@ -344,7 +320,7 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
         st.html("<script>document.querySelector('[data-testid=\"stMain\"]')"
                 ".scrollTo({top:0,left:0,behavior:'instant'});</script>",
                 unsafe_allow_javascript=True)
-    runs = application.task_runs()
+    runs = catalog_runs(application)
     if not runs:
         with st.container(key="task-center-empty"):
             left, right = st.columns([1.25, 1], gap="large")
@@ -352,8 +328,9 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
                 st.html('<div class="df-task-empty"><span class="df-task-empty-icon">◈</span>'
                         '<h3>本机暂无自动工作流</h3>'
                         '<p>添加文档、Agent 上下文或开放需求后，这里会显示实际运行节点、质量结果与日志。</p></div>')
-                st.button("新建数据工作流", type="primary", on_click=on_new_workflow,
-                          key=f"task-center-create:{workspace_id}", use_container_width=True)
+                if not navigate:
+                    st.button("新建数据工作流", type="primary", on_click=on_new_workflow,
+                              key=f"task-center-create:{workspace_id}", use_container_width=True)
             with right:
                 st.html('<div class="df-task-list-head"><strong>任务过程</strong><small>开始后逐步点亮</small></div>'
                         '<div class="df-task-empty-steps">'
@@ -363,127 +340,176 @@ def render_task_management(application: WorkflowApplication, workspace_id: str,
                         '<div><b>04</b><span><strong>质检与候选打包</strong><small>导出可校验候选包；人工审核另行发布</small></span></div>'
                         '</div>')
         return None
-    attention, active = _quick_switch_runs(runs)
-    focus_key = f"task-center-focus:{workspace_id}"
-    show_quick_switch = bool((attention[1] or active[1]) and len(runs) > 3)
-    with st.container(key="task-center-toolbar"):
-        toolbar = st.columns([4.3, 1.8, 2.1, 1.65] if show_quick_switch else [4.3, 1.8, 1.65],
-                             gap="small", vertical_alignment="center")
-    with toolbar[0]:
-        _render_task_summary(application, workspace_id)
-    focus_column, create_column = toolbar[1], toolbar[-1]
-    with focus_column:
-        selected = st.session_state.get(f"task-center-run:{workspace_id}")
-        view = st.session_state.get(f"workflow-result-view:{selected}",
-                                    st.session_state.get(f"workflow-result-view-memory:{selected}"))
-        name, hint = {
-            "工作对话": ("放大对话视图", "隐藏任务列表，专注查看当前工作对话。"),
-            "样本报告": ("放大报告视图", "展开报告阅读区域；任务列表可从“选择任务”打开。"),
-        }.get(view, ("放大工作流视图", "展开工作流画布与节点配置；任务列表可从“选择任务”打开。"))
-        focus = st.toggle(name, value=False, key=focus_key, help=hint)
-    if show_quick_switch:
-        language = st.session_state.get("ui_language", "zh")
-        shortcuts = {str(run["id"]): run for run in [*attention[0], *active[0]]}
-        options = [None, *shortcuts]
-        if attention[1] > len(attention[0]):
-            options.append("group:attention")
-        if active[1] > len(active[0]):
-            options.append("group:active")
-
-        def quick_label(identifier):
-            if identifier is None:
-                return translate("进行中与待处理", language)
-            if identifier in {"group:attention", "group:active"}:
-                return translate("查看全部待处理任务" if identifier == "group:attention"
-                                 else "查看全部未结束任务", language)
-            run = shortcuts[identifier]
-            name = str(run.get("name") or "未命名任务").replace("\r", " ").replace("\n", " ")
-            status = translate(LABELS.get(str(run.get("status", "")), "待处理"), language)
-            return UntranslatedText(f"{name} · {status}")
-
-        quick_key = f"task-quick-select:{workspace_id}"
-        if st.session_state.get(quick_key) not in options:
-            st.session_state[quick_key] = None
-        with toolbar[2]:
-            st.selectbox(translate("切换任务", language), options, key=quick_key, format_func=quick_label,
-                         label_visibility="collapsed", on_change=_quick_choice,
-                         args=(workspace_id, quick_key),
-                         help="直接切换正在运行或待处理的任务")
-    with create_column:
-        st.button("新建数据工作流", on_click=on_new_workflow,
-                  key=f"task-center-new:{workspace_id}", use_container_width=True)
+    ws = workspace_id
+    # Like the monitor, keep live runs above dated history, including newer recovery attempts.
+    runs.sort(key=lambda r: status_key(r) != "active")
+    locate = st.session_state.pop(f"task-center-locate:{ws}", None)
+    scoped, group, batch, monitor, status_filter, focus = _task_toolbar(application, ws, runs, locate)
+    selection_key = f"task-center-run:{ws}"
+    batch_key = f"task-center-batch:{ws}"
+    language = st.session_state.get("ui_language", "zh")
     with st.container(key="task-center-body"):
         if focus:
-            left, right = st.popover("选择任务"), st.container()
+            left, right = st.popover("筛选批次"), st.container()
         else:
             left, right = st.columns([1, 2.75], gap="medium")
-        with left, st.container(key=f"task-center-list-{workspace_id}"):
-            st.html('<div class="df-task-list-head"><strong>自动工作流</strong>'
-                    f'<small>共 {len(runs)} 条</small></div>')
-            status_key = f"task-center-filter:{workspace_id}"
-            status_filter = st.segmented_control("筛选任务", FILTERS,
-                                                 default=None if status_key in st.session_state else "全部",
-                                                 key=status_key,
-                                                 label_visibility="collapsed", width="stretch") or "全部"
-            search = st.text_input("搜索任务", placeholder="任务名称、来源文件、日期或 ID",
-                                   key=f"task-center-search:{workspace_id}", label_visibility="collapsed")
-            matches = _filtered_runs(runs, status_filter, search)
-            page_key = f"task-center-page:{workspace_id}"
-            filter_key = page_key + ":filter"
-            signature = (status_filter, search)
-            page = st.session_state.get(page_key, 0)
-            if st.session_state.get(filter_key) != signature:
-                page = 0
-            st.session_state[filter_key] = signature
-            locate = st.session_state.pop(f"task-center-locate:{workspace_id}", None)
-            if locate:
-                page = next((index // 50 for index, run in enumerate(matches) if run["id"] == locate), 0)
-            page_count = max(1, (len(matches) + 49) // 50)
-            page = min(max(0, page), page_count - 1)
-            st.session_state[page_key] = page
-            visible = matches[page * 50:(page + 1) * 50]
-            if page_count > 1:
-                jump_key = page_key + ":jump"
-                # Keep the editor aligned after filtering, shortcut selection, and
-                # Previous/Next callbacks. This runs before the widget is created.
-                st.session_state[jump_key] = page + 1
-                st.number_input("跳转页码", min_value=1, max_value=page_count, step=1,
-                                key=jump_key, on_change=_jump_to_page,
-                                args=(page_key, jump_key))
-                previous, following = st.columns(2)
-                previous.button("上一页任务", disabled=page == 0, key=page_key + ":previous",
-                                on_click=_change_page, args=(page_key, page - 1), width="stretch")
-                following.button("下一页任务", disabled=page == page_count - 1, key=page_key + ":next",
-                                 on_click=_change_page, args=(page_key, page + 1), width="stretch")
-                st.caption(f"{page + 1} / {page_count}")
-            st.html('<div class="df-task-list-head"><small>按创建时间倒序</small>'
-                    f'<small>显示 {len(visible)} / 匹配 {len(matches)}</small></div>')
-            selection_key = f"task-center-run:{workspace_id}"
-            selected_id = st.session_state.get(selection_key)
-            visible_ids = {run["id"] for run in visible}
-            if selected_id not in visible_ids:
-                selected_id = visible[0]["id"] if visible else None
-                st.session_state[selection_key] = selected_id
-            if not visible:
-                st.html('<div class="df-task-no-match">没有符合当前筛选条件的任务。调整状态或搜索词后再查看。</div>')
-                return None
-            _render_task_cards(application, workspace_id, visible)
-        with right:
-            if selected_id:
-                selected_run = next(run for run in visible if run["id"] == selected_id)
-                if ("agent" in selected_run.get("targets", []) and
-                        has_deliverable_results(selected_run)):
-                    review_key = f"task-center-agent-review:{workspace_id}:{selected_id}"
-                    if st.toggle("审查本任务 Agent 轨迹", key=review_key,
-                                 help="直接在当前任务核对工具过程与重放证据，处理正样本并查看失败轨迹。"):
-                        from lib.presentation.streamlit.agent_review_page import render_agent_review
+        with left:
+            list_panel = st.container(key=f"task-center-list-{ws}")
+        with list_panel:
+            matches = _batch_matches(ws, scoped, status_filter, language)
+            visible, page, page_count = _batch_page(ws, matches, group, status_filter, locate)
+            selected_id = st.session_state[selection_key]
+        choices = {r["id"]: r for r in matches}
 
-                        render_agent_review(application.review, selected_id, workspace_id=workspace_id)
-                if selected_run.get("recipe_readable", True):
-                    render_run(application, selected_id, begin, embedded=True,
-                               **({"human_application": human_application} if human_application is not None else {}),
-                               **({"backend_application": backend_application} if backend_application is not None else {}),
-                               **({"draft_application": draft_application} if draft_application is not None else {}))
-                else:
-                    st.warning("历史任务仍已保留，暂时无法读取完整运行记录。请检查任务文件。")
+        def batch_title(identifier):
+            row = choices[identifier]
+            time = format_task_time(row.get("created_at"), include_zone=False, seconds=True)
+            label = translate(status_label(row), language)
+            name = row.get("name") if not group else ""
+            if group and row.get("parent_run_id"):
+                name = row.get("name") or translate("恢复批次", language)
+            return UntranslatedText(" · ".join(str(part) for part in (name, time, label, "#" + identifier[:8]) if part))
+
+        st.session_state[batch_key] = selected_id
+        batch.selectbox(translate("选择批次", language), list(choices), key=batch_key,
+                        format_func=batch_title, on_change=_select_batch, args=(ws,), disabled=not matches)
+        if navigate:
+            monitor.button("实时监看", icon=":material/monitoring:", type="primary", width="stretch",
+                           key=f"task-watch:{ws}", disabled=not selected_id,
+                           on_click=_watch_batch, args=(navigate, ws, selected_id))
+        if st.query_params.get("watch") and st.query_params["watch"] != selected_id:
+            st.query_params.pop("watch", None)
+            st.session_state.pop("opened-conversation", None)
+        with list_panel:
+            if visible:
+                st.html('<div class="df-task-list-head"><strong>运行批次</strong>'
+                        f'<small>{page * PAGE_SIZE + 1}–{page * PAGE_SIZE + len(visible)} / {len(matches)}</small></div>')
+                _render_task_cards(application, ws, visible)
+            if page_count > 1:
+                _pagination(ws, page, page_count)
+        if not matches:
+            with right:
+                st.html('<div class="df-task-no-match">没有符合当前筛选条件的任务。调整状态或搜索词后再查看。</div>')
+            return None
+        with right:
+            selected_run = choices[selected_id]
+            if ("agent" in selected_run.get("targets", []) and
+                    has_deliverable_results(selected_run)):
+                review_key = f"task-center-agent-review:{workspace_id}:{selected_id}"
+                if st.toggle("审查本任务 Agent 轨迹", key=review_key,
+                             help="直接在当前任务核对工具过程与重放证据，处理正样本并查看失败轨迹。"):
+                    from lib.presentation.streamlit.agent_review_page import render_agent_review
+
+                    render_agent_review(application.review, selected_id, workspace_id=workspace_id)
+            if selected_run.get("recipe_readable", True):
+                render_run(application, selected_id, begin, embedded=True,
+                           **({"human_application": human_application} if human_application is not None else {}),
+                           **({"backend_application": backend_application} if backend_application is not None else {}),
+                           **({"draft_application": draft_application} if draft_application is not None else {}))
+            else:
+                st.warning("历史任务仍已保留，暂时无法读取完整运行记录。请检查任务文件。")
     return selected_id
+
+
+def _task_toolbar(application, ws, runs, locate):
+    group_key = f"task-center-group:{ws}"
+    selection_key = f"task-center-run:{ws}"
+    language = st.session_state.get("ui_language", "zh")
+    groups = _group_runs(runs)
+    linked = next((r for r in runs if r["id"] == locate), None)
+    if linked:
+        st.session_state[group_key] = group_name(linked)
+        st.session_state.pop(f"task-center-reason:{ws}", None)
+        st.session_state[f"task-center-filter:{ws}"] = "全部"
+        st.session_state[f"task-center-search:{ws}"] = ""
+    elif locate:
+        st.warning("未找到指定批次，请重新选择任务。")
+    elif group_key not in st.session_state and not st.session_state.get(selection_key):
+        # On first visit, make a live job and its recovery batches immediately visible.
+        # An old run selection by itself never narrows the user's task list.
+        if runs[0].get("status") == "running" and len(groups[group_name(runs[0])]) > 1:
+            st.session_state[group_key] = group_name(runs[0])
+    if st.session_state.get(group_key) and st.session_state[group_key] not in groups:
+        st.session_state[group_key] = ""
+
+    def task_title(name):
+        if not name:
+            return f'{translate("全部任务", language)} · {len(groups):,}'
+        count = len(groups[name])
+        unit = ("batch" if count == 1 else "batches") if language == "en" else "批"
+        return UntranslatedText(f"{name} · {count} {unit}")
+
+    with st.container(key="task-center-toolbar"):
+        task, batch, monitor = st.columns([4.1, 4.4, 1.5], gap="small", vertical_alignment="bottom")
+        group = task.selectbox(translate("选择任务", language), ["", *groups],
+                               key=group_key, format_func=task_title, on_change=_select_group, args=(ws,))
+        scoped = groups.get(group, runs)
+        filters, expand = st.columns([8.5, 1.5], gap="small", vertical_alignment="center")
+        with filters:
+            status_filter = _status_bar(application, ws, group)
+        focus = expand.toggle("放大详情", key=f"task-center-focus:{ws}",
+                              help="收起左侧批次列表，仍可在上方切换任务和批次。")
+
+    return scoped, group, batch, monitor, status_filter, focus
+
+
+def _batch_matches(ws, scoped, status_filter, language):
+    reason_key = f"task-center-reason:{ws}"
+    matches = _filtered_runs(scoped, status_filter, "")
+    if status_filter == "待处理":
+        reasons = Counter(r.get("attention_kind") for r in matches)
+        kinds = ["", *(kind for kind in ATTENTION_LABELS if reasons[kind])]
+        if st.session_state.get(reason_key) not in kinds:
+            st.session_state[reason_key] = ""
+        kind = st.selectbox("待处理原因", kinds, key=reason_key, label_visibility="collapsed",
+            format_func=lambda k: (f"{translate(ATTENTION_LABELS[k], language)} · {reasons[k]}"
+                                   if k else translate("全部待处理原因", language)))
+        if kind:
+            matches = [r for r in matches if r.get("attention_kind") == kind]
+    search = st.text_input("搜索任务", placeholder="任务名称、来源文件、日期或 ID",
+                           key=f"task-center-search:{ws}", label_visibility="collapsed")
+    if search:
+        matches = _filtered_runs(matches, "全部", search)
+    return matches
+
+
+def _batch_page(ws, matches, group, status_filter, locate):
+    """Locate even old batches beyond the first page without rendering the full history."""
+    selection_key = f"task-center-run:{ws}"
+    search = st.session_state.get(f"task-center-search:{ws}", "")
+    reason_key = f"task-center-reason:{ws}"
+    page_key = f"task-center-page:{ws}"
+    signature = (group, status_filter, search, st.session_state.get(reason_key))
+    page = st.session_state.get(page_key, 0)
+    if st.session_state.get(page_key + ":filter") != signature:
+        page = 0
+    st.session_state[page_key + ":filter"] = signature
+    from_dropdown = st.session_state.pop(f"task-center-locate-batch:{ws}", None)
+    chosen = locate or from_dropdown
+    if not chosen and not st.session_state.get(selection_key) and matches:
+        chosen = _preferred_run(matches)["id"]
+    if chosen:
+        page = next((i // PAGE_SIZE for i, r in enumerate(matches) if r["id"] == chosen), 0)
+    page_count = max(1, (len(matches) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(max(0, page), page_count - 1)
+    st.session_state[page_key] = page
+    visible = matches[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    selected_id = chosen or st.session_state.get(selection_key)
+    if not any(r["id"] == selected_id for r in visible):
+        selected_id = visible[0]["id"] if visible else None
+    st.session_state[selection_key] = selected_id
+    return visible, page, page_count
+
+
+def _pagination(ws, page, page_count):
+    page_key = f"task-center-page:{ws}"
+    jump_key = page_key + ":jump"
+    st.session_state[jump_key] = page + 1
+    st.number_input("跳转页码", min_value=1, max_value=page_count, step=1,
+                    key=jump_key, on_change=_jump_to_page, args=(page_key, jump_key))
+    previous, following = st.columns(2)
+    previous.button("上一页任务", disabled=page == 0, key=page_key + ":previous",
+                    on_click=_change_page, args=(page_key, page - 1), width="stretch")
+    following.button("下一页任务", disabled=page == page_count - 1, key=page_key + ":next",
+                     on_click=_change_page, args=(page_key, page + 1), width="stretch")
+    st.caption(f"{page + 1} / {page_count}")

@@ -115,7 +115,9 @@ def test_task_pages_reach_older_runs_and_explicit_location(tmp_path):
     app.session_state["task-center-locate:pages"] = older
     app.run()
     assert not app.exception
-    assert app.session_state["task-center-page:pages"] == 1
+    # A handoff scopes the list to its named task, even when it lived on a later global page.
+    assert app.session_state["task-center-page:pages"] == 0
+    assert cards() == {older}
     assert app.session_state["task-center-run:pages"] == older
     next(item for item in app.text_input if item.label == "搜索任务").set_value("no match").run()
     assert not app.exception
@@ -200,7 +202,8 @@ def test_run_log_keeps_event_stage_and_escapes_untrusted_details():
     markup = _events_html([{"at": "2026-09-23T00:00:00+00:00", "stage": "agent",
                             "kind": "stage_completed", "detail": "<script>bad</script>"}])
     assert "Agent 轨迹" in markup and "节点处理完成" in markup
-    assert "2026-09-23 00:00:00 UTC" in markup
+    assert 'datetime="2026-09-23T00:00:00+00:00"' in markup
+    assert "2026-09-23 08:00:00 北京时间" in markup
     assert "&lt;script&gt;bad&lt;/script&gt;" in markup and "<script>" not in markup
 
 

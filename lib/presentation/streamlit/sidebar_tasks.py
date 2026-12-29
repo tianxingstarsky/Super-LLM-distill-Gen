@@ -6,81 +6,66 @@ import html
 import streamlit as st
 
 from lib.presentation.streamlit.i18n import translate
+from lib.presentation.streamlit.task_catalog import catalog_runs, group_name, status_key, status_label
 
 
-STATUS_LABELS = {
-    "running": "处理中",
-    "queued": "排队中",
-    "needs_attention": "需检查",
-    "failed": "失败",
-    "completed": "已完成",
-    "cancelled": "已停止",
-}
-STATUS_PRIORITY = {
-    "running": 0,
-    "needs_attention": 1,
-    "queued": 2,
-    "failed": 3,
-    "completed": 4,
-    "cancelled": 5,
-}
 SHORTCUT_LIMIT = 3
+ACTIONABLE = {"active", "attention", "errors"}
+
+
+def recent_tasks(runs: list[dict]) -> list[dict]:
+    """Choose one batch per task, preferring live work, then queued work, then recency."""
+    def order(run):
+        active = status_key(run) == "active"
+        return (active, active and run.get("status") != "queued",
+                str(run.get("updated_at") or run.get("created_at") or ""))
+
+    by_name = {}
+    for run in sorted(runs, key=order, reverse=True):
+        if run.get("id"):
+            by_name.setdefault(group_name(run), run)
+    return list(by_name.values())
 
 
 def _resume_candidate(runs: list[dict]) -> dict | None:
     """Show active work first, then the most recent task needing attention."""
-    valid = [run for run in runs if run.get("id")]
-    if not valid:
-        return None
-    priority = min(STATUS_PRIORITY.get(str(run.get("status", "")), 6) for run in valid)
-    return max((run for run in valid
-                if STATUS_PRIORITY.get(str(run.get("status", "")), 6) == priority),
-               key=lambda run: str(run.get("updated_at") or run.get("created_at") or ""))
+    return next(iter(_shortcut_runs(runs, limit=1)), None)
 
 
 def _shortcut_runs(runs: list[dict], limit: int = SHORTCUT_LIMIT) -> list[dict]:
     """Keep live runs easy to switch while reserving room for attention."""
     if limit <= 0:
         return []
-    unique: dict[str, dict] = {}
-    for run in runs:
-        run_id = str(run.get("id") or "")
-        if run_id:
-            unique[run_id] = run
-    ordered = sorted(unique.values(),
-                     key=lambda run: str(run.get("updated_at") or run.get("created_at") or ""),
-                     reverse=True)
-    ordered.sort(key=lambda run: STATUS_PRIORITY.get(str(run.get("status", "")), 6))
-    actionable = [run for run in ordered if run.get("status") in
-                  {"running", "queued", "needs_attention", "failed"}]
+    ordered = recent_tasks(runs)
+    actionable = [run for run in ordered if status_key(run) in ACTIONABLE]
     if not actionable:
         return ordered[:1]
     selected = actionable[:limit]
-    attention = next((run for run in actionable if run.get("status") in
-                      {"needs_attention", "failed"}), None)
-    if attention and all(run["id"] != attention["id"] for run in selected):
-        selected[-1] = attention
-        selected.sort(key=lambda run: STATUS_PRIORITY.get(str(run.get("status", "")), 6))
+    if limit > 1 and all(status_key(run) == "active" for run in selected):
+        attention = next((run for run in actionable[limit:] if status_key(run) != "active"), None)
+        if attention:
+            selected[-1] = attention
     return selected
 
 
-def _open_task(workspace_id: str, run_id: str) -> None:
+def open_task(workspace_id: str, run_id: str) -> None:
+    """Open the exact home or sidebar shortcut, even outside the current filter."""
+    from lib.presentation.streamlit.task_management_page import _switch_run
+
     # Widget callbacks run before the next script render. A stale sidebar button
     # must never hand off a task from another workspace.
-    if st.session_state.get("ws") != workspace_id:
+    if st.session_state.get("ws", workspace_id) != workspace_id:
         return
     st.session_state["nav"] = "任务管理"
     st.session_state[f"task-view:{workspace_id}"] = "数据工作流"
-    st.session_state[f"task-center-run:{workspace_id}"] = run_id
-    st.session_state[f"task-center-filter:{workspace_id}"] = "全部"
-    st.session_state[f"task-center-search:{workspace_id}"] = ""
-    st.session_state[f"task-center-locate:{workspace_id}"] = run_id
+    st.session_state[f"task-center-focus:{workspace_id}"] = False
+    _switch_run(workspace_id, run_id)
 
 
 def render_sidebar_tasks(application, workspace_id: str) -> None:
     """Read only the current workspace's compact task inventory."""
     try:
-        runs = application.task_runs()
+        runs = catalog_runs(application)
         shortcuts = _shortcut_runs(runs)
     except (OSError, ValueError):
         return
@@ -88,14 +73,11 @@ def render_sidebar_tasks(application, workspace_id: str) -> None:
         return
     language = st.session_state.get("ui_language", "zh")
     with st.sidebar.container(border=False, key="sidebar-recent-work", gap="small"):
-        heading = ("进行中与待处理" if any(run.get("status") in
-                   {"running", "queued", "needs_attention", "failed"} for run in shortcuts)
-                   else "最近任务")
-        st.caption(translate(heading, language))
+        st.caption(translate("最近任务", language))
         for candidate in shortcuts:
             run_id = str(candidate["id"])
-            status = translate(STATUS_LABELS.get(str(candidate.get("status")), "需检查"), language)
-            name = str(candidate.get("name") or run_id).replace("\r", " ").replace("\n", " ")
+            status = translate(status_label(candidate), language)
+            name = group_name(candidate).replace("\r", " ").replace("\n", " ")
             with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small",
                               key=f"sidebar-task-row-{workspace_id}-{run_id}"):
                 st.html('<div class="df-sidebar-recent-task"><strong data-user-content title="'
@@ -104,7 +86,8 @@ def render_sidebar_tasks(application, workspace_id: str) -> None:
                         + html.escape(str(candidate.get("status", "")), quote=True) + '">'
                         + html.escape(status) + '</small></div>')
                 st.button("查看 →", key=f"sidebar-task:{workspace_id}:{run_id}",
-                          on_click=_open_task, args=(workspace_id, run_id), width="content")
-        remaining = len({str(run.get("id")) for run in runs if run.get("id")}) - len(shortcuts)
+                          on_click=open_task, args=(workspace_id, run_id), width="content")
+        remaining = len({group_name(run) for run in runs}) - len(shortcuts)
         if remaining > 0:
-            st.caption(translate("另有 {count} 条任务可在任务管理中查看", language).format(count=remaining))
+            st.caption(f"{remaining:,} more in Work Manager" if language == "en" else
+                       f"工作管理另有 {remaining:,} 项任务")

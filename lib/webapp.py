@@ -600,7 +600,7 @@ def page_work_monitor():
     from lib.presentation.streamlit.workflow_stream_view import render_diagnostic_link
 
     diagnostics = _workspace_output_dir() / "diagnostics"
-    if diagnostics.is_dir() and render_diagnostic_link(workflow_application(ROOT, diagnostics)):
+    if st.query_params.get("diagnostic") and diagnostics.is_dir() and render_diagnostic_link(workflow_application(ROOT, diagnostics)):
         return
 
     render_monitor(workflow_application(ROOT, _workspace_output_dir()), st.session_state["ws"], _select_page)
@@ -616,7 +616,7 @@ def page_task_manager():
     st.html(task_management_styles())
     draft_application = creation_draft_application(_workspace_output_dir())
     with st.container(key="task-manager-navigation"):
-        modes, watch, drafts = st.columns([5, 1.2, 1.2], gap="small", vertical_alignment="center")
+        modes, create, drafts = st.columns([5, 1.2, 1.2], gap="small", vertical_alignment="center")
         with modes:
             view_key = f"task-view:{st.session_state['ws']}"
             area = st.segmented_control(
@@ -627,8 +627,8 @@ def page_task_manager():
                     st.session_state.get("ui_language", "zh")),
                 label_visibility="collapsed",
             )
-        watch.button("工作监看", icon=":material/grid_view:", on_click=_select_page,
-                     args=("工作监看",), width="stretch", key="monitor-from-tasks")
+        create.button("新建工作流", icon=":material/add:", on_click=_select_page,
+                      args=("自动工作流",), width="stretch", key=f"task-center-new:{st.session_state['ws']}")
         with drafts, st.popover("工作草稿", use_container_width=True):
             render_work_drafts(draft_application, st.session_state["ws"], _select_page)
     if area == "人工增强工作":
@@ -636,6 +636,11 @@ def page_task_manager():
         from lib.presentation.streamlit.human_workspace_page import render_human_history
         render_human_history(human_augmentation_application(ROOT, _workspace_output_dir()), st.session_state["ws"])
     elif area == "运行日志":
+        from lib.bootstrap.workflows import workflow_application
+        from lib.presentation.streamlit.workflow_stream_view import render_diagnostic_link
+        diagnostics = _workspace_output_dir() / "diagnostics"
+        if diagnostics.is_dir():
+            render_diagnostic_link(workflow_application(ROOT, diagnostics), navigate=_select_page)
         page_monitor(show_title=False)
     elif area == "命令管线":
         page_run(show_title=False)
@@ -648,7 +653,7 @@ def page_task_manager():
         application = workflow_application(ROOT, _workspace_output_dir())
         render_task_management(
             application, st.session_state["ws"], _start_command_job,
-            lambda: _select_page("自动工作流"),
+            lambda: _select_page("自动工作流"), navigate=_select_page,
             draft_application=draft_application,
             backend_application=backend_application(ROOT),
             human_application=human_augmentation_application(ROOT, _workspace_output_dir()),
@@ -812,9 +817,9 @@ except FileNotFoundError:
     _sidebar_output = None
 if _sidebar_output is not None and page != "工作监看":
     render_sidebar_tasks(_sidebar_workflow_application(ROOT, _sidebar_output), st.session_state["ws"])
-top_page = translate_label("工作管理" if page == "任务管理" else page, st.session_state.get("ui_language", "zh"))
-if page != "工作监看":
-    st.html(f'<div class="df-topbar"><div><strong>数简立方</strong><span>　/　{html.escape(top_page)}</span></div><div class="df-topbar-meta">本机缓存　·　数据简单生成</div></div>')
+top_label = next((label for label, _, routes in visible_nav if page in routes), page)
+top_page = translate_label(top_label, st.session_state.get("ui_language", "zh"))
+st.html(f'<div class="df-topbar"><div><strong>数简立方</strong><span>　/　{html.escape(top_page)}</span></div><div class="df-topbar-meta">本机缓存　·　数据简单生成</div></div>')
 from lib.presentation.streamlit.context_guide import render_context_guide
 render_context_guide(page, _select_page)
 try:

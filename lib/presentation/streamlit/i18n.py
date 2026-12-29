@@ -1294,9 +1294,9 @@ ZH_EN: dict[str, str] = {
     "切换任务视图": "Switch task views",
     "日常生成任务在数据工作流中；高级工具和命令日志位于同页。": "Find everyday generation runs in Data Workflows. Advanced Tools and Command Logs are on this page.",
     "找到要处理的任务": "Find a task",
-    "筛选任务并选择运行；如果列表为空，可在这里新建工作流。": "Filter tasks and select a run. If the list is empty, start a new workflow here.",
+    "按任务名选择，再按时间和状态找到批次。恢复批次归在原任务下。": "Choose a task by name, then a batch by time and status. Recovery batches stay with the original task.",
     "查看运行过程": "View run progress",
-    "所选任务的节点、日志与结果在右侧；Agent 任务完成后可在这里审查轨迹。": "See the selected run's stages, logs, and results on the right. Review Agent traces here when the run finishes.",
+    "在详情切换运行过程、工作对话和样本报告。实时监看只打开选中的批次。": "Switch between progress, conversation and sample report. Watch batch opens just this batch.",
     "打开审核队列": "Open a review queue",
     "上方卡片显示当前工作区的候选数，可直接打开对应队列。": "The cards show candidate counts in this workspace. Open a queue from its card.",
     "审核并发布": "Review and release",
@@ -2847,6 +2847,14 @@ ZH_EN.update({
     "尚无运行事件；启动后这里会显示实际处理记录。": "No run events yet. Processing events appear after the run starts.",
     "未指定目标": "No goals selected",
     "定位运行节点": "Go to running node",
+    "全部批次": "All batches", "进行中": "Running", "异常": "Errors", "状态未知": "Unavailable",
+    "待人工审核": "Manual review", "评审格式异常": "Review format error", "质量待复核": "Quality review",
+    "部分完成": "Partially complete", "排队中": "Queued",
+    "待处理原因": "Reason", "全部待处理原因": "All reasons", "运行批次": "Batches", "恢复批次": "Recovery",
+    "选择批次": "Choose a batch", "筛选批次": "Filter batches", "放大详情": "Expand details",
+    "实时监看": "Watch batch", "新建工作流": "New workflow",
+    "收起左侧批次列表，仍可在上方切换任务和批次。": "Hide the list. Use the selectors above to switch tasks and batches.",
+    "未找到指定批次，请重新选择任务。": "Batch unavailable. Choose another task.",
     "待启动": "Queued", "等待": "Pending", "待处理": "Pending", "执行中": "Running",
     "完成": "Completed", "已完成": "Completed", "失败": "Failed", "已停止": "Stopped",
     "已跳过": "Skipped", "未选择": "Not selected",
@@ -3726,6 +3734,9 @@ def translate(value: Any, language: str = "en") -> Any:
     match = re.fullmatch(r"最近 (\d+) 条", value)
     if match:
         return f"Last {match.group(1)} events"
+    match = re.fullmatch(r"更新于 (.+?)( 北京时间)?", value)
+    if match:
+        return f"Updated {match[1]}" + (" UTC+8" if match[2] else "")
     match = re.fullmatch(r"(.+) 北京时间", value)
     if match:
         return f"{match.group(1)} UTC+8"
@@ -3738,9 +3749,6 @@ def translate(value: Any, language: str = "en") -> Any:
     match = re.fullmatch(r"第 (\d+) 次运行", value)
     if match:
         return f"Run attempt {match.group(1)}"
-    match = re.fullmatch(r"更新于 (.+) UTC", value)
-    if match:
-        return f"Updated {match.group(1)} UTC"
     match = re.fullmatch(r"(.+) · (待启动|等待|执行中|完成|失败，可重试|已停止|已完成，部分目标需处理) · ([a-f0-9]{8})", value)
     if match:
         return f"{translate(match.group(1), language)} · {translate(match.group(2), language)} · {match.group(3)}"

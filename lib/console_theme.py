@@ -348,6 +348,7 @@ $theme_vars
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(2)::before { content: "◈"; background: #E8F7F1; color: #16845E; }
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(3)::before { content: "⌕"; background: #E5F5FA; color: #147C9D; }
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(4)::before { content: "✦"; background: #F1ECFC; color: #7350C8; }
+[data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(5)::before { content: "⑂"; background: #fff2de; color: #975912; }
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(1)::after { content: "PDF / DOCX / MD / TXT / TeX / PNG / JPG / WebP"; }
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(2)::after { content: "对话、工具调用与真实观测"; }
 [data-testid="stApp"] [role="radiogroup"]:is([aria-label="选择来源类型"],[aria-label="Choose source type"]) button:nth-child(3)::after { content: "本地知识库 / Qdrant · 检索正文"; }
@@ -592,8 +593,9 @@ $theme_vars
 .df-gate-head b[data-status="rejected"] { background: #FDECEF; color: #A8273E; }
 .df-sidebar-recent-task { display: grid; gap: 2px; min-width: 0; }
 .df-sidebar-recent-task strong { overflow: hidden; color: var(--df-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.df-sidebar-recent-task small { color: #1769E0; font-size: 10px; }
-.df-sidebar-recent-task small[data-status="failed"] { color: var(--df-danger); }
+.df-sidebar-recent-task small { color: #1769E0; font-size: 11px; }
+.df-sidebar-recent-task small[data-status="cancelled"] { color: var(--df-text3); }
+.df-sidebar-recent-task small:is([data-status="failed"],[data-status="interrupted"],[data-status="unavailable"]) { color: var(--df-danger); }
 .df-sidebar-recent-task small[data-status="needs_attention"] { color: #996900; }
 .df-sidebar-recent-task small[data-status="completed"] { color: #16805C; }
 [data-testid="stSidebar"] .st-key-sidebar-recent-work { gap: .35rem; padding-top: 10px; border-top: 1px solid var(--df-border2); }

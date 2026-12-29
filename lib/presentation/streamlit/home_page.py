@@ -1,5 +1,6 @@
 """A welcoming overview of local work, with direct creation and review shortcuts."""
 import base64
+from collections import Counter
 import html
 
 import streamlit as st
@@ -10,6 +11,8 @@ from lib.presentation.streamlit.home_style import HOME_STYLE
 from lib.presentation.streamlit.brand_art import studio_art_url
 from lib.presentation.streamlit.shared import format_task_time, page_header, section_heading
 from lib.presentation.streamlit.i18n import UntranslatedText, translate
+from lib.presentation.streamlit.sidebar_tasks import open_task, recent_tasks
+from lib.presentation.streamlit.task_catalog import catalog_runs, group_name, run_summary, status_key, status_label
 from lib.presentation.streamlit.workflow_page import TARGET_LABELS
 
 
@@ -71,25 +74,22 @@ def render_overview(application: WorkflowApplication, ws, inventory, source_tota
         st.session_state[f'workflow-creation-mode:{ws}'] = '人工制作图文'
         st.session_state['nav'] = '自动工作流'
 
-    def open_saved_run(run_id: str) -> None:
-        st.session_state[f'task-view:{ws}'] = '数据工作流'
-        st.session_state[f'task-center-run:{ws}'] = run_id
-        st.session_state[f'workflow-selected:{ws}'] = run_id
-        st.session_state['nav'] = '任务管理'
+    def open_all_tasks() -> None:
+        st.session_state[f"task-view:{ws}"] = "数据工作流"
+        st.session_state[f"task-center-group:{ws}"] = ""
+        for field in ("filter", "search", "page", "locate", "locate-batch", "reason", "focus"):
+            st.session_state.pop(f"task-center-{field}:{ws}", None)
+        navigate("任务管理")
 
+    language = st.session_state.get("ui_language", "zh")
     try:
-        workflow_runs = application.task_runs()
-    except OSError:
-        workflow_runs = []
-    recent_runs = sorted(workflow_runs, key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
-                    reverse=True)[:5]
-    run_metrics = (("工作流总数", len(workflow_runs), "blue"),
-             ("已完成", sum(row.get("status") == "completed" for row in workflow_runs), "green"),
-             ("处理中", sum(row.get("status") in {"running", "queued"} for row in workflow_runs), "blue"),
-             ("需检查", sum(row.get("status") in {"failed", "needs_attention"} for row in workflow_runs), "amber"))
-    st.html('<div class="df-home-kpis">' + ''.join(
-        f'<div class="df-home-kpi" data-tone="{tone}"><small>{label}</small><strong>{value}</strong></div>'
-        for label, value, tone in run_metrics) + '</div>')
+        workflow_runs = catalog_runs(application)
+    except (OSError, ValueError):
+        workflow_runs = None
+    if workflow_runs is not None:
+        st.html('<div class="df-home-kpis">' + ''.join(
+            f'<div class="df-home-kpi" data-kind="{kind}"><small>{html.escape(translate(label, language))}</small>'
+            f'<strong>{value:,}</strong></div>' for kind, label, value in run_summary(workflow_runs)) + '</div>')
 
     with st.container(key="home-main"):
         source_column, recent_column = st.columns([1.25, 1], gap="medium")
@@ -131,32 +131,37 @@ def render_overview(application: WorkflowApplication, ws, inventory, source_tota
                                               on_click=open_target_workbench, args=(target,), width="stretch")
         with recent_column:
             with st.container(border=True, key="home-recent-panel"):
-                section_heading("最近任务", "选择任务直接查看工作流过程")
-                if recent_runs:
-                    status_labels = {"completed": "已完成", "needs_attention": "需检查", "running": "处理中",
-                                     "queued": "排队中", "failed": "失败", "cancelled": "已停止"}
-                    for index, row in enumerate(recent_runs):
-                        status = str(row.get("status", "未知"))
+                section_heading("最近任务", "Each task opens its active or latest batch." if language == "en" else
+                                "同名批次合并展示，优先打开进行中的批次。")
+                if workflow_runs is None:
+                    st.warning("Could not load tasks. Refresh the page to retry." if language == "en" else
+                               "暂时无法读取任务，请刷新页面重试。")
+                elif workflow_runs:
+                    batch_counts = Counter(map(group_name, workflow_runs))
+                    for index, row in enumerate(recent_tasks(workflow_runs)[:5]):
+                        name = group_name(row)
+                        count = batch_counts[name]
+                        batches = (("1 batch" if count == 1 else f"{count:,} batches") if language == "en"
+                                   else f"{count:,} 个批次")
+                        status = translate(status_label(row), language)
                         targets = "、".join(str(target).upper() for target in row.get("targets", [])) or "—"
                         updated = format_task_time(row.get("updated_at") or row.get("created_at"), include_zone=False) or "—"
                         with st.container(key=f"home-task-row-{index}"):
                             task, action = st.columns([4, 1], gap="small", vertical_alignment="center")
                             with task:
                                 st.html('<div class="df-home-task"><strong data-user-content>'
-                                        + html.escape(str(row.get("name", "未命名任务")))
+                                        + html.escape(name)
                                         + '</strong><span class="df-home-task-status" data-status="'
-                                        + html.escape(status, quote=True) + '">'
-                                        + html.escape(status_labels.get(status, status)) + '</span><small>'
-                                        + html.escape(targets) + ' · ' + html.escape(updated) + '</small></div>')
+                                        + status_key(row) + '">' + html.escape(status) + '</span><small>'
+                                        + batches + ' · ' + html.escape(targets) + ' · ' + html.escape(updated)
+                                        + '</small></div>')
                             with action:
-                                if row.get("id"):
-                                    st.button("查看 →", key=f"overview-run:{row['id']}", on_click=open_saved_run,
-                                              args=(row['id'],), width="stretch")
+                                st.button("查看 →", key=f"overview-run:{row['id']}", on_click=open_task,
+                                          args=(ws, row["id"]), width="stretch")
                 else:
                     st.html('<div class="df-home-empty df-home-empty-work"><span aria-hidden="true">◈</span><strong>暂无最近任务</strong>'
                             '<small>本机还没有工作流任务。上传资料或选择训练策略，即可开始创建。</small></div>')
-                st.button("查看全部任务 →", on_click=navigate, args=("任务管理",),
-                          key="overview-all-tasks", width="stretch")
+                st.button("查看全部任务 →", on_click=open_all_tasks, key="overview-all-tasks", width="stretch")
 
     with recent_column:
         with st.container(border=True, key="home-library-panel"):
@@ -191,7 +196,6 @@ def render_overview(application: WorkflowApplication, ws, inventory, source_tota
                                  key="overview-review", width="stretch")
             output_action.button("查看输出打包", on_click=navigate, args=("输出打包",), width="stretch")
             with st.expander("本机缓存位置"):
-                language = st.session_state.get('ui_language', 'zh')
                 st.caption(UntranslatedText(f"{translate('来源目录', language)}　{source_location}"))
                 st.caption(UntranslatedText(f"{translate('任务及审核产物目录', language)}　{output_location}"))
     job_status()

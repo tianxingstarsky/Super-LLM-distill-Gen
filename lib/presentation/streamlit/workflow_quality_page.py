@@ -31,8 +31,8 @@ QUALITY_STYLE = """<style>
 .df-wq-reason code{margin-left:5px;color:#9aa9b9;font-size:10px}
 .df-wq-evidence{display:grid;grid-template-columns:1fr auto;gap:12px;padding:9px 0;border-top:1px solid #e9eef5;
  color:#637993;font-size:12px}.df-wq-evidence strong{color:#284767}
-.df-wq-note{padding:11px 13px;border-left:3px solid #3988de;border-radius:0 8px 8px 0;background:#f3f8ff;
- color:#61768e;font-size:11px;line-height:1.55}
+.df-wq-note{padding:11px 13px;border:1px solid #dce8f5;border-radius:8px;background:#f3f8ff;
+ color:#465d78;font-size:12px;line-height:1.55}
 .df-wq-reference{display:grid;gap:5px;margin:12px 0;padding:12px 14px;border:1px solid #dce8f5;
  border-radius:9px;background:#f7fbff;color:#5c718c;font-size:11px;line-height:1.5}
 .df-wq-reference strong{color:#1d4f89;font-size:12px}
@@ -289,8 +289,9 @@ def render_workflow_quality(application: WorkflowApplication, workspace_id: str)
                 if len(quarantined) > 20:
                     st.caption("仅显示前 20 条；完整记录保留在任务产物中。")
         if st.button("查看任务过程", key=f"workflow-quality-task:{workspace_id}:{run_id}", width="stretch"):
-            st.session_state[f"task-center-run:{workspace_id}"] = run_id
-            st.session_state["nav"] = "任务管理"
+            from .sidebar_tasks import open_task
+
+            open_task(workspace_id, run_id)
             st.rerun()
         if st.button("查看完整数据包", key=f"workflow-quality-package:{workspace_id}:{run_id}", width="stretch"):
             st.session_state[f"package-run:{workspace_id}"] = run_id

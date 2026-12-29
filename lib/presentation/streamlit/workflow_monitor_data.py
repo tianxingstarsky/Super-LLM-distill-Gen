@@ -8,6 +8,7 @@ from time import monotonic
 from lib.domain.workflow_quality import SECRET
 from lib.domain.workflow_targets import STAGES
 from lib.domain.workflow_production import delivery_goals
+from .task_catalog import ATTENTION_LABELS, catalog_runs, group_name, stage_progress, status_label
 from .workflow_images import question_previews
 
 
@@ -149,12 +150,10 @@ def production_progress(run):
     return progress
 
 
-def inventory(application) -> list[dict]:
+def inventory(application, *, run_id="") -> list[dict]:
     """Inspect only potentially running jobs for a live worker, leaving history cheap."""
-    from .task_management_page import _stage_progress
-
     try:
-        runs = application.task_runs()
+        runs = catalog_runs(application, run_id=run_id)
     except _READ_ERRORS:
         return []
     cards = []
@@ -162,24 +161,20 @@ def inventory(application) -> list[dict]:
         if not isinstance(run, dict) or not run.get("id"):
             continue
         run_id, status = run["id"], run.get("status", "")
-        active = False
-        if status in ("running", "queued"):
-            try:
-                active = bool(application.is_active(run_id))
-                if status == "running" and not active:
-                    status = "interrupted"
-            except _READ_ERRORS:
-                status = "unavailable"
+        active = bool(run.get("active"))
         try:
             stage = _current_stage(run)
             label = run.get("stages", {}).get(stage, {}).get("label")
-            done, total = _stage_progress(run)
+            done, total = stage_progress(run)
             calls = sum(row["calls"] for row in (run.get("usage") or {}).values()
                         if isinstance(row, dict) and type(row.get("calls")) is int)
             tool = next((e for e in reversed(run.get("events", [])) if e.get("tool")), {})
             sources = run.get("source_names") or []
             source = _safe(sources[0]).replace("\\", "/").rsplit("/", 1)[-1] if sources else ""
             cards.append(dict(id=run_id, name=_safe(run.get("name")) or run_id[:8],
+                              task_group=_safe(group_name(run)) or run_id[:8],
+                              status_label=status_label(run),
+                              attention_kind=run.get("attention_kind") if run.get("attention_kind") in ATTENTION_LABELS else "",
                               source=source + (f" +{len(sources)-1}" if len(sources) > 1 else ""),
                               tool=_safe(tool.get("tool")), tool_at=tool.get("at", ""),
                               inputs_blocked=bool(run.get("inputs_blocked")),

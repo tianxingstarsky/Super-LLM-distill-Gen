@@ -1,7 +1,8 @@
 """Task shortcuts must stay inside the selected workspace."""
 from streamlit.testing.v1 import AppTest
 
-from lib.presentation.streamlit.sidebar_tasks import _resume_candidate, _shortcut_runs
+from lib.presentation.streamlit.sidebar_tasks import _resume_candidate, _shortcut_runs, recent_tasks
+from lib.presentation.streamlit.task_catalog import catalog_runs
 
 
 def test_resume_prefers_live_work_and_latest_update():
@@ -22,6 +23,26 @@ def test_shortcuts_reserve_attention_among_concurrent_runs():
     ]
     assert [run["id"] for run in _shortcut_runs(runs)] == ["running-3", "running-2", "failed"]
     assert [run["id"] for run in _shortcut_runs([runs[-1]])] == ["done"]
+
+
+def test_home_and_sidebar_group_by_task_name_and_check_worker_liveness():
+    class Application:
+        def task_runs(self):
+            return [
+                {"id": "new", "name": "new batch", "task_group": "A", "status": "queued", "updated_at": "2026-12-08"},
+                {"id": "live", "name": "A", "status": "running", "updated_at": "2026-12-01"},
+                {"id": "old", "name": "B", "status": "running", "updated_at": "2026-12-02"},
+                {"id": "done", "name": "B", "status": "completed", "updated_at": "2026-12-07"},
+                {"id": "stale", "name": "C", "status": "running", "updated_at": "2026-12-05"},
+            ]
+
+        def is_active(self, run_id):
+            return run_id == "live"
+
+    runs = catalog_runs(Application())
+    assert [run["id"] for run in recent_tasks(runs)] == ["live", "done", "stale"]
+    assert [run["id"] for run in _shortcut_runs(runs)] == ["live", "stale"]
+    assert _shortcut_runs(runs, limit=1)[0]["id"] == "live"
 
 
 def test_sidebar_opens_exact_task_and_does_not_offer_other_workspace_task():

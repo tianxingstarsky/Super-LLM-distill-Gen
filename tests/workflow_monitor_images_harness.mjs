@@ -126,6 +126,32 @@ assert.equal(pane().scrollTop,25,"the history reader can still browse older rows
 $(".timeline").click();
 assert.equal(gap(),0,"returning to a completed overview shows the last response");
 
+const globalBoard={...done,scope:"",group:"",watch:"",groups:[["Main",2],["<Loaded>",1]]};
+show(globalBoard);
+assert.equal($("#taskGroup").hidden,false);
+assert.equal($("#taskGroup").options[2].textContent,"<Loaded> · 1");
+$("#taskGroup").value="Main";
+$("#taskGroup").dispatchEvent(new window.Event("change"));
+assert.equal(events.at(-1).value.action,"group");
+assert.equal(events.at(-1).value.value,"Main");
+const isolated={...globalBoard,watch:run.id,groups:[],panes:[{id:run.id,run:{
+  ...run,status:"needs_attention",attention_kind:"manual",status_label:"待人工审核"},sample}]};
+show(isolated);
+assert.equal($("#taskGroup").hidden,true);
+assert.equal($("#lookup").hidden,true);
+assert.equal($(".status").textContent,"待人工审核");
+for(const [id,action] of [["process","process"],["manage","manage"],["allRuns","all_runs"]]){
+  assert.equal($("#"+id).hidden,false);
+  $("#"+id).click();
+  assert.equal(events.at(-1).value.action,action);
+  assert.equal(events.at(-1).value.watch,run.id);
+}
+show({...isolated,counts:{all:0},panes:[]});
+assert.match($(".empty").textContent,/找不到此批次/);
+assert.equal($("#manage").hidden,true);
+assert.equal($("#allRuns").hidden,false);
+show(done);
+
 const record={images:["images/"+"a".repeat(64)+".png"],
   messages:sample.turns.flatMap(turn=>[{role:"user",content:turn.question},{role:"assistant",content:turn.answer}])};
 const publication={record,target:"multiturn",name:run.name,offset:0,counts:{multiturn:2},image_previews:[preview]};

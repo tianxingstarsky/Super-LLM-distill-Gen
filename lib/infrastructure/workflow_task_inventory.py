@@ -3,8 +3,95 @@ from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
-from lib.infrastructure.workflow_store import read_json
+from lib.contexts.workflows.domain.execution import FORMAT_FAILURES
 from lib.domain.workflow_graph import execution_graph
+from lib.infrastructure.workflow_store import read_json
+
+
+_REVIEW_FORMAT_ERRORS = FORMAT_FAILURES | {
+    "preference_review_invalid", "cot_original_review_invalid", "review_invalid", "delivery_invalid",
+    "review_repair_invalid_schema",
+}
+
+
+def _positive(value):
+    return type(value) is int and value > 0
+
+
+def _attention_kind(state):
+    """Classify only persisted outcome counters, never user text or event messages."""
+    if state.get("status") != "needs_attention":
+        return ""
+    production = state.get("production")
+    counts = production.get("counts") if isinstance(production, dict) else None
+    if isinstance(counts, dict) and any(map(_positive, counts.values())):
+        return "partial"
+    quality = state.get("quality")
+    targets = quality.get("targets") if isinstance(quality, dict) else None
+    reasons = set()
+    if isinstance(targets, dict):
+        for target in targets.values():
+            if not isinstance(target, dict):
+                continue
+            if _positive(target.get("eligible")):
+                return "partial"
+            issues = target.get("reasons")
+            if isinstance(issues, dict):
+                reasons.update(code for code, count in issues.items() if _positive(count))
+    inputs = state.get("input_summary")
+    if isinstance(inputs, dict) and _positive(inputs.get("quarantined")):
+        return "input"
+    if "manual_review_required" in reasons:
+        return "manual"
+    return "review" if reasons & _REVIEW_FORMAT_ERRORS else "quality"
+
+
+def _recovery_link(state, recipe):
+    """Return the direct parent and any pinned parent recipe. None marks an invalid link."""
+    batch = state.get("recovery_batch")
+    review = state.get("review_recovery")
+    if batch is None and review is None:
+        return "", None
+    if batch is not None:
+        if review is not None or (isinstance(recipe, dict) and recipe.get("recovery_batch", batch) != batch):
+            return None, None
+        link = batch
+    else:
+        link = review
+    if not isinstance(link, dict) or not isinstance(link.get("parent"), str) or not link["parent"]:
+        return None, None
+    return link["parent"], link.get("parent_recipe")
+
+
+def _assign_task_groups(rows):
+    """Resolve against this workspace snapshot, including ancestors excluded by later UI filters."""
+    by_id = {row["id"]: row for row in rows}
+    groups = {}
+    for row in rows:
+        current = row
+        chain = set()
+        group = ""
+        while current["id"] not in chain:
+            key = current["id"]
+            if key in groups:
+                group = groups[key]
+                break
+            chain.add(key)
+            parent_id, expected = current["_recovery_link"]
+            if parent_id == "":
+                group = current["task_group"]
+                break
+            current = by_id.get(parent_id)
+            if current is None or (expected is not None and expected != current["_recipe_hash"]):
+                break
+        groups.update(dict.fromkeys(chain, group))
+    for row in rows:
+        parent, _ = row.pop("_recovery_link")
+        row.pop("_recipe_hash")
+        group = groups[row["id"]]
+        row["parent_run_id"] = parent if group else ""
+        if group:
+            row["task_group"] = group
 
 
 def _identity(path):
@@ -93,6 +180,10 @@ def _summary(path, identity, recipe_identity):
     return {**{key: state[key] for key in
                ("id", "name", "status", "created_at", "updated_at", "targets") if key in state},
             **sources,
+            "task_group": state["name"].strip() if isinstance(state.get("name"), str) else "",
+            "_recipe_hash": state.get("recipe_hash"),
+            "_recovery_link": _recovery_link(state, recipe),
+            "attention_kind": _attention_kind(state),
             "is_review_recovery": bool(state.get("review_recovery")),
             "adaptive_sft_version": recipe.get("adaptive_sft_version", 0) if isinstance(recipe, dict) else 0,
             "accepts_discussion": isinstance(lead, dict) and bool(lead.get("discussion")),
@@ -129,9 +220,10 @@ def task_runs(output):
             try:
                 row = _summary(str(path), _identity(path),
                                _recipe_identity(path.with_name("recipe.json")))
-                if "created_at" in row and "id" in row:
+                if "created_at" in row and isinstance(row.get("id"), str) and row["id"] == path.parent.name:
                     rows.append(deepcopy(row))
                 break
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
+    _assign_task_groups(rows)
     return sorted(rows, key=lambda row: row["created_at"], reverse=True)

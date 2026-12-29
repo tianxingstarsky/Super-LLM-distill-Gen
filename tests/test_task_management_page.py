@@ -4,27 +4,34 @@ from __future__ import annotations
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from lib.presentation.streamlit.task_management_page import _quick_switch_runs
+from lib.presentation.streamlit.task_management_page import _group_runs, _preferred_run
 
 
 def test_task_progress_counts_optional_jev_before_packaging():
-    from lib.presentation.streamlit.task_management_page import _stage_progress
+    from lib.presentation.streamlit.task_catalog import stage_progress
     stages = {name: {"status": "completed"} for name in ("ingest", "sft")}
     stages["package"] = {"status": "pending"}
-    assert _stage_progress({"targets": ["sft"], "stages": stages}) == (2, 3)
+    assert stage_progress({"targets": ["sft"], "stages": stages}) == (2, 3)
     stages["jev"] = {"status": "running"}
-    assert _stage_progress({"targets": ["sft"], "stages": stages}) == (2, 4)
+    assert stage_progress({"targets": ["sft"], "stages": stages}) == (2, 4)
     stages["jev"]["status"] = "completed"
-    assert _stage_progress({"targets": ["sft"], "stages": stages}) == (3, 4)
+    assert stage_progress({"targets": ["sft"], "stages": stages}) == (3, 4)
 
 
 def test_arithmetic_task_progress_ignores_unused_ingest_only_for_new_protocol():
-    from lib.presentation.streamlit.task_management_page import _stage_progress
+    from lib.presentation.streamlit.task_catalog import stage_progress
     run = {"targets": ["gsm8k"], "stages": {
         "ingest": {"status": "pending"}, "gsm8k": {"status": "completed"},
         "package": {"status": "completed"}}}
-    assert _stage_progress(run) == (2, 3)
-    assert _stage_progress({**run, "arithmetic_seed_protocol_version": 1}) == (2, 2)
+    assert stage_progress(run) == (2, 3)
+    assert stage_progress({**run, "arithmetic_seed_protocol_version": 1}) == (2, 2)
+
+
+def test_recovery_progress_only_counts_nodes_that_run():
+    from lib.presentation.streamlit.task_catalog import stage_progress
+    run = {"scheduled_stages": ["ingest", "review", "package"], "stages": {
+        "ingest": {"status": "skipped"}, "review": {"status": "completed"}, "package": {"status": "completed"}}}
+    assert stage_progress(run) == (2, 2)
 
 
 def test_small_task_list_keeps_full_selection_without_duplicate_quick_switch():
@@ -54,24 +61,17 @@ with patch.object(page, "render_run", lambda *args, **kwargs: None):
     assert ui.session_state["task-center-run:fixture"] == "2"
 
 
-def test_quick_switch_shows_recent_distinct_actionable_runs_only():
-    runs = [
-        {"id": f"running-{number}", "status": "running",
-         "updated_at": f"2026-10-03T{number:02d}:00:00"} for number in range(8)
-    ] + [
-        {"id": f"attention-{number}", "status": "needs_attention",
-         "updated_at": f"2026-10-03T{number:02d}:30:00"} for number in range(5)
-    ] + [
-        {"id": "running-7", "status": "running", "updated_at": "2026-10-03T07:00:00"},
-        {"id": "done", "status": "completed", "updated_at": "2026-10-03T23:00:00"},
-    ]
-    attention, active = _quick_switch_runs(runs)
-    assert attention[1] == 5 and active[1] == 8
-    assert [row["id"] for row in attention[0]] == ["attention-4", "attention-3", "attention-2"]
-    assert [row["id"] for row in active[0]] == ["running-7", "running-6", "running-5"]
+def test_task_choices_include_completed_and_related_recoveries_with_active_preferred():
+    rows = [{"id": "retry", "name": "恢复", "task_group": "周易", "status": "needs_attention"},
+            {"id": "main", "name": "周易", "status": "running"},
+            {"id": "other", "name": "研究", "status": "completed"}]
+    groups = _group_runs(rows)
+    assert list(groups) == ["周易", "研究"]
+    assert groups["周易"] == rows[:2]
+    assert _preferred_run(groups["周易"])["id"] == "main"
 
 
-def test_quick_group_reveals_every_unfinished_task_without_leaving_page():
+def test_task_selector_shows_all_names_and_switches_inside_expanded_view():
     script = """
 import streamlit as st
 from unittest.mock import patch
@@ -91,20 +91,21 @@ with patch.object(page, "render_run", lambda application, run_id, begin, embedde
 """
     ui = AppTest.from_string(script, default_timeout=30).run()
     assert not ui.exception
-    switcher = ui.selectbox(key="task-quick-select:fixture")
-    assert "View all unfinished tasks" in switcher.options
-    assert len([option for option in switcher.options if option.startswith("Task ")]) == 3
+    switcher = ui.selectbox(key="task-center-group:fixture")
+    assert len([option for option in switcher.options if option.startswith("Task ")]) == 8
     ui.toggle(key="task-center-focus:fixture").set_value(True).run()
     ui.text_input(key="task-center-search:fixture").set_value("nothing matches").run()
-    ui.selectbox(key="task-quick-select:fixture").set_value("group:active").run()
+    ui.selectbox(key="task-center-group:fixture").set_value("Task 6").run()
     assert not ui.exception
-    assert ui.session_state["task-center-filter:fixture"] == "未结束"
+    assert ui.session_state["task-center-run:fixture"] == "active-6"
     assert ui.session_state["task-center-search:fixture"] == ""
-    assert ui.session_state["task-center-focus:fixture"] is False
+    assert ui.session_state["task-center-focus:fixture"] is True
+    assert len(ui.selectbox(key="task-center-batch:fixture").options) == 1
+    ui.selectbox(key="task-center-group:fixture").set_value("").run()
     assert len([button for button in ui.button if button.key.startswith("task-card:fixture:")]) == 8
 
 
-def test_shortcut_clears_filters_and_locates_older_active_run_on_later_page():
+def test_named_task_resets_filters_and_all_batches_can_reach_later_pages():
     script = """
 import streamlit as st
 from unittest.mock import patch
@@ -131,17 +132,20 @@ with patch.object(page, "render_run", lambda application, run_id, begin, embedde
 """
     ui = AppTest.from_string(script, default_timeout=30).run()
     assert not ui.exception
-    assert any("Older active request" in option for option in ui.selectbox(key="task-quick-select:fixture").options)
+    assert any("Older active request" in option for option in ui.selectbox(key="task-center-group:fixture").options)
     ui.segmented_control(key="task-center-filter:fixture").set_value("已完成").run()
     ui.text_input(key="task-center-search:fixture").set_value("Finished").run()
     assert ui.session_state["task-center-run:fixture"] != "old-running"
-
-    ui.selectbox(key="task-quick-select:fixture").set_value("old-running").run()
+    ui.selectbox(key="task-center-group:fixture").set_value("Older active request").run()
     assert not ui.exception
     assert ui.session_state["task-center-filter:fixture"] == "全部"
     assert ui.session_state["task-center-search:fixture"] == ""
-    assert ui.session_state["task-center-page:fixture"] == 2
     assert ui.session_state["task-center-run:fixture"] == "old-running"
+    ui.selectbox(key="task-center-group:fixture").set_value("").run()
+    ui.selectbox(key="task-center-batch:fixture").set_value("done-102").run()
+    assert not ui.exception
+    assert ui.session_state["task-center-page:fixture"] == 2
+    assert ui.session_state["task-center-run:fixture"] == "done-102"
     assert ui.number_input(key="task-center-page:fixture:jump").value == 3
 
 
@@ -205,17 +209,17 @@ st.session_state.setdefault("task-center-focus:" + workspace, True)
 st.button("Stale shortcut", key="stale-shortcut",
           on_click=page._switch_run, args=("alpha", "alpha-other"))
 st.button("Stale group", key="stale-group",
-          on_click=page._show_quick_group, args=("alpha", "未结束"))
+          on_click=page._select_group, args=("alpha",))
 with patch.object(page, "render_run", lambda application, run_id, begin, embedded=False: st.caption(run_id)):
     page.render_task_management(Application(workspace), workspace, lambda _: None, lambda: None)
 """
     ui = AppTest.from_string(script, default_timeout=30).run()
     assert not ui.exception
-    assert ui.selectbox(key="task-quick-select:alpha")
+    assert ui.selectbox(key="task-center-group:alpha")
     ui.selectbox(key="ws").select("beta").run()
     assert not ui.exception
-    assert ui.selectbox(key="task-quick-select:beta")
-    assert not [widget for widget in ui.selectbox if widget.key.startswith("task-quick-select:alpha")]
+    assert ui.selectbox(key="task-center-group:beta")
+    assert not [widget for widget in ui.selectbox if widget.key.startswith("task-center-group:alpha")]
     assert ui.session_state["task-center-run:beta"] == "beta-run"
     ui.button(key="stale-shortcut").click().run()
     assert not ui.exception
@@ -250,8 +254,8 @@ with patch.object(page, "render_run", lambda application, run_id, begin, embedde
 """
     ui = AppTest.from_string(script, default_timeout=30).run()
     assert not ui.exception
-    shortcut = ui.selectbox(key="task-quick-select:fixture")
-    assert shortcut.label == "Switch run"
+    shortcut = ui.selectbox(key="task-center-batch:fixture")
+    assert shortcut.label == "Choose a batch"
     assert any("客户任务 Keep 原文" in option and "Running" in option for option in shortcut.options)
     assert not [button for button in ui.button if button.key.startswith("task-quick:")]
 def test_soft_count_does_not_make_completed_task_look_incomplete():
@@ -352,3 +356,46 @@ with patch.object(page, "render_run", lambda application, run_id, begin, embedde
     ui.toggle(key="task-center-focus:fixture").set_value(False).run()
     assert not ui.exception
     assert not [widget for widget in ui.selectbox if widget.key == "task-quick-select:fixture"]
+
+
+def test_recovery_deep_link_stays_scoped_and_batch_monitor_uses_current_selection():
+    ui = AppTest.from_string('''
+import streamlit as st
+from unittest.mock import patch
+from lib.presentation.streamlit import task_management_page as page
+from lib.presentation.streamlit.app_navigation import select_console_page
+
+class Application:
+    def task_runs(self):
+        return [
+            {"id": "b"*32, "name": "Repair 1", "task_group": "Book", "parent_run_id": "a"*32,
+             "status": "completed", "targets": ["sft"]},
+            {"id": "c"*32, "name": "Other", "status": "failed", "targets": ["sft"]},
+            {"id": "a"*32, "name": "Book", "status": "running", "targets": ["sft"]},
+        ]
+def go(route):
+    select_console_page(st.session_state, st.query_params, route)
+if "nav" not in st.session_state:
+    go("任务管理")
+    st.session_state["ws"] = "test"
+    page.locate_task_conversation("test", "b"*32)
+    st.session_state["monitor-grid:test"] = {"group": "Other"}
+if st.session_state["nav"] == "任务管理":
+    with patch.object(page, "render_run", lambda *args, **kwargs: None):
+        page.render_task_management(Application(), "test", lambda _: None, lambda: None, navigate=go)
+else:
+    st.button("Back", on_click=go, args=("任务管理",))
+''').run()
+    assert not ui.exception
+    assert ui.selectbox(key="task-center-group:test").value == "Book"
+    batch = ui.selectbox(key="task-center-batch:test")
+    assert batch.value == "b"*32 and len(batch.options) == 2
+    assert not ui.toggle(key="task-center-focus:test").value
+    assert "Repair 1" in batch.options[1]
+    batch.set_value("a"*32).run()
+    ui.button(key="task-watch:test").click().run()
+    assert not ui.exception
+    assert ui.query_params["watch"] == ["a"*32] and "monitor-grid:test" not in ui.session_state
+    ui.button[0].click().run()
+    assert "watch" not in ui.query_params
+    assert ui.selectbox(key="task-center-batch:test").value == "a"*32

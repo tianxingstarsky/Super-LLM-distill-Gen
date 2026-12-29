@@ -168,3 +168,73 @@ def test_malformed_recipe_keeps_task_and_disables_unreadable_detail(tmp_path, re
     assert [row["id"] for row in rows] == [rid]
     assert rows[0]["source_mode"] == "unknown"
     assert rows[0]["recipe_readable"] is False
+
+
+def _history(output, rid, name, **fields):
+    path = output / "workflows" / rid / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, {"id": rid, "created_at": "2026-01-01", "name": name, "status": "completed", **fields})
+    return path
+
+
+def test_task_groups_follow_recovery_ancestry_and_refresh_cached_descendants(tmp_path):
+    root, other, batch, review, historical = [c * 32 for c in "abcde"]
+    link = {"parent": root, "parent_recipe": "1" * 64, "rounds": [7]}
+    _history(tmp_path, root, "  Research  ", recipe_hash=link["parent_recipe"], status="running")
+    _history(tmp_path, other, "Research")
+    path = _history(tmp_path, batch, "Recovered 7", recovery_batch=link)
+    atomic_json(path.with_name("recipe.json"), {"recovery_batch": link})
+    _history(tmp_path, review, "Old review", review_recovery={"parent": batch})
+    _history(tmp_path, historical, "research")
+
+    rows = {r["id"]: r for r in inventory.task_runs(tmp_path)}
+    assert {rid for rid, row in rows.items() if row["task_group"] == "Research"} == {root, other, batch, review}
+    assert rows[other]["parent_run_id"] == rows[historical]["parent_run_id"] == ""
+    assert rows[batch]["parent_run_id"] == root
+    assert rows[review]["parent_run_id"] == batch
+    assert rows[review]["name"] == "Old review" and rows[review]["is_review_recovery"]
+    assert all(not {"_recipe_hash", "_recovery_link", "recovery_batch", "review_recovery"} & row.keys()
+               for row in rows.values())
+
+    _history(tmp_path, root, "Renamed", recipe_hash=link["parent_recipe"])
+    updated = {r["id"]: r for r in inventory.task_runs(tmp_path)}
+    assert updated[review]["task_group"] == updated[batch]["task_group"] == "Renamed"
+    assert updated[other]["task_group"] == "Research"
+
+
+def test_broken_recovery_links_never_merge_unrelated_runs(tmp_path):
+    a, b, c, d, e, f = [key * 32 for key in "abcdef"]
+    _history(tmp_path, a, "A", review_recovery={"parent": b})
+    _history(tmp_path, b, "B", review_recovery={"parent": a})
+    _history(tmp_path, c, "C", recovery_batch={"parent": a})
+    _history(tmp_path, d, "D", review_recovery={"parent": "0" * 32})
+    _history(tmp_path, e, "E", recipe_hash="1" * 64)
+    _history(tmp_path, f, "F", recovery_batch={"parent": e, "parent_recipe": "2" * 64})
+    rows = inventory.task_runs(tmp_path)
+    assert len(rows) == 6
+    assert all(row["task_group"] == row["name"] and row["parent_run_id"] == "" for row in rows)
+
+
+@pytest.mark.parametrize("status,eligible,quarantined,reasons,expected", [
+    ("completed", 1, 1, {"manual_review_required": 1}, ""),
+    ("needs_attention", 1, 1, {"manual_review_required": 1}, "partial"),
+    ("needs_attention", 0, 1, {"manual_review_required": 1}, "input"),
+    ("needs_attention", 0, 0, {"guided_review_review_invalid": 1, "manual_review_required": 1}, "manual"),
+    ("needs_attention", 0, 0, {"guided_review_delivery_invalid": 1}, "review"),
+    ("needs_attention", 0, 0, {"preference_review_invalid": 1}, "review"),
+    ("needs_attention", 0, 0, {"manual_review_required": 0, "preference_tie": 1}, "quality"),
+])
+def test_attention_kind_uses_only_outcome_counts(tmp_path, status, eligible, quarantined, reasons, expected):
+    quality = {"targets": {"sft": {"reasons": reasons}, "multiturn": {"eligible": eligible}}}
+    _history(tmp_path, "a" * 32, "manual_review_required", status=status, quality=quality,
+             input_summary={"ready": 1, "quarantined": quarantined})
+    row, = inventory.task_runs(tmp_path)
+    assert row["attention_kind"] == expected
+    assert "quality" not in row and "reasons" not in row
+
+
+def test_attention_kind_retains_history_with_incomplete_quality(tmp_path):
+    _history(tmp_path, "a" * 32, "Incomplete", status="needs_attention", quality={"targets": {"sft": None}})
+    _history(tmp_path, "b" * 32, "Counted", status="needs_attention", production={"counts": {"sft": 2}})
+    rows = {r["name"]: r["attention_kind"] for r in inventory.task_runs(tmp_path)}
+    assert rows == {"Incomplete": "quality", "Counted": "partial"}

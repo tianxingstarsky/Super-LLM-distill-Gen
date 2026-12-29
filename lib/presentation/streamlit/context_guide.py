@@ -38,8 +38,8 @@ _GUIDES: dict[str, tuple[tuple[tuple[str, str], ...], tuple[str, str] | None]] =
     ),
     "任务管理": (
         (("切换任务视图", "日常生成任务在数据工作流中；高级工具和命令日志位于同页。"),
-         ("找到要处理的任务", "筛选任务并选择运行；如果列表为空，可在这里新建工作流。"),
-         ("查看运行过程", "所选任务的节点、日志与结果在右侧；Agent 任务完成后可在这里审查轨迹。")),
+         ("找到要处理的任务", "按任务名选择，再按时间和状态找到批次。恢复批次归在原任务下。"),
+         ("查看运行过程", "在详情切换运行过程、工作对话和样本报告。实时监看只打开选中的批次。")),
         ("进入人工审核", "人工审核"),
     ),
     "人工审核": (
@@ -118,7 +118,7 @@ def _target_candidates(route: str, step: int) -> tuple[str, ...]:
         if area != "数据工作流":
             return ("task-view:",)
         if step == 1 and not st.session_state.get(f"task-center-focus:{workspace}"):
-            return ("task-center-filter:", "task-center-create:", "task-center-new:")
+            return ("task-center-group:", "task-center-batch:", "task-center-filter:", "task-center-create:", "task-center-new:")
         if step == 1:
             return ("task-center-focus:", "task-center-new:")
         # The run graph has this control whenever a task is selected. An empty
