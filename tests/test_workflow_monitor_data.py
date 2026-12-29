@@ -49,6 +49,8 @@ def test_inventory_distinguishes_a_stale_run_and_counts_only_scheduled_nodes():
     runs = [run("old", "running", "2026-01-01"), run("stale", "running", "2026-01-03"),
             run("queued", "queued", "2026-01-04"), run("live", "running", "2026-01-02")]
     runs[-1].update(source_names=["figure.pdf", "table.pdf"], adaptive_sft_version=1,
+                    production={"round": 4, "attempted": 3, "counts": {"multiturn": 2},
+                                "goals": {"sft": {"goal": 10, "eligible": 2}, "dpo": {"goal": 2, "eligible": 1}}},
                     targets=["multiturn", "sft", "dpo"])
     app = SimpleNamespace(task_runs=lambda: runs, is_active=lambda value: value in {"live", "old"})
     cards = inventory(app)
@@ -56,6 +58,8 @@ def test_inventory_distinguishes_a_stale_run_and_counts_only_scheduled_nodes():
         ("live", "running"), ("old", "running"), ("queued", "queued"), ("stale", "interrupted")]
     assert [row["active"] for row in cards] == [True, True, False, False]
     assert cards[0]["targets"] == ["sft", "dpo"] and cards[0]["source"] == "figure.pdf +1"
+    assert cards[0]["production"] == dict(eligible=3, target=12, round=4, attempted=3)
+    assert cards[1]["production"] is None
     assert runs[-1]["targets"] == ["multiturn", "sft", "dpo"]
     assert (cards[0]["stage"], cards[0]["done"], cards[0]["total"], cards[0]["calls"]) == ("sft", 1, 3, 5)
 

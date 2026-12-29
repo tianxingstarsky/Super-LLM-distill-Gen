@@ -11,7 +11,7 @@ import streamlit.components.v1 as components
 
 from lib.domain.workflow_delivery import delivery_manifest_matches, has_deliverable_results
 
-from .workflow_monitor_data import active_watchers, supervision
+from .workflow_monitor_data import active_watchers, production_progress, supervision
 from .workflow_monitor_refresh import monitor_refresh
 from .workflow_images import question_previews
 
@@ -153,6 +153,7 @@ def _render_conversation(application, run_id, *, monitor):
                "done": stage.get("done"), "total": stage.get("total")}
               for key, stage in state.get("stages", {}).items() if stage.get("status") not in {"skipped", "pending"}]
     spec = dict(run=run_id, name=state.get("name"), status=state.get("status"), active=active,
+                production=production_progress(state),
                 language=lang, monitor=monitor, attempt=state.get("attempt"), stages=stages,
                 activity=activity, notes=notes, watchers=active_watchers(activity, active=active),
                 deltas=_live_deltas(application, run_id, view) if active and not cursor else {},

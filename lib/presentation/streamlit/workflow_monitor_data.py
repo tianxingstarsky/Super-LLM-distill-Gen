@@ -122,6 +122,33 @@ def _current_stage(run):
     return next((key for key in reversed(stages) if stages[key].get("status") == "completed"), "")
 
 
+def production_progress(run):
+    """Read the committed goal counters, not the current round's grade or package."""
+    production = run.get("production")
+    if not isinstance(production, dict):
+        return None
+    goals = production.get("goals")
+    if not isinstance(goals, dict) or not goals:
+        return None
+    # Adaptive SFT already pools single- and multi-turn records in its goal.
+    # Never infer totals from the candidate count or sum recovered rounds again.
+    eligible = target = 0
+    for item in goals.values():
+        if not isinstance(item, dict):
+            return None
+        limit, count = item.get("goal"), item.get("eligible", 0)
+        if type(limit) is not int or limit <= 0 or type(count) is not int or count < 0:
+            return None
+        target += limit
+        eligible += count
+    progress = dict(eligible=eligible, target=target)
+    for key in ("round", "attempted"):
+        value = production.get(key)
+        if type(value) is int and value >= 0:
+            progress[key] = value
+    return progress
+
+
 def inventory(application) -> list[dict]:
     """Inspect only potentially running jobs for a live worker, leaving history cheap."""
     from .task_management_page import _stage_progress
@@ -158,6 +185,7 @@ def inventory(application) -> list[dict]:
                               inputs_blocked=bool(run.get("inputs_blocked")),
                               accepts=bool(run.get("accepts_discussion") and (active or status == "queued")),
                               status=status, active=active, targets=delivery_goals(run),
+                              production=production_progress(run),
                               updated_at=run.get("updated_at") or run.get("created_at") or "",
                               calls=calls, done=done, total=total, stage=stage,
                               stage_label=_safe(label) or STAGES.get(stage, stage)))

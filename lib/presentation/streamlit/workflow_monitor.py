@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
+import re
 from time import monotonic, time
 
 import streamlit as st
@@ -18,8 +19,9 @@ _board = components.declare_component(
 _ROUTE = "工作监看"
 
 
-def _selection():
-    return dict(page=0, filter="all", query="", pins=[], order=[])
+def _selection(watch=""):
+    query = watch if isinstance(watch, str) and re.fullmatch("[a-f0-9]{32}", watch) else ""
+    return dict(page=0, filter="all", query=query, pins=[], order=[])
 
 
 def _category(item):
@@ -259,12 +261,17 @@ def _grid(application, ws):
     if st.session_state.get("nav") != _ROUTE or st.session_state.get("ws") != ws:
         return
     state = st.session_state.setdefault("monitor-grid:" + ws, dict(
-        layout=4, tasks=_selection(), requests=_selection(), cache={}, paused=False, scope=""))
+        layout=4, tasks=_selection(st.query_params.get("watch")), requests=_selection(),
+        cache={}, paused=False, scope=""))
     if state.pop("handoff", False):
         st.rerun()
     if st.session_state.get("monitor-detail:" + ws):
         return
-    if not state["paused"] or not state.get("view"):
+    # Deliver the requested page immediately. A poll of all visible streams can
+    # otherwise delay the reader and a fragment rerun can discard its response.
+    response = state.get("response")
+    delay = 600
+    if not state.get("view") or (not state["paused"] and not response):
         try:
             previous = state.get("view", {}).get("panes")
             state["view"] = _snapshot(application, state)
@@ -284,9 +291,10 @@ def _grid(application, ws):
             monitor_refresh(ws, 2000)
             return
     widget = "workflow-monitor:" + ws
-    _board(spec={**state["view"], "paused": state["paused"], "response": state.pop("response", None),
+    _board(spec={**state["view"], "paused": state["paused"], "response": response,
                  "language": st.session_state.get("ui_language", "zh")},
            key=widget, default=None, on_change=partial(_action, application, ws, widget, state))
+    state.pop("response", None)
     if not state["paused"]:
         monitor_refresh(ws, delay, on_resume=partial(_resume, state))
 

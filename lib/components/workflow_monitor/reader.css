@@ -74,7 +74,7 @@ article{container-type:inline-size}
   .award,.filed{gap:8px;font-size:12px}
 }
 @container (width < 410px){
-  .bar .meta span:not(:last-child){display:none}
+  .bar .meta span:not(:last-child):not(.request-activity),.bar .meta .request-activity~span{display:none}
   .outcome{gap:5px;padding:0}
   .rail .icon{width:25px}
   .award .metric:nth-child(n+5){display:none}

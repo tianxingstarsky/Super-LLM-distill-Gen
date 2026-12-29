@@ -25,7 +25,9 @@ const row={id:"request",stream_id:"live",speaker:"主编",kind:"assistant",stage
 function stream(offset, next_offset, text){
   show([{...row,reasoning:text}], {deltas:{live:{offset,next_offset,events:[{channel:"reasoning",text}]}}});
 }
-show([{...row,structured_buffering:true,text:"",reasoning:""}],{monitor:true});
+show([{...row,structured_buffering:true,text:"",reasoning:""}],{monitor:true,
+  production:{eligible:3,target:10,round:5,attempted:4}});
+assert.match($("#production").textContent,/合格 3 \/ 10.*第 5 批.*已尝试 4/);
 assert.match($(".by .live").textContent,/等待结构化结果 · 服务端整段返回/);
 assert.equal($(".thought"),null);
 assert.ok($(".body").hidden);

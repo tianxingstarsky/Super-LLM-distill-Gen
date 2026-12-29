@@ -63,12 +63,18 @@ $(".activity-head").click();
 
 const stream={id:"writer",stage:"multiturn",status:"active",reasoning:"Thinking",text:"",updated_at:""};
 const liveSample={...sample,turns:[{...opening,reasoning:"Previous reasoning",ids:{reasoning:"previous"}}]};
-function update(request){
+function update(request,production){
   show({language:"zh",layout:4,query:"",counts:{all:1,active:1},pins:[],panes:[
-    {id:run.id,run:{...run,status:"running",active:true},request,sample:liveSample}
+    {id:run.id,run:{...run,status:"running",active:true,production},request,sample:liveSample}
   ]});
 }
 const pending={...stream,reasoning:"",text_chars:0,reasoning_chars:0};
+update(pending,{eligible:0,target:10,round:1,attempted:0});
+assert.equal($(".production progress").value,0);
+update({...pending,reasoning_chars:123},{eligible:1,target:10,round:2,attempted:1});
+assert.equal($(".production progress").position,0.1);
+assert.match($(".production").textContent,/合格 1 \/ 10.*第 2 批.*已尝试 1/);
+assert.match($(".request-activity").textContent,/思考中 123/);
 update(pending);
 assert.equal($(".stream-wait p").textContent,"等待模型返回首段");
 update({...pending,structured_buffering:true});
